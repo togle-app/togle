@@ -1,17 +1,20 @@
 use anyhow::{Context, Result, anyhow, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
-use sha2::{Digest, Sha512};
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
 use togle_session::{InstalledAgent, Provider};
 
-const MAX_DOWNLOAD: usize = 320 * 1024 * 1024;
+mod download;
+use download::{Progress, download};
+
+struct Pending {
+    result: Receiver<Result<()>>,
+    progress: Arc<Progress>,
+}
 
 #[derive(Deserialize)]
 struct Release {
@@ -28,7 +31,7 @@ struct Package {
 
 #[derive(Default)]
 pub struct Installer {
-    pending: BTreeMap<Provider, Receiver<Result<()>>>,
+    pending: BTreeMap<Provider, Pending>,
     errors: BTreeMap<Provider, String>,
 }
 
@@ -55,9 +58,16 @@ impl Installer {
         }
         let (finished, receiver) = std::sync::mpsc::sync_channel(1);
         self.errors.remove(&provider);
-        self.pending.insert(provider, receiver);
+        let progress = Arc::new(Progress::default());
+        self.pending.insert(
+            provider,
+            Pending {
+                result: receiver,
+                progress: Arc::clone(&progress),
+            },
+        );
         std::thread::spawn(move || {
-            let _ = finished.send(install(provider));
+            let _ = finished.send(install(provider, &progress));
         });
         Ok(())
     }
@@ -67,6 +77,10 @@ impl Installer {
         self.finish(provider);
         agent.can_install = package(provider).is_some();
         agent.installing = self.pending.contains_key(&provider);
+        agent.install_progress = self
+            .pending
+            .get(&provider)
+            .map(|pending| pending.progress.snapshot());
         agent.install_error = self.errors.get(&provider).cloned();
         if agent.executable.is_none() && !agent.installing && agent.install_error.is_none() {
             agent.executable = installed(provider);
@@ -74,10 +88,10 @@ impl Installer {
     }
 
     fn finish(&mut self, provider: Provider) {
-        let Some(receiver) = self.pending.get(&provider) else {
+        let Some(pending) = self.pending.get(&provider) else {
             return;
         };
-        let result = match receiver.try_recv() {
+        let result = match pending.result.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(anyhow!("The installer stopped")),
@@ -160,18 +174,18 @@ fn contained_binary(root: &Path, relative: &Path) -> Option<PathBuf> {
         .then_some(candidate)
 }
 
-fn install(provider: Provider) -> Result<()> {
-    install_at(provider, &install_root()?).map(|_| ())
+fn install(provider: Provider, progress: &Progress) -> Result<()> {
+    install_at(provider, &install_root()?, progress).map(|_| ())
 }
 
-fn install_at(provider: Provider, root: &Path) -> Result<PathBuf> {
+fn install_at(provider: Provider, root: &Path, progress: &Progress) -> Result<PathBuf> {
     let package = package(provider).context("No verified package is available")?;
     fs::create_dir_all(root)?;
     let stage = tempfile::Builder::new()
         .prefix(".download-")
         .tempdir_in(root)?;
     let archive = stage.path().join("package.tgz");
-    download(&package, &archive)?;
+    download(&package, &archive, progress)?;
     unpack(&archive, stage.path())?;
     let unpacked = stage.path().join("package");
     let binary = contained_binary(&unpacked, &package.binary)
@@ -191,39 +205,6 @@ fn install_at(provider: Provider, root: &Path) -> Result<PathBuf> {
     fs::rename(unpacked, &destination)?;
     contained_binary(&destination, &package.binary)
         .context("The installed agent executable is unavailable")
-}
-
-fn download(package: &Package, archive: &Path) -> Result<()> {
-    let mut response = crate::network::agent(Duration::from_secs(600))
-        .get(&package.url)
-        .call()
-        .map_err(|_| anyhow!("Could not download the verified agent package"))?;
-    let mut body = response.body_mut().as_reader();
-    let mut file = File::options().write(true).create_new(true).open(archive)?;
-    let mut digest = Sha512::new();
-    let mut total = 0;
-    let mut buffer = [0; 32 * 1024];
-    loop {
-        let count = body
-            .read(&mut buffer)
-            .context("The agent download stopped before it finished")?;
-        if count == 0 {
-            break;
-        }
-        total += count;
-        ensure!(
-            total <= MAX_DOWNLOAD,
-            "The agent archive exceeds the package size limit"
-        );
-        digest.update(&buffer[..count]);
-        file.write_all(&buffer[..count])?;
-    }
-    ensure!(
-        STANDARD.encode(digest.finalize()) == package.digest,
-        "The agent package did not pass verification"
-    );
-    file.sync_all()?;
-    Ok(())
 }
 
 fn unpack(archive: &Path, into: &Path) -> Result<()> {
@@ -269,7 +250,7 @@ mod tests {
 
     fn check_install(provider: Provider) {
         let directory = tempfile::tempdir().unwrap();
-        let program = install_at(provider, directory.path()).unwrap();
+        let program = install_at(provider, directory.path(), &Progress::default()).unwrap();
         let release = package(provider).unwrap();
         let mut command = Command::new(program);
         for name in crate::local::ambient_credentials() {

@@ -42,6 +42,12 @@ The command checks the signed AppImage and installs it for your user. Open **Tog
 
 Togle opens on **Tasks**. Use **Agents** for coding sessions, **Inbox** for background agents and **Meetings** for your calendar, preparation and calls. Released builds can have earlier labels and controls.
 
+**Rust Dev** opens each coding agent’s installed CLI in a terminal. One item in **Agents** owns one agent session and up to five additional project shells. On desktop, split a pane. On the phone, tap **Add terminal**. A shell never takes over the agent’s identity. Answer prompts in the agent terminal. See [Agents in Rust Dev](docs/agents-on-this-computer.md#agents-in-rust-dev) and the [Dev guide](docs/development.md).
+
+## Electron and React Native reference
+
+The following product walkthrough describes the original apps. The [Rust migration notes](docs/native-rust-plan.md) track which flows are available in Rust Dev and what still needs verification.
+
 Open [**Ask Geni**](docs/geni.md) in the title bar or the phone’s **Ask Geni** tab. If you need a connection, choose **Set up AI** in chat to use ChatGPT or an API key. Geni can open a session, show a setting or prepare a change for review. Ask “Review my project every weekday at 9 AM” to preview a scheduled job.
 
 Say [**“Help me set up my team”**](docs/geni.md#set-up-my-team) or type `/team`. Geni guides you in chat through isolated CLI sign-in, email, Jira, Slack and GitHub. For automatic setup, try “Automatically set up Jira and Slack agents on my work Codex profile.”
@@ -144,20 +150,26 @@ Requires Windows 10/11, macOS 14.2+ or Ubuntu 22.04+ (with PulseAudio, or PipeWi
 
 ```sh
 npm ci
-npm run dev             # then Settings → Voice → Install
+npm run dev:legacy      # then Settings → Voice → Install
 ```
 
 On Windows, `npm run setup:whisper` sets up a development copy in `resources/whisper` instead (~1.9 GB with an NVIDIA GPU), which Togle runs while nothing is installed from Settings. It uses the CUDA build and `large-v3-turbo` when it finds an NVIDIA GPU, otherwise the CPU build and Whisper `small`. You can override both: `npm run setup:whisper -- --cpu --model ggml-medium-q5_0.bin`. It also downloads Parakeet TDT v3 (~670 MB, skip with `--no-parakeet`; Whisper then does everything). Interrupted downloads resume where they stopped.
 
 **A key instead of a plan** (Settings → Accounts → AI plan → Use a key): Claude (Anthropic's own API), Gemini, Grok and Kimi are ready to pick; **Another service** takes the address of any OpenAI-compatible one (OpenRouter, Groq, Ollama, LM Studio). A reasoning model's thinking that comes inside the answer text (`<think>…</think>`) is left out.
 
-**Daily development.** On `build`, `npm run dev` opens Togle Dev. For the desktop, phone and a Linux test host together, run `npm run dev:all -- my-vps` after the [one-time setup](docs/development.md). Save edits to update running Dev devices. Dev uses its own profile (`%APPDATA%\togle-dev` on Windows), agent logins and pairing. Togle Beta and Togle can stay installed.
+**Daily development.** On `build`, `npm run dev` opens the Rust desktop after [Native Dev setup](native/README.md#open-native-dev). Run `npm run dev:all -- my-vps` to start the Rust desktop, connect available Native phones and sync a Rust Linux test host. Use `npm run dev:legacy` to open the existing Electron workspace. [Dev setup and daily controls](docs/development.md)
 
-**A portable build.** Run `npm run pack:dev` and then `npm run open`. The verified Windows copy lives in `dist-dev-app\win-unpacked`. For signed releases, use `beta` for Togle Beta and `main` for Togle. See [releasing](docs/releasing.md) and the [Mac build guide](docs/macos.md).
+**A portable build.** Run `npm run pack:dev` and open the Native launcher or app at the printed path. For signed releases, use `beta` for Togle Beta and `main` for Togle. [Release instructions](docs/releasing.md)
 
 ## Project layout
 
+The [native Rust migration plan](docs/native-rust-plan.md) covers the session host, desktop and mobile clients, and the checks for switching safely. The original apps remain available for comparison.
+
 ```
+native/host/           Rust host, CLI terminals, saved work and paired device access
+native/session/        Shared Rust messages and session identities
+native/terminal/       Desktop window and shared desktop and mobile controls
+native/android-replay/ Mobile client and phone navigation
 src/main/              Electron main process
   auth/chatgpt.ts      Sign in with ChatGPT: browser PKCE, ID token checks, refresh, revocation
   providers/           the AI: chatgpt.ts (Responses API with ChatGPT plan usage), compat.ts (Chat Completions)

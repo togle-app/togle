@@ -1,13 +1,13 @@
 import { readSecret, writeSecret } from '../storage'
 import type {
-  GeniActivity, GeniCalendar, GeniConnection, GeniEvent, GeniInsight, GeniJob, GeniMessage, GeniResult, GeniRun, GeniSkill, WorkerPolicy
+  GeniActivity, CalendarSource, GeniConnection, GeniEvent, GeniInsight, GeniJob, GeniMessage, GeniResult, GeniRun, GeniSkill, WorkerPolicy
 } from '@shared/geni'
 import { digest, newId } from './workspace'
 
 /** Private fields stay on the owner. Provider event references, phone grants,
  * dispatch receipts and source fingerprints have no place in a model prompt. */
-export type CalendarLink = { calendar: GeniCalendar; remote: string; revision: string; occurrence?: string; url?: string }
-export type RunRecord = GeniRun & { completeTitle?: boolean; account?: string; scope?: string; key: string; input: string; workerVersion?: string; hasReply?: boolean; ended?: number; owner?: string }
+export type CalendarLink = { calendar: CalendarSource; remote: string; revision: string; occurrence?: string; url?: string }
+export type RunRecord = GeniRun & { rpc?: import('@shared/agent-request').ServiceCheck; completeTitle?: boolean; account?: string; scope?: string; key: string; input: string; workerVersion?: string; hasReply?: boolean; ended?: number; owner?: string }
 export type Schedule = GeniJob & { owner?: string }
 export type TodoPlan = Omit<import('@shared/geni').GeniChecks, 'queued'> & {
   items: import('@shared/todo').TodoRef[]
@@ -17,6 +17,8 @@ export type TodoPlan = Omit<import('@shared/geni').GeniChecks, 'queued'> & {
 }
 export type Receipt = { owner: string; id: string; hash: string; at: number; result?: GeniResult; error?: string }
 export interface GeniData {
+  detachedOwners?: Record<string, string>
+  agentCalendars?: import('./agent-calendar').AgentCalendar[]
   meetings?: Record<string, import('./meeting-sources').MeetingData>
   work?: Record<string, import('./work').StoredWork>
   limitPreferences?: Record<string,import('./limits-chat').LimitPreference[]>
@@ -34,6 +36,7 @@ export interface GeniData {
   teams?: Record<string, import('@shared/geni-team').TeamAgent[]>
   policies: WorkerPolicy[]
   dismissed: string[]
+  readNotices?: string[]
   activity: GeniActivity[]
   jobs: Schedule[]
   runs: RunRecord[]
@@ -90,9 +93,18 @@ function bound(s: GeniData) {
   s.activity = s.activity.slice(0, 150)
   s.dismissed = [...new Set(s.dismissed)].slice(-300)
   s.receipts = s.receipts.slice(-800)
-  const removed = s.runs.slice(100).filter(r => r.kind === 'inbox' && r.session).map(r => digest(r.session))
+  // Periodic calendar polls have their own status on the source. They
+  // must not evict Inbox reports or saved worker results from history.
+  const removed: string[] = []
+  let ordinary = 0
+  s.runs = s.runs.filter(run => {
+    const active = ['sending', 'working', 'waiting'].includes(run.status)
+    const keep = run.rpc?.method === 'calendar.list' ? active || run.status === 'unknown' && !run.seen :
+      ordinary++ < 100 || active
+    if (!keep && run.kind === 'inbox' && run.session) removed.push(digest(run.session))
+    return keep
+  })
   if (removed.length) s.inboxSessions = [...new Set([...(s.inboxSessions ?? []), ...removed])]
-  s.runs = s.runs.filter((r, i) => i < 100 || ['sending', 'working', 'waiting'].includes(r.status))
   s.jobs = s.jobs.filter((j, i) => i < 100 || !j.finished)
   const threads = Object.keys(s.chats).sort((a, b) => (s.chats[b].at(-1)?.at ?? 0) - (s.chats[a].at(-1)?.at ?? 0))
   // Keep each private brief. Bound older history across meetings cumulatively.

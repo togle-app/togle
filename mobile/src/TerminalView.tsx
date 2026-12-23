@@ -34,6 +34,7 @@ type TerminalViewProps = {
   ref?: React.Ref<TerminalHandle>;
   style?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
+  accessibilityHint?: string;
   /** The terminal's columns. The text is sized so that they fill the width. */
   cols: number;
   /** Its rows. Left out, the view takes as many as fit. */
@@ -54,8 +55,10 @@ type TerminalViewProps = {
   };
   /** The view is laid out and takes output. Comes again when the grid changes. */
   onGrid(event: { nativeEvent: { cols: number; rows: number } }): void;
-  /** Keys on their way to the program. `data` holds the exact bytes in base64. */
-  onInput(event: { nativeEvent: { text: string; data: string } }): void;
+  /** A single tap on the terminal. The page decides whether this pane accepts input. */
+  onRequestInput?(): void;
+  /** A key or a wheel event encoded by the terminal. Only a wheel may pass without keyboard focus. */
+  onInput(event: { nativeEvent: { text: string; data: string; wheel?: true } }): void;
   /** A pinch: 1 asks for larger text, -1 for smaller. */
   onTextSize(event: { nativeEvent: { step: number } }): void;
   /** The held keys went out with a key. */

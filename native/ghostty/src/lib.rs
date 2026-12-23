@@ -1,5 +1,6 @@
 //! Owns a terminal through the libghostty-vt 1.1.0 C interface.
 
+mod style;
 use anyhow::{Context, Result, ensure};
 use libloading::Library;
 use std::ffi::{c_int, c_void};
@@ -302,10 +303,17 @@ impl Terminal {
             let mut row = Vec::new();
             while unsafe { (api.ghostty_render_state_row_cells_next)(cells) } {
                 let get = api.ghostty_render_state_row_cells_get;
+                let (ink, paper, style) =
+                    unsafe { style::attributes(get, cells, foreground, background)? };
                 row.push(Cell {
-                    text: read_text(get, cells)?,
-                    foreground: unsafe { read(get, cells, CELL_FOREGROUND, Some(foreground))? },
-                    background: unsafe { read(get, cells, CELL_BACKGROUND, Some(background))? },
+                    style,
+                    text: if style.has(togle_session::CellStyle::HIDDEN) {
+                        String::new()
+                    } else {
+                        read_text(get, cells)?
+                    },
+                    foreground: ink,
+                    background: paper,
                     selected: unsafe { read(get, cells, CELL_SELECTED, None)? },
                 });
             }

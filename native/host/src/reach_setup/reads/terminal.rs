@@ -37,6 +37,11 @@ pub(super) struct Response {
     revision: u64,
     screen: Option<PairedTerminalScreen>,
     panes: Option<Vec<SharedTerminalPane>>,
+    pane_token: Option<String>,
+    master_ended: bool,
+    pane_error: Option<String>,
+    input_notice: Option<String>,
+    added_pane: Option<String>,
 }
 
 pub(super) struct Lease {
@@ -115,6 +120,17 @@ impl Reads {
                 ensure!(rows <= 50_000, "Invalid terminal history position");
                 history = Some(rows);
                 json!({"op": "history", "lease": lease.remote, "rows": rows})
+            }
+            PairedTerminalRequest::ChangePane { token, close } => {
+                ensure!(
+                    valid_id(&token) && close.as_deref().is_none_or(valid_pane),
+                    "Invalid terminal change"
+                );
+                let mut note = json!({"op": "change-pane", "lease":lease.remote, "from":lease.revision, "token":token});
+                if let Some(id) = close {
+                    note["close"] = json!(id);
+                }
+                note
             }
             PairedTerminalRequest::Input { text } => {
                 ensure!(
@@ -201,7 +217,7 @@ impl Reads {
     ) -> Result<Reply> {
         let frame = || match result? {
             ReadReply::Terminal(frame) => Ok(frame),
-            ReadReply::Local(_) => anyhow::bail!("Invalid terminal response"),
+            _ => anyhow::bail!("Invalid terminal response"),
         };
         let expires = Instant::now() + LEASE_TIMEOUT;
         let (handle, response) = match pending {
@@ -266,6 +282,11 @@ impl Reads {
             handle,
             screen: response.screen,
             panes: response.panes,
+            pane_token: response.pane_token,
+            master_ended: response.master_ended,
+            pane_error: response.pane_error,
+            input_notice: response.input_notice,
+            added_pane: response.added_pane,
         }))
     }
 }
@@ -336,7 +357,7 @@ fn response(frame: &Value) -> Result<Response> {
         );
         None
     };
-    let panes = frame["desktopPanes"].as_array().map(|panes| {
+    let panes: Option<Vec<_>> = frame["desktopPanes"].as_array().map(|panes| {
         panes
             .iter()
             .filter_map(|value| {
@@ -344,10 +365,29 @@ fn response(frame: &Value) -> Result<Response> {
                 let label = value["label"].as_str()?.chars().take(80).collect();
                 Some(SharedTerminalPane { id, label })
             })
-            .take(5)
+            .take(togle_session::MAX_TERMINAL_PANES - 1)
             .collect()
     });
+    let offer: Option<togle_session::PaneOffer> =
+        serde_json::from_value(frame["paneOffer"].clone())?;
+    let offer = offer.filter(|offer| offer.valid() && panes.as_ref() == Some(&offer.panes));
+    let master_ended = offer.as_ref().is_some_and(|offer| offer.master_ended);
+    let pane_token = offer.map(|offer| offer.token);
+    let added_pane = frame["addedPane"]
+        .as_str()
+        .filter(|id| panes.iter().flatten().any(|p| p.id == *id))
+        .map(str::to_owned);
+    let pane_error = frame["paneError"]
+        .as_str()
+        .map(|text| text.chars().take(180).collect());
     Ok(Response {
+        master_ended,
+        pane_token,
+        pane_error,
+        input_notice: frame["inputNotice"]
+            .as_str()
+            .map(|text| text.chars().take(180).collect()),
+        added_pane,
         lease: lease.into(),
         revision,
         screen,

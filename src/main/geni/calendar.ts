@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { shell } from 'electron'
-import type { GeniCalendar, GeniCalendarInfo, GeniEventDraft } from '@shared/geni'
+import { isAgentCalendar, type GeniCalendar, type GeniCalendarInfo, type GeniEventDraft } from '@shared/geni'
 import { readSecret, writeSecret } from '../storage'
 import type { CalendarLink } from './store'
 import type { CalendarService, CalendarPage, CalendarSetup, RemoteEvent } from './planner'
@@ -369,6 +369,7 @@ export class DesktopCalendars implements CalendarService {
   }
 
   private async latest(link: CalendarLink, check: Check): Promise<RemoteEvent> {
+    if (isAgentCalendar(link.calendar)) throw new CalendarError('Agent calendars are read only.')
     const url = new URL(endpoints[link.calendar].events + '/' + encodeURIComponent(link.remote))
     if (link.calendar === 'google') url.searchParams.set('fields', googleFields)
     else url.searchParams.set('$select', outlookFields)
@@ -398,6 +399,7 @@ export class DesktopCalendars implements CalendarService {
 
   async remove(link: CalendarLink, check: Check): Promise<void> {
     try {
+      if (isAgentCalendar(link.calendar)) throw new CalendarError('Agent calendars are read only.')
       const current = await this.latest(link, check)
       const url = new URL(endpoints[link.calendar].events + '/' + encodeURIComponent(link.remote))
       if (link.calendar === 'google') url.searchParams.set('sendUpdates', current.draft.guests.length ? 'all' : 'none')

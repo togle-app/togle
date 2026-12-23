@@ -3,13 +3,13 @@ use super::{
     vault::{Record, Vault},
 };
 use anyhow::{Context, Result, anyhow, ensure};
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use togle_native_reach::{
-    Courier, DeviceKind, Identity, Invitation, InviteExchange, InviteProgress, JoinedDevice,
-    RoomEvent, Roster,
+    Candidate, Courier, DeviceKind, Identity, InviteExchange, InviteProgress, JoinedDevice,
+    OpenInvitation, RoomEvent, Roster,
 };
 use togle_session::{DeviceInvitation, DeviceManager, ManageDevices, SecretText};
-use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub struct Manager {
@@ -116,35 +116,15 @@ impl Owner {
 
     fn invite(&mut self, relay: &mut Courier) -> Result<()> {
         ensure!(self.pending.is_none(), "Close the current invitation first");
-        let mut session = [0; 16];
-        let mut secret = Zeroizing::new([0; 32]);
-        getrandom::fill(&mut session).map_err(|_| anyhow!("Could not create the invitation"))?;
-        getrandom::fill(secret.as_mut()).map_err(|_| anyhow!("Could not create the invitation"))?;
-        let (room, expires) = relay.open_invite(&session)?;
-        let secret = Zeroizing::new(
-            secret
-                .iter()
-                .map(|byte| format!("{byte:02X}"))
-                .collect::<String>(),
-        );
-        let code = SecretText(format!("togle-pair:v2:{room}:{}", *secret));
-        let (exchange, hello) = match Invitation::parse(&code.0)
-            .and_then(|invite| InviteExchange::open(invite, &session))
-        {
-            Ok(exchange) => exchange,
-            Err(error) => {
-                relay.close_invite()?;
-                return Err(error);
-            }
-        };
+        let open = OpenInvitation::create(relay)?;
         self.pending = Some(Pending {
-            exchange,
-            hello: Some(hello),
-            expires,
+            exchange: open.exchange,
+            hello: Some(open.hello),
+            expires: open.expires,
         });
         self.state.lock().unwrap().status.invite = Some(DeviceInvitation::Share {
-            code,
-            expires_at: expires,
+            code: SecretText(open.code.to_string()),
+            expires_at: open.expires,
         });
         Ok(())
     }
@@ -237,6 +217,52 @@ impl Owner {
         *joined = next;
         relay.room_message(&welcome)?;
         Ok(())
+    }
+
+    /// A device of the group reviewed another device on its own screen and asks
+    /// for a pass. The relay checks that it opened this invitation. Returns the
+    /// answer and whether the group changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit(
+        &mut self,
+        relay: &mut Courier,
+        identity: &Identity,
+        joined: &mut JoinedDevice,
+        vault: &Vault,
+        scope: &str,
+        inviter: &str,
+        request: &Value,
+    ) -> Option<(Value, bool)> {
+        let room = request["room"].as_str()?;
+        let answer = (|| {
+            let at = now()?;
+            let candidate: Candidate = serde_json::from_value(request["candidate"].clone())
+                .map_err(|_| anyhow!("The new device could not be checked."))?;
+            let mut next =
+                JoinedDevice::restore(&joined.store_payload(identity, scope, at)?, scope, at)?.1;
+            let device = candidate.keys.device.clone();
+            let existing = next.roster.trusted(&device, at).is_some();
+            let welcome = next.admit_invited(identity, inviter, candidate.clone(), at)?;
+            let snapshot = next.store_payload(identity, scope, at)?;
+            relay
+                .enroll_invited(&candidate, room, inviter)
+                .context("Pair this device through a current invitation.")?;
+            if let Err(error) = vault.save(Record::Membership, &snapshot) {
+                if !existing {
+                    let _ = relay.forget(&device);
+                }
+                return Err(error);
+            }
+            *joined = next;
+            anyhow::Ok(welcome)
+        })();
+        let mut reply = json!({ "kind": "pair-decision", "room": room });
+        let added = answer.is_ok();
+        match answer {
+            Ok(welcome) => reply["welcome"] = welcome,
+            Err(error) => reply["error"] = error.to_string().into(),
+        }
+        Some((reply, added))
     }
 
     fn remove(

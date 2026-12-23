@@ -9,6 +9,7 @@ license.workspace = true
 local-dev = []
 
 [dependencies]
+togle-session = { path = "../session" }
 anyhow = "1"
 aes-gcm = { version = "=0.10.3", features = ["zeroize"] }
 base64 = "0.23"

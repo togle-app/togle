@@ -1,31 +1,89 @@
+#[path = "phone/chat.rs"]
+mod chat;
+mod chat_draft;
+use chat::Contact;
+use chat_draft::{ChatDraft, Drafts, OutgoingReply};
+#[path = "phone/connection.rs"]
+mod connection;
+#[path = "phone/dispatch.rs"]
+mod dispatch;
+#[path = "phone/drafts.rs"]
+mod drafts;
+#[path = "phone/first_use.rs"]
+mod first_use;
+#[path = "phone/session_bar.rs"]
+mod session_bar;
+#[path = "phone/task_page.rs"]
+mod task_page;
+#[path = "phone/task_review.rs"]
+mod task_review;
+use connection::{connect_device, remote_operation};
+#[path = "phone/agents.rs"]
+mod agents;
 #[path = "phone/attachment.rs"]
 mod attachment;
+mod badges;
 mod clipboard;
+#[cfg(target_os = "android")]
+#[path = "phone/dev_reload.rs"]
+mod dev_reload;
+#[path = "phone/geni.rs"]
+mod geni;
+#[path = "phone/inbox.rs"]
+mod inbox;
+#[path = "phone/invite.rs"]
+mod invite;
+mod meetings;
+#[cfg(target_os = "ios")]
+#[path = "phone/presenter.rs"]
+mod presenter;
+#[path = "phone/projects.rs"]
+mod projects;
+#[path = "phone/share.rs"]
+mod share;
+use projects::{Project, ProjectPage, read_project};
 #[path = "live_terminal.rs"]
 mod live_terminal;
+#[path = "phone/navigation.rs"]
+mod navigation;
+#[path = "phone/onboarding.rs"]
+mod onboarding;
+#[path = "phone/pairing.rs"]
+mod pairing;
 #[path = "phone/picture.rs"]
 mod picture;
+#[cfg(target_os = "android")]
+#[path = "phone/scanner.rs"]
+mod scanner;
+#[path = "phone/task_feeds.rs"]
+mod task_feeds;
+#[path = "phone/tasks.rs"]
+mod task_list;
 #[cfg(target_os = "android")]
 mod vault;
 #[cfg(target_os = "ios")]
 #[path = "phone/vault_ios.rs"]
 mod vault;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result};
 use eframe::egui;
 use live_terminal::{LiveTerminal, ViewAction};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use togle_native_reach::PictureSubmission;
 use togle_native_reach::{
-    Account, DeviceAction, DeviceChat, DeviceKind, DevicePrompt, DeviceReader, DeviceReplyState,
-    DeviceTask, DeviceTasks, Identity, Invitation, JoinExchange, JoinProgress, JoinedDevice,
-    ProjectEvent, ProjectInboxItem, ProjectTasks, RelayEndpoint,
+    DeviceAction, DeviceChat, DeviceKind, DeviceReader, DeviceTask, DeviceTasks, Invitation,
+    ProjectInboxItem, ProjectTasks,
 };
-use togle_native_reach::{PictureReply, PictureSubmission};
 use togle_native_terminal::agent_setup::{
     AgentSetup, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup,
+};
+use togle_native_terminal::ui::{
+    Answer as Pressed, Answers, Density, dialog,
+    page::{ButtonStyle, Words},
+    thread::thread_page,
 };
 use togle_session::DeviceMeetingResult;
 use vault::{Record, Vault};
@@ -37,45 +95,71 @@ const ACCOUNT: Option<&str> = option_env!("TOGLE_NATIVE_ACCOUNT_URL");
 const PUBLIC: Option<&str> = option_env!("TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY");
 const RELAY: Option<&str> = option_env!("TOGLE_NATIVE_RELAY_URL");
 const DRAFT_LIMIT: usize = 32;
+// Expo Beta pins both services in mobile/scripts/configure.mjs.
+const EXPO_BETA_SCOPE: &str =
+    "native-beta|https://ipqnsfzjepjhdbbpwjfu.supabase.co|wss://togle-courier.togle.app/v1";
 
-#[derive(serde::Deserialize, serde::Serialize)]
-struct Drafts {
-    scope: [String; 3],
-    drafts: Vec<(String, String, String)>,
-    #[serde(default)]
-    outgoing: Vec<OutgoingReply>,
-}
-
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-struct OutgoingReply {
-    host: String,
-    task: String,
-    id: String,
-    text: String,
-    acknowledged: bool,
-}
-
-impl OutgoingReply {
-    fn belongs_to(&self, host: &str, task: &str) -> bool {
-        self.host == host && self.task == task
+fn device_channel() -> &'static str {
+    #[cfg(target_os = "android")]
+    let channel = option_env!("TOGLE_NATIVE_ANDROID_RELEASE_CHANNEL");
+    #[cfg(target_os = "ios")]
+    let channel = option_env!("TOGLE_NATIVE_IOS_RELEASE_CHANNEL");
+    match channel {
+        Some("beta") => "beta",
+        Some("production") => "production",
+        _ => "dev",
     }
+}
+
+fn workspace_name() -> &'static str {
+    match device_channel() {
+        "beta" => "Togle Beta",
+        "production" => "Togle",
+        _ => "Togle Dev",
+    }
+}
+
+pub(super) fn window_name() -> &'static str {
+    if device_channel() == "dev" {
+        "Togle Native Dev"
+    } else {
+        workspace_name()
+    }
+}
+
+fn device_scope(origin: &str, relay: &str) -> String {
+    format!(
+        "native-{}|{}|{relay}",
+        device_channel(),
+        origin.trim_end_matches('/')
+    )
 }
 
 enum Operation {
     Status,
     Code(String),
     SignIn(String, Zeroizing<String>),
-    Pair(Zeroizing<String>, String, bool),
+    SignOut,
+    Pair(pairing::Request),
     Sessions(String),
     Project(String, ProjectPage),
+    Inbox(String, togle_session::DeviceInboxRequest),
+    TaskFeed(String, bool, Option<String>),
+    TaskChange(String, task_feeds::Edit),
     Agent(String, DeviceAgentRequest),
-    PrepareMeeting(String, u64),
+    PrepareMeeting(String, togle_session::group_reports::Preparation),
+    GeniDiscover(String),
+    Geni(String, togle_session::DeviceGeniRequest),
+    GeniPage(String, geni::Page),
+    ServiceSetup(togle_native_terminal::ui::assistant::setup::Query),
     Chat(String, String),
     EarlierChat(String, String, String),
     Picture(picture::Request),
     SendPicture(attachment::Submission),
-    Act(String, String, DeviceAction),
+    Act(String, String, Option<String>, DeviceAction),
     Resume(String, ResumeView),
+    /// Holds the invitation open to add another device.
+    Invite(String, invite::Invitation),
 }
 
 impl Operation {
@@ -83,12 +167,20 @@ impl Operation {
         match self {
             Self::Sessions(host)
             | Self::Project(host, _)
+            | Self::Inbox(host, _)
+            | Self::TaskFeed(host, ..)
+            | Self::TaskChange(host, _)
             | Self::Agent(host, _)
             | Self::PrepareMeeting(host, _)
+            | Self::GeniDiscover(host)
+            | Self::Geni(host, _)
+            | Self::GeniPage(host, _)
             | Self::Chat(host, _)
             | Self::EarlierChat(host, _, _)
-            | Self::Act(host, _, _)
-            | Self::Resume(host, _) => Some(host),
+            | Self::Act(host, ..)
+            | Self::Resume(host, _)
+            | Self::Invite(host, _) => Some(host),
+            Self::ServiceSetup(query) => Some(&query.host.id),
             Self::Picture(request) => Some(&request.host),
             Self::SendPicture(request) => Some(&request.attempt.host),
             _ => None,
@@ -99,145 +191,80 @@ impl Operation {
 enum Update {
     Status {
         account: Option<String>,
+        personal_tasks: Option<task_list::PersonalTasks>,
         devices: Vec<(String, String)>,
+        computers: Vec<(String, String)>,
         drafts: Option<Drafts>,
         picture_drafts: Option<attachment::Drafts>,
         membership_saved: bool,
+        recovery_failed: bool,
     },
     CodeSent,
-    Sessions(DeviceTasks),
-    Project(Project),
+    Sessions(String, DeviceTasks),
+    Project(
+        String,
+        DeviceTasks,
+        Option<togle_session::group_reports::Report>,
+    ),
+    TaskFeed(
+        String,
+        DeviceTasks,
+        Option<ProjectTasks>,
+        Option<Vec<ProjectInboxItem>>,
+    ),
+    TaskSaved(String, bool),
+    ScheduleDraft(
+        String,
+        togle_session::schedules::Managed,
+        Box<togle_session::schedules::Create>,
+        Box<ProjectTasks>,
+    ),
+    TaskStarted(String, togle_session::task_launch::Receipt),
+    Inbox(
+        String,
+        togle_session::DeviceInboxRequest,
+        togle_session::DeviceInboxResult,
+    ),
     Agent(DeviceAgentResult),
-    MeetingPreparation(DeviceMeetingResult),
-    Chat(DeviceChat),
-    EarlierChat(DeviceChat),
+    MeetingPreparation(String, DeviceMeetingResult),
+    GeniDiscovery(String, togle_session::DeviceGeniResult),
+    GeniPage(String, geni::Page, DeviceTasks),
+    ServiceSetup(
+        togle_native_terminal::ui::assistant::setup::Query,
+        togle_session::service_agents::Response,
+    ),
+    Geni(
+        String,
+        togle_session::DeviceGeniRequest,
+        togle_session::DeviceGeniResult,
+    ),
+    Chat(String, Box<DeviceChat>),
+    EarlierChat(String, Box<DeviceChat>),
+    ChatUnshared(String, String),
     Picture(picture::Request, Option<egui::ColorImage>),
     PictureSent(attachment::Attempt, PictureSubmission),
-    Committed {
-        host: String,
-        task: String,
-        reply: Option<String>,
-    },
+    /// The computer answered a press, with its reason when it said no.
+    Acted(Option<String>),
+    /// The invitation sheet closed without adding a device.
+    InviteClosed,
     Resumed {
         sessions: DeviceTasks,
-        view: Option<ResumedView>,
+        view: Option<Box<DeviceChat>>,
+        terminal: Option<(DeviceTask, Option<String>)>,
     },
 }
 
 #[derive(Clone)]
 enum ResumeView {
+    Home,
     Agents,
     Project(ProjectPage),
     Chat(String),
-}
-
-enum ResumedView {
-    Project(Project),
-    Chat(DeviceChat),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ProjectPage {
-    Tasks,
-    Inbox,
-    Meetings,
-}
-
-impl ProjectPage {
-    const ALL: [(Self, &'static str); 3] = [
-        (Self::Tasks, "Tasks"),
-        (Self::Inbox, "Inbox"),
-        (Self::Meetings, "Meetings"),
-    ];
-}
-
-enum Project {
-    Tasks(ProjectTasks),
-    Inbox(Vec<ProjectInboxItem>),
-    Meetings(Vec<ProjectEvent>),
-}
-
-impl Project {
-    fn page(&self) -> ProjectPage {
-        match self {
-            Self::Tasks(_) => ProjectPage::Tasks,
-            Self::Inbox(_) => ProjectPage::Inbox,
-            Self::Meetings(_) => ProjectPage::Meetings,
-        }
-    }
-
-    fn show(&self, ui: &mut egui::Ui, can_prepare: bool) -> Option<u64> {
-        let mut selected = None;
-        match self {
-            Self::Tasks(tasks) => show_project(ui, tasks),
-            Self::Inbox(items) => {
-                ui.heading("Inbox");
-                if items.is_empty() {
-                    ui.label("No shared Inbox items.");
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("paired-project-inbox")
-                    .show(ui, |ui| {
-                        for item in items {
-                            if item.urgent {
-                                ui.strong(&item.title);
-                            } else {
-                                ui.label(&item.title);
-                            }
-                            ui.weak(&item.source);
-                            if !item.next.is_empty() {
-                                ui.label(&item.next);
-                            }
-                            ui.add_space(8.0);
-                        }
-                    });
-            }
-            Self::Meetings(events) => {
-                ui.heading("Meetings");
-                if events.is_empty() {
-                    ui.label("No upcoming events on the shared calendars.");
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("paired-project-calendar")
-                    .show(ui, |ui| {
-                        for (index, event) in events.iter().enumerate() {
-                            ui.strong(&event.title);
-                            ui.label(&event.when);
-                            ui.weak(&event.source);
-                            if let Some(preparation) = &event.preparation {
-                                ui.push_id((index, &event.title, &event.when), |ui| {
-                                    ui.collapsing("Preparation", |ui| ui.label(preparation));
-                                });
-                            }
-                            if let Some(preparation) = &event.prepare
-                                && can_prepare
-                            {
-                                ui.push_id((preparation.meeting, "prepare"), |ui| {
-                                    if preparation.ready_for_review {
-                                        ui.weak("Preparation is ready for review on the host.");
-                                    } else if preparation.failed {
-                                        ui.weak("The host couldn’t finish preparation.");
-                                    }
-                                    let label = if preparation.working {
-                                        "Preparing…"
-                                    } else {
-                                        "Prepare meeting"
-                                    };
-                                    if ui
-                                        .add_enabled(!preparation.working, egui::Button::new(label))
-                                        .clicked()
-                                    {
-                                        selected = Some(preparation.meeting);
-                                    }
-                                });
-                            }
-                            ui.add_space(8.0);
-                        }
-                    });
-            }
-        }
-        selected
-    }
+    Terminal {
+        task: String,
+        pane: Option<String>,
+        return_to_chat: bool,
+    },
 }
 
 struct Connection {
@@ -254,46 +281,65 @@ pub struct Phone {
     keyboard: crate::android_ime::Keyboard,
     #[cfg(target_os = "ios")]
     _activity_observer: crate::foreground::Observer,
+    #[cfg(target_os = "ios")]
+    keyboard: crate::foreground::Keyboard,
     foreground_generation: u32,
     resume_view: Option<ResumeView>,
     store: PathBuf,
     pending: Option<Receiver<Answer>>,
+    pairing: Option<pairing::Attempt>,
     refresh_in_background: bool,
     last_chat_check: Option<Instant>,
+    open_after_chat: Option<(String, String, Instant)>,
     connection: Option<Box<Connection>>,
     account: Option<String>,
+    personal_tasks: Option<task_list::PersonalTasks>,
     devices: Vec<(String, String)>,
     active: Option<String>,
     tasks: Vec<DeviceTask>,
-    project_allowed: [bool; 3],
+    services: projects::Services,
+    task_feeds: task_feeds::Feeds,
+    agents: agents::Agents,
     project: Option<Project>,
+    inbox: inbox::Inbox,
+    meetings: meetings::Agenda,
+    navigation: Option<navigation::Navigation>,
+    geni: geni::Panel,
+    geni_generation: Option<u32>,
     view_request: Option<ResumeView>,
+    /// The computer and the session that the running request is about.
+    chat_request: Option<(String, String)>,
     checking_agent_setup: bool,
-    project_check: Option<Instant>,
     agent_setup_allowed: bool,
     new_session: bool,
     agent_setup: Option<DeviceAgentSetup>,
     setup_form: AgentSetup,
     chat: Option<DeviceChat>,
-    earlier_chat: Option<DeviceChat>,
+    history: chat::History,
+    contact: Contact,
+    outbox: chat::Outbox,
     picture: Option<picture::Viewer>,
     picture_drafts: Option<attachment::Drafts>,
     picker: Option<attachment::Picker>,
+    #[cfg(target_os = "android")]
+    scanner: Option<scanner::Scanner>,
     picture_upload: Option<attachment::Attempt>,
-    drafts: BTreeMap<(String, String), String>,
+    drafts: chat_draft::DraftMap,
     drafts_scope: Option<[String; 3]>,
     outgoing: Vec<OutgoingReply>,
+    /// Messages that someone took off the screen while a computer listed them.
+    dismissed: Vec<String>,
     drafts_changed: Option<Instant>,
+    /// This phone changed something in the conversation since its last report.
     needs_refresh: bool,
     terminal: Option<LiveTerminal>,
     terminal_visible: bool,
-    email: String,
-    code: Zeroizing<String>,
-    invite: Zeroizing<String>,
-    name: String,
+    onboarding: onboarding::Forms,
+    account_open: bool,
+    invite: Option<invite::Invitation>,
+    signing_out: bool,
     replacing_group: bool,
     membership_saved: bool,
-    code_sent: bool,
     error: Option<String>,
 }
 
@@ -303,7 +349,11 @@ impl Phone {
         let store = android
             .internal_data_path()
             .context("Android did not provide app storage")?
-            .join("devices");
+            .join(if device_channel() == "dev" {
+                "devices"
+            } else {
+                "native-devices"
+            });
         Ok(Self::restore(store, android))
     }
 
@@ -313,7 +363,15 @@ impl Phone {
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
             .context("App storage is unavailable")?;
-        let store = home.join("Library/Application Support/Togle Native Dev/Devices");
+        let folder = if device_channel() == "dev" {
+            "Togle Native Dev"
+        } else {
+            workspace_name()
+        };
+        let store = home
+            .join("Library/Application Support")
+            .join(folder)
+            .join("Devices");
         let observer = crate::foreground::Observer::new()?;
         Ok(Self::restore(store, observer))
     }
@@ -330,46 +388,62 @@ impl Phone {
             keyboard: Default::default(),
             #[cfg(target_os = "ios")]
             _activity_observer: activity_observer,
+            #[cfg(target_os = "ios")]
+            keyboard: Default::default(),
             foreground_generation: crate::foreground::generation(),
             resume_view: None,
             store,
             pending: None,
+            pairing: None,
             refresh_in_background: false,
             last_chat_check: None,
+            open_after_chat: None,
             connection: None,
             account: None,
+            personal_tasks: None,
             devices: Vec::new(),
             active: None,
             tasks: Vec::new(),
-            project_allowed: [false; 3],
+            services: Default::default(),
+            task_feeds: task_feeds::Feeds::default(),
+            agents: agents::Agents::default(),
             project: None,
+            inbox: inbox::Inbox::default(),
+            meetings: meetings::Agenda::default(),
+            navigation: None,
+            geni: geni::Panel::default(),
+            geni_generation: None,
             view_request: None,
+            chat_request: None,
             checking_agent_setup: false,
-            project_check: None,
             agent_setup_allowed: false,
             new_session: false,
             agent_setup: None,
             setup_form: AgentSetup::default(),
             chat: None,
-            earlier_chat: None,
+            history: Default::default(),
+            contact: Default::default(),
+            outbox: Default::default(),
             picture: None,
             picture_drafts: None,
             picker: None,
+            #[cfg(target_os = "android")]
+            scanner: None,
             picture_upload: None,
             drafts: BTreeMap::new(),
             drafts_scope: None,
             outgoing: Vec::new(),
+            dismissed: Vec::new(),
             drafts_changed: None,
             needs_refresh: false,
             terminal: None,
             terminal_visible: false,
-            email: String::new(),
-            code: Zeroizing::new(String::new()),
-            invite: Zeroizing::new(String::new()),
-            name: phone_name().into(),
+            onboarding: onboarding::Forms::new(phone_name()),
+            account_open: false,
+            invite: None,
+            signing_out: false,
             replacing_group: false,
             membership_saved: false,
-            code_sent: false,
             error: None,
         };
         if ACCOUNT.is_some() && PUBLIC.is_some() && RELAY.is_some() {
@@ -378,110 +452,47 @@ impl Phone {
         app
     }
 
-    fn run(&mut self, operation: Operation) {
-        if self.pending.is_some() {
-            return;
+    fn terminal_view(&self) -> Option<ResumeView> {
+        let terminal = self.terminal.as_ref().filter(|_| self.terminal_visible)?;
+        let (host, task) = terminal.session();
+        if self.active.as_ref() != Some(&host) {
+            return None;
         }
-        let view_request = match &operation {
-            Operation::Project(_, page) => Some(ResumeView::Project(*page)),
-            Operation::PrepareMeeting(..) => Some(ResumeView::Project(ProjectPage::Meetings)),
-            Operation::Chat(_, task)
-            | Operation::EarlierChat(_, task, _)
-            | Operation::Act(_, task, _) => Some(ResumeView::Chat(task.clone())),
-            Operation::SendPicture(request) => Some(ResumeView::Chat(request.attempt.task.clone())),
-            Operation::Resume(_, view) => Some(view.clone()),
-            _ => None,
-        };
-        let checking_agent_setup = matches!(&operation, Operation::Agent(..));
-        let (tx, rx) = sync_channel(1);
-        let related = match &operation {
-            Operation::Chat(host, task)
-            | Operation::EarlierChat(host, task, _)
-            | Operation::Act(host, task, _) => self
-                .terminal
-                .as_ref()
-                .filter(|terminal| terminal.matches(host, task)),
-            Operation::Picture(request) => self
-                .terminal
-                .as_ref()
-                .filter(|terminal| terminal.matches(&request.host, &request.task)),
-            Operation::SendPicture(request) => self
-                .terminal
-                .as_ref()
-                .filter(|terminal| terminal.matches(&request.attempt.host, &request.attempt.task)),
-            _ => None,
-        };
-        let operation = if let Some(terminal) = related {
-            match terminal.query(operation, tx.clone()) {
-                None => {
-                    self.pending = Some(rx);
-                    self.view_request = view_request;
-                    self.error = None;
-                    return;
-                }
-                Some(operation) => operation,
-            }
-        } else {
-            operation
-        };
-        let terminal = if matches!(operation, Operation::Resume(..)) {
-            None
-        } else {
-            self.terminal_visible = false;
-            self.terminal.take()
-        };
-        let connection = self
-            .connection
-            .take()
-            .filter(|connection| operation.target() == Some(&connection.host));
-        let root = self.store.clone();
-        let worker = std::thread::Builder::new()
-            .name("togle-phone-devices".into())
-            .spawn(move || {
-                if let Some(terminal) = terminal {
-                    terminal.close();
-                }
-                let result = if let Some(host) = operation.target().map(str::to_owned) {
-                    (|| {
-                        let mut connection = match connection {
-                            Some(connection) => connection,
-                            None => Box::new(Connection {
-                                reader: connect_device(root, host.clone())?,
-                                host,
-                            }),
-                        };
-                        let update = remote_operation(&mut connection.reader, operation)?;
-                        Ok((update, Some(connection)))
-                    })()
-                } else {
-                    execute(root, operation).map(|update| (update, None))
-                };
-                let _ = tx.send(result);
-            });
-        if worker.is_ok() {
-            self.pending = Some(rx);
-            self.checking_agent_setup = checking_agent_setup;
-            self.view_request = view_request;
-            self.error = None;
-        } else {
-            self.error = Some("Could not start the device request".into());
-        }
+        Some(ResumeView::Terminal {
+            return_to_chat: self.contact.is_with(&host, &task.key),
+            task: task.key,
+            pane: terminal.selected_pane(),
+        })
     }
 
-    fn observe_foreground(&mut self) -> bool {
+    fn observe_foreground(&mut self, ctx: &egui::Context) -> bool {
         let generation = crate::foreground::generation();
         if generation != self.foreground_generation {
             self.foreground_generation = generation;
+            let unsent = self.outbox.away();
+            self.unsent(unsent);
+            self.open_after_chat = None;
+            self.inbox.close();
+            self.meetings = Default::default();
+            self.task_feeds.reset();
+            self.agents.clear_reports();
+            if let Some(navigation) = self.navigation.as_mut() {
+                navigation.clear_pending();
+            }
+            self.geni.suspend();
             self.picture = None;
             if self.active.is_some() {
-                if self.resume_view.is_none() {
+                if self.resume_view.is_none() && !self.geni.open && !self.replacing_group {
                     self.resume_view = Some(
-                        self.view_request
-                            .clone()
+                        self.terminal_view()
                             .or_else(|| {
-                                self.chat
-                                    .as_ref()
-                                    .map(|chat| ResumeView::Chat(chat.task.clone()))
+                                matches!(self.project, Some(Project::Tasks))
+                                    .then_some(ResumeView::Project(ProjectPage::Tasks))
+                            })
+                            .or_else(|| self.view_request.clone())
+                            .or_else(|| {
+                                let open = self.contact.of();
+                                open.map(|(_, task)| ResumeView::Chat(task.to_owned()))
                             })
                             .or_else(|| {
                                 self.project
@@ -491,1055 +502,56 @@ impl Phone {
                             .unwrap_or(ResumeView::Agents),
                     );
                 }
+                if self.terminal_visible {
+                    self.terminal_visible = false;
+                    ctx.memory_mut(|memory| {
+                        if let Some(focused) = memory.focused() {
+                            memory.surrender_focus(focused);
+                        }
+                    });
+                }
                 if self.drafts_changed.is_some() {
                     self.checkpoint_drafts();
                 }
                 self.chat = None;
-                self.earlier_chat = None;
+                self.history = Default::default();
+                self.contact = Default::default();
                 self.project = None;
                 self.tasks.clear();
-                self.project_allowed = [false; 3];
+                self.services = Default::default();
                 self.agent_setup_allowed = false;
             }
         }
         generation.is_multiple_of(2)
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
-        if let Some(changed) = self.drafts_changed {
-            let delay = Duration::from_millis(300);
-            if changed.elapsed() >= delay {
-                self.checkpoint_drafts();
-            } else {
-                ctx.request_repaint_after(delay.saturating_sub(changed.elapsed()));
-            }
-        }
-        let Some(receiver) = &self.pending else {
-            return;
-        };
-        let result = match receiver.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(250));
-                return;
-            }
-            Err(TryRecvError::Disconnected) => Err(anyhow!("The device request stopped")),
-        };
-        self.pending = None;
-        let view_request = self.view_request.take();
-        let checking_agent_setup = std::mem::take(&mut self.checking_agent_setup);
-        let background = std::mem::take(&mut self.refresh_in_background);
-        let update = match result {
-            Ok((update, connection)) => {
-                self.connection = connection;
-                update
-            }
-            Err(error) => {
-                self.picture = None;
-                if let Some(attempt) = self.picture_upload.take() {
-                    let sent = attempt
-                        .committing
-                        .load(std::sync::atomic::Ordering::Acquire);
-                    let outcome = if sent {
-                        PictureSubmission::Unconfirmed
-                    } else {
-                        PictureSubmission::Rejected(error.to_string())
-                    };
-                    self.apply_picture_submission(attempt, outcome);
-                }
-                if self.resume_view.is_some() {
-                    return;
-                }
-                self.error = Some(error.to_string());
-                self.earlier_chat = None;
-                if error.is::<togle_native_reach::DeviceUpdateRequired>() {
-                    self.tasks.clear();
-                    self.project = None;
-                    self.project_allowed = [false; 3];
-                    self.agent_setup_allowed = false;
-                    self.new_session = false;
-                    self.agent_setup = None;
-                    self.setup_form = AgentSetup::default();
-                    self.chat = None;
-                    self.terminal_visible = false;
-                    if let Some(terminal) = self.terminal.take() {
-                        terminal.keep_view(false);
-                    }
-                    return;
-                }
-                if checking_agent_setup {
-                    self.setup_form.clear_sign_in();
-                }
-                if let Some(ResumeView::Project(page)) = view_request {
-                    if page == ProjectPage::Tasks {
-                        log::info!("Paired project Tasks unavailable");
-                    }
-                    self.project_allowed[page as usize] = false;
-                    if self
-                        .project
-                        .as_ref()
-                        .is_some_and(|project| project.page() == page)
-                    {
-                        self.project = None;
-                        if background {
-                            self.error = None;
-                        }
-                    }
-                }
-                return;
-            }
-        };
-        if self.resume_view.is_some()
-            && matches!(
-                update,
-                Update::Sessions(_)
-                    | Update::Project(_)
-                    | Update::Chat(_)
-                    | Update::EarlierChat(_)
-                    | Update::Resumed { .. }
-            )
-        {
-            // An in-flight refresh may have read the previous grant before the
-            // app went away. It cannot restore the view.
-            return;
-        }
-        match update {
-            Update::Status {
-                account,
-                devices,
-                drafts,
-                picture_drafts,
-                membership_saved,
-            } => {
-                #[cfg(target_os = "android")]
-                log::info!("Native workspace loaded");
-                #[cfg(target_os = "ios")]
-                eprintln!("Native workspace loaded");
-                self.drafts.clear();
-                self.outgoing.clear();
-                self.drafts_scope = drafts.map(|drafts| {
-                    for (host, task, text) in drafts.drafts.into_iter().take(DRAFT_LIMIT) {
-                        if text.len() <= 4000
-                            && (1..=200).contains(&task.len())
-                            && devices.iter().any(|(id, _)| *id == host)
-                        {
-                            self.drafts.insert((host, task), text);
-                        }
-                    }
-                    self.outgoing = drafts
-                        .outgoing
-                        .into_iter()
-                        .take(DRAFT_LIMIT)
-                        .filter(|reply| {
-                            !reply.text.trim().is_empty()
-                                && reply.text.len() <= 4000
-                                && reply.id.len() == 24
-                                && reply.id.bytes().all(|byte| byte.is_ascii_hexdigit())
-                                && devices.iter().any(|(id, _)| *id == reply.host)
-                        })
-                        .collect();
-                    drafts.scope
-                });
-                self.account = account;
-                self.picture_drafts = picture_drafts;
-                self.devices = devices;
-                self.earlier_chat = None;
-                self.replacing_group = false;
-                self.membership_saved = membership_saved;
-                if self
-                    .active
-                    .as_ref()
-                    .is_none_or(|active| !self.devices.iter().any(|(id, _)| active == id))
-                {
-                    self.active = self.devices.first().map(|(id, _)| id.clone());
-                    if self.resume_view.is_some() {
-                        self.resume_view = Some(ResumeView::Agents);
-                    }
-                    self.tasks.clear();
-                    self.project = None;
-                    self.project_allowed = [false; 3];
-                    self.new_session = false;
-                    self.agent_setup_allowed = false;
-                    self.agent_setup = None;
-                    self.setup_form = AgentSetup::default();
-                }
-            }
-            Update::CodeSent => self.code_sent = true,
-            Update::Sessions(report) => self.apply_sessions(report),
-            Update::Project(project) => {
-                if project.page() == ProjectPage::Tasks {
-                    log::info!("Paired project Tasks loaded");
-                } else if project.page() == ProjectPage::Meetings {
-                    log::info!("Paired project Meetings loaded");
-                }
-                self.project = Some(project);
-                self.project_check = Some(Instant::now());
-            }
-            Update::MeetingPreparation(result) => match result {
-                DeviceMeetingResult::Preparing => self.project_check = None,
-                DeviceMeetingResult::Unavailable => {
-                    self.error =
-                        Some("This device cannot use the meeting’s preparation sources.".into());
-                }
-                DeviceMeetingResult::Error(error) => self.error = Some(error),
-            },
-            Update::Agent(result) => match result {
-                DeviceAgentResult::Setup(setup) => {
-                    log::info!("Paired agent setup loaded");
-                    self.agent_setup = Some(setup);
-                    self.setup_form.inventory_received();
-                }
-                DeviceAgentResult::Started(_) => {
-                    self.new_session = false;
-                    if self.resume_view.is_none()
-                        && let Some(host) = self.active.clone()
-                    {
-                        self.run(Operation::Sessions(host));
-                    }
-                }
-                DeviceAgentResult::SignIn(sign_in) => self.setup_form.update_sign_in(sign_in),
-                DeviceAgentResult::Unavailable => {
-                    log::info!("Paired agent setup unavailable");
-                    self.agent_setup = None;
-                    self.setup_form = AgentSetup::default();
-                    self.agent_setup_allowed = false;
-                    self.new_session = false;
-                }
-                DeviceAgentResult::Error(error) => {
-                    self.setup_form.clear_sign_in();
-                    self.error = Some(error);
-                }
-            },
-            Update::Chat(chat) => {
-                self.last_chat_check = Some(Instant::now());
-                if !background
-                    || self
-                        .chat
-                        .as_ref()
-                        .is_some_and(|view| view.task == chat.task)
-                {
-                    self.reconcile_outgoing(&chat);
-                    self.reconcile_picture(&chat);
-                    if !chat.history_allowed
-                        || self
-                            .earlier_chat
-                            .as_ref()
-                            .is_some_and(|page| page.task != chat.task)
-                    {
-                        self.earlier_chat = None;
-                    } else if let Some(page) = &mut self.earlier_chat
-                        && let Some(current) = &self.chat
-                        && let Some(first) = chat
-                            .activity
-                            .first()
-                            .and_then(|line| line.cursor.as_deref())
-                        && let Some(end) = current
-                            .activity
-                            .iter()
-                            .position(|line| line.cursor.as_deref() == Some(first))
-                    {
-                        page.activity.extend_from_slice(&current.activity[..end]);
-                    }
-                    self.chat = Some(chat);
-                    self.needs_refresh = false;
-                    if !background {
-                        log::info!("Paired Chat loaded");
-                    }
-                }
-            }
-            Update::EarlierChat(mut page) => {
-                if !page.history_allowed {
-                    self.earlier_chat = None;
-                    if let Some(chat) = &mut self.chat {
-                        chat.earlier = None;
-                    }
-                } else if let Some(notice) = page.history_notice.take() {
-                    self.error = Some(notice);
-                } else if self
-                    .chat
-                    .as_ref()
-                    .is_some_and(|chat| chat.task == page.task)
-                {
-                    if let Some(loaded) = self.earlier_chat.take() {
-                        page.activity.extend(loaded.activity);
-                    }
-                    self.earlier_chat = Some(page);
-                }
-            }
-            Update::Picture(request, image) => {
-                if let Some(viewer) = &mut self.picture {
-                    viewer.load(ctx, &request, image);
-                }
-            }
-            Update::PictureSent(attempt, outcome) => {
-                self.picture_upload = None;
-                self.apply_picture_submission(attempt, outcome);
-                self.last_chat_check = None;
-            }
-            Update::Committed { host, task, reply } => {
-                let open = self.active.as_deref() == Some(&host)
-                    && self.chat.as_ref().is_some_and(|chat| chat.task == task);
-                if let Some(id) = reply
-                    && let Some(index) = self
-                        .outgoing
-                        .iter()
-                        .position(|local| local.belongs_to(&host, &task) && local.id == id)
-                {
-                    if open
-                        && self
-                            .chat
-                            .as_ref()
-                            .is_some_and(|chat| chat.receipts.is_none())
-                    {
-                        self.outgoing.remove(index);
-                    } else {
-                        self.outgoing[index].acknowledged = true;
-                    }
-                    self.checkpoint_drafts();
-                }
-                if open && self.resume_view.is_none() {
-                    self.run(Operation::Chat(host, task));
-                }
-            }
-            Update::Resumed { sessions, view } => {
-                self.apply_sessions(sessions);
-                let checked = match view {
-                    Some(ResumedView::Project(project)) => {
-                        let label = ProjectPage::ALL[project.page() as usize].1;
-                        self.project = Some(project);
-                        self.project_check = Some(Instant::now());
-                        label
-                    }
-                    Some(ResumedView::Chat(chat)) => {
-                        let read_only = chat.can_send == Some(false)
-                            && chat.pending.as_ref().is_some_and(Vec::is_empty)
-                            && !chat.history_allowed;
-                        self.reconcile_outgoing(&chat);
-                        self.reconcile_picture(&chat);
-                        self.chat = Some(chat);
-                        self.last_chat_check = Some(Instant::now());
-                        self.needs_refresh = false;
-                        if read_only { "read-only Chat" } else { "Chat" }
-                    }
-                    None => "Agents",
-                };
-                log::info!("Paired view checked after returning: {checked}");
-            }
-        }
+    /// A conversation, a terminal or the page of a task that an agent works
+    /// on is open.
+    fn shows_session(&self, ctx: &egui::Context) -> bool {
+        let tasks = matches!(self.project, Some(Project::Tasks));
+        self.terminal_visible
+            || !self.geni.open && (self.contact.is_open() && !tasks || self.reviewed(ctx).is_some())
     }
 
-    fn apply_sessions(&mut self, report: DeviceTasks) {
-        log::info!("Paired session list loaded");
-        self.tasks = report.tasks;
-        self.agent_setup_allowed = report.agent_setup;
-        if !self.agent_setup_allowed {
-            self.new_session = false;
-            self.agent_setup = None;
-            self.setup_form.clear_sign_in();
+    fn leave_terminal(&mut self) {
+        if let Some(terminal) = &mut self.terminal {
+            let (host, task) = terminal.session();
+            self.agents
+                .remember_pane(&host, &task, terminal.selected_pane());
+            terminal.hide();
         }
-        self.project_allowed = [
-            report.project_tasks,
-            report.project_inbox,
-            report.project_calendar,
-        ];
-        if self
-            .project
-            .as_ref()
-            .is_some_and(|project| !self.project_allowed[project.page() as usize])
-        {
-            self.project = None;
-        }
+        self.terminal_visible = false;
     }
 
-    fn checkpoint_drafts(&mut self) -> bool {
-        self.drafts_changed = None;
-        let Some(scope) = self.drafts_scope.clone() else {
-            return false;
-        };
-        let drafts = self
-            .drafts
-            .iter()
-            .filter(|(_, text)| !text.is_empty())
-            .map(|((host, task), text)| (host.clone(), task.clone(), text.clone()))
-            .take(DRAFT_LIMIT)
-            .collect();
-        let result = serde_json::to_string(&Drafts {
-            scope,
-            drafts,
-            outgoing: self.outgoing.clone(),
-        })
-        .map(Zeroizing::new)
-        .map_err(anyhow::Error::from)
-        .and_then(|data| Vault::new(self.store.clone()).save(Record::Drafts, &data));
-        if result.is_err() {
-            self.error =
-                Some("The draft is available here, but could not be saved on this phone.".into());
-        }
-        result.is_ok()
-    }
-
-    fn reconcile_outgoing(&mut self, chat: &DeviceChat) {
-        let (Some(host), Some(receipts)) = (&self.active, &chat.receipts) else {
-            return;
-        };
-        let previous = self.outgoing.len();
-        let mut changed = false;
-        self.outgoing.retain_mut(|local| {
-            if !local.belongs_to(host, &chat.task) {
-                return true;
-            }
-            let receipt = receipts.iter().find(|receipt| receipt.id == local.id);
-            if receipt.is_none() && local.acknowledged {
-                local.acknowledged = false;
-                changed = true;
-            }
-            !receipt.is_some_and(|receipt| {
-                receipt.state == DeviceReplyState::Delivered
-                    && receipt.cursor.as_ref().is_some_and(|cursor| {
-                        chat.activity
-                            .iter()
-                            .any(|line| line.cursor.as_ref() == Some(cursor))
-                    })
-            })
-        });
-        if changed || previous != self.outgoing.len() {
-            self.checkpoint_drafts();
-        }
-    }
-
-    fn start_chat_action(&mut self, host: String, task: String, action: DeviceAction) {
-        if let DeviceAction::Send { id, text } = &action {
-            if self.outgoing.len() >= DRAFT_LIMIT {
-                self.error = Some("Review an earlier reply before sending again.".into());
-                return;
-            }
-            let key = (host.clone(), task.clone());
-            let saved = self.drafts.remove(&key);
-            self.outgoing.push(OutgoingReply {
-                host: host.clone(),
-                task: task.clone(),
-                id: id.clone(),
-                text: text.clone(),
-                acknowledged: false,
-            });
-            if !self.checkpoint_drafts() {
-                self.outgoing.pop();
-                if let Some(saved) = saved {
-                    self.drafts.insert(key, saved);
-                }
-                self.error =
-                    Some("Could not save this reply on the phone. The draft is still open.".into());
-                return;
-            }
-        }
-        self.needs_refresh = true;
-        self.run(Operation::Act(host, task, action));
-    }
-
-    fn recover_reply_draft(&mut self, host: String, task: String, id: &str) {
-        let key = (host, task);
-        if self
-            .drafts
-            .get(&key)
-            .is_some_and(|text| !text.trim().is_empty())
-        {
-            return;
-        }
-        if let Some(index) = self
-            .outgoing
-            .iter()
-            .position(|reply| reply.belongs_to(&key.0, &key.1) && reply.id == id)
-        {
-            let reply = self.outgoing.remove(index);
-            self.drafts.insert(key.clone(), reply.text.clone());
-            if !self.checkpoint_drafts() {
-                self.drafts.remove(&key);
-                self.outgoing.insert(index, reply);
-            }
-        }
-    }
-
-    fn poll_picker(&mut self, ctx: &egui::Context) {
-        let Some(picker) = &self.picker else { return };
-        let Some(result) = picker.take() else {
-            ctx.request_repaint_after(Duration::from_millis(250));
-            return;
-        };
-        let picker = self.picker.take().expect("picker supplied this result");
-        if self.active.as_ref() != Some(&picker.host)
-            || self.drafts_scope.as_ref() != Some(&picker.scope)
-        {
-            return;
-        }
-        let result = result.and_then(|picked| {
-            if let (Some((name, data)), Some(drafts)) = (picked, &mut self.picture_drafts) {
-                let image = attachment::Attachment::new(
-                    picker.host.clone(),
-                    picker.task.clone(),
-                    &name,
-                    &data,
-                )?;
-                drafts.set(&self.store, image)?;
-                log::info!("Paired Chat image draft saved");
-            }
-            Ok(())
-        });
-        if let Err(error) = result {
-            self.error = Some(error.to_string());
-        }
-    }
-
-    fn submit_picture(&mut self, host: String, task: String, text: String) -> Result<()> {
-        ensure!(
-            self.pending.is_none()
-                && self.picture_upload.is_none()
-                && self.active.as_ref() == Some(&host)
-                && self.chat.as_ref().is_some_and(|chat| chat.task == task
-                    && chat.native_image_upload
-                    && chat.can_send == Some(true)),
-            "Refresh Chat before sending this image"
-        );
-        ensure!(
-            self.checkpoint_drafts(),
-            "The reply draft could not be saved"
-        );
-        let drafts = self
-            .picture_drafts
-            .as_mut()
-            .context("Image draft storage is unavailable")?;
-        let image = drafts
-            .get(&host, &task)
-            .context("The image draft changed")?;
-        ensure!(
-            image.pending.is_none(),
-            "Check delivery before sending this image again"
-        );
-        let bytes = image.bytes()?;
-        let name = image.name.clone();
-        let DeviceAction::Send { id, .. } = DeviceAction::reply(text.clone())? else {
-            unreachable!()
-        };
-        let attempt = attachment::Attempt::new(host, task, id);
-        drafts.pending(
-            &self.store,
-            &attempt.host,
-            &attempt.task,
-            Some(attachment::Pending {
-                id: attempt.id.clone(),
-                text: text.clone(),
-                acknowledged: false,
-            }),
-        )?;
-        self.run(Operation::SendPicture(attachment::Submission {
-            attempt: attempt.clone(),
-            text,
-            name,
-            bytes,
-        }));
-        if self.pending.is_some() {
-            self.picture_upload = Some(attempt);
-        } else {
-            self.apply_picture_submission(
-                attempt,
-                PictureSubmission::Rejected("Could not start the image upload".into()),
-            );
-        }
-        Ok(())
-    }
-
-    fn apply_picture_submission(
-        &mut self,
-        attempt: attachment::Attempt,
-        outcome: PictureSubmission,
-    ) {
-        let Some(drafts) = &mut self.picture_drafts else {
-            return;
-        };
-        let Some(pending) = drafts
-            .get(&attempt.host, &attempt.task)
-            .and_then(|draft| draft.pending.as_ref())
-            .filter(|pending| pending.id == attempt.id)
-        else {
-            return;
-        };
-        let next = match outcome {
-            PictureSubmission::Queued => {
-                let mut pending = pending.clone();
-                pending.acknowledged = true;
-                Some(pending)
-            }
-            PictureSubmission::Rejected(message) => {
-                self.error = Some(message);
-                None
-            }
-            PictureSubmission::Unconfirmed => {
-                self.error = Some("Check Chat for image delivery before sending again.".into());
-                return;
-            }
-        };
-        if let Err(error) = drafts.pending(&self.store, &attempt.host, &attempt.task, next) {
-            self.error = Some(error.to_string());
-        }
-    }
-
-    fn reconcile_picture(&mut self, chat: &DeviceChat) {
-        let (Some(host), Some(drafts), Some(receipts)) =
-            (&self.active, &mut self.picture_drafts, &chat.receipts)
-        else {
-            return;
-        };
-        let Some(pending) = drafts
-            .get(host, &chat.task)
-            .and_then(|draft| draft.pending.as_ref())
-        else {
-            return;
-        };
-        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == pending.id) else {
-            return;
-        };
-        if receipt.state == DeviceReplyState::Delivered {
-            self.remove_picture_draft(host.clone(), chat.task.clone());
-        } else {
-            let acknowledged = receipt.state == DeviceReplyState::Queued;
-            if acknowledged != pending.acknowledged {
-                let mut pending = pending.clone();
-                pending.acknowledged = acknowledged;
-                if let Err(error) = drafts.pending(&self.store, host, &chat.task, Some(pending)) {
-                    self.error = Some(error.to_string());
-                }
-            }
-        }
-    }
-
-    fn remove_picture_draft(&mut self, host: String, task: String) {
-        let Some(drafts) = &mut self.picture_drafts else {
-            return;
-        };
-        let pending = drafts
-            .get(&host, &task)
-            .and_then(|draft| draft.pending.clone());
-        if let Err(error) = drafts.remove(&self.store, &host, &task) {
-            self.error = Some(error.to_string());
-            return;
-        }
-        let key = (host, task);
-        if pending.is_some_and(|pending| self.drafts.get(&key) == Some(&pending.text)) {
-            self.drafts.remove(&key);
-            self.checkpoint_drafts();
-        }
-    }
-
-    fn compose_picture(
-        &mut self,
-        ctx: &egui::Context,
-        frame: &eframe::Frame,
-        host: String,
-        task: String,
-        action: attachment::Compose,
-    ) -> Result<()> {
-        match action {
-            attachment::Compose::Pick => {
-                let scope = self
-                    .drafts_scope
-                    .clone()
-                    .context("Image draft storage is unavailable")?;
-                #[cfg(target_os = "android")]
-                let platform = {
-                    let _ = frame;
-                    attachment::PlatformPicker::open(&self.android)?
-                };
-                #[cfg(target_os = "ios")]
-                let platform = attachment::PlatformPicker::open(frame)?;
-                self.picker = Some(attachment::Picker::new(host, task, scope, platform));
-                ctx.request_repaint_after(Duration::from_millis(250));
-            }
-            attachment::Compose::Preview => {
-                let image = self
-                    .picture_drafts
-                    .as_ref()
-                    .and_then(|drafts| drafts.get(&host, &task))
-                    .context("The image draft changed")?;
-                let preview = image.preview()?;
-                self.picture = Some(picture::Viewer::draft(
-                    ctx,
-                    host,
-                    task,
-                    image.name.clone(),
-                    preview,
-                ));
-            }
-            attachment::Compose::Remove => self.remove_picture_draft(host, task),
-            attachment::Compose::Cancel => {
-                if let Some(attempt) = &self.picture_upload {
-                    attempt.cancel();
-                }
-            }
-            attachment::Compose::Send(text) => self.submit_picture(host, task, text)?,
-        }
-        Ok(())
-    }
-
-    fn show_chat(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        let Some(host) = self.active.clone() else {
-            return;
-        };
-        let Some(chat) = &self.chat else { return };
-        let task = chat.task.clone();
-        let summary = self.tasks.iter().find(|row| row.key == task);
-        let title = summary.map_or("Conversation", |row| row.title.as_str());
-        let mut refresh = false;
-        let mut terminal = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Back to Agents").clicked() {
-                if let Some(attempt) = &self.picture_upload {
-                    attempt.cancel();
-                }
-                self.picture = None;
-                self.chat = None;
-                self.earlier_chat = None;
-                self.view_request = None;
-                return;
-            }
-            ui.strong(title);
-            refresh = ui
-                .add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
-                .clicked();
-            if summary.is_some_and(|row| row.remote_terminal) {
-                terminal = ui
-                    .add_enabled(self.pending.is_none(), egui::Button::new("Terminal"))
-                    .clicked();
-            }
-        });
-        if terminal && let Some(summary) = summary.cloned() {
-            self.open_terminal(host, summary);
-            return;
-        }
-        let Some(chat) = &self.chat else { return };
-        let can_send = chat
-            .can_send
-            .unwrap_or_else(|| summary.is_some_and(|row| row.can_send));
-        let image = self
-            .picture_drafts
-            .as_ref()
-            .and_then(|drafts| drafts.get(&host, &task))
-            .map(|draft| (draft.name.clone(), draft.pending.clone()));
-        let image_pending = image.as_ref().is_some_and(|(_, pending)| pending.is_some());
-        let can_attach = can_send && chat.native_image_upload && self.picture_drafts.is_some();
-        let has_draft_image = image.is_some();
-        let can_send_image = has_draft_image && can_attach && !image_pending;
-        let mut picture_action = None;
-        let pending = chat
-            .pending
-            .as_deref()
-            .or_else(|| summary.map(|row| row.pending.as_slice()))
-            .unwrap_or_default();
-        let mut action = None;
-        egui::TopBottomPanel::bottom("phone-chat-composer").show_inside(ui, |ui| {
-            if let Some((name, pending)) = &image {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button(name).clicked() {
-                        picture_action = Some(attachment::Compose::Preview);
-                    }
-                    if let Some(pending) = pending {
-                        if let Some(attempt) = self
-                            .picture_upload
-                            .as_ref()
-                            .filter(|attempt| attempt.id == pending.id)
-                        {
-                            if attempt
-                                .committing
-                                .load(std::sync::atomic::Ordering::Acquire)
-                            {
-                                ui.label("Sending image…");
-                            } else {
-                                ui.label("Uploading image…");
-                                if ui.button("Cancel upload").clicked() {
-                                    picture_action = Some(attachment::Compose::Cancel);
-                                }
-                            }
-                        } else {
-                            ui.weak(if pending.acknowledged {
-                                "Queued"
-                            } else {
-                                "Delivery unconfirmed"
-                            });
-                            if ui.button("Discard local image").clicked() {
-                                picture_action = Some(attachment::Compose::Remove);
-                            }
-                        }
-                    } else if ui.button("Remove image").clicked() {
-                        picture_action = Some(attachment::Compose::Remove);
-                    }
-                });
-            } else if can_attach && self.picker.is_none() && ui.button("Attach image").clicked() {
-                picture_action = Some(attachment::Compose::Pick);
-            }
-            if can_send && !image_pending {
-                let key = (host.clone(), task.clone());
-                if !self.drafts.contains_key(&key) && self.drafts.len() >= DRAFT_LIMIT {
-                    self.drafts.retain(|_, text| !text.is_empty());
-                    if self.drafts.len() >= DRAFT_LIMIT {
-                        ui.label("Send or clear a saved draft to make space.");
-                        return;
-                    }
-                }
-                let draft = self.drafts.entry(key).or_default();
-                let row_size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(
-                    row_size,
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let send = ui
-                            .add_enabled(
-                                self.pending.is_none()
-                                    && !self.needs_refresh
-                                    && (can_send_image
-                                        || (!has_draft_image && !draft.trim().is_empty()))
-                                    && draft.len() <= 4000,
-                                egui::Button::new("Send"),
-                            )
-                            .clicked();
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(draft)
-                                    .char_limit(1000)
-                                    .desired_width((ui.available_width() - 8.0).max(20.0))
-                                    .hint_text("Reply"),
-                            )
-                            .changed()
-                        {
-                            self.drafts_changed = Some(Instant::now());
-                            ui.ctx().request_repaint_after(Duration::from_millis(300));
-                        }
-                        if send {
-                            if can_send_image {
-                                picture_action = Some(attachment::Compose::Send(draft.clone()));
-                                return;
-                            }
-                            match DeviceAction::reply(draft.clone()) {
-                                Ok(reply) => action = Some(reply),
-                                Err(error) => self.error = Some(error.to_string()),
-                            }
-                        }
-                    },
-                );
-            }
-        });
-        let mut earlier = None;
-        let mut recover = None;
-        let mut open_picture = None;
-        let transcript = egui::ScrollArea::vertical()
-            .id_salt(("device-chat", &host, &task))
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                let mut prompts = Vec::new();
-                let loaded = self
-                    .earlier_chat
-                    .as_ref()
-                    .filter(|page| page.task == chat.task);
-                let cursor = loaded.map_or(chat.earlier.as_ref(), |page| page.earlier.as_ref());
-                if let Some(cursor) = cursor
-                    && ui
-                        .add_enabled(
-                            self.pending.is_none(),
-                            egui::Button::new("Earlier messages"),
-                        )
-                        .clicked()
-                {
-                    earlier = Some(cursor.clone());
-                }
-                for row in loaded
-                    .into_iter()
-                    .flat_map(|page| &page.activity)
-                    .chain(&chat.activity)
-                {
-                    if row.kind == "you" {
-                        prompts.push((
-                            phone_user_message(ui, Some(true), None, |ui| {
-                                if !row.text.is_empty() {
-                                    ui.label(&row.text);
-                                }
-                                for photo in &row.attachments {
-                                    if let Some(picture) = &photo.picture {
-                                        let name = if photo.name.trim().is_empty() {
-                                            "Image"
-                                        } else {
-                                            &photo.name
-                                        };
-                                        if ui
-                                            .add_enabled(
-                                                self.pending.is_none()
-                                                    || self.refresh_in_background,
-                                                egui::Button::new(name),
-                                            )
-                                            .clicked()
-                                        {
-                                            open_picture = Some((name.to_owned(), picture.clone()));
-                                        }
-                                    }
-                                }
-                            }),
-                            row.text.as_str(),
-                        ));
-                    } else {
-                        ui.label(&row.text);
-                    }
-                    ui.add_space(8.0);
-                }
-                if can_send || chat.receipts.is_some() {
-                    let receipts = chat.receipts.as_deref().unwrap_or_default();
-                    let drafts_empty = self
-                        .drafts
-                        .get(&(host.clone(), task.clone()))
-                        .is_none_or(|text| text.trim().is_empty());
-                    for receipt in receipts {
-                        let local = self
-                            .outgoing
-                            .iter()
-                            .find(|reply| reply.belongs_to(&host, &task) && reply.id == receipt.id);
-                        let Some(text) = local
-                            .map(|reply| reply.text.as_str())
-                            .or(receipt.text.as_deref())
-                        else {
-                            continue;
-                        };
-                        let (tick, label) = match receipt.state {
-                            DeviceReplyState::Queued => (Some(false), Some("Queued")),
-                            DeviceReplyState::Unconfirmed => (None, Some("Delivery unconfirmed")),
-                            DeviceReplyState::Delivered if local.is_some() => (Some(true), None),
-                            DeviceReplyState::Delivered => continue,
-                        };
-                        prompts.push((
-                            phone_user_message(ui, tick, label, |ui| {
-                                ui.label(text);
-                            }),
-                            text,
-                        ));
-                        if receipt.state == DeviceReplyState::Unconfirmed
-                            && local.is_some()
-                            && ui
-                                .add_enabled(
-                                    drafts_empty && self.pending.is_none(),
-                                    egui::Button::new("Keep as draft"),
-                                )
-                                .clicked()
-                        {
-                            recover = Some(receipt.id.clone());
-                        }
-                        ui.add_space(8.0);
-                    }
-                    for local in self.outgoing.iter().filter(|reply| {
-                        reply.belongs_to(&host, &task)
-                            && !receipts.iter().any(|receipt| receipt.id == reply.id)
-                    }) {
-                        let (tick, label) = if local.acknowledged {
-                            (Some(false), "Queued")
-                        } else {
-                            (None, "Delivery unconfirmed")
-                        };
-                        prompts.push((
-                            phone_user_message(ui, tick, Some(label), |ui| {
-                                ui.label(&local.text);
-                            }),
-                            local.text.as_str(),
-                        ));
-                        if !local.acknowledged
-                            && ui
-                                .add_enabled(
-                                    drafts_empty && self.pending.is_none(),
-                                    egui::Button::new("Keep as draft"),
-                                )
-                                .clicked()
-                        {
-                            recover = Some(local.id.clone());
-                        }
-                        ui.add_space(8.0);
-                    }
-                }
-                ui.add_enabled_ui(self.pending.is_none() && !self.needs_refresh, |ui| {
-                    for request in pending {
-                        match &request.prompt {
-                            DevicePrompt::Question { question, choices } if !choices.is_empty() => {
-                                ui.strong(question);
-                                for (index, choice) in choices.iter().take(10).enumerate() {
-                                    if ui.button(choice).clicked() {
-                                        action = Some(DeviceAction::Choice {
-                                            request: request.id.clone(),
-                                            index,
-                                        });
-                                    }
-                                }
-                            }
-                            DevicePrompt::Command {
-                                command,
-                                folder,
-                                approval: Some(approval),
-                            } => {
-                                ui.strong("Command approval");
-                                ui.monospace(command);
-                                ui.small(folder);
-                                ui.horizontal(|ui| {
-                                    for (label, allow) in [("Approve once", true), ("Deny", false)]
-                                    {
-                                        if ui.button(label).clicked() {
-                                            action = Some(DeviceAction::Decide {
-                                                request: request.id.clone(),
-                                                approval: approval.clone(),
-                                                allow,
-                                            });
-                                        }
-                                    }
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                });
-                prompts
-            });
-        togle_native_terminal::canvas::draw_chat_header(
-            ui,
-            transcript.inner_rect,
-            &transcript.inner,
-            "You",
-        );
-        if let Some(picture_action) = picture_action {
-            if let Err(error) = self.compose_picture(ui.ctx(), frame, host, task, picture_action) {
-                self.error = Some(error.to_string());
-            }
-            return;
-        }
-        if let Some((name, picture)) = open_picture {
-            self.picture = Some(picture::Viewer::new(host, task, name, picture));
-        } else if let Some(action) = action {
-            self.start_chat_action(host, task, action);
-        } else if let Some(id) = recover {
-            self.recover_reply_draft(host, task, &id);
-        } else if let Some(cursor) = earlier {
-            self.run(Operation::EarlierChat(host, task, cursor));
-        } else if refresh {
-            self.run(Operation::Chat(host, task));
-        } else if self.pending.is_none()
-            && self
-                .last_chat_check
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(3))
-            && (self.connection.is_some() || self.terminal.is_some())
-        {
-            self.last_chat_check = Some(Instant::now());
-            self.run(Operation::Chat(host, task));
-            self.refresh_in_background = self.pending.is_some();
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
-        ui.ctx().request_repaint_after(Duration::from_secs(3));
-    }
-
-    fn open_terminal(&mut self, host: String, task: DeviceTask) {
+    fn open_terminal(&mut self, host: String, task: DeviceTask, pane: Option<String>) {
         self.picture = None;
-        if self
+        if let Some(terminal) = self
             .terminal
-            .as_ref()
-            .is_none_or(|terminal| !terminal.matches(&host, &task.key))
+            .as_mut()
+            .filter(|terminal| terminal.matches(&host, &task.key))
         {
+            terminal.update_summary(task, pane);
+        } else {
             let connection = self
                 .connection
                 .take()
@@ -1550,6 +562,7 @@ impl Phone {
                 task,
                 connection,
                 self.terminal.take(),
+                pane,
             ));
         }
         self.terminal_visible = true;
@@ -1558,6 +571,9 @@ impl Phone {
 
 impl Drop for Phone {
     fn drop(&mut self) {
+        if let Some(attempt) = self.pairing.take() {
+            attempt.cancel();
+        }
         if self.drafts_changed.is_some() {
             self.checkpoint_drafts();
         }
@@ -1569,26 +585,116 @@ impl eframe::App for Phone {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.keyboard
             .apply(&self.android, ctx, input, self.terminal_visible);
+        crate::android_back::apply(ctx, input);
+    }
+
+    #[cfg(target_os = "ios")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.keyboard.apply(ctx, input);
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let active = self.observe_foreground();
+        #[cfg(target_os = "android")]
+        let theme = crate::android_appearance::theme().or_else(|| {
+            use winit::platform::android::activity::ndk::configuration::UiModeNight;
+            match self.android.config().ui_mode_night() {
+                UiModeNight::Yes => Some(egui::Theme::Dark),
+                UiModeNight::No => Some(egui::Theme::Light),
+                _ => None,
+            }
+        });
+        #[cfg(target_os = "ios")]
+        let theme = ios_appearance(frame);
+        #[cfg(target_os = "android")]
+        let reduced = crate::android_appearance::reduced_motion();
+        #[cfg(target_os = "ios")]
+        let reduced = objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled();
+        togle_native_terminal::theme::set_reduced_motion(ctx, reduced);
+        if let Some(theme) = theme
+            && theme != ctx.theme()
+        {
+            ctx.set_theme(theme);
+        }
+        let active = self.observe_foreground(ctx);
         if active {
             self.poll_picker(ctx);
         }
         self.poll(ctx);
+        self.next_request();
+        self.start_invitation();
+        if !self.contact.is_open() || self.terminal_visible {
+            self.open_after_chat = None;
+        }
         let resume = if active && self.pending.is_none() {
             self.resume_view.take()
         } else {
             None
         };
-        if let (Some(view), Some(host)) = (resume, self.active.clone()) {
-            self.run(Operation::Resume(host, view));
+        match resume {
+            // Show local Tasks immediately, even during a VPS rebuild. Each
+            // project will recheck its own current grants in the background.
+            Some(ResumeView::Home | ResumeView::Project(ProjectPage::Tasks)) => {
+                self.open_phone_tasks()
+            }
+            Some(ResumeView::Project(page)) => self.open_services(page, true),
+            Some(view) => {
+                if let Some(host) = self.active.clone() {
+                    self.run(Operation::Resume(host, view));
+                }
+            }
+            _ => {}
         }
         if let Some(terminal) = &self.terminal
-            && (self.terminal_visible || self.chat.is_some())
+            && (self.terminal_visible || self.contact.is_open())
         {
             terminal.keep_view(self.terminal_visible);
+        }
+        // The keyboard covers the tabs, so a page has the room above it.
+        #[cfg(target_os = "android")]
+        let typing = navigation::android_keyboard_open(&self.android);
+        #[cfg(target_os = "ios")]
+        let typing = self.keyboard.is_open();
+        if active
+            && !typing
+            && self.account.is_some()
+            && self.active.is_some()
+            && !self.replacing_group
+        {
+            let selected = if self.terminal_visible {
+                navigation::Tab::Agents
+            } else if self.geni.open {
+                navigation::Tab::Geni
+            } else {
+                match self.view_request {
+                    Some(ResumeView::Project(page)) => navigation::Tab::Project(page),
+                    _ => self
+                        .project
+                        .as_ref()
+                        .map_or(navigation::Tab::Agents, |project| {
+                            navigation::Tab::Project(project.page())
+                        }),
+                }
+            };
+            #[cfg(target_os = "android")]
+            let bottom = navigation::android_bottom_inset(&self.android) / ctx.pixels_per_point();
+            #[cfg(target_os = "ios")]
+            let bottom = 0.0; // egui positions panels within UIKit's safe area.
+            let available = self.project_access(Instant::now());
+            let input = self.tab_input(ctx);
+            let state = navigation::TabState {
+                projects: available,
+                geni: self.geni.available(),
+                counts: badges::Counts::current(self),
+            };
+            let tab = self
+                .navigation
+                .get_or_insert_with(|| navigation::Navigation::new(ctx))
+                .show(ctx, bottom, selected, input, state);
+            if let Some(tab) = tab {
+                self.select_tab(ctx, tab);
+            }
+        } else if let Some(navigation) = self.navigation.as_mut() {
+            navigation.clear_pending();
         }
         #[cfg(target_os = "android")]
         let top = self.android.content_rect().top as f32 / ctx.pixels_per_point();
@@ -1604,7 +710,20 @@ impl eframe::App for Phone {
             0.0,
             egui::Color32::from_rgb(39, 40, 62),
         );
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let first_use = !self.terminal_visible
+            && (self.account.is_none()
+                || self.replacing_group
+                || self.devices.is_empty() && !matches!(self.project, Some(Project::Tasks)));
+        let colors = togle_native_terminal::theme::palette(&ctx.style().visuals);
+        let session = self.shows_session(ctx);
+        let mut panel = egui::CentralPanel::default();
+        if first_use {
+            panel = panel.frame(egui::Frame::NONE.fill(colors.bg));
+        } else if session || self.geni.open {
+            // These pages keep their own space at both sides.
+            panel = panel.frame(egui::Frame::NONE.fill(colors.surface));
+        }
+        panel.show(ctx, |ui| {
             ui.add_space(top.max(24.0));
             if !active {
                 return;
@@ -1614,248 +733,168 @@ impl eframe::App for Phone {
                 let clipboard = clipboard::Clipboard(&self.android);
                 #[cfg(target_os = "ios")]
                 let clipboard = clipboard::Clipboard;
-                match terminal.show(ui, clipboard) {
-                    Some(ViewAction::Back) => {
-                        terminal.keep_view(false);
-                        self.terminal_visible = false;
+                let host_name = self.agents.host(terminal.device());
+                let task_action = if self.pending.is_none() || self.refresh_in_background {
+                    terminal.task_action(ctx, self.personal_tasks.as_ref())
+                } else {
+                    None
+                };
+                let from_chat = self.contact.is_open();
+                let pressed = thread_page(ui, |ui| {
+                    terminal.show(ui, clipboard, host_name, from_chat, task_action)
+                });
+                match pressed {
+                    Some(ViewAction::Ended) => {
+                        let (host, task) = terminal.session();
+                        self.leave_terminal();
+                        self.leave_chat();
+                        if self.active.as_ref() == Some(&host) {
+                            let view = if task.can_read {
+                                ResumeView::Chat(task.key)
+                            } else {
+                                ResumeView::Agents
+                            };
+                            self.run(Operation::Resume(host, view));
+                        }
                     }
+                    Some(ViewAction::Task(action)) => {
+                        let (host, task) = terminal.session();
+                        self.session_task(ctx, host, task, action);
+                    }
+                    Some(ViewAction::Chat) => {
+                        let (host, task) = terminal.session();
+                        self.leave_terminal();
+                        self.contact.with(&host, &task.key);
+                        ctx.request_repaint();
+                    }
+                    Some(ViewAction::Back) => self.leave_terminal(),
                     Some(ViewAction::Reconnect) => {
                         let (host, task) = terminal.session();
-                        self.open_terminal(host, task);
+                        let pane = terminal.selected_pane();
+                        self.open_terminal(host, task, pane);
                     }
                     None => {}
                 }
                 return;
             }
-            ui.heading("Togle Dev");
+            if first_use {
+                self.show_onboarding(ui);
+                return;
+            }
+            // Keep the account switcher on top-level pages. A session and
+            // Ask Geni each provide their own navigation and identity bar.
+            if !session
+                && !self.geni.open
+                && self
+                    .onboarding
+                    .workspace_header(ui, workspace_name(), self.account.as_deref())
+            {
+                self.account_open = true;
+            }
+            if self.account_open
+                && let Some(email) = &self.account
+            {
+                let density = Density::Touch;
+                let id = egui::Id::new("phone-account");
+                let sheet = dialog(ui.ctx(), id, density, |ui| {
+                    Words::Heading.show(ui, density, "Togle account");
+                    Words::Note.show(ui, density, "Email");
+                    Words::Title.show(ui, density, email);
+                    if let Some(error) = &self.error {
+                        Words::Problem.show(ui, density, error);
+                    }
+                    let label = if self.signing_out {
+                        "Signing out…"
+                    } else {
+                        "Sign out"
+                    };
+                    let ready = self.pending.is_none();
+                    let answers = Answers::new(label, ButtonStyle::Secondary).cancel("Close");
+                    answers.enabled(ready).show(ui, density)
+                });
+                if sheet.inner == Some(Pressed::Confirm) {
+                    self.run(Operation::SignOut);
+                }
+                let close = sheet.inner == Some(Pressed::Cancel) || sheet.should_close();
+                if close && !self.signing_out {
+                    self.account_open = false;
+                }
+            }
+            if self.geni.open {
+                let vault = Vault::new(self.store.clone());
+                if let Some(command) =
+                    self.geni
+                        .show(ui, &vault, &self.agents, self.pending.is_some())
+                {
+                    self.run_geni(ctx, command);
+                } else if self.account.is_some()
+                    && !self.account_open
+                    && !self.replacing_group
+                    && self.geni.available()
+                    && self.pending.is_none()
+                    && !ctx.input(|input| input.pointer.any_down() || input.pointer.any_released())
+                {
+                    // The user's control gets the first opportunity to use the
+                    // connection. A scheduled refresh must not swallow the tap.
+                    if let Some(command) = self.geni.next() {
+                        self.run_geni(ctx, command);
+                    } else if let Some(host) = self.geni.live_host()
+                        && let Some(device) = self.agents.poll_host(host, Instant::now())
+                    {
+                        self.refresh_agent_report(device);
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_millis(250));
+                return;
+            }
             if ACCOUNT.is_none() || PUBLIC.is_none() || RELAY.is_none() {
-                ui.label("This build needs the Dev account and relay configuration.");
+                ui.label("This build needs the account and relay configuration.");
+                return;
+            }
+            if session {
+                thread_page(ui, |ui| {
+                    if let Some(error) = &self.error {
+                        task_review::page_problem(ui, error);
+                    }
+                    if matches!(self.project, Some(Project::Tasks)) {
+                        self.show_phone_tasks(ui, frame);
+                    } else {
+                        self.show_chat(ui, frame);
+                    }
+                });
                 return;
             }
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            if self.pending.is_some() && !self.refresh_in_background {
+            let has_form = self.new_session && self.agent_setup.is_some();
+            let busy = self.pending.is_some() && !self.refresh_in_background;
+            if busy && !has_form {
                 ui.spinner();
             }
-            let interactive =
-                self.pending.is_none() || (self.refresh_in_background && self.chat.is_some());
-            let interactive = interactive || (self.picture_upload.is_some() && self.chat.is_some());
+            let interactive = self.pending.is_none() || self.refresh_in_background;
             ui.add_enabled_ui(interactive, |ui| {
-                if self.account.is_none() {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.email)
-                            .hint_text("Togle account email")
-                            .char_limit(254),
-                    );
-                    if ui
-                        .add_enabled(
-                            !self.email.trim().is_empty(),
-                            egui::Button::new("Send sign-in code"),
-                        )
-                        .clicked()
-                    {
-                        self.run(Operation::Code(self.email.trim().into()));
-                    }
-                    if self.code_sent {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut *self.code)
-                                .hint_text("Code from email")
-                                .char_limit(12)
-                                .password(true),
-                        );
-                        if ui
-                            .add_enabled(!self.code.trim().is_empty(), egui::Button::new("Sign in"))
-                            .clicked()
-                        {
-                            let code = std::mem::take(&mut self.code);
-                            self.run(Operation::SignIn(self.email.trim().into(), code));
-                        }
-                    }
-                } else if self.devices.is_empty() || self.replacing_group {
-                    if self.membership_saved {
-                        ui.heading("Pair with a replacement computer");
-                        if !self.devices.is_empty() && ui.button("Back to devices").clicked() {
-                            self.replacing_group = false;
-                            self.invite.clear();
-                        }
-                    }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.name)
-                            .hint_text("Name for this phone")
-                            .char_limit(60),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut *self.invite)
-                            .hint_text("Invitation from your computer")
-                            .char_limit(1200)
-                            .password(true),
-                    );
-                    if ui
-                        .add_enabled(
-                            !self.name.trim().is_empty() && !self.invite.trim().is_empty(),
-                            egui::Button::new("Pair this phone"),
-                        )
-                        .clicked()
-                    {
-                        let invitation = std::mem::take(&mut self.invite);
-                        self.run(Operation::Pair(
-                            invitation,
-                            self.name.clone(),
-                            self.membership_saved,
-                        ));
-                    }
-                } else if self.chat.is_some() {
-                    self.show_chat(ui, frame);
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        let before = self.active.clone();
-                        egui::ComboBox::from_id_salt("phone-hosts")
-                            .selected_text(
-                                self.devices
-                                    .iter()
-                                    .find(|(id, _)| Some(id) == self.active.as_ref())
-                                    .map_or("Choose a device", |(_, label)| label.as_str()),
-                            )
-                            .show_ui(ui, |ui| {
-                                for (id, label) in &self.devices {
-                                    ui.selectable_value(&mut self.active, Some(id.clone()), label);
-                                }
-                            });
-                        if before != self.active {
-                            self.tasks.clear();
-                            self.project = None;
-                            self.project_allowed = [false; 3];
-                            self.new_session = false;
-                            self.agent_setup = None;
-                            self.agent_setup_allowed = false;
-                            self.setup_form = AgentSetup::default();
-                        }
-                        if (before != self.active || ui.button("Refresh agents").clicked())
-                            && let Some(host) = self.active.clone()
-                        {
-                            self.run(Operation::Sessions(host));
-                        }
-                        if self.agent_setup_allowed
-                            && !self.new_session
-                            && let Some(host) = self.active.clone()
-                            && ui.button("New session").clicked()
-                        {
-                            self.project = None;
-                            self.new_session = true;
-                            self.run(Operation::Agent(host, DeviceAgentRequest::Inventory));
-                        }
-                        let current = self.project.as_ref().map(Project::page);
-                        if (current.is_some() || self.new_session) && ui.button("Agents").clicked()
-                        {
-                            self.project = None;
-                            self.new_session = false;
-                        }
-                        for (page, label) in ProjectPage::ALL {
-                            if Some(page) != current
-                                && self.project_allowed[page as usize]
-                                && let Some(host) = self.active.clone()
-                                && ui.button(label).clicked()
-                            {
-                                self.new_session = false;
-                                self.run(Operation::Project(host, page));
-                            }
-                        }
-                        ui.menu_button("Device group", |ui| {
-                            if ui.button("Pair with replacement").clicked() {
-                                self.replacing_group = true;
-                                ui.close();
-                            }
-                        });
-                    });
-                    if self.new_session && self.agent_setup_allowed {
-                        if let Some(setup) = &self.agent_setup
-                            && let Some(request) = ui
-                                .add_enabled_ui(self.pending.is_none(), |ui| {
-                                    self.setup_form.show(ui, setup)
-                                })
-                                .inner
-                            && let Some(host) = self.active.clone()
-                        {
-                            self.run(Operation::Agent(host, request));
-                        }
-                        return;
-                    }
-                    if let Some(project) = &self.project {
-                        let request = project.show(ui, self.agent_setup_allowed);
-                        if let Some(meeting) = request
-                            && self.pending.is_none()
-                            && let Some(host) = self.active.clone()
-                        {
-                            self.run(Operation::PrepareMeeting(host, meeting));
-                            return;
-                        }
-                        let page = project.page();
-                        let refresh = Duration::from_secs(5);
-                        if self.pending.is_none()
-                            && self
-                                .project_check
-                                .is_none_or(|last| last.elapsed() >= refresh)
-                            && let Some(host) = self.active.clone()
-                        {
-                            self.run(Operation::Project(host, page));
-                            self.refresh_in_background = self.pending.is_some();
-                        }
-                        ui.ctx().request_repaint_after(refresh);
-                        return;
-                    }
-                    let mut selected = None;
-                    let mut terminal = None;
-                    egui::ScrollArea::vertical()
-                        .id_salt("device-agents")
-                        .show(ui, |ui| {
-                            for task in &self.tasks {
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui
-                                        .add_enabled(task.can_read, egui::Button::new(&task.title))
-                                        .clicked()
-                                    {
-                                        selected = Some(task.key.clone());
-                                    }
-                                    if task.remote_terminal && ui.button("Terminal").clicked() {
-                                        terminal = Some(task.clone());
-                                    }
-                                });
-                                ui.small(format!("{} · {}", task.folder, task.state));
-                                ui.separator();
-                            }
-                        });
-                    if let (Some(host), Some(task)) = (self.active.clone(), terminal) {
-                        self.open_terminal(host, task);
-                    } else if let (Some(host), Some(task)) = (self.active.clone(), selected) {
-                        self.run(Operation::Chat(host, task));
-                    }
+                if matches!(self.project, Some(Project::Tasks)) {
+                    self.show_phone_tasks(ui, frame);
+                } else if self.project.is_some() {
+                    self.show_project(ui);
+                } else if !matches!(self.view_request, Some(ResumeView::Project(_))) {
+                    self.show_agents(ui);
                 }
             });
+            // Keep profile buttons stationary while the host refreshes.
+            if busy && has_form {
+                ui.spinner();
+            }
         });
         if let Some(viewer) = &mut self.picture {
-            let request = &viewer.request;
-            let offered = self.chat.iter().chain(&self.earlier_chat).any(|page| {
-                page.task == request.task
-                    && page.activity.iter().any(|row| {
-                        row.attachments
-                            .iter()
-                            .any(|attachment| attachment.picture.as_ref() == Some(&request.picture))
-                    })
-            });
-            let offered = offered
-                || (request.picture.is_empty()
-                    && self
-                        .chat
-                        .as_ref()
-                        .is_some_and(|chat| chat.task == request.task)
-                    && self
-                        .picture_drafts
-                        .as_ref()
-                        .is_some_and(|drafts| drafts.get(&request.host, &request.task).is_some()));
             if !active
-                || self.active.as_ref() != Some(&request.host)
-                || !offered
+                || !viewer.offered(
+                    self.active.as_deref(),
+                    self.chat.as_ref(),
+                    self.history.page(),
+                    self.picture_drafts.as_ref(),
+                )
                 || viewer.show(ctx)
             {
                 self.picture = None;
@@ -1865,354 +904,54 @@ impl eframe::App for Phone {
                 self.run(Operation::Picture(request));
             }
         }
-    }
-}
-
-fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
-    let origin = ACCOUNT.context("This build has no Dev account endpoint")?;
-    let relay_url = RELAY.context("This build has no Dev relay endpoint")?;
-    let account = Account::new(origin, PUBLIC.context("This build has no Dev account key")?)?;
-    let relay = RelayEndpoint::parse(relay_url)?;
-    let scope = format!("native-dev|{}|{relay_url}", origin.trim_end_matches('/'));
-    let vault = Vault::new(root.clone());
-    let data = vault.read(Record::Account)?;
-    let mut session = data
-        .as_ref()
-        .map(|data| account.restore(data))
-        .transpose()?;
-    match operation {
-        Operation::Code(email) => {
-            account.send_code(&email)?;
-            return Ok(Update::CodeSent);
-        }
-        Operation::SignIn(email, code) => {
-            let verified = account.verify(&email, code.trim(), now()?)?;
-            vault.save(Record::Account, &verified.store_payload()?)?;
-            session = Some(verified);
-        }
-        Operation::Pair(invitation, name, replace) => {
-            let previous = vault.read(Record::Membership)?;
-            ensure!(
-                replace == previous.is_some(),
-                if previous.is_some() {
-                    "Use a replacement invitation for this phone's saved group"
-                } else {
-                    "This phone does not have an existing device group"
-                }
-            );
-            let mut signed_in = session
-                .take()
-                .context("Sign in with the account that invited this phone")?;
-            if signed_in.access(now()?).is_none() {
-                signed_in = account
-                    .refresh(&signed_in, now()?)?
-                    .context("Sign in to Togle again")?;
-                vault.save(Record::Account, &signed_in.store_payload()?)?;
+        if let Some(text) = clipboard::take_text(ctx) {
+            #[cfg(target_os = "android")]
+            let board = clipboard::Clipboard(&self.android);
+            #[cfg(target_os = "ios")]
+            let board = clipboard::Clipboard;
+            if active && let Err(error) = board.copy(&text) {
+                self.error = Some(error.to_string());
             }
-            let identity = Identity::generate()?;
-            let invitation = Invitation::parse(&invitation)?;
-            let access = signed_in
-                .access(now()?)
-                .context("The Togle sign-in expired")?;
-            let mut room =
-                relay.enter_invitation(&identity, &invitation, DeviceKind::Phone, access)?;
-            let mut exchange = JoinExchange::new(
-                invitation,
-                room.session(),
-                &identity,
-                DeviceKind::Phone,
-                &name,
-                None,
-            )?;
-            loop {
-                match exchange.receive(&room.receive()?, &identity, now()?)? {
-                    JoinProgress::Reply(frame) => room.say(&frame)?,
-                    JoinProgress::Joined(joined) => {
-                        ensure!(
-                            joined.relay_pass.account_id() == signed_in.user(),
-                            "The invitation belongs to a different Togle account"
-                        );
-                        if let Some(previous) = &previous {
-                            joined.verify_saved_replacement(previous, &scope, &relay, now()?)?;
-                        }
-                        vault.save(
-                            Record::Membership,
-                            &joined.store_payload(&identity, &scope, now()?)?,
-                        )?;
-                        room.say(&joined.acknowledgement)?;
-                        break;
-                    }
-                }
-            }
-            session = Some(signed_in);
         }
-        Operation::SendPicture(..) => unreachable!("Device connection operation"),
-        Operation::Sessions(_)
-        | Operation::Project(..)
-        | Operation::Agent(..)
-        | Operation::PrepareMeeting(..)
-        | Operation::Chat(..)
-        | Operation::EarlierChat(..)
-        | Operation::Picture(..)
-        | Operation::Act(..)
-        | Operation::Resume(..) => {
-            unreachable!("Device connection operation")
+        // Drawing can submit a new operation after poll() has consumed the
+        // previous result. Keep polling even when that frame had no new touch
+        // input, e.g. a queued action just released by a background refresh.
+        if active {
+            self.show_invitation(ctx, frame);
         }
-        Operation::Status => {}
-    }
-    let mut drafts = None;
-    let membership = vault.read(Record::Membership)?;
-    let devices = if let Some(data) = &membership {
-        let time = now()?;
-        if let Ok((identity, joined)) = JoinedDevice::restore(data, &scope, time)
-            && let Some(account) = session
-                .as_ref()
-                .filter(|account| account.user() == joined.relay_pass.account_id())
+        if self.pending.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+        #[cfg(target_os = "android")]
         {
-            let draft_scope = [
-                account.user().into(),
-                joined.roster.owner().device.clone(),
-                identity.public_keys().device,
-            ];
-            drafts = Some(
-                vault
-                    .read(Record::Drafts)?
-                    .and_then(|data| serde_json::from_str::<Drafts>(&data).ok())
-                    .filter(|drafts| drafts.scope == draft_scope)
-                    .unwrap_or(Drafts {
-                        scope: draft_scope,
-                        drafts: Vec::new(),
-                        outgoing: Vec::new(),
-                    }),
-            );
-            joined
-                .roster
-                .devices(time)
-                .filter(|pass| matches!(pass.role, DeviceKind::Computer | DeviceKind::Server))
-                .map(|pass| (pass.keys.device.clone(), pass.name.clone()))
-                .collect()
-        } else {
-            Vec::new()
+            if active && togle_native_terminal::ui::take_back(ctx) {
+                self.leave_tab(ctx);
+            }
+            self.keyboard.show_again(&self.android, ctx);
+            self.report_reload_state(ctx);
         }
-    } else {
-        Vec::new()
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn ios_appearance(frame: &eframe::Frame) -> Option<egui::Theme> {
+    use objc2::MainThreadMarker;
+    use objc2_ui_kit::{UITraitEnvironment, UIUserInterfaceStyle, UIView};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let _main = MainThreadMarker::new()?;
+    let handle = frame.window_handle().ok()?;
+    let RawWindowHandle::UiKit(view) = handle.as_raw() else {
+        return None;
     };
-    Ok(Update::Status {
-        account: session.map(|session| session.email().into()),
-        devices,
-        picture_drafts: drafts
-            .as_ref()
-            .and_then(|drafts| attachment::Drafts::restore(&root, &drafts.scope).ok()),
-        drafts,
-        membership_saved: membership.is_some(),
-    })
-}
-
-fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<Update> {
-    match operation {
-        Operation::Sessions(_) => Ok(Update::Sessions(reader.tasks()?)),
-        Operation::Project(_, page) => Ok(Update::Project(read_project(reader, page)?)),
-        Operation::Agent(_, operation) => {
-            let response = reader.agent_setup(serde_json::to_value(operation)?)?;
-            Ok(Update::Agent(serde_json::from_value(response)?))
-        }
-        Operation::PrepareMeeting(_, meeting) => {
-            let response = reader.prepare_meeting(meeting)?;
-            Ok(Update::MeetingPreparation(serde_json::from_value(
-                response,
-            )?))
-        }
-        Operation::Chat(_, task) => Ok(Update::Chat(reader.chat(&task)?)),
-        Operation::EarlierChat(_, task, cursor) => {
-            Ok(Update::EarlierChat(reader.earlier_chat(&task, &cursor)?))
-        }
-        Operation::Picture(request) => {
-            let picture = reader.picture(&request.task, &request.picture, || request.canceled());
-            if picture
-                .as_ref()
-                .is_err_and(|error| error.is::<togle_native_reach::DeviceUpdateRequired>())
-            {
-                return Err(picture.err().expect("a protocol update was required"));
-            }
-            let image = picture
-                .ok()
-                .filter(|_| !request.canceled())
-                .and_then(|picture| picture::decode(picture).ok());
-            Ok(Update::Picture(request, image))
-        }
-        Operation::SendPicture(request) => {
-            let attempt = &request.attempt;
-            let outcome = reader.send_picture(
-                PictureReply {
-                    task: &attempt.task,
-                    id: &attempt.id,
-                    text: &request.text,
-                    name: &request.name,
-                    bytes: &request.bytes,
-                },
-                || attempt.canceled(),
-                || attempt.mark_committing(),
-            );
-            Ok(Update::PictureSent(request.attempt, outcome))
-        }
-        Operation::Act(host, task, action) => {
-            let reply = match &action {
-                DeviceAction::Send { id, .. } => Some(id.clone()),
-                _ => None,
-            };
-            reader.act(&task, action)?;
-            Ok(Update::Committed { host, task, reply })
-        }
-        Operation::Resume(_, view) => {
-            let sessions = reader.tasks()?;
-            let view = match view {
-                ResumeView::Project(page)
-                    if match page {
-                        ProjectPage::Tasks => sessions.project_tasks,
-                        ProjectPage::Inbox => sessions.project_inbox,
-                        ProjectPage::Meetings => sessions.project_calendar,
-                    } =>
-                {
-                    Some(ResumedView::Project(read_project(reader, page)?))
-                }
-                ResumeView::Chat(task)
-                    if sessions
-                        .tasks
-                        .iter()
-                        .any(|row| row.key == task && row.can_read) =>
-                {
-                    Some(ResumedView::Chat(reader.chat(&task)?))
-                }
-                _ => None,
-            };
-            Ok(Update::Resumed { sessions, view })
-        }
-        _ => unreachable!("Expected a paired device action"),
+    // SAFETY: The frame's handle borrows Winit's live UIView on the UIKit main thread.
+    let view = unsafe { view.ui_view.cast::<UIView>().as_ref() };
+    // SAFETY: We read the appearance from that view's traits on the main thread.
+    match unsafe { view.traitCollection().userInterfaceStyle() } {
+        UIUserInterfaceStyle::Dark => Some(egui::Theme::Dark),
+        UIUserInterfaceStyle::Light => Some(egui::Theme::Light),
+        _ => None,
     }
-}
-
-fn read_project(reader: &mut DeviceReader, page: ProjectPage) -> Result<Project> {
-    Ok(match page {
-        ProjectPage::Tasks => Project::Tasks(reader.project_tasks()?),
-        ProjectPage::Inbox => Project::Inbox(reader.project_inbox()?),
-        ProjectPage::Meetings => Project::Meetings(reader.project_calendar()?),
-    })
-}
-
-fn phone_user_message(
-    ui: &mut egui::Ui,
-    receipt: Option<bool>,
-    status: Option<&str>,
-    contents: impl FnOnce(&mut egui::Ui),
-) -> egui::Rect {
-    egui::Frame::new()
-        .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.38))
-        .inner_margin(8)
-        .corner_radius(6)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.small("You");
-                if let Some(delivered) = receipt {
-                    togle_native_terminal::canvas::draw_receipt(ui, delivered);
-                }
-                if let Some(status) = status {
-                    ui.small(status);
-                }
-            });
-            contents(ui);
-        })
-        .response
-        .rect
-}
-
-fn show_project(ui: &mut egui::Ui, project: &ProjectTasks) {
-    egui::ScrollArea::vertical()
-        .id_salt("paired-project-tasks")
-        .show(ui, |ui| {
-            ui.heading("Tasks");
-            if project.tasks.is_empty() {
-                ui.label("No linked tasks in this project.");
-            }
-            for task in project.tasks.iter().filter(|task| !task.done) {
-                ui.label(&task.title);
-            }
-            if project.tasks.iter().any(|task| task.done) {
-                ui.collapsing("Done", |ui| {
-                    for task in project.tasks.iter().filter(|task| task.done) {
-                        ui.label(egui::RichText::new(&task.title).strikethrough());
-                    }
-                });
-            }
-            if !project.scheduled.is_empty() {
-                ui.separator();
-                ui.heading("Scheduled");
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |t| t.as_secs() as i64);
-                for job in &project.scheduled {
-                    ui.label(&job.title);
-                    if job.enabled
-                        && let Some(next) = job.next
-                    {
-                        let minutes = next.saturating_sub(now).max(0) / 60;
-                        let when = match minutes {
-                            0 => "Due now".to_owned(),
-                            1..=59 => format!("In {minutes} min"),
-                            60..=1439 => format!("In {} h", minutes / 60),
-                            _ => format!("In {} days", minutes / 1440),
-                        };
-                        ui.weak(when);
-                    } else if let Some(state) = &job.state {
-                        ui.weak(state);
-                    } else {
-                        ui.weak("Paused");
-                    }
-                }
-            }
-        });
-}
-
-fn connect_device(root: PathBuf, peer: String) -> Result<DeviceReader> {
-    let origin = ACCOUNT.context("This build has no Dev account endpoint")?;
-    let relay_url = RELAY.context("This build has no Dev relay endpoint")?;
-    let account = Account::new(origin, PUBLIC.context("This build has no Dev account key")?)?;
-    let relay = RelayEndpoint::parse(relay_url)?;
-    let scope = format!("native-dev|{}|{relay_url}", origin.trim_end_matches('/'));
-    let vault = Vault::new(root.clone());
-    let data = vault
-        .read(Record::Account)?
-        .context("Sign in to Togle first")?;
-    let mut signed_in = account.restore(&data)?;
-    let data = vault
-        .read(Record::Membership)?
-        .context("Pair this phone first")?;
-    let at = now()?;
-    let (identity, joined) = JoinedDevice::restore(&data, &scope, at)?;
-    if signed_in.access(at).is_none() {
-        signed_in = account
-            .refresh(&signed_in, at)?
-            .context("Sign in to Togle again")?;
-        vault.save(Record::Account, &signed_in.store_payload()?)?;
-    }
-    ensure!(
-        signed_in.user() == joined.relay_pass.account_id(),
-        "Sign in with the account that paired this phone"
-    );
-    let access = signed_in.access(at).context("The Togle sign-in expired")?;
-    DeviceReader::connect(
-        &relay,
-        identity,
-        joined,
-        peer,
-        access,
-        move |identity, joined, at| {
-            let payload = joined
-                .store_payload(identity, &scope, at)
-                .unwrap_or_else(|_| Zeroizing::new("pairing-refresh-required".into()));
-            Vault::new(root.clone()).save(Record::Membership, &payload)
-        },
-    )
 }
 
 fn now() -> Result<u64> {
@@ -2230,17 +969,14 @@ fn android_main(app: AndroidApp) {
             .with_tag("TogleNative")
             .with_max_level(log::LevelFilter::Info),
     );
-    let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
-        android_app: Some(app.clone()),
-        ..Default::default()
-    };
+    let options = crate::android_options(app.clone());
     if let Err(error) = eframe::run_native(
-        "Togle Native Dev",
+        window_name(),
         options,
         Box::new(move |context| {
             context.egui_ctx.set_theme(egui::Theme::Light);
             togle_native_terminal::theme::apply(&context.egui_ctx);
+            crate::android_appearance::register(&context.egui_ctx);
             Ok(Box::new(Phone::new(app)?))
         }),
     ) {

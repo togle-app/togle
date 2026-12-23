@@ -8,6 +8,7 @@
 #include <ghostty/vt.h>
 
 #include "readable.h"
+#include "terminal_wheel.h"
 
 static_assert(GHOSTTY_VT_VERSION_MAJOR == 1, "This layer is written for libghostty-vt 1.x.");
 
@@ -80,6 +81,7 @@ struct TogleTerminal {
   GhosttyRenderStateRowCells cells = nullptr;
   GhosttyKeyEncoder encoder = nullptr;
   GhosttyKeyEvent key = nullptr;
+  TerminalWheel wheel;
   bool holds = false;
   // A selection, a new size or new colours touch rows that the engine does not report as changed.
   bool everything = true;
@@ -244,6 +246,7 @@ void togle_terminal_write(TogleTerminal *terminal, const uint8_t *data, size_t l
 void togle_terminal_resize(
     TogleTerminal *terminal, uint16_t cols, uint16_t rows, uint32_t cell_width, uint32_t cell_height) {
   ghostty_terminal_resize(terminal->engine, cols, rows, cell_width, cell_height);
+  terminal->wheel.resize(cols, rows, cell_width, cell_height);
   terminal->everything = true;
 }
 
@@ -317,6 +320,14 @@ bool togle_terminal_read(
 }
 
 bool togle_terminal_holds(const TogleTerminal *terminal) { return terminal->holds; }
+
+bool togle_terminal_wants_wheel(const TogleTerminal *terminal) {
+  return terminal_wants_wheel(terminal->engine);
+}
+
+size_t togle_terminal_wheel(TogleTerminal *terminal, bool up, uint16_t col, uint16_t row, uint8_t *out, size_t capacity) {
+  return terminal->wheel.encode(terminal->engine, up, col, row, out, capacity);
+}
 
 TogleTerminalScroll togle_terminal_scroll(const TogleTerminal *terminal) {
   GhosttyTerminalScrollbar bar{};

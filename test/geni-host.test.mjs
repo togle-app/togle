@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 import { workDir } from './helpers.mjs'
-workDir('geni-host')
+const hostFolder = workDir('geni-host')
 const T = await import('./.build/togle.mjs')
 const key = () => randomBytes(16).toString('hex')
 const workspaceSession = (id, title, agent) => ({ id, key: id, version: key(), title, state: 'working', agent, host: 'Desktop',
@@ -68,6 +68,51 @@ test('a chat model belongs to the account and host, keeps quick routing and is s
   assert.equal((await snapshot()).connection.model, 'fast')
   await change({op:'model', previous:'fast', model:null})
   assert.equal((await snapshot()).connection.model, 'base')
+})
+
+test('reading Ask Geni clears only the displayed badge, keeps decisions, and survives refresh and restart', async t => {
+  let saved
+  const storage = {read:async()=>structuredClone(saved),write:async data=>{saved=structuredClone(data)}}
+  const {host, sessions, requests, changes, snapshot, change, grant, ai} = await setup(t, {storage,currentCall:()=>undefined})
+  sessions[0] = {...sessions[0],state:'waiting',requests:[{id:'r1',kind:'command',text:'npm test',canDecide:true}]}
+  const client = new T.GeniClient(query => host.query(query))
+  t.after(()=>client.dispose())
+  await client.refresh()
+  const before = client.get().view
+  assert.ok(before.notices.count > 0)
+  assert.equal(host.badge().count,before.notices.count)
+  assert.equal(T.isGeniResponse({op:'snapshot',data:{...before,notices:{count:-1,version:before.notices.version}}}),false)
+  await client.loadHistory()
+  assert.equal((await snapshot()).notices.count,before.notices.count, 'history loading alone cannot clear the badge')
+  await Promise.all([client.readNotices(),client.readNotices()])
+  assert.equal(host.badge().count,0)
+  assert.equal((await snapshot()).notices.count,0)
+  assert.deepEqual((await snapshot()).insights,before.insights)
+  assert.equal((await snapshot()).sessions[0].requests.length,1)
+  assert.equal(saved.dismissed.length,0)
+  assert.equal(saved.receipts.length,0)
+  const next = await setup(t,{storage,currentCall:()=>undefined})
+  next.workspace.sessions = async () => sessions
+  assert.equal((await next.snapshot()).notices.count,0)
+  sessions[0] = {...sessions[0],version:key(),line:'Connection restored'}
+  assert.equal((await snapshot()).notices.count,0,'reconnecting does not turn the same approval into a new message')
+  sessions[1] = {...sessions[1],state:'waiting',version:key(),requests:[{id:'r2',kind:'command',text:'npm run lint',canDecide:true}]}
+  await change({op:'read-notices', version:before.notices.version})
+  assert.equal((await snapshot()).notices.count,1,'a late receipt does not hide another request')
+  await grant()
+  const phone = new T.GeniClient(q=>host.query(q,'phone'))
+  t.after(()=>phone.dispose())
+  await phone.refresh()
+  assert.equal(phone.get().view.notices.count,1)
+  await phone.readNotices()
+  assert.equal((await snapshot()).notices.count,0)
+  sessions[0] = {...sessions[0],version:key(),requests:[{...sessions[0].requests[0],id:'r3'}]}
+  assert.equal((await snapshot()).notices.count,1,'the same command can need a new approval')
+  await phone.refresh()
+  await phone.readNotices()
+  ai.identity='second'
+  assert.ok((await snapshot()).notices.count > 0,'another account has its own read state')
+  assert.equal(requests.length+changes.length,0)
 })
 
 test('only the foreground device follows the UI tool once, using an unambiguous session', async t => {
@@ -233,6 +278,8 @@ test('daily jobs use named profiles, ask for ambiguous targets, and respect the 
   assert.equal((await snapshot()).schedules.length,1)
 })
 
+const checkRequest = start => JSON.parse(start.text.trim().split('\n').at(-1))
+const serviceAnswer = (start, result) => ({kind:'agent', text:JSON.stringify({jsonrpc:'2.0', id:checkRequest(start).id, result})})
 async function teamFixture(t, extra) {
   const state = await setup(t, { currentCall: () => undefined, ...extra })
   const { workspace, sessions, snapshot } = state
@@ -242,17 +289,437 @@ async function teamFixture(t, extra) {
   const starts = []
   workspace.workers = async () => [{...worker}]
   workspace.bindWorker = async policy => policy
-  workspace.start = async (target, title, text, id, check) => {
+  workspace.start = async (target, title, text, id, check, assistant, skipTodo, background) => {
     check()
-    starts.push({ target, title, text })
+    starts.push({ target, title, text, id, skipTodo, background })
     const session = { ...workspaceSession('review-' + id, title, 'Codex'), state:'idle', line:'Private raw content' }
     sessions.push(session)
     return session.id
   }
-  workspace.evidence = async () => ({kind:'agent', text:'[{"title":"ABC-91","next":"Request review"}]'})
+  workspace.evidence = async session => serviceAnswer(starts.find(s => session.id === 'review-' + s.id), {items:[{title:'ABC-91',next:'Request review'}]})
   const save = {op:'team-save', role:'jira', worker:worker.id, scope:worker.scope, auto:true, billing:'subscription', connector:'existing'}
   return { ...state, worker, starts, save }
 }
+
+const connectCalendar = worker => ({op:'calendar-agent',action:'connect',worker:worker.id,scope:worker.scope})
+const eventAt = (now, id = 'remote-event', title = 'Design sync') => ({
+  id, title, start:new Date(now + 3600000).toISOString(), end:new Date(now + 5400000).toISOString()
+})
+async function agentFixture(t) {
+  const state = await teamFixture(t)
+  const {worker, workspace, starts, host, snapshot} = state
+  const {now} = await snapshot()
+  const feed = {calendarId:'private-native-calendar', complete:true, events:[eventAt(now)]}
+  workspace.evidence = async session => serviceAnswer(starts.find(s => session.id === 'review-' + s.id),feed)
+  const finish = async () => { await host.tick(); return snapshot() }
+  return {...state, now, feed, finish, connect:connectCalendar(worker)}
+}
+
+test('the runner hub carries private calendar and inbox replies through the same profile without clipping a full calendar page', async t => {
+  const started = []
+  class ServiceTask extends T.TaskBase {
+    runner = 'codex'
+    id = 'service-' + started.length
+    constructor({title,folder}) {
+      super()
+      this.title = title
+      this.folder = folder
+      this.setBase('working')
+    }
+    async close() {}
+    async stop() { this.setBase('stopped') }
+    finish(request,result) {
+      this.emit({type:'message',text:JSON.stringify({jsonrpc:'2.0',id:request.id,result})})
+      this.emit({type:'turn-ended',outcome:'completed'})
+      this.setBase('idle')
+    }
+  }
+  const hub = new T.RunnerHub({
+    changed() {}, subjects:{of:()=>undefined,notice:()=>assert.fail('a private service check was sent to a sorter')},
+    backends:[{runner:'codex',detect:async()=>({installed:true}),list:async()=>[],close:async()=>{},
+      start:async options=>{
+        assert.equal(options.asks,true)
+        assert.match(options.prompt,/on your behalf/)
+        const request = JSON.parse(options.prompt.split('\n').at(-1))
+        const task = new ServiceTask(options)
+        started.push({task,request})
+        return task
+      }}]
+  })
+  t.after(()=>hub.dispose())
+  const workspace = new T.GeniWorkspace(hub,()=>undefined,()=>({}))
+  const {snapshot,change,host,grant} = await setup(t,{workspace,currentCall:()=>undefined})
+  await grant()
+  const [worker] = (await snapshot()).workers
+  const {id} = await change({op:'team-save',role:'email',worker:worker.id,scope:worker.scope,folder:hostFolder,
+    auto:false,billing:'api',connector:'existing'})
+  const profile = (await snapshot()).workers[0]
+  await change(connectCalendar(profile))
+  const [{task,request}] = started
+  assert.equal(request.method,'calendar.list')
+  assert.equal(request.params.readOnly,true)
+  assert.equal(hub.managedView('codex:' + task.id).background,true)
+  const {now} = await snapshot()
+  const events = Array.from({length:32},(_,i)=>eventAt(now+i*60000,'native-'+i+'x'.repeat(220),'Event '+i+' '+'.'.repeat(90)))
+  assert.ok(JSON.stringify(events).length>10000)
+  task.finish(request,{calendarId:'sample-private-id',complete:true,events})
+  await host.tick()
+  const view = await snapshot('phone')
+  assert.equal(view.calendars[0].error,undefined)
+  assert.equal(view.events.length,32)
+  assert.equal(view.runs.length,0)
+  assert.ok(view.sessions.every(s=>s.inbox))
+  assert.doesNotMatch(JSON.stringify(view),/sample-private-id|native-31|calendar\.list|jsonrpc/)
+  await change({op:'team-run',id})
+  const mail = started[1]
+  assert.equal(mail.request.method,'inbox.list')
+  assert.notEqual(request.id,mail.request.id)
+  assert.equal(mail.task.folder,task.folder)
+  mail.task.finish(mail.request,{items:[{title:'Timing',next:'Choose a date',threadId:'raw-thread-2026'}]})
+  await host.tick()
+  const next = await snapshot('phone')
+  assert.equal(next.work.inbox[0].title,'Timing')
+  assert.equal(next.events.length,32)
+  assert.doesNotMatch(JSON.stringify(next),/raw-thread-2026|jsonrpc/)
+})
+
+test('calendar reads stay in a private session, have no native write authority and use a distinct ID per check', async t => {
+  const {change, grant, snapshot, finish, worker, connect, starts, calendar, feed, now, ask} = await agentFixture(t)
+  await grant()
+  await assert.rejects(change(connect,'phone'), /desktop/)
+  await assert.rejects(change({...connect,scope:key()}),/profile/)
+  assert.match((await ask({text:'Set up my calendar agent'})).text,/MCP/)
+  assert.equal(starts.length,0)
+  await change(connect)
+  const [initial] = (await snapshot()).calendars
+  const [check] = starts
+  assert.equal(check.background,true)
+  assert.equal(check.skipTodo,true)
+  assert.equal(check.target.id,worker.id)
+  assert.match(check.text, /Read only/)
+  assert.match(check.text, /MCP/)
+  assert.doesNotMatch(check.text,/Export|Pricing|private-native-calendar/)
+  assert.deepEqual(checkRequest(check), {jsonrpc:'2.0',id:check.id,method:'calendar.list',params:{
+    readOnly:true, service:'calendar', calendar:'primary', limit:32, from:new Date(now-86400000).toISOString(),
+    to:new Date(now+7*86400000).toISOString()}})
+  assert.equal(initial.connected,false)
+  assert.equal(initial.agent.checking,true)
+  assert.equal(initial.agent.automatic,false)
+  const sync = {op:'sync',calendar:initial.id}
+  assert.equal((await change(sync,'phone')).reused,true)
+  assert.equal(starts.length,1)
+  const result = await finish()
+  const [info] = result.calendars
+  const [event] = result.events
+  assert.equal(info.connected,true)
+  assert.equal(info.verified,undefined,'the profile is verified, the agent is not a provider identity proof')
+  assert.equal(info.agent.checking,false)
+  assert.equal(info.agent.profileVerified,true)
+  assert.equal(info.syncedAt,now)
+  assert.equal(result.runs.length,0)
+  assert.equal(result.work.inbox.length,0)
+  assert.equal(event.readOnly,true)
+  assert.equal(event.calendar,info.id)
+  assert.equal(event.minutes,30)
+  assert.deepEqual(event.guests,[])
+  const mobile = await snapshot('phone')
+  assert.ok(T.isGeniResponse({op:'snapshot',data:mobile}))
+  assert.equal(mobile.events[0].title,'Design sync')
+  assert.doesNotMatch(JSON.stringify(mobile),/private-native-calendar|remote-event|Private raw content|calendar\.list/)
+  assert.equal(T.isGeniResponse({op:'snapshot',data:{...mobile,calendars:[{...info,agent:{...info.agent,checking:42}}]}}),false)
+  assert.equal(T.isGeniResponse({op:'snapshot',data:{...mobile,calendars:[{...info,id:'agent-invalid'}]}}),false)
+  for (const op of ['list','remove','save','connect','disconnect']) calendar[op] = () => assert.fail('unexpected provider call')
+  await assert.rejects(change({op:'calendar',action:'connect',calendar:info.id}))
+  await assert.rejects(change({op:'save-event',draft:{title:'Hidden',calendar:info.id,start:event.start,minutes:30,guests:[]}}))
+  await assert.rejects(change({op:'cancel-event',id:event.id,version:event.version}),/original calendar/)
+  await change({op:'calendar-visibility',calendar:info.id,hidden:true},'phone')
+  assert.equal((await snapshot()).calendars[0].hidden,true)
+  await change({op:'calendar-access',calendar:info.id,profiles:[result.workers[0].meetingKey],revision:info.access.revision})
+  assert.equal((await snapshot()).calendars[0].access.profiles.length,1)
+  await change(sync,'phone')
+  assert.notEqual(starts[1].id,check.id)
+  assert.equal((await finish()).events[0].version,event.version)
+  feed.events[0].title = 'New subject'
+  await change(sync)
+  const updated = await finish()
+  assert.equal(updated.events.length,1)
+  assert.equal(updated.events[0].id,event.id)
+  assert.equal(updated.events[0].version,event.version+1)
+  assert.equal(updated.events[0].title,'New subject')
+})
+
+test('calendar failures, incomplete pages, injected data and stale replies cannot erase a snapshot', async t => {
+  const {change, finish, workspace, feed, connect, starts, now, ask} = await agentFixture(t)
+  await change(connect)
+  const initial = await finish()
+  const calendar = initial.calendars[0].id
+  const check = async reply => {
+    workspace.evidence = async () => ({kind:'agent', text:JSON.stringify({jsonrpc:'2.0',id:starts.at(-1).id,...reply})})
+    await change({op:'sync',calendar})
+    return finish()
+  }
+  const valid = {result:{...feed,events:[]}}
+  for (const bad of [
+    {...valid,id:starts[0].id}, {...valid,jsonrpc:'1.0'}, {...valid,error:{code:-32001,message:'raw error'}},
+    {error:{code:-32001,message:'raw error'}}, {result:{...feed,events:'bad'}},
+    {result:{...feed,events:[...feed.events,...feed.events]}},
+    {result:{...feed,events:[...feed.events,{...eventAt(now,'two'),command:'send'}]}},
+    {result:{...feed,events:[{...eventAt(now),start:'2027-02-31T15:00:00Z'}]}},
+    {result:{...feed,events:[{...eventAt(now),end:'2027-05-02T15:00:00'}]}},
+    {result:{...feed,events:[eventAt(now+8*86400000)]}},
+    {result:{...feed,events:Array.from({length:33},(_,i) => eventAt(now,String(i)))}},
+    {result:{...feed,events:[],complete:undefined}}, {result:{...feed,calendarId:'other-account',events:[]}}
+  ]) {
+    const view = await check(bad)
+    assert.ok(view.calendars[0].error)
+    assert.equal(view.calendars[0].agent.checking,false)
+    assert.doesNotMatch(JSON.stringify(view),/raw error|other-account/)
+    assert.deepEqual(view.events,initial.events)
+  }
+  const partial = await check({result:{...feed,events:[eventAt(now,'other','Second')], complete:false}})
+  assert.equal(partial.events.length,2)
+  assert.match(partial.calendars[0].error,/part/)
+  assert.match((await ask({text:'When am I free tomorrow?'})).text,/Refresh/)
+  const partialDay = await ask({text:'What meetings do I have tomorrow?'})
+  assert.match(partialDay.text,/may be missing/)
+  assert.equal(partialDay.calendar.route.mode,'calendars')
+  const empty = await check(valid)
+  assert.equal(empty.events.length,0)
+  assert.equal(empty.calendars[0].error,undefined)
+  assert.match((await ask({text:'What meetings do I have tomorrow?'})).text,/don’t see any meetings/)
+})
+
+test('calendar sources isolate multiple profiles even when every native event ID matches', async t => {
+  const {change, finish, workspace, connect, starts, now, worker, ai, snapshot} = await agentFixture(t)
+  const personal = {...worker, id:'remote/personal',name:'Claude · Personal',device:'remote',runner:'claude',scope:key()}
+  workspace.workers = async () => [worker,personal]
+  workspace.evidence = async session => {
+    const start = starts.find(s => session.id === 'review-' + s.id)
+    return serviceAnswer(start,{calendarId:'same',complete:true,events:[eventAt(now,'same-event',start.target.name)]})
+  }
+  await change(connect)
+  await change(connectCalendar(personal))
+  const result = await finish()
+  assert.equal(result.calendars.length,2)
+  assert.equal(result.events.length,2)
+  assert.notEqual(result.events[0].id,result.events[1].id)
+  assert.notEqual(result.events[0].calendar,result.events[1].calendar)
+  await assert.rejects(change(connect),/already has/)
+  const [account] = result.calendars
+  await change({op:'sync',calendar:account.id})
+  const old = worker.scope
+  worker.scope = key()
+  const limited = await finish()
+  assert.deepEqual(limited.events.map(e => e.title),[personal.name])
+  assert.match(limited.calendars[0].error,/changed/)
+  ai.identity = 'second-account'
+  const foreign = await snapshot()
+  assert.deepEqual(foreign.events,[])
+  assert.deepEqual(foreign.calendars,[])
+  await assert.rejects(change({op:'sync',calendar:account.id}))
+  ai.identity = 'one'
+  worker.scope = old
+  await change({op:'calendar-agent',action:'disconnect',calendar:account.id})
+  assert.deepEqual((await finish()).events.map(e => e.title),[personal.name])
+  assert.equal(starts.length,3)
+})
+
+test('agent calendar monitoring requires a first check, desktop opt-in and a fresh subscription allowance', async t => {
+  const {grant, change, connect, finish, snapshot, worker, starts, advance, host, sessions} = await agentFixture(t)
+  const minutes = n => advance(n * 60000)
+  await grant()
+  await change(connect)
+  const [{id:calendar}] = (await snapshot()).calendars
+  const auto = {op:'calendar-agent',action:'automatic',calendar}
+  await assert.rejects(change(auto),/successful check/)
+  await finish()
+  await assert.rejects(change(auto,'phone'),/desktop/)
+  await change(auto)
+  minutes(29)
+  await finish()
+  assert.equal(starts.length,1)
+  minutes(1)
+  worker.measuredAt = (await snapshot()).now
+  worker.windows[0].usedPercent = 98
+  await finish()
+  assert.equal(starts.length,1,'a low allowance blocks dispatch')
+  worker.windows[0].usedPercent = 20
+  await finish()
+  assert.equal(starts.length,1,'no rapid retries')
+  minutes(30)
+  worker.measuredAt = (await snapshot()).now
+  const live = await finish()
+  assert.equal(live.calendars[0].agent.checking,true)
+  assert.equal(starts.length,2)
+  sessions.at(-1).state = 'waiting'
+  await host.tick()
+  assert.equal(starts.length,2)
+  minutes(16)
+  const expired = await finish()
+  assert.equal(expired.calendars[0].agent.automatic,false)
+  assert.match(expired.calendars[0].error,/timed out/)
+  assert.equal(expired.events.length,1)
+  minutes(90)
+  worker.measuredAt = (await snapshot()).now
+  await finish()
+  assert.equal(starts.length,2,'a timeout prevents unattended retries')
+  await change({op:'sync',calendar})
+  await finish()
+  await change(auto)
+  await change({...auto,action:'manual'})
+  minutes(40)
+  await finish()
+  assert.equal(starts.length,3)
+})
+
+test('calendar checks skip paused time and stop on an MCP sign-in error, while retaining the last good agenda', async t => {
+  const {change, connect, finish, worker, starts, advance, workspace, snapshot} = await agentFixture(t)
+  await change(connect)
+  const {id:calendar} = (await finish()).calendars[0]
+  await change({op:'calendar-agent',action:'automatic',calendar})
+  await change({op:'pause',paused:true})
+  advance(60 * 60000)
+  await change({op:'pause',paused:false})
+  worker.measuredAt = (await snapshot()).now
+  await finish()
+  assert.equal(starts.length,1,'no missed check on resume')
+  for (const code of [-32002,-32001]) {
+    advance(30 * 60000)
+    worker.measuredAt = (await snapshot()).now
+    workspace.evidence = async () => ({kind:'agent', text:JSON.stringify({
+      jsonrpc:'2.0', id:starts.at(-1).id, error:{code,message:'sensitive text'}
+    })})
+    await finish()
+    const {events,calendars:[info]} = await finish()
+    assert.equal(info.agent.automatic,code===-32002)
+    assert.equal(events.length,1)
+    assert.doesNotMatch(info.error,/sensitive text/)
+  }
+  advance(30 * 60000)
+  worker.measuredAt = (await snapshot()).now
+  await finish()
+  assert.equal(starts.length,3)
+})
+
+test('a broken MCP connection pauses its recurring inbox check without changing past findings', async t => {
+  const {change, save, starts, host, snapshot, workspace, advance, worker} = await teamFixture(t)
+  const {id} = await change({...save, role:'email'})
+  await change({op:'team-run',id})
+  await host.tick()
+  const first = await snapshot()
+  await change({op:'team-schedule',id,when:first.now + 3600000})
+  const [job] = (await snapshot()).schedules
+  advance(job.due-first.now)
+  worker.measuredAt = (await snapshot()).now
+  workspace.evidence = async () => ({kind:'agent', text:JSON.stringify({
+    jsonrpc:'2.0',id:starts.at(-1).id,error:{code:-32001,message:'secret'}
+  })})
+  await host.jobs.due()
+  await host.tick()
+  const failed = await snapshot()
+  assert.equal(starts.length,2)
+  assert.equal(failed.schedules[0].paused,true)
+  assert.equal(failed.runs[0].status,'failed')
+  assert.deepEqual(failed.work.inbox,first.work.inbox)
+  assert.doesNotMatch(JSON.stringify(failed),/secret/)
+  worker.scope = key()
+  assert.doesNotMatch(JSON.stringify(await snapshot()),/ABC-91/)
+})
+
+test('API profiles can run manual calendar checks but never silently start a paid schedule', async t => {
+  const {change, connect, finish, worker, starts, advance, save} = await agentFixture(t)
+  await change({...save,role:'email',billing:'api'})
+  await change(connect)
+  const [info] = (await finish()).calendars
+  assert.equal(info.agent.canSchedule,false)
+  assert.equal(info.connected,true)
+  await assert.rejects(change({op:'calendar-agent',calendar:info.id,action:'automatic'}),/subscription/)
+  advance(3600000)
+  await finish()
+  assert.equal(starts.length,1)
+  assert.equal(starts[0].target.id,worker.id)
+})
+
+test('Inbox enforces the read-only MCP envelope for every new review and isolates conversations', async t => {
+  const {change, save, starts, host, snapshot, workspace, advance} = await teamFixture(t)
+  const {id} = await change({...save, role:'email'})
+  const submit = async answer => {
+    advance(180000)
+    workspace.evidence = async () => ({kind:'agent',text:JSON.stringify(answer(starts.at(-1)))})
+    await change({op:'team-run',id})
+    await host.tick()
+    return snapshot()
+  }
+  const item = {title:'Question',next:'Choose the date',urgent:true,threadId:'internal-123',tenantId:'private-123'}
+  const valid = (s,items=[item]) => ({jsonrpc:'2.0',id:s.id,result:{items}})
+  const first = await submit(s => valid(s))
+  const [check] = starts
+  assert.deepEqual(checkRequest(check), {jsonrpc:'2.0',id:check.id,method:'inbox.list',params:{readOnly:true,service:'email',limit:5}})
+  assert.match(check.text, /MCP/)
+  assert.equal(check.background,true)
+  assert.equal(first.work.inbox.length,1)
+  for (const response of [
+    () => [item], () => valid(check), s => valid(s,[{...item,urgent:'yes'}]),
+    s => valid(s,[item,{...item,action:'send',body:'Private contents'}]),
+    s => valid(s,[...Array(6)].map(()=>item)),
+    s => ({jsonrpc:'2.0',id:s.id,error:{code:-32001,message:'unauthorized raw error'}}),
+    s => ({jsonrpc:'2.0',id:s.id,result:{events:[]}})
+  ]) {
+    const view = await submit(response)
+    assert.equal(view.runs[0].status,'failed')
+    assert.equal(view.runs[0].reviewedService,undefined)
+    assert.deepEqual(view.work.inbox,first.work.inbox)
+    assert.doesNotMatch(JSON.stringify(view), /internal-123|private-123|Private contents|raw error|inbox\.list/)
+  }
+  const empty = await submit(s => valid(s,[]))
+  assert.equal(empty.runs[0].reviewedService,true)
+  assert.equal(empty.work.inbox.length,1,'an empty review cannot silently archive a decision')
+})
+
+test('a revoked profile in the middle of evidence collection cannot commit a calendar', async t => {
+  const {change, connect, finish, snapshot, workspace, starts, feed} = await agentFixture(t)
+  await change(connect)
+  const calendar = (await snapshot()).calendars[0].id
+  workspace.evidence = async () => {
+    await change({op:'calendar-agent', action:'disconnect',calendar})
+    return serviceAnswer(starts[0],feed)
+  }
+  const next = await finish()
+  assert.deepEqual(next.events,[])
+  assert.deepEqual(next.calendars,[])
+})
+
+test('Inbox and Meetings setup opens the existing profile flow, then calendars, without checking mail', async t => {
+  const {host, workspace, worker, requests, starts, snapshot, ask} = await teamFixture(t)
+  const other = {...worker, id:'local/codex-p-'+'4'.repeat(20), runner:'codex-p-'+'4'.repeat(20), profile:'Work', scope:key()}
+  workspace.workers = async () => [{...worker, profile:'Personal'},other]
+  const client = new T.GeniClient(q => host.query(q))
+  t.after(() => client.dispose())
+  await client.refresh()
+  const screens = []
+  client.connectNavigation(place => screens.push(place),'agents')
+  client.connectCalendar(route => screens.push(route.mode))
+  const reply = await client.run('I want to setup inbox and meetings tab')
+  assert.match(reply.text, /calendar for Meetings/)
+  assert.deepEqual(reply.quickReplies,['Personal','Work'])
+  assert.equal(reply.proposals,undefined)
+  assert.deepEqual(screens,['inbox'])
+  const guide = await client.run('I have my personal codex signin now')
+  assert.match(guide.text,/Gmail/)
+  assert.equal((await snapshot()).team.length,0)
+  assert.deepEqual(screens,['inbox'])
+  await client.run('done')
+  assert.deepEqual((await snapshot()).team.map(m=>[m.role,m.worker]),[['email',worker.id]])
+  assert.deepEqual(screens,['inbox','calendars'])
+  await client.loadHistory()
+  assert.deepEqual(screens,['inbox','calendars'])
+  const calendar = await ask({text:'Help me set up my Meetings tab'})
+  assert.equal(calendar.calendar.open,true)
+  assert.equal(calendar.calendar.route.mode,'calendars')
+  assert.equal((await ask({text:'Set up Meetings & Inbox tabs'})).place,'inbox')
+  assert.equal(requests.length + starts.length,0)
+  assert.equal((await snapshot()).schedules.length,0)
+})
 
 test('bundled skills guide setup in the actual conversation and keep the composer available', async t => {
   const {host, requests, starts, snapshot, ask, grant} = await teamFixture(t)
@@ -536,8 +1003,8 @@ test('Inbox uses stable service IDs across checks, shares private drafts, and ke
   await grant()
   const {id:member}=await change({...save,role:'email'})
   let next='Decide before 3 PM'
-  const report=()=>({kind:'agent',text:JSON.stringify([{tenantId:'provider-429',threadId:'thread-297',
-    sender:'A colleague',title:'Release date',next}])})
+  const report=()=>serviceAnswer(starts.at(-1),{items:[{tenantId:'provider-429',threadId:'thread-297',
+    sender:'A colleague',title:'Release date',next}]})
   workspace.evidence=async()=>report()
   await change({op:'team-run',id:member})
   await host.tick()

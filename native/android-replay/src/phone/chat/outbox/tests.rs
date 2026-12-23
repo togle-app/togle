@@ -1,0 +1,199 @@
+use super::*;
+use serde_json::{Value, json};
+use togle_session::CliContinuation;
+
+fn report(value: Value) -> DeviceChat {
+    let mut report = json!({"task": "1", "conversation": "one", "activity": []});
+    let fields = report.as_object_mut().unwrap();
+    fields.extend(value.as_object().unwrap().clone());
+    serde_json::from_value(report).unwrap()
+}
+
+fn press(action: DeviceAction) -> Press {
+    Press::new("pc".into(), &report(json!({})), Job::Act(action), 4)
+}
+
+fn message(id: &str) -> Press {
+    press(DeviceAction::Send {
+        id: id.into(),
+        at: 1,
+        text: "Go".into(),
+        quote: None,
+    })
+}
+
+fn choice(request: &str) -> Press {
+    press(DeviceAction::Choice {
+        request: request.into(),
+        index: 1,
+    })
+}
+
+fn sent(outbox: &mut Outbox, press: Press, problem: Option<&str>) {
+    outbox.add(press);
+    outbox.start().unwrap();
+    outbox.answered(problem.map(str::to_owned));
+}
+
+#[test]
+fn presses_go_in_their_order_and_only_to_their_conversation() {
+    let mut outbox = Outbox::default();
+    outbox.add(message("a"));
+    outbox.add(press(DeviceAction::Stop));
+    let (open, moved) = (report(json!({})), report(json!({"conversation": "two"})));
+    let next = outbox.next().unwrap();
+    assert_eq!(next.message(), Some("a"));
+    // One goes out even after its page was left.
+    assert_eq!(next.may_go(Some(&open), false, 4), Go::Now);
+    assert_eq!(next.may_go(None, false, 4), Go::Now);
+    assert_eq!(next.may_go(Some(&moved), true, 4), Go::Never(CHANGED));
+    assert_eq!(next.may_go(Some(&open), true, 6), Go::Never(NOT_SENT));
+    outbox.start().unwrap();
+    assert!(outbox.sends("a") && outbox.is_busy());
+    assert_eq!(outbox.answered(None), Some(("a".into(), None)));
+    assert!(!outbox.sends("a"));
+    let next = outbox.next().unwrap();
+    assert!(matches!(next.job, Job::Act(DeviceAction::Stop)));
+}
+
+#[test]
+fn only_a_message_waits_longer_than_the_person() {
+    let old = |mut press: Press| {
+        press.at = Instant::now().checked_sub(LASTS).unwrap();
+        press
+    };
+    assert_eq!(old(message("a")).may_go(None, true, 4), Go::Now);
+    let stop = old(press(DeviceAction::Stop));
+    assert_eq!(stop.may_go(None, true, 4), Go::Never(LATE));
+}
+
+#[test]
+fn a_saved_session_opens_only_with_the_offer_that_someone_read() {
+    let conversation = "c".repeat(64);
+    let offer = |token: &str| {
+        report(json!({
+            "conversation": conversation, "state": "stopped", "working": false,
+            "canSend": false, "pending": [],
+            "native_continue": {"conversation": conversation, "token": token.repeat(43)}
+        }))
+    };
+    let read = offer("t");
+    let action = DeviceAction::Continue(read.continue_offer().unwrap().clone());
+    let press = Press::new("pc".into(), &read, Job::Act(action), 4);
+    assert_eq!(press.may_go(Some(&read), true, 4), Go::Now);
+    assert_eq!(press.may_go(Some(&read), false, 4), Go::Later);
+    assert_eq!(press.may_go(Some(&offer("u")), true, 4), Go::Never(CHANGED));
+    let open = report(json!({"conversation": conversation, "state": "idle"}));
+    assert_eq!(press.may_go(Some(&open), true, 4), Go::Never(CHANGED));
+    assert_eq!(press.may_go(None, true, 4), Go::Never(NOT_SENT));
+    let _: &CliContinuation = read.continue_offer().unwrap();
+}
+
+#[test]
+fn a_lost_computer_never_gets_a_press_later() {
+    let mut outbox = Outbox::default();
+    outbox.add(message("a"));
+    outbox.add(message("b"));
+    outbox.add(choice("ask"));
+    outbox.start();
+    let problems = [("a", UNCONFIRMED), ("b", NOT_SENT)];
+    let problems = problems.map(|(id, problem)| Unsent {
+        id: id.into(),
+        problem: problem.into(),
+    });
+    assert!(outbox.lost("vps").is_empty());
+    assert_eq!(outbox.lost("pc"), problems);
+    assert!(outbox.next().is_none() && !outbox.is_busy());
+    let here = outbox.of("pc", "1");
+    let text = "The host did not confirm the decision.";
+    assert_eq!(here.trouble(Some("ask")), Some(text));
+    assert!(here.trouble(None).is_none() && here.answer("ask").is_none());
+    assert!(outbox.of("vps", "1").trouble(Some("ask")).is_none());
+    outbox.calm();
+    assert!(outbox.of("pc", "1").trouble(Some("ask")).is_none());
+}
+
+#[test]
+fn a_refusal_shows_the_words_of_the_computer() {
+    let mut outbox = Outbox::default();
+    sent(
+        &mut outbox,
+        press(DeviceAction::Stop),
+        Some("Nothing runs."),
+    );
+    let here = outbox.of("pc", "1");
+    assert_eq!(here.trouble(None), Some("Nothing runs."));
+    assert!(!here.stopping());
+    outbox.add(message("a"));
+    assert!(outbox.of("pc", "1").trouble(None).is_none());
+    outbox.start();
+    let refused = outbox.answered(Some("The message queue is full.".into()));
+    let words = Some("The message queue is full.".into());
+    assert_eq!(refused, Some(("a".into(), words)));
+}
+
+#[test]
+fn a_taken_press_shows_until_a_report_has_its_effect() {
+    let mut outbox = Outbox::default();
+    sent(&mut outbox, choice("ask"), None);
+    let remove = DeviceAction::RemoveQueued {
+        revision: "r".into(),
+        index: 2,
+    };
+    sent(&mut outbox, press(remove), None);
+    sent(&mut outbox, press(DeviceAction::Stop), None);
+    let here = outbox.of("pc", "1");
+    assert_eq!(here.answer("ask"), Some((1, true)));
+    assert_eq!(here.queue(), Some(("r", Some(2))));
+    assert!(here.stopping() && !outbox.is_busy());
+    let question = json!([{"id": "ask", "kind": "question"}]);
+    outbox.follow("vps", &report(json!({"state": "idle"})));
+    assert!(outbox.of("pc", "1").queue().is_some());
+    outbox.follow(
+        "pc",
+        &report(json!({"state": "working", "pending": question})),
+    );
+    let here = outbox.of("pc", "1");
+    assert!(here.queue().is_none() && here.stopping());
+    assert_eq!(here.answer("ask"), Some((1, true)));
+    outbox.follow("pc", &report(json!({"state": "idle", "pending": []})));
+    let here = outbox.of("pc", "1");
+    assert!(here.answer("ask").is_none() && !here.stopping());
+}
+
+#[test]
+fn a_decision_says_what_it_was_and_whether_it_arrived() {
+    let mut outbox = Outbox::default();
+    outbox.add(press(DeviceAction::Decide {
+        request: "ask".into(),
+        approval: "k".into(),
+        allow: false,
+    }));
+    assert_eq!(outbox.of("pc", "1").decision("ask"), Some((false, false)));
+    outbox.start();
+    outbox.answered(None);
+    assert_eq!(outbox.of("pc", "1").decision("ask"), Some((false, true)));
+    assert!(outbox.of("pc", "1").decision("other").is_none());
+}
+
+#[test]
+fn leaving_a_conversation_keeps_what_someone_pressed_right_before() {
+    let mut outbox = Outbox::default();
+    let picture = Job::Picture {
+        draft: ChatDraft::default(),
+        instance: Arc::new(()),
+    };
+    outbox.add(message("a"));
+    outbox.add(Press::new("pc".into(), &report(json!({})), picture, 4));
+    assert!(outbox.of("pc", "1").attaches());
+    outbox.leave("pc", "2");
+    assert!(outbox.of("pc", "1").attaches());
+    outbox.leave("pc", "1");
+    assert!(outbox.sends("a") && !outbox.of("pc", "1").attaches());
+    // While the app is away, only the one on its way goes on.
+    outbox.add(message("b"));
+    outbox.start();
+    let unsent = outbox.away();
+    assert_eq!(unsent.len(), 1);
+    assert!(unsent[0].id == "b" && outbox.sends("a"));
+}

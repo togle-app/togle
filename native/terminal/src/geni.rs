@@ -1,20 +1,36 @@
+mod checks;
+mod connection;
+mod page;
+mod panel;
+mod setup;
+mod workspace;
+pub use page::Tab;
+pub use panel::Surroundings;
+
 use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_session::{
-    Action, AgentProfile, Attention, AttentionId, GeniChatMessage, GeniConnection, GeniScreen,
-    Provider, Reply, SecretText, Service,
+use togle_native_terminal::{
+    theme,
+    ui::{
+        Density, GeniMark,
+        assistant::{self, Checks, Conversation, Goals, Models, Skills},
+    },
 };
+use togle_session::{Action, Attention, AttentionId, GeniConnection, GeniScreen, Reply, Service};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Destination {
     Agents,
     Tasks,
     Scheduled,
+    ScheduleTask(String),
     Inbox,
     Meetings,
     Review(AttentionId),
+    Master(assistant::SessionLocation),
     AiConnection,
+    Devices,
     Profiles,
     Service(Service),
 }
@@ -32,6 +48,7 @@ impl From<GeniScreen> for Destination {
             GeniScreen::EmailSetup => Self::Service(Service::Email),
             GeniScreen::SlackSetup => Self::Service(Service::Slack),
             GeniScreen::JiraSetup => Self::Service(Service::Jira),
+            GeniScreen::GithubSetup => Self::Service(Service::Github),
             GeniScreen::CalendarSetup => Self::Service(Service::Calendar),
         }
     }
@@ -40,6 +57,8 @@ impl From<GeniScreen> for Destination {
 struct Pending {
     ticket: u64,
     message: String,
+    model: Option<String>,
+    context: Option<String>,
     navigate: bool,
 }
 
@@ -47,24 +66,108 @@ struct Pending {
 pub struct Geni {
     pub open: bool,
     attention: Vec<Attention>,
-    messages: Vec<(String, String)>,
-    history_start: usize,
-    draft: String,
+    messages: Conversation,
+    draft: assistant::PromptDraft,
+    skills: Skills,
+    goals: Goals,
+    models: Models,
+    assistant: assistant::AssistantSettings,
+    checks: Checks,
+    pages: page::Pages,
+    service_setup: assistant::setup::Panel,
+    enrollment: setup::Enrollment,
+    setup_ticket: Option<(u64, assistant::setup::Query)>,
+    check_folder: Option<std::path::PathBuf>,
+    model_checked: Option<Instant>,
+    shortcuts: bool,
+    focus_after_send: Option<egui::Id>,
+    /// The composer takes the focus when the panel opens.
+    take_focus: bool,
+    was_open: bool,
+    prompt_error: Option<String>,
     refreshed: Option<Instant>,
     error: Option<String>,
     connection: Option<GeniConnection>,
     checked_connection: bool,
+    connection_error: Option<String>,
     pending: Option<Pending>,
     offered_screen: Option<GeniScreen>,
-    settings_model: String,
-    settings_key: String,
-    settings_profile: Option<String>,
-    settings_subscription: bool,
-    settings_status: Option<String>,
+    form: connection::Form,
+    restored_subscription_tab: Option<bool>,
     host_update: crate::host_update::HostUpdate,
 }
 
 impl Geni {
+    pub(crate) fn suggest_service(&mut self, suggestion: assistant::setup::Suggestion) {
+        self.open = true;
+        if self.pending.is_none()
+            && self.messages.schedule_ticket().is_none()
+            && assistant::setup::prefill(&mut self.draft, suggestion)
+        {
+            self.prompt_error = None;
+            self.shortcuts = false;
+            self.skills.edited(&self.draft.text);
+        }
+    }
+
+    /// Shows what holds back an update: a page, or the draft in the panel.
+    pub(crate) fn reveal_edit(&mut self) {
+        if !self.reveal_page_edit() {
+            self.open = true;
+        }
+    }
+
+    // Returning the caret after Send should not by itself hold a Dev update
+    // indefinitely. The first new edit, IME event or click restores the
+    // normal editor guard, even if the draft ends up empty again.
+    pub(crate) fn idle_after_send(&self, ctx: &egui::Context) -> bool {
+        self.open
+            && self.draft.is_empty()
+            && self.focus_after_send == Some(self.draft.editor())
+            && ctx.memory(|m| m.has_focus(self.draft.editor()))
+    }
+
+    fn track_send_focus(&mut self, ctx: &egui::Context) {
+        use egui::Event;
+        if self.focus_after_send.is_some()
+            && (!self.idle_after_send(ctx)
+                || ctx.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            Event::Key { pressed: true, .. }
+                                | Event::Text(_)
+                                | Event::Paste(_)
+                                | Event::Cut
+                                | Event::Ime(_)
+                                | Event::PointerButton { pressed: true, .. }
+                                | Event::Touch {
+                                    phase: egui::TouchPhase::Start,
+                                    ..
+                                }
+                        )
+                    })
+                }))
+        {
+            self.focus_after_send = None;
+        }
+    }
+
+    pub fn reload_reason(&self) -> Option<&'static str> {
+        let mut pages = assistant::OpenPage::ALL.into_iter();
+        if let Some(reason) = pages.find_map(|page| self.page_edit(page)) {
+            Some(reason)
+        } else if self.draft.needs_review() {
+            Some("Review or discard the unsent draft in Ask Geni")
+        } else if !self.draft.is_empty() {
+            Some("Finish or clear the draft in Ask Geni")
+        } else if self.goals.waiting_for_plan() || self.pending.is_some() {
+            Some("Wait for the answer in Ask Geni")
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn set_host_update_record(&mut self, path: Option<std::path::PathBuf>) {
         self.host_update.record_path = path;
     }
@@ -88,456 +191,301 @@ impl Geni {
         }
     }
 
+    /// Returns to the panel after a reload without taking the focus.
+    pub(crate) fn restore(&mut self, open: bool) {
+        self.open = open;
+        self.was_open = open;
+    }
+
     pub fn unread(&self) -> usize {
         self.attention.iter().filter(|alert| alert.unread).count()
     }
 
-    fn connect_info(&mut self, client: &mut Client) {
-        if self.checked_connection {
-            return;
-        }
-        self.checked_connection = true;
-        match client.call(Action::GeniConnection) {
-            Ok(Reply::GeniConnection(connection)) => {
-                self.settings_model = connection
-                    .model
-                    .clone()
-                    .unwrap_or_else(|| "gpt-5-mini".into());
-                self.settings_subscription = connection.profile.is_some();
-                self.settings_profile = connection.profile.clone();
-                self.set_connection(connection);
-            }
-            Ok(Reply::Error(error)) => self.settings_status = Some(error),
-            _ => self.settings_status = Some("Could not read the AI connection.".into()),
+    /// The connection is first read when the panel opens, so an unread one
+    /// is not reported as offline.
+    pub fn mark(&self) -> GeniMark {
+        let known = self.connection_error.is_some() || self.connection.is_some();
+        if known && !self.connected() {
+            GeniMark::Offline
+        } else {
+            GeniMark::Online { turning: self.open }
         }
     }
 
-    pub fn suppress_navigation(&mut self) {
+    fn connected(&self) -> bool {
+        self.connection_error.is_none()
+            && self
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.available && connection.connected())
+    }
+
+    pub fn attention(&self) -> &[Attention] {
+        &self.attention
+    }
+
+    fn overlays_content(ctx: &egui::Context) -> bool {
+        ctx.content_rect().width() < 1160.0
+    }
+
+    pub fn reveal_destination(&mut self, ctx: &egui::Context) {
+        self.suppress_navigation();
+        self.leave_page();
+        if Self::overlays_content(ctx) {
+            self.open = false;
+        }
+    }
+
+    fn suppress_navigation(&mut self) {
         if let Some(pending) = &mut self.pending {
             pending.navigate = false;
         }
-    }
-
-    fn set_connection(&mut self, connection: GeniConnection) {
-        if self
-            .connection
-            .as_ref()
-            .is_none_or(|current| current.context != connection.context)
-        {
-            self.history_start = self.messages.len();
-            self.offered_screen = None;
-        }
-        self.connection = Some(connection);
     }
 
     pub fn host_reconnected(&mut self) {
         self.attention.clear();
         self.refreshed = None;
         self.checked_connection = false;
+        self.connection_error = None;
         self.host_update.reset();
+        self.setup_ticket = None;
+        self.service_setup.close();
+        self.enrollment.clear();
+        self.assistant.suspend();
+        self.models.interrupt();
+        self.checks.suspend();
+        self.skills.interrupt();
+        self.goals.interrupt();
         self.offered_screen = None;
         if let Some(pending) = self.pending.take() {
-            self.add_message(
-                pending.message,
-                "The host reconnected before Geni answered.".into(),
+            self.failed_question(
+                pending,
+                "The host reconnected before Geni answered. Review your question and try again."
+                    .into(),
             );
         }
     }
 
-    pub fn settings(
-        &mut self,
-        ctx: &egui::Context,
-        client: &mut Client,
-        profiles: &[AgentProfile],
-    ) {
-        self.connect_info(client);
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Geni AI connection");
-            self.host_update.show(ui, client);
-            if self
-                .connection
-                .as_ref()
-                .is_some_and(|connection| !connection.available)
-            {
-                ui.label("Open a Native Dev desktop host to connect a model.");
-                return;
-            }
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.settings_subscription, true, "Codex subscription");
-                ui.selectable_value(&mut self.settings_subscription, false, "OpenAI API");
-            });
-            let action = if self.settings_subscription {
-                let title = profiles
-                    .iter()
-                    .find(|profile| {
-                        profile.provider == Provider::Codex
-                            && Some(&profile.id) == self.settings_profile.as_ref()
-                    })
-                    .map_or("Choose a Codex profile", |profile| &profile.name);
-                egui::ComboBox::from_id_salt("native-geni-codex-profile")
-                    .selected_text(title)
-                    .show_ui(ui, |ui| {
-                        for profile in profiles
-                            .iter()
-                            .filter(|profile| profile.provider == Provider::Codex)
-                        {
-                            ui.selectable_value(
-                                &mut self.settings_profile,
-                                Some(profile.id.clone()),
-                                &profile.name,
-                            );
-                        }
-                    });
-                if ui
-                    .add_enabled(
-                        self.settings_profile.is_some(),
-                        egui::Button::new("Use this profile"),
-                    )
-                    .clicked()
-                {
-                    self.settings_profile
-                        .clone()
-                        .map(|profile| Action::UseGeniProfile { profile })
-                } else {
-                    None
+    fn history_request(&mut self, client: &mut Client) {
+        if self.pending.is_some() || self.connection_error.is_some() {
+            return;
+        }
+        let Some(context) = self
+            .connection
+            .as_ref()
+            .and_then(|connection| connection.context.clone())
+        else {
+            return;
+        };
+        let Some(command) = self.messages.take_request() else {
+            return;
+        };
+        let clear = matches!(command, togle_session::geni_history::Command::Clear { .. });
+        match client.call(Action::GeniHistory { context, command }) {
+            Ok(Reply::GeniHistory(view)) => {
+                self.messages.receive(view, clear);
+                if clear {
+                    self.offered_screen = None;
+                    self.prompt_error = None;
                 }
-            } else {
-                ui.label("OpenAI model");
-                ui.add(egui::TextEdit::singleline(&mut self.settings_model).hint_text("Model ID"));
-                ui.label("OpenAI API key");
-                ui.add(egui::TextEdit::singleline(&mut self.settings_key).password(true));
-                ui.button("Save connection")
-                    .clicked()
-                    .then(|| Action::SaveGeniConnection {
-                        model: self.settings_model.clone(),
-                        key: SecretText(std::mem::take(&mut self.settings_key)),
-                    })
-            };
-            if let Some(action) = action {
-                self.settings_status = match client.call(action) {
-                    Ok(Reply::GeniConnection(connection)) => {
-                        self.set_connection(connection);
-                        Some("Saved. Ask Geni to check the connection.".into())
-                    }
-                    Ok(Reply::Error(error)) => Some(error),
-                    _ => Some("Could not save the AI connection.".into()),
-                };
             }
-            if let Some(status) = &self.settings_status {
-                ui.label(status);
+            Ok(Reply::Error(message)) => self.messages.failed(message),
+            _ => self
+                .messages
+                .failed(togle_session::geni_history::UNAVAILABLE.to_owned()),
+        }
+    }
+
+    fn failed_question(&mut self, pending: Pending, error: String) {
+        let same =
+            pending.context.as_ref() == self.connection.as_ref().and_then(|c| c.context.as_ref());
+        if self.draft.is_empty() {
+            self.draft.text = pending.message;
+            if !same {
+                self.draft.connection_changed();
             }
-        });
+        }
+        if !same || error == togle_session::geni_history::CHANGED {
+            self.messages.refresh();
+        }
+        self.prompt_error = Some(error);
     }
 
     fn poll_reply(&mut self, client: &mut Client) -> Option<Destination> {
-        let pending = self.pending.as_ref()?;
-        match client.call(Action::GeniAnswer {
-            ticket: pending.ticket,
-        }) {
-            Ok(Reply::GeniPending) => None,
-            Ok(Reply::GeniAnswer(answer)) => {
-                let pending = self.pending.take()?;
-                let navigate = pending.navigate && self.open;
-                let text = if answer.text.trim().is_empty() {
-                    answer.screen.map_or_else(String::new, |screen| {
-                        if navigate {
-                            format!("I opened {}.", screen_name(screen))
-                        } else {
-                            format!("Open {} from this reply.", screen_name(screen))
-                        }
-                    })
-                } else {
-                    answer.text
-                };
-                self.add_message(pending.message, text);
-                if !navigate {
-                    self.offered_screen = answer.screen;
-                }
-                answer.screen.filter(|_| navigate).map(Destination::from)
-            }
-            Ok(Reply::Error(error)) => {
-                let pending = self.pending.take()?;
-                self.add_message(pending.message, error);
-                None
-            }
-            _ => {
-                let pending = self.pending.take()?;
-                self.add_message(pending.message, "Could not read the AI response.".into());
-                None
-            }
-        }
-    }
-
-    fn add_message(&mut self, prompt: String, answer: String) {
-        if self.messages.len() == 50 {
-            self.messages.remove(0);
-            self.history_start = self.history_start.saturating_sub(1);
-        }
-        self.messages.push((prompt, answer));
-    }
-
-    fn send(&mut self, client: &mut Client) -> Option<Destination> {
-        let message = std::mem::take(&mut self.draft);
-        if let Some((reply, target)) = local_reply(&message) {
-            self.add_message(message, reply.into());
-            return Some(target);
-        }
-        if self
-            .connection
-            .as_ref()
-            .is_none_or(|connection| !connection.connected())
-        {
-            self.add_message(message, "Connect an AI model to ask Geni questions.".into());
-            self.offered_screen = Some(GeniScreen::AiConnection);
+        let ticket = self.pending.as_ref()?.ticket;
+        let result = client.call(Action::GeniAnswer { ticket });
+        if matches!(result, Ok(Reply::GeniPending)) {
             return None;
         }
-        let mut messages = Vec::new();
-        let start = self
-            .history_start
-            .max(self.messages.len().saturating_sub(6));
-        for (prompt, reply) in &self.messages[start..] {
-            messages.push(GeniChatMessage {
-                user: true,
-                text: prompt.clone(),
-            });
-            messages.push(GeniChatMessage {
-                user: false,
-                text: reply.clone(),
-            });
+        let pending = self.pending.take()?;
+        if pending.context.as_ref() != self.connection.as_ref().and_then(|c| c.context.as_ref()) {
+            self.failed_question(
+                pending,
+                "The AI connection changed before Geni answered.".into(),
+            );
+            return None;
         }
-        messages.push(GeniChatMessage {
-            user: true,
-            text: message.clone(),
-        });
+        let (answer, saved) = match result {
+            Ok(Reply::GeniWorkspace(answer)) if !answer.text.trim().is_empty() => {
+                return self.workspace_result(client, pending, answer);
+            }
+            Ok(Reply::GeniSaved { answer, receipt }) => (answer, Some(receipt)),
+            Ok(Reply::GeniAnswer(answer)) => (answer, None),
+            Ok(Reply::Error(message)) => {
+                self.failed_question(pending, message);
+                return None;
+            }
+            _ => {
+                self.failed_question(
+                    pending,
+                    "Could not read the AI response. Check any pending action before trying again."
+                        .into(),
+                );
+                return None;
+            }
+        };
+        let navigate = pending.navigate && self.open;
+        self.messages
+            .delivered(pending.message, answer.text, pending.model, saved);
+        if !navigate {
+            self.offered_screen = answer.screen;
+        }
+        answer.screen.filter(|_| navigate).map(Destination::from)
+    }
+
+    fn goal_request(&mut self, client: &mut Client) {
+        let Some(command) = self.goals.take_request(self.pending.is_none()) else {
+            return;
+        };
         let context = self
             .connection
             .as_ref()
             .and_then(|connection| connection.context.clone());
-        match client.call(Action::AskGeni { messages, context }) {
+        match client.call(Action::GeniGoal { context, command }) {
+            Ok(Reply::GeniGoal(reply)) => self.goals.receive(reply),
+            Ok(Reply::Error(message)) => {
+                self.checked_connection = false;
+                self.goals.failed(message);
+            }
+            _ => self
+                .goals
+                .failed("Could not check the goal on this computer.".into()),
+        }
+    }
+
+    fn skill_request(&mut self, client: &mut Client) {
+        if let Some(command) = self.skills.take_request() {
+            match client.call(Action::GeniSkills { command }) {
+                Ok(Reply::GeniSkills(reply)) => self.skills.receive(reply),
+                Ok(Reply::Error(message)) => self.skills.failed(message),
+                _ => self
+                    .skills
+                    .failed("Could not read or save skills on this desktop.".into()),
+            }
+        }
+    }
+
+    fn send(&mut self, client: &mut Client, folder: &str, paired: &crate::devices::PairedSessions) {
+        if self.draft.needs_review() || self.pending.is_some() || self.draft.text.trim().is_empty()
+        {
+            return;
+        }
+        self.prompt_error = None;
+        self.shortcuts = false;
+        self.offered_screen = None;
+        if self.draft.text.len() > 8_000 {
+            self.prompt_error = Some("Enter a message up to 8 KB.".into());
+            return;
+        }
+        let Some(connection) = self
+            .connection
+            .as_ref()
+            .filter(|c| c.connected() && self.connection_error.is_none())
+        else {
+            self.prompt_error =
+                Some("Connect an AI model in Settings, then send your question.".into());
+            return;
+        };
+        let Some(context) = connection.context.clone() else {
+            self.prompt_error = Some("Reconnect to Ask Geni before sending.".into());
+            return;
+        };
+        let model = connection.display_model().map(str::to_owned);
+        if !client.supports_geni_workspace() {
+            self.prompt_error = Some("Update the desktop host to use Ask Geni.".into());
+            return;
+        }
+        let mut prompt = match self.messages.prompt(&self.draft.text, &self.skills) {
+            Ok(prompt) => prompt,
+            Err(problem) => {
+                self.messages.refresh();
+                self.prompt_error = Some(problem);
+                return;
+            }
+        };
+        let navigate = prompt.skill.is_none();
+        let others = togle_session::schedules::chat::Others {
+            any: paired.worker_hosts().next().is_some(),
+            preferred: paired.worker_hosts().any(|(host, _)| host.server),
+        };
+        prompt.choose_schedule_host = navigate
+            && client.supports_paired_schedules()
+            && togle_session::schedules::chat::review_hosts(&prompt.text, others);
+        let action = Action::AskGeniWorkspace {
+            context: context.clone(),
+            folder: folder.into(),
+            prompt,
+        };
+        match client.call(action) {
             Ok(Reply::GeniTicket(ticket)) => {
                 self.pending = Some(Pending {
                     ticket,
-                    message,
-                    navigate: true,
+                    model,
+                    context: Some(context),
+                    message: std::mem::take(&mut self.draft.text),
+                    navigate,
                 })
             }
             Ok(Reply::Error(error)) => {
                 self.checked_connection = false;
-                self.add_message(message, error);
+                self.messages.refresh();
+                self.prompt_error = Some(error);
             }
-            _ => self.add_message(message, "Could not start the AI request.".into()),
+            _ => self.prompt_error = Some("Could not start the AI request. Try again.".into()),
         }
-        None
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, client: &mut Client) -> Option<Destination> {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+    ) -> Option<Destination> {
+        if self.open != self.was_open {
+            self.was_open = self.open;
+            self.take_focus = self.open;
+        }
+        self.track_send_focus(ctx);
+        self.poll_setup(client);
+        self.enrollment.poll();
+        if self.setup_ticket.is_some() || self.enrollment.pending() {
+            ctx.request_repaint_after(Duration::from_millis(180));
+        }
         let reply_destination = self.poll_reply(client);
+        // A hidden panel must still finish polling a submitted read. It
+        // must never start a queued save or send after the user leaves.
+        if !self.open && self.goals.waiting_for_plan() {
+            self.goal_request(client);
+        }
+        if self.open || self.page_tab().is_some() {
+            self.connect_info(client);
+        }
         if !self.open {
+            self.draft.conceal();
             return None;
         }
-        self.connect_info(client);
-        egui::SidePanel::right("native-geni")
-            .default_width(300.0)
-            .show(ctx, |ui| {
-                let mut destination = reply_destination;
-                ui.horizontal(|ui| {
-                    ui.strong("Ask Geni");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            self.open = false;
-                            self.suppress_navigation();
-                        }
-                    });
-                });
-                if let Some(error) = &self.error {
-                    ui.label(error);
-                }
-                let mut read = Vec::new();
-                if !self.attention.is_empty() {
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .id_salt("request-notices")
-                        .max_height(165.0)
-                        .show(ui, |ui| {
-                            for alert in &self.attention {
-                                let row = ui.push_id((alert.id.session, alert.id.request), |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(&alert.label);
-                                        if ui
-                                            .small_button(if alert.question {
-                                                "Answer"
-                                            } else {
-                                                "Review"
-                                            })
-                                            .clicked()
-                                        {
-                                            destination = Some(Destination::Review(alert.id));
-                                        }
-                                    })
-                                });
-                                if alert.unread && row.response.rect.intersects(ui.clip_rect()) {
-                                    read.push(alert.id);
-                                }
-                            }
-                        });
-                }
-                if !read.is_empty()
-                    && matches!(
-                        client.call(Action::ReadAttention { ids: read.clone() }),
-                        Ok(Reply::Ok)
-                    )
-                {
-                    for alert in &mut self.attention {
-                        if read.contains(&alert.id) {
-                            alert.unread = false;
-                        }
-                    }
-                }
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("geni-history")
-                    .max_height((ui.available_height() - 55.0).max(90.0))
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for (prompt, reply) in &self.messages {
-                            ui.strong("You");
-                            ui.label(prompt);
-                            ui.strong("Geni");
-                            ui.label(reply);
-                            ui.add_space(10.0);
-                        }
-                        if self.messages.is_empty() && self.attention.is_empty() {
-                            if self
-                                .connection
-                                .as_ref()
-                                .is_none_or(|connection| !connection.connected())
-                            {
-                                ui.label("Connect an AI model to ask Geni questions.");
-                                if ui.button("Set up AI").clicked() {
-                                    destination = Some(Destination::AiConnection);
-                                }
-                            } else {
-                                ui.label("Ask Geni to open a screen or help with your work.");
-                            }
-                        }
-                        if let Some(screen) = self.offered_screen {
-                            let label = if screen == GeniScreen::AiConnection {
-                                "Set up AI".to_owned()
-                            } else {
-                                format!("Open {}", screen_name(screen))
-                            };
-                            if ui.button(label).clicked() {
-                                self.offered_screen = None;
-                                destination = Some(screen.into());
-                            }
-                        }
-                        if let Some(pending) = &self.pending {
-                            ui.strong("You");
-                            ui.label(&pending.message);
-                            ui.label("Geni is answering…");
-                        }
-                    });
-                if self.draft.starts_with('/') {
-                    ui.horizontal_wrapped(|ui| {
-                        for command in [
-                            "/connect-profile",
-                            "/email-agent",
-                            "/slack-agent",
-                            "/jira-agent",
-                            "/calendar",
-                            "/team",
-                            "/github-agent",
-                        ] {
-                            if command.starts_with(self.draft.trim())
-                                && ui.small_button(command).clicked()
-                            {
-                                self.draft = command.into();
-                            }
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    let input = ui.add(
-                        egui::TextEdit::singleline(&mut self.draft)
-                            .char_limit(4_000)
-                            .desired_width((ui.available_width() - 52.0).max(100.0))
-                            .hint_text("Ask Geni or type / for skills"),
-                    );
-                    let enter =
-                        input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    if (enter
-                        || ui
-                            .add_enabled(self.pending.is_none(), egui::Button::new("Send"))
-                            .clicked())
-                        && self.pending.is_none()
-                        && !self.draft.trim().is_empty()
-                    {
-                        destination = self.send(client).or(destination);
-                        input.request_focus();
-                        ctx.request_repaint();
-                    }
-                });
-                destination
-            })
-            .inner
-    }
-}
-
-fn local_reply(message: &str) -> Option<(&'static str, Destination)> {
-    let command = message.trim().to_lowercase();
-    let setup = match command.as_str() {
-        "/connect-profile" => Some((
-            "Choose an installed CLI and add a named profile, then sign in with the provider.",
-            Destination::Profiles,
-        )),
-        "/email-agent" => Some((
-            "Choose the profile that can read the mailbox, then select Connect and check.",
-            Destination::Service(Service::Email),
-        )),
-        "/slack-agent" => Some((
-            "Choose the profile connected to Slack, then select Connect and check.",
-            Destination::Service(Service::Slack),
-        )),
-        "/jira-agent" => Some((
-            "Choose the profile connected to Jira, then select Connect and check.",
-            Destination::Service(Service::Jira),
-        )),
-        "/calendar" => Some((
-            "Choose the profile that can read the calendar, then select Connect and check.",
-            Destination::Service(Service::Calendar),
-        )),
-        _ => None,
-    };
-    if setup.is_some() {
-        return setup;
-    }
-    if matches!(
-        command.as_str(),
-        "/scheduled" | "scheduled jobs" | "show scheduled jobs" | "open scheduled jobs"
-    ) {
-        Some(("I opened Scheduled jobs.", Destination::Scheduled))
-    } else if matches!(
-        command.as_str(),
-        "/tasks" | "tasks" | "show tasks" | "open tasks"
-    ) {
-        Some(("I opened Tasks.", Destination::Tasks))
-    } else if matches!(
-        command.as_str(),
-        "/agents" | "agents" | "show agents" | "open agents"
-    ) {
-        Some(("I opened Agents.", Destination::Agents))
-    } else if matches!(command.as_str(), "/inbox" | "show inbox" | "open inbox") {
-        Some((
-            "I opened Inbox. Choose an agent profile that already has access to the service.",
-            Destination::Inbox,
-        ))
-    } else if matches!(
-        command.as_str(),
-        "/meetings" | "show meetings" | "open meetings" | "show calendar"
-    ) {
-        Some(("I opened Meetings.", Destination::Meetings))
-    } else {
-        None
+        self.history_request(client);
+        self.place(ctx, client, around).or(reply_destination)
     }
 }
 
@@ -553,6 +501,68 @@ fn screen_name(screen: GeniScreen) -> &'static str {
         GeniScreen::EmailSetup => "Email setup",
         GeniScreen::SlackSetup => "Slack setup",
         GeniScreen::JiraSetup => "Jira setup",
+        GeniScreen::GithubSetup => "GitHub setup",
         GeniScreen::CalendarSetup => "Calendar setup",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_passive_focus_after_send_releases_an_update() {
+        let ctx = egui::Context::default();
+        let mut chat = Geni {
+            open: true,
+            ..Default::default()
+        };
+        let editor = chat.draft.editor();
+        let frame = |chat: &mut Geni, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut field = String::new();
+                    let response = ui.add(egui::TextEdit::singleline(&mut field).id(editor));
+                    response.request_focus();
+                    chat.track_send_focus(ctx);
+                });
+            });
+        };
+        frame(&mut chat, vec![]);
+        assert!(
+            !chat.idle_after_send(&ctx),
+            "a deliberate focus is protected"
+        );
+        chat.focus_after_send = Some(editor);
+        frame(&mut chat, vec![]);
+        assert!(chat.idle_after_send(&ctx));
+        for event in [
+            egui::Event::Ime(egui::ImeEvent::Preedit("例".into())),
+            egui::Event::Paste("draft".into()),
+            egui::Event::PointerButton {
+                pos: egui::Pos2::ZERO,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text(" ".into()),
+        ] {
+            chat.focus_after_send = Some(editor);
+            frame(&mut chat, vec![event]);
+            frame(&mut chat, vec![]);
+            assert!(!chat.idle_after_send(&ctx));
+        }
+        chat.focus_after_send = Some(editor);
+        chat.draft.text = " ".into();
+        assert!(!chat.idle_after_send(&ctx));
+        assert!(chat.reload_reason().is_some());
+        chat.draft.connection_changed();
+        assert!(chat.draft.needs_review());
+        assert!(!chat.idle_after_send(&ctx));
+        assert!(chat.reload_reason().is_some());
     }
 }

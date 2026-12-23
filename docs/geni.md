@@ -1,6 +1,22 @@
 # Ask Geni
 
-Open **Ask Geni** in the desktop title bar or on a paired phone. The conversation is the entire Geni interface. Use plain language, or type `/` for available skills and shortcuts. Togle’s To-do, Agents, Meetings and Settings are where you work.
+Open **Ask Geni** in the desktop title bar or on a paired phone. The conversation is the entire Geni interface. Use plain language, or type `/` for available skills and shortcuts. Geni opens the relevant part of Tasks, Agents, Inbox, Meetings or Settings as you work.
+
+When an agent needs you, **Ask Geni** lists the account, session and device above the message box. Choose **Answer** for a question or **Review** for an approval to open the matching session. Reading the notice clears its unread count. The action stays available until the request is resolved.
+
+## Choose where Geni runs
+
+On your phone, open **Ask Geni**. Each computer or VPS becomes available as soon as it confirms access. The first time, if only one host allows Geni, Togle selects it after checking the group. Otherwise choose one. Check **Geni runs on** above the conversation. Every question, including a shortcut, uses that host’s AI model, account and preferences.
+
+If the host is offline or the model cannot answer, your question stays in the composer. Togle won’t send it to another host. When switching computers, **Keep my draft** takes you back to the original host. **Discard draft and switch** removes the unsent question and opens the other host. Neither choice sends a message.
+
+Asking Geni to open Inbox or Meetings on a phone opens the [group view](device-group.md) on the phone. Each source shares only what the phone is allowed to see. Geni on a VPS cannot use the phone to read another computer’s Inbox. Check the computer named on each review before you approve work. You can read shared briefs and request preparation on a phone. Live meeting tools stay on the desktop.
+
+If the phone shows **Phone access is off**, open **Settings → Devices** on that computer, select the phone and choose **Review Geni access**. For a VPS in Native Dev, open **Share a VPS project** on the managing computer. Select the phone and choose **Ask Geni on this VPS**. Review the server connection and phone access separately. The [headless host commands](../native/README.md#device-enrollment) also support this setup.
+
+To continue a saved conversation, also choose **Share Ask Geni history**. This lets the phone read, add to and clear that conversation. With only **Ask Geni** enabled, the host keeps short-term context for that phone separately. The phone sends the current question and a reference to the last reply. Earlier saved conversations stay private.
+
+Geni can explain a requested change. Togle shows the actual review and result separately. Check the task, time and profile before confirming a schedule. A failed model request leaves the schedule unchanged. A change in account, device access or the reviewed schedule can invalidate a confirmation.
 
 ## Talk to Geni
 
@@ -14,24 +30,24 @@ Type `/models`. Pick from the models offered by this desktop connection or choos
 
 Geni is your personal assistant. It tracks shared agents, explains what needs a decision, and helps prepare and follow meetings. Workers keep their own sign-ins and sessions. In **Settings → Assistant settings**, edit **Assistant name** and save it. The name belongs to this workspace and manager account. It follows that assistant to the phone. A reviewed message or delegation tells the worker who sent it on your behalf.
 
-The chat header shows the desktop and model. Type `/activity` for running work, recent requests, upcoming jobs and model connections.
+Type `/activity` to ask the desktop model about current work. The desktop counts each live agent session once. Extra terminal tabs, sign-ins and stopped sessions are excluded. A paired phone sees counts only for the shared project. Schedule totals require Tasks access.
 
 | What you see | What it means |
 | --- | --- |
-| Local checks · AI idle | Togle checks shared activity locally. No AI request is running. |
+| Geni is answering | The desktop has submitted your question to its configured AI model. |
 | AI checks changes when needed | You enabled AI suggestions. The desktop can request a check when relevant work changes and usage permits. |
 | Reading agent updates | The assistant is reading existing evidence. The workers stay undisturbed. |
 | Comparing agent progress | The assistant is using your selected AI to interpret those results. |
 | Planning next steps | Geni is comparing the selected sessions against your goal and can draft messages for your review. |
-| Local · No AI call | Togle answered without a model. |
+| Scheduled tasks | The desktop has supplied a review or the result of your action. |
 | Geni is paused | Monitoring and scheduled calls are on hold. You can still read saved chats. |
 
-Try “Who are you?”, “What are you doing right now?” or “Which model are you using?” Togle answers these questions locally. While idle, the header shows the configured model. During a request, Togle reports the model selected by the provider adapter, which can change when conserving usage. Each new answer keeps its own model label. Private meeting activity stays on the desktop.
+Try “Who are you?”, “What are you doing right now?” or “Which model are you using?” Each question goes to the selected desktop model. The header identifies the active connection. Each new reply keeps its own model label. Private meeting activity stays on the desktop.
 
 ## Try it with two agents
 
 1. Connect an AI plan or API model in Settings. Each agent continues using its own sign-in and permissions. A text-only model can answer questions. Choose a model with action support to propose changes.
-2. Say “Show agent updates” for a report grouped by decision, problem and status. It follows changed sessions while open, preserves your draft and leaves chat history alone. Choose **View all sessions** to browse beyond the first 24. Use `/updates Claude` for a filtered reply in chat. Both read shared activity without asking workers to respond, marking a chat read or making a model request. Search can combine words from a project, computer, agent, title or status. A finished turn by itself doesn't tell you whether a task succeeded.
+2. Say “Show agent updates” for a report grouped by decision, problem and status. It follows changed sessions while open, preserves your draft and leaves chat history alone. Choose **View all sessions** to browse beyond the first 24. Use `/updates Claude` for a filtered reply in chat. The desktop model answers the request. Browsing the resulting list keeps the original agent chats unread and sends no input to workers. Search can combine words from a project, computer, agent, title or status. A finished turn by itself doesn't tell you whether a task succeeded.
 3. Ask “Get updates from Codex and tell me what to do next.” Geni can compare recent evidence from up to eight sessions with the last matching saved update, when one exists. It sends that context and your request to the selected model. Ask for a follow-up in the same message to review a proposed action. Open a source to see the original conversation in Agents. Compare suspected duplicates and keep both or review a stop. The same question from several sessions can be answered once for the recipients you choose. Permission requests stay separate.
 4. Ask “Tell the tests agent to prioritize the login regression.” Review the recipient, computer and proposed text. Sending adds the message to the original session. It may be queued if the agent is busy. **Activity** links back to the session. A changed request, session or destination can require a fresh review.
 
@@ -39,7 +55,30 @@ Geni can read context and propose actions. Changes require your review or an app
 
 Type `/pause` to pause Geni for this desktop and phones using this workspace. It stops Geni's suggestions and screen monitoring, ends its timed grants and skips scheduled work due during the pause. Agents, ordinary controls, meeting notes and any recording continue. Switch between **General history** and **Meeting history** to read saved chats, including earlier preparation chats. You can copy text while paused. Live and post-call questions remain private to the desktop and stay out of this history. Resume to see recent changes. Choose a display again to resume monitoring. Closing the panel or switching phone tabs leaves the desktop running.
 
+## Background checks in Native Dev
+
+Ask “Set up my Inbox and Meetings” for both. Switch between **Email** and **Calendar** to review them separately. Each service requires a separate confirmation. A host grants setup of Email, Slack and Jira together. GitHub and Calendar each have a separate setup permission. You can also ask for one service, for example “Set up a calendar agent”, or use `/email-agent`, `/slack-agent`, `/jira-agent`, `/github-agent` or `/calendar`. Geni opens a review after asking the selected model. The two device labels answer different questions.
+
+- **Geni runs on Work PC** tells you where the conversation and AI connection live.
+- **Run on TSOL** tells you which host will use its own profile for the background check.
+
+An existing connection takes priority. When you start a new check, Togle recommends an eligible VPS. You can name a host when asking “Set up email on Work PC” or “Check email on TSOL every weekday”. Only the requested host receives the request for setup options. If the host is missing, choose **Show all devices** to pick another one. Pick a profile that already has access to the service. Choose **Check once** to try it. Choose **Check now and schedule** to turn on recurring checks after the first successful account check. Reopen setup to pause or resume a check. The [Native Dev guide](../native/README.md#background-checks-in-ask-geni) lists current permissions, cadence and profile requirements.
+
+Use **Check status** in Inbox or Meetings to see when a worker last published an update and whether it is still checking. If a check fails, look at the time of the last update before acting on the list. **Manage Email with Geni** opens a draft for the displayed host. Review it before sending. Use the equivalent action for GitHub, Slack, Jira or Calendar.
+
+For an ordinary scheduled task, ask “Review builds every weekday at 9 AM on TSOL”. The time is local to TSOL. If you leave the host out, Togle can recommend an eligible VPS. Review the project, worker, date and time before saving. A request for a specific computer stays unassigned if that computer cannot take the work.
+
+Revoking access pauses the checks that device set up. Restoring access leaves them off. Ask the original device to set up the service again, review the profile and choose **Verify again and schedule**. The host checks the original service account before resuming the same job.
+
+For a VPS, ask “Help me set up Togle on my VPS” or use `/setup-vps`. The phone shows a guide without opening another device’s window. On the managing desktop started with `npm run dev:live -- my-vps`, the [private setup form](development.md#pair-devices) uses the SSH target selected at launch. Keep invitations, passwords, recovery keys and sign-in codes out of chat.
+
+After pairing, select your phone or the managing computer under **Share a VPS project**. You can read messages and meeting briefs without permission to schedule agents. To set up background checks from the phone, enable the corresponding controls, review the changes and apply them on the named VPS. Ask Geni to set up the service separately. The phone still uses Geni on the computer you selected.
+
+To ask Geni on the VPS itself, select the paired phone, then **Ask Geni on this VPS**. If the VPS has no AI connection, the form can offer an existing Codex sign-in. Review the profile and connect it. Phone access stays off until you choose **Allow Ask Geni on this phone** and confirm on the named VPS. You can now choose the VPS in Ask Geni on the phone. **Share saved Geni history** is optional. You can stop sharing history and keep asking questions.
+
 ## Set up my team
+
+The following team skills describe the Electron reference experience. Native Dev currently uses the reviewed checks above for connected profiles.
 
 Say “Help me set up my team” or ask for a specific role. The six built-in skills ship as [SKILL.md files](../src/main/geni/skills). Geni can read the matching instructions on demand and guide you one step at a time.
 
@@ -58,20 +97,20 @@ Say “Help me set up my team” or ask for a specific role. The six built-in sk
 4. Say “Check my Jira” to verify access. Geni asks the selected agent for private summaries and drafts. Permissions depend on your CLI and provider. A saved assignment still needs a successful check.
 5. After a successful subscription check, say “Schedule Jira every weekday at 8:30 am.” Confirm the profile and host time in chat. The desktop must have a current allowance above the reserve. A paid API check requires confirmation for each run.
 
-On an authorized phone, ask for an existing check and read the report in chat. Set up profiles and schedule service checks on the desktop. Say “Remove Jira agent” to remove an assignment. Replacing or removing an assignment cancels its schedule and leaves the CLI profile, its sessions and provider access intact.
+In the original app, an authorized phone can ask for an existing check and read the report in chat. Set up profiles and schedule service checks on the desktop. Say “Remove Jira agent” to remove an assignment. Replacing or removing an assignment cancels its schedule and leaves the CLI profile, its sessions and provider access intact.
 
-## Scheduled jobs in To-do
+## Scheduled jobs in Tasks
 
-Open **To-do → Scheduled jobs** or ask “Show my scheduled jobs”. Choose **Schedule job** to pick a worker, instructions and a one-time or weekday run. You can also type `/schedule-agent Review project milestones`. Edit ordinary jobs, see their next run, pause or resume them and confirm removals. Change a service review’s weekday time on desktop in To-do or ask Geni in chat. **Recent runs** shows reports. The host desktop must be awake and running Togle.
+Open **Tasks → Scheduled** or ask “Show my scheduled jobs”. Choose **Schedule a task** to pick a worker, instructions and a one-time or weekday run. You can also type `/schedule-agent Review project milestones`. Edit ordinary jobs, see their next run, pause or resume them and confirm removals. Change a service review’s weekday time on desktop in Tasks or ask Geni in chat. Open a row for its history and reports. The host desktop must be awake and running Togle.
 
-## Work through To-do
+## Work through Tasks
 
-Geni checks the current desktop list hourly while Togle is running. These checks use no model tokens. To change the interval, say “Check my to-dos daily”, type `/checks` or open **To-do → Scheduled jobs**. Choose **Hourly**, **Daily** or **Off** and save. Daily checks use the desktop’s local time. A live meeting defers checks. Pause suspends them.
+Togle’s task scheduler checks the desktop list at the interval you select. Questions you send to Geni about the list use the desktop model. To change the interval, say “Check my to-dos daily” or type `/checks` to open **To-do checks**. Choose **Hourly**, **Daily** or **Off** and save. Daily checks use the desktop’s local time. A live meeting defers checks. Pause suspends them.
 
 1. Say “Work through my to-dos”. Choose up to 12 existing items in the order you want them started. Items containing a command shortcut or an inbox request require separate handling.
 2. Review the agent, desktop, working folder and remaining allowance. If needed, choose a local project folder on the desktop. The first selected task can start right away. A queue requires a confirmed sign-in and a current subscription allowance above your reserve. Starting a task can use that agent’s plan.
 3. Choose **Start task** or **Start first and queue…**. Geni links the session to its original item. Each subsequent check can start one more approved item once the previous agent has replied and is idle. It waits for available usage. Changed items, a changed account or project, failed work and uncertain delivery require review. Unselected items and later additions stay out.
-4. Open the linked session, check the result and review completion before checking the item off. To cancel pending work, open **To-do checks** and clear the queue. Started sessions stay in Agents. On Android these checks use the selected desktop’s list. The phone’s own To-do tab remains separate.
+4. Open the linked session, check the result and review completion before checking the item off. To cancel pending work, open **To-do checks** and clear the queue. Started sessions stay in Agents. On Android these checks use the selected desktop’s list. Personal tasks on the phone remain separate.
 
 ## Coordinate several agents
 
@@ -125,7 +164,7 @@ Open **Usage & reserve** to inspect reported limits, reset times, usage and cost
 | `/delegate` | Choose the sessions to check. A release check sends their titles and statuses plus instructions to investigate missing evidence. Pick a fixed worker or allow selection among approved workers with a current allowance above reserve. Geni favors more headroom, then less concurrent work. Recent starts count even before the worker’s first update. |
 | `/task` | Give a custom instruction to one worker. Check its folder and any metered or unknown usage before starting. |
 | `/inbox` | Select a trusted worker with existing work-mail access and enable **Company inbox** in its settings. This reserves it for inbox calls. Try `/inbox weekdays 08:30` to review a recurring check. When several workers qualify, choose which one has the right access. Geni asks the worker for urgent decisions, short summaries and draft replies. You can copy a draft or create a to-do. |
-| `/schedule-agent` | Review a one-time or weekday run in the selected desktop's time zone. Open **To-do → Scheduled jobs** for status, next run, pause or removal. A pre-meeting check has its own time. A later calendar edit does not move it. |
+| `/schedule-agent` | Review a one-time or weekday run in the selected desktop's time zone. Open **Tasks → Scheduled** for status, next run, pause or removal. A pre-meeting check has its own time. A later calendar edit does not move it. |
 
 Automatic routing and scheduled work require recent subscription readings. Unknown or separately billed usage is ineligible. A call scheduled after a reported reset still needs a fresh allowance at dispatch. The desktop app must be running, connected and able to reach the selected worker. Missed runs are skipped. Review an unconfirmed delivery in the worker before trying again. Geni can reuse an active check or a recent unchanged result, including when you picked the same sources in a different order. Release reports can be reused for 15 minutes and on-demand inbox summaries for two minutes. A reused report is not a fresh mailbox scan.
 
@@ -135,7 +174,7 @@ Geni doesn't connect directly to mail or send email. The inbox instruction reque
 
 Open **Settings → Assistant settings → What Geni remembers** or type `/memory` on desktop or phone. Try “Remember that I want blockers first” or `/remember Keep meeting replies to one sentence`. Check where it applies and select **Save preference**. You can edit or forget individual preferences. Up to five relevant hints can accompany an AI request. Your current instruction takes precedence.
 
-**Learn my habits** is on by default. Togle uses your choices on this desktop and its authorized phones. It does this locally without a model call. The following examples show when something changes.
+**Learn my habits** is on by default. The desktop tracks your choices across this computer and its authorized phones. It includes relevant preferences when you ask Geni a question. The following examples show when something changes.
 
 | What you do | How Geni adapts |
 | --- | --- |
@@ -165,7 +204,7 @@ Grant access only to a trusted phone. Repeat the grant in each workspace you wan
 
 ## Prepare and run a meeting
 
-**Before.** Type `/meetings`. Schedule in Togle, select a connected calendar or prepare without a date. The desktop’s time zone applies on both devices. In **Agents & sessions**, pick a group or individual conversations. Ask about the goal, use `/agenda` or `/risks`, then follow up from either device. Prepared answers keep their original wording. A new question reads fresh evidence. **Message an agent** opens a separate review. Connecting a source sends nothing to it.
+**Before.** Type `/meetings`. Schedule in Togle, select a connected calendar or prepare without a date. In the Rust apps, the agenda uses the time zone of the device where you’re viewing it. A recurring check still uses the clock of the computer that runs it. In **Agents & sessions**, pick a group or individual conversations. Ask about the goal, use `/agenda` or `/risks`, then follow up from either device. Prepared answers keep their original wording. A new question reads fresh evidence. **Message an agent** opens a separate review. Connecting a source sends nothing to it.
 
 **Start on desktop.** Get everyone’s agreement before taking notes, recording or sharing information. Choose the transcript alone or a specific display. Starting from a prepared event brings its brief into the call. When a display is selected, a snapshot can go to the configured vision model with a request or automatic reply. A disconnected screen is never silently replaced. Turn off monitoring or pause Geni to stop sampling.
 
@@ -173,9 +212,25 @@ Grant access only to a trusted phone. Repeat the grant in each workspace you wan
 
 **After.** Check which sessions changed, ask for the next steps or compare the decision with agent work. Read each proposed handoff before sending. With meeting history off, the last transcript is available for follow-up until another meeting begins. Explicitly saved recordings have a separate lifetime. Live and follow-up chat stay out of synced Geni history. The phone has no live call interface. A message, image or transcript you deliberately share with a worker becomes part of that worker's own context.
 
-## Optional calendar setup
+## Check a calendar through an agent
 
-A local event needs no calendar account. Connect a provider from **Geni settings → Calendars** on desktop. Enter your registered desktop client details there, or set the following environment variables before launching Togle. Use your organization's approved registration. Never put credentials in a skill, chat message or source file.
+Ask Geni to “set up my calendar agent” or open **Meetings → Calendars** on the desktop. Pick a CLI profile that already has a calendar MCP connection and choose **Check calendar**. You can use your email agent’s profile or a different profile. Pick each work or personal profile separately, even if they share a folder.
+
+A check reads the primary calendar from yesterday through the next seven days. You can refresh from a paired phone. A successful first check on a subscription profile with a current allowance lets you enable **Check every 30 minutes**. The host needs to be running, online and above its usage reserve. Each check uses the CLI profile’s allowance. Togle leaves automatic checks off initially and keeps metered profiles manual. A missing or ambiguous MCP sign-in or an invalid response stops recurring checks for that connection. A temporary service error leaves the next scheduled check in place. Previous findings and meetings are retained.
+
+Meetings from an agent are read-only. Use the original calendar to change an event or send invitations. In **Agent profiles**, explicitly choose which verified profiles can provide preparation sources. Disconnecting stops checks and removes imported events from the agenda. Togle keeps the preparation for meetings you worked on.
+
+### How service checks work
+
+Each check starts a private background session on the selected host and CLI profile. No separate Togle sign-in to the service is needed. Togle supplies a JSON-RPC request and asks the agent to use its connected MCP tools. Inbox uses `inbox.list` with a service name and a limit of five decisions. Calendar uses `calendar.list` with the UTC time range and a limit of 32 occurrences. The agent must return one JSON response with the matching request ID. See the [request format](../src/shared/agent-request.ts) and [reply validation](../src/main/geni/agent-reply.ts).
+
+Togle checks the response before updating local records. A missing or malformed reply leaves earlier records intact. A partial calendar can add or update meetings, and only a complete check can remove missing meetings within its range. The agenda flags partial, stale and out-of-range results. A changed calendar ID stops automatic checks. Review the account in the CLI and reconnect it in Meetings.
+
+These are read-only instructions to the CLI. The CLI and its MCP server enforce tool permissions. Use read-only access for these connections where available. The agent can make mistakes, and the CLI may keep its own session history. Togle cannot independently confirm that the agent retrieved every event. Check the original service for time-sensitive decisions.
+
+## Optional direct calendar setup
+
+A local event needs no calendar account. To send invitations from Togle, connect a provider directly from **Meetings → Calendars** on desktop. Enter your registered desktop client details there, or set the following environment variables before launching Togle. Use your organization's approved registration. Never put credentials in a skill, chat message or source file.
 
 | Calendar | Registration |
 | --- | --- |
@@ -187,6 +242,8 @@ Sign in using the system browser. Togle uses a temporary local callback port. **
 ## Data and verification
 
 Geni saves its account bindings, assistant names, settings, goals, conversations, learning records, preparation, skills, job history and review receipts in the desktop's encrypted app storage. Use **Clear this chat** in settings to clear a saved conversation. The connection chosen for a request can receive relevant session information, tool results, meeting excerpts and any selected image. The manager does not need the worker's own sign-in. Review the permissions and retention settings of each provider and worker, especially for workplace data.
+
+For design review, [build the prototype](prototype/README.md#build-and-check) and open [one page](prototype/index.html) for desktop and phone. It includes the [first-use draft](prototype/README.md#step-0--connect-ai), [Scheduled in To-do](prototype/index.html#scheduled) and [terminal layouts](prototype/index.html#terminal) with sample data.
 
 For development, run `npm run typecheck`, `npm test`, `npm run test:geni:ui` and `npm run test:give` from the desktop checkout. For the phone, run `npm --prefix mobile run typecheck`, `npm --prefix mobile run lint` and `npm --prefix mobile test -- --runInBand`. Tests use isolated accounts, provider responses and device fixtures. The desktop flow uses the built renderer. The Give test runs the real bridge and agent runner against a local model fixture and a stand-in worker. Calendar sign-in, OS capture permissions and physical device audio need separate testing in the target environment.
 

@@ -3,7 +3,7 @@ import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
-import { caughtOnEnter, CLEAR_LINE, isLeftArrow, leftLeaves, LEFT_NOTE, noteFor, promptIsEmpty, TypedLine } from '@shared/screen-guard'
+import { AttachedKeys } from '@shared/screen-guard'
 import { TERMINAL_DISCONNECTED, TERMINAL_INPUT, TERMINAL_INPUT_WINDOW, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize } from '@shared/remote-terminal'
 import type { DeviceTasks } from '@shared/reach'
 import { DARK_TERMINAL, LIGHT_TERMINAL } from '@shared/terminal-colors'
@@ -138,13 +138,13 @@ function TerminalSurface({ taskKey, screenId, guard, active = true, focused = ac
   const [remoteError, setRemoteError] = useState('')
   const [reconnect, setReconnect] = useState(0)
   const reachable = useRef(remoteOnline)
-  const updateRemote = useRef<() => void>(undefined)
+  const updateView = useRef<() => void>(undefined)
   const upload = useRef<((files: Attached[], words?: string) => Promise<void>) | undefined>(undefined)
   const canUploadNow = useRef(canUpload)
   canUploadNow.current = canUpload
   reachable.current = remoteOnline
   useEffect(() => {
-    updateRemote.current?.()
+    updateView.current?.()
   }, [active, remoteOnline, reconnect])
   useEffect(() => {
     if (!note) return
@@ -606,32 +606,15 @@ function TerminalSurface({ taskKey, screenId, guard, active = true, focused = ac
       }
     }
     element.addEventListener('paste', pasted, true)
-    const line = new TypedLine()
+    const line = new AttachedKeys()
     const typed = term.onData((data) => {
       if (replaying) return
       const guard = commandGuard.current
-      // The Left arrow at an empty prompt takes Claude Code's and Codex's screens to their list of every session, as /exit does:
-      // not sent. With text in the prompt it only moves the cursor, and goes through.
-      if (guard && leftLeaves(guard) && isLeftArrow(data) && promptIsEmpty(visibleRows(term), (row, column) => isDim(term, row, column)) === true) {
-        setNote(LEFT_NOTE)
-        return
-      }
-      // Enter with /resume or /exit on the line (or highlighted in the agent's command list): not sent. The line is emptied, so
-      // that the next Enter does not send it either, and the note says what to do instead.
-      if (guard && data === '\r') {
-        const caught = caughtOnEnter(guard, visibleRows(term), line.text())
-        if (caught) {
-          line.feed('\x15')
-          setNote(noteFor(caught))
-          sendKeys(CLEAR_LINE)
-          return
-        }
-      }
-      line.feed(data)
-      sendKeys(data)
+      const input = guard ? line.filter(guard, data, () => visibleRows(term), (row, col) => isDim(term, row, col), setNote) : data
+      if (input) sendKeys(input)
     })
     const size = (): void => {
-      if ((remoteDevice && !inView.current) || !element.clientWidth || !element.clientHeight) return
+      if (!alive || !inView.current || !element.clientWidth || !element.clientHeight) return
       try {
         fit.fit()
       } catch {
@@ -644,16 +627,20 @@ function TerminalSurface({ taskKey, screenId, guard, active = true, focused = ac
         lastSize = dimensions = { cols, rows }
         flushKeys()
       }
-      else void api.terminalResize(taskKey, term.cols, term.rows).catch(() => undefined)
+      else if (lastSize?.cols !== term.cols || lastSize.rows !== term.rows) {
+        lastSize = { cols: term.cols, rows: term.rows }
+        void api.terminalResize(taskKey, term.cols, term.rows).catch(() => { lastSize = undefined })
+      }
     }
     let fitFrame = 0
-    const observer = new ResizeObserver(() => {
+    const fitWhenVisible = (): void => {
       cancelAnimationFrame(fitFrame)
-      fitFrame = requestAnimationFrame(size)
-    })
+      if (inView.current) fitFrame = requestAnimationFrame(size)
+    }
+    const observer = new ResizeObserver(fitWhenVisible)
     observer.observe(element)
     if (remoteDevice) {
-      updateRemote.current = () => {
+      updateView.current = () => {
         if (inView.current && reachable.current) openRemote()
         else {
           if (resume) release(resume)
@@ -664,12 +651,15 @@ function TerminalSurface({ taskKey, screenId, guard, active = true, focused = ac
           if (!reachable.current) setDrawn(true)
         }
       }
-      updateRemote.current()
-    } else size()
+      updateView.current()
+    } else {
+      updateView.current = fitWhenVisible
+      size()
+    }
     if (inView.current && focused) term.focus()
     return () => {
       alive = false
-      updateRemote.current = undefined
+      updateView.current = undefined
       upload.current = undefined
       if (remoteDevice) stopRemote()
       stop()

@@ -16,7 +16,7 @@ export interface MeetingSource extends GeniTarget {
   canAsk?: boolean
 }
 export function permittedProfile(calendar: GeniCalendarInfo | undefined, worker: GeniWorker | undefined) {
-  return !!(calendar?.connected && calendar.verified && worker?.meetingKey && calendar.access?.profiles.includes(worker.meetingKey))
+  return !!(calendar?.connected && (calendar.agent ? calendar.agent.profileVerified : calendar.verified) && worker?.meetingKey && calendar.access?.profiles.includes(worker.meetingKey))
 }
 export function sessionWorker(view: GeniSnapshot, session: GeniSession) {
   return view.workers.find(w => w.device === session.device && w.runner === session.runner)

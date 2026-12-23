@@ -1,7 +1,7 @@
 import { assistantName } from '../../../src/shared/geni-presence';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { GENI_CALENDARS, geniDate, type GeniEvent, type GeniEventDraft } from '../../../src/shared/geni';
+import { calendarName, geniDate, type GeniEvent, type GeniEventDraft } from '../../../src/shared/geni';
 import { meetingDraft, type GeniPage } from '../../../src/shared/geni-client';
 import { addresses, eventError, guestReview, timeSuggestion } from '../../../src/shared/calendar';
 import { conflicts, meetingTime, suggestedCall, upcoming } from '../../../src/shared/geni-logic';
@@ -15,14 +15,14 @@ function Calendars() {
   return (
     <>
       <Text style={s.h2}>Calendars</Text>
-      <Tip>Connect or disconnect calendars in Geni settings on {view.host}. You can refresh connected calendars here.</Tip>
+      <Tip>Add an agent calendar in Meetings on {view.host}. You can refresh it here.</Tip>
       {view.calendars.map(row => (
         <Card key={row.id}>
-          <Text style={s.title}>{GENI_CALENDARS[row.id]}</Text>
-          <Text style={s.secondary}>{row.connected ? row.account || 'Connected' : 'Not connected'}</Text>
+          <Text style={s.title}>{calendarName(row.id)}</Text>
+          <Text style={s.secondary}>{row.agent ? row.account : row.connected ? row.account || 'Connected' : 'Not connected'}</Text>
           {!!row.syncedAt && <Text style={s.meta}>Last synced {geniDate(row.syncedAt)}</Text>}
           {!!row.error && <Tip warn>{row.error}</Tip>}
-          {row.connected && <Button title="Sync calendar" disabled={state.busy} onPress={() => {
+          {(row.connected || !!row.agent) && <Button title={row.agent?.checking ? 'Checking…' : row.agent ? 'Check now' : 'Sync calendar'} disabled={state.busy || row.agent?.checking} onPress={() => {
             client.change({ op: 'sync', calendar: row.id });
           }} />}
         </Card>
@@ -56,7 +56,7 @@ export function MeetingEditor({ initial, event, saved, cancel }: {
   const notify = external && !!(draft.guests.length || removed.length);
   const changed = original?.version !== event?.version;
   const overlap = conflicts(draft, view.events, original?.id);
-  const connected = view.calendars.filter(row => row.connected);
+  const connected = view.calendars.filter(row => row.connected && !row.agent);
   const free = overlap.length ? timeSuggestion(draft,view,original?.id) : undefined;
   const problem = changed ? 'This meeting changed. Reopen it to edit the latest version.' :
     original?.readOnly ? 'This meeting is managed by the organizer.' :
@@ -79,12 +79,12 @@ export function MeetingEditor({ initial, event, saved, cancel }: {
     <>
       <Text style={s.h2}>{review ? notify ? 'Review invitations' : 'Review meeting' : !dated ? 'Prepare a meeting' : original?.start ? 'Edit meeting' : 'Schedule a meeting'}</Text>
       {!original && !review && dated && view.memory?.defaultMeeting && Number(minutes) === view.memory.defaultMeeting.minutes &&
-        <Text style={s.meta}>Usual length · {minutes} minutes{external && calendar === view.memory.defaultMeeting.calendar && ' · ' + GENI_CALENDARS[calendar]}</Text>}
+        <Text style={s.meta}>Usual length · {minutes} minutes{external && calendar === view.memory.defaultMeeting.calendar && ' · ' + calendarName(calendar)}</Text>}
       {review ? (
         <Card>
           <Text style={s.title}>{draft.title}</Text>
           <Text style={s.text}>{geniDate(start!, view.zone)} · {view.zone} · {draft.minutes} min</Text>
-          <Text style={s.secondary}>{GENI_CALENDARS[calendar]}{notify?' will notify affected guests.':''}</Text>
+          <Text style={s.secondary}>{calendarName(calendar)}{notify?' will notify affected guests.':''}</Text>
           {!!invite.length && <Text selectable style={s.text}>Invited · {invite.join(', ')}</Text>}
           {!!update.length && <Text selectable style={s.text}>Updated · {update.join(', ')}</Text>}
           {!!removed.length && <Text selectable style={s.text}>Removed · {removed.join(', ')}</Text>}
@@ -101,7 +101,7 @@ export function MeetingEditor({ initial, event, saved, cancel }: {
                 <Text style={s.section}>Calendar</Text>
                 {(!original || original.calendar === 'local') && <Item icon="calendar" title="Togle" detail="No invitations" selected={!external} onPress={() => setCalendar('local')} />}
                 {connected.filter(row => !original || original.calendar === 'local' || row.id === original.calendar).map(row => (
-                  <Item key={row.id} icon="calendar" title={GENI_CALENDARS[row.id]} selected={row.id === calendar}
+                  <Item key={row.id} icon="calendar" title={calendarName(row.id)} selected={row.id === calendar}
                     detail={row.account} onPress={() => setCalendar(row.id)} />
                 ))}
                 {!connected.length && <Text style={s.secondary}>Connect Google or Outlook on {view.host} to send invitations.</Text>}
@@ -165,7 +165,7 @@ function Preparation({event}: {event: GeniEvent}) {
       <Card>
         <Text style={s.h2}>{title}</Text>
         <Text style={s.secondary}>{start ?
-          geniDate(start, view.zone) + ' · ' + view.zone + ' · ' + minutes + ' min · ' + GENI_CALENDARS[calendar] :
+          geniDate(start, view.zone) + ' · ' + view.zone + ' · ' + minutes + ' min · ' + calendarName(calendar) :
           event.cancelled ? 'Cancelled · Preparation kept' : 'Private preparation'}</Text>
         {!!guests.length && <Text style={s.meta} selectable>{guests.join(', ')}</Text>}
         {!event.readOnly && !event.past && (

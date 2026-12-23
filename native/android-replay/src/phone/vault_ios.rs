@@ -3,14 +3,18 @@ use aes_gcm::{
     aead::{Aead, Payload},
 };
 use anyhow::{Context, Result, anyhow, ensure};
+use objc2_foundation::NSBundle;
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
     path::PathBuf,
 };
+use togle_native_reach::{AccountSession, JoinedDevice};
 use zeroize::Zeroizing;
 
 const MAX: usize = 256 * 1024;
+const EXPO_BETA_BUNDLE: &str = "app.togle.mobile";
+use super::EXPO_BETA_SCOPE;
 
 #[derive(Clone, Copy)]
 pub enum Record {
@@ -18,6 +22,8 @@ pub enum Record {
     Membership,
     Drafts,
     PictureDrafts,
+    PersonalTasks,
+    GeniDesktop,
 }
 
 impl Record {
@@ -27,12 +33,17 @@ impl Record {
             Self::Membership => "paired-membership",
             Self::Drafts => "chat-drafts",
             Self::PictureDrafts => "chat-picture-drafts",
+            Self::PersonalTasks => "personal-tasks",
+            Self::GeniDesktop => "geni-desktop",
         }
     }
 
     fn limit(self) -> usize {
         match self {
             Self::PictureDrafts => 12 * 1024 * 1024,
+            // Up to 32 drafts plus 32 pending replies, including escaped
+            // Unicode and a separately bounded excerpt per message.
+            Self::Drafts => 2 * 1024 * 1024,
             _ => MAX,
         }
     }
@@ -73,6 +84,74 @@ impl Vault {
     }
 
     pub fn save(&self, record: Record, value: &str) -> Result<()> {
+        self.write(record, value)?
+            .persist(self.0.join(record.name()))?;
+        Ok(())
+    }
+
+    pub fn forget_account(&self) -> Result<()> {
+        match fs::remove_file(self.0.join(Record::Account.name())) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("Could not clear the saved Togle sign-in"),
+        }
+    }
+
+    pub(super) fn expo_personal_tasks(
+        scope: &str,
+        user: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        if scope != EXPO_BETA_SCOPE
+            || !NSBundle::mainBundle()
+                .bundleIdentifier()
+                .is_some_and(|bundle| bundle.to_string() == EXPO_BETA_BUNDLE)
+        {
+            return Ok(None);
+        }
+        read_expo_record(user, "personal-todos-v1", MAX)
+    }
+
+    pub(super) fn recover_expo_pairing(
+        &self,
+        account: &AccountSession,
+        scope: &str,
+        at: u64,
+    ) -> Result<()> {
+        let record = Record::Membership;
+        let path = self.0.join(record.name());
+        if scope != EXPO_BETA_SCOPE
+            || !NSBundle::mainBundle()
+                .bundleIdentifier()
+                .is_some_and(|bundle| bundle.to_string() == EXPO_BETA_BUNDLE)
+            || path.try_exists()?
+        {
+            return Ok(());
+        }
+        ensure!(account.access(at).is_some(), "Sign in to Togle again");
+        let user = account.user();
+        let identity = read_expo_record(user, "reach-identity", 1024)?;
+        let book = read_expo_record(user, "reach-book", MAX)?;
+        let (identity, book) = match (identity, book) {
+            (Some(identity), Some(book)) => (identity, book),
+            (None, None) => return Ok(()),
+            _ => return Err(anyhow!("The saved pairing is incomplete")),
+        };
+        let pairing = JoinedDevice::migrate_legacy_phone(
+            std::str::from_utf8(&identity)?,
+            std::str::from_utf8(&book)?,
+            user,
+            EXPO_BETA_SCOPE,
+            scope,
+            at,
+        )?;
+        match self.write(record, &pairing)?.persist_noclobber(path) {
+            Ok(_) => Ok(()),
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn write(&self, record: Record, value: &str) -> Result<tempfile::NamedTempFile> {
         ensure!(value.len() <= record.limit(), "Device record is too large");
         let key = self.key(true)?;
         let mut nonce = [0; 12];
@@ -91,12 +170,16 @@ impl Vault {
         file.write_all(&nonce)?;
         file.write_all(&data)?;
         file.as_file().sync_all()?;
-        file.persist(self.0.join(record.name()))?;
-        Ok(())
+        Ok(file)
     }
 
     fn key(&self, create: bool) -> Result<Zeroizing<[u8; 32]>> {
-        let entry = keyring::Entry::new("app.togle.native.dev.ios.devices", "v1")
+        let service = match super::device_channel() {
+            "beta" => "app.togle.native.beta.ios.devices",
+            "production" => "app.togle.native.production.ios.devices",
+            _ => "app.togle.native.dev.ios.devices",
+        };
+        let entry = keyring::Entry::new(service, "v1")
             .context("Could not open the Togle key in Keychain")?;
         match entry.get_secret() {
             Ok(key) => {
@@ -112,6 +195,8 @@ impl Vault {
                     && !self.0.join(Record::Account.name()).try_exists()?
                     && !self.0.join(Record::Drafts.name()).try_exists()?
                     && !self.0.join(Record::PictureDrafts.name()).try_exists()?
+                    && !self.0.join(Record::PersonalTasks.name()).try_exists()?
+                    && !self.0.join(Record::GeniDesktop.name()).try_exists()?
                     && !self.0.join(Record::Membership.name()).try_exists()? =>
             {
                 let mut key = Zeroizing::new([0; 32]);
@@ -124,5 +209,23 @@ impl Vault {
             }
             Err(_) => Err(anyhow!("The Togle key in Keychain could not be opened")),
         }
+    }
+}
+
+fn read_expo_record(user: &str, record: &str, limit: usize) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    // Expo's iOS generic password entry uses this service and the account name Togle.
+    let entry = keyring::Entry::new(
+        &format!("app.togle.mobile.v1:account:{user}:{record}"),
+        "Togle",
+    )
+    .context("Could not open the saved pairing in Keychain")?;
+    match entry.get_secret() {
+        Ok(data) => {
+            let data = Zeroizing::new(data);
+            ensure!(data.len() <= limit, "The saved pairing record is too large");
+            Ok(Some(data))
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(anyhow!("The saved pairing in Keychain could not be read")),
     }
 }

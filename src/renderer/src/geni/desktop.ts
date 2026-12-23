@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { assistantStatus } from '@shared/geni-presence'
-import { GeniClient, displayState, type GeniPage } from '@shared/geni-client'
+import { GeniClient, displayState, noticeCount, otherNotices, type GeniPage } from '@shared/geni-client'
 import { geniError, geniRequestId, type GeniSession } from '@shared/geni'
 import type { MeetingPicture, MeetingScreen } from '@shared/geni-media'
 import type { TaskDestination } from '../Tasks'
@@ -83,8 +83,12 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
   }, [client])
   const toggle = useCallback(() => {
     if (open) { setOpen(false); return }
-    const { nav } = interaction.current
-    if (nav.inMeetings && client.get().mode !== 'meeting') client.mode('meeting')
+    const { nav, view, call } = interaction.current
+    const review = !call.listening && (noticeCount(view) + otherNotices(view) > 0)
+    if (review && !client.get().live) {
+      client.home()
+      if (client.get().mode !== 'agents') client.mode('agents')
+    } else if (nav.inMeetings && client.get().mode !== 'meeting') client.mode('meeting')
     show()
   }, [client, open, show])
   const openTask = useCallback((key: string, destination?: TaskDestination) => {
@@ -104,7 +108,7 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
       if (place === 'accounts') { client.push({ page: 'profiles' }); return }
       if (place === 'session' && id) { openTask(id); return }
       if (window.innerWidth < 1160) setOpen(false)
-      if (place === 'agents') nav.openTask('', { view: 'list' })
+      if (place === 'agents') nav.openTask('', { view: 'session' })
       else if (place === 'inbox') nav.follow({page:'inbox',member:id})
       else if (place === 'todo') nav.follow({page:'tasks',workId:id})
       else if (place === 'meetings') nav.meetingList()

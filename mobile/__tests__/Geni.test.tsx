@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text, TextInput } from 'react-native';
+import { AppState, Text, TextInput, View } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { Workspace } from '../src/Workspace';
 import { createPhoneClient, type PhoneState } from '../src/device-client';
@@ -58,9 +58,13 @@ beforeAll(() => {
   }
 });
 
-async function workspace(second = false) {
+async function workspace(second = false, saved = false) {
   mockWrite.mockClear();
   const views: Record<string, GeniSnapshot> = {work: snapshot('Work laptop'), home: snapshot('Mac mini')};
+  if (saved) {
+    views.work.work = {links:[],inbox:[],suggestions:[]};
+    views.work.todos = [{line:0,text:'Release notes',task:'session',done:false}];
+  }
   const phone: PhoneState = {
     standing: 'member', link: 'member', connection: 'on', canPairDevices: true,
     devices: Object.entries(views).slice(0, second ? 2 : 1).map(([device, row]) => ({
@@ -74,7 +78,13 @@ async function workspace(second = false) {
     switch (value.op) {
       case 'discussion': {
         const item = view.work?.inbox.find(row => row.id === value.thread && row.member === value.member);
-        return {op:'discussion',data:item ? [{id:'u1',run:item.run,at:item.at,role:'update',title:item.title,text:item.next}] : []};
+        return {op:'discussion',data:item ? [
+          {id:'u1',run:item.run,at:item.at,role:'update',title:item.title,text:item.next},
+          {id:'u2',run:item.run,at:item.at,role:'user',text:'When is this due?'},
+          {id:'u3',run:item.run,at:item.at,role:'agent',text:'Friday afternoon.'},
+          {id:'u4',run:item.run,at:item.at,role:'user',text:'What should I ask?'},
+          {id:'u5',run:item.run,at:item.at,role:'agent',text:'Ask about the scope.'},
+        ] : []};
       }
       case 'models': return {op: 'models', data: [{id:'small', label:'Fast model', tools:true}]};
       case 'snapshot': return {op: value.op, data: {...view}};
@@ -96,8 +106,17 @@ async function workspace(second = false) {
         const c = value.request.change;
         if (value.request.epoch !== view.epoch) throw Error('Stale action');
         switch (c.op) {
+          case 'todo': {
+            const change = c.change;
+            if (change.action==='done') view.todos = view.todos.map(item=>
+              item.line===change.ref.line && item.text===change.ref.text ? {...item,done:change.done} : item);
+            break;
+          }
           case 'inbox-handle': view.work!.inbox = view.work!.inbox.map(row => row.id === c.id ?
             {...row,handled:c.handled,version:row.version+1} : row); break;
+          case 'read-notices':
+            if (view.notices?.version === c.version) view.notices = {...view.notices, count: 0};
+            break;
           case 'model': view.connection.chatModel = c.model; view.connection.model = c.model || 'planning-test'; break;
           case 'todo-checks': view.checks = {version:1, queued:[], frequency:c.frequency}; break;
           case 'assistant-name': view.assistant = c.name; break;
@@ -125,12 +144,14 @@ async function workspace(second = false) {
     }
   });
   const more = jest.fn(async (_device: string) => {});
+  const refreshGeni = jest.fn();
   let emit!: (value: PhoneState) => void;
   jest.mocked(createPhoneClient).mockImplementation(({onChange}) => {
     emit = onChange;
     onChange(phone);
     return {
       loadMoreSessions: more,
+      refreshGeni,
       ready: Promise.resolve(), joinInvitation: jest.fn(), cancelPair: jest.fn(), queryGeni: query,
       openInvite: jest.fn(), confirmAdd: jest.fn(), cancelAdd: jest.fn(),
       readReport: jest.fn(), close: jest.fn(), answer: jest.fn(), chat: jest.fn(),
@@ -159,8 +180,69 @@ async function workspace(second = false) {
     const children = n.props.children;
     return Array.isArray(children) ? children.flat(Infinity).filter(c => typeof c === 'string').join('') : children;
   });
-  return { query, button, press, field, change, writes, dispose, phone, emit, views, more, labels };
+  const headings = () => tree.root.findAllByType(View).filter(n=>n.props.testID==='turn-heading')
+    .flatMap(n=>n.findAllByType(Text).map(row=>row.props.children));
+  return { query, button, press, field, change, writes, dispose, phone, emit, views, more, labels, refreshGeni, headings };
 }
+
+test('only opening general chat in the foreground acknowledges the current Geni badge', async () => {
+  const {press, writes, views, labels, dispose} = await workspace();
+  const initial = AppState.currentState;
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  try {
+    const version = '1'.repeat(32);
+    views.work.notices = {version, count: 1};
+    views.work.sessions[0].agent = 'Codex · Company';
+    views.work.sessions[0].requests = [{id: 'extra', kind: 'command', text: 'npm run lint', canDecide: true}];
+    AppState.currentState = 'background';
+    await press('Ask Geni');
+    expect(writes()).toEqual([]);
+    await Renderer.act(async () => {
+      AppState.currentState = 'active';
+      for (const [event, listener] of listen.mock.calls) {
+        if (event === 'change') listener('active');
+      }
+    });
+    expect(writes()).toEqual([{op: 'read-notices', version}]);
+    expect(views.work.notices.count).toBe(0);
+    expect(labels()).toContain('Codex · Company needs approval');
+    expect(labels()).toContain('Release notes · ' + views.work.host);
+    expect(labels()).toContain('Review');
+    expect(views.work.sessions[0].requests).toHaveLength(1);
+  } finally {
+    listen.mockRestore();
+    AppState.currentState = initial;
+    await dispose();
+  }
+});
+
+test('an online desktop with no phone grant gives the Devices steps, rechecks and unlocks only on approval', async () => {
+  const {phone, emit, query, press, field, writes, labels, refreshGeni, dispose} = await workspace();
+  const host = phone.devices[0];
+  const publish = (allowed: boolean, revision: number, canAct = true) => Renderer.act(async () => {
+    emit({...phone, devices: [{...host, canAct, geni: {allowed, revision}}]});
+  });
+  try {
+    await publish(false, 2, false);
+    query.mockClear();
+    await press('Ask Geni');
+    expect(labels()).toContain('Desktop connected · Access needed');
+    expect(labels().join(' ')).toContain('Turn on Allow control');
+    await publish(false, 3);
+    expect(labels().join(' ')).toContain('Review Geni access');
+    expect(labels().join(' ')).not.toContain('Turn on Allow control');
+    await press('Check again');
+    expect(refreshGeni).toHaveBeenCalledWith('work');
+    expect(labels()).toContain('Checking access…');
+    await publish(false, 4);
+    expect(labels()).toContain('Check again');
+    expect(query).not.toHaveBeenCalled();
+    expect(field('Ask Geni a question')).toBeUndefined();
+    await publish(true, 5);
+    expect(field('Ask Geni a question')).toBeDefined();
+    expect(writes()).toEqual([]);
+  } finally { await dispose(); }
+})
 
 test('unconfigured AI gives a local desktop action and offers an already connected computer', async () => {
   const {views,phone,emit,query,labels,press,button,field,dispose} = await workspace(true);
@@ -210,7 +292,7 @@ test('only the last question offers profile replies, keeping an unsent message p
 });
 
 test('a private Inbox thread, unsent text, related work and manual schedule run use the selected desktop',async () => {
-  const {views,change,query,press,field,writes,labels,dispose} = await workspace();
+  const {views,change,query,press,field,writes,labels,dispose,headings} = await workspace();
   try {
     const v = views.work;
     v.context = 'work-context';
@@ -229,11 +311,14 @@ test('a private Inbox thread, unsent text, related work and manual schedule run 
     await press('Inbox');
     await press('Budget next step');
     expect(query).toHaveBeenCalledWith('work',{op:'discussion',context:'work-context',member:'mail',thread:'thread'});
+    expect(headings()).toEqual(expect.arrayContaining(['When is this due?', 'What should I ask?']));
+    expect(headings()).not.toContain('Friday afternoon.');
     await change('Ask Email · Work','Private draft');
     await press('Mark handled');
     expect(writes()).toEqual([{op:'inbox-handle',id:'thread',version:2,handled:true}]);
     await press('View task · FIN-12');
     expect(labels()).toContain('Review budget FIN-12');
+    await press('1 source');
     await press('Budget next step');
     expect(field('Ask Email · Work')?.props.value).toBe('Private draft');
     await press('View schedule');
@@ -257,18 +342,20 @@ test('a private Inbox thread, unsent text, related work and manual schedule run 
 });
 
 test('Tasks opens a waiting command in its own session without issuing an answer', async () => {
-  const {phone,emit,button,press,writes,dispose} = await workspace();
+  const {phone,emit,button,press,writes,dispose} = await workspace(false,true);
   try {
     const host = phone.devices[0];
     const task = {...host.tasks[0],pending:[{id:'review',kind:'command' as const,command:'npm run build'}]};
     await Renderer.act(async () => emit({...phone,devices:[{...host,tasks:[task]}]}));
     expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
     await press('Open Release notes');
-    expect(button('Back to Agents')).toBeDefined();
-    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    expect(button('Back to Tasks')).toBeDefined();
+    expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
     await press('Tasks');
     await Renderer.act(async () => emit({...phone,devices:[{...host,canAct:false,tasks:[task]}]}));
-    expect(button('Open Release notes')).toBeUndefined();
+    await press('Open Release notes');
+    expect(button('Back to Tasks')).toBeDefined();
+    expect(button('Approve once')).toBeUndefined();
     expect(writes()).toEqual([]);
   } finally { await dispose(); }
 });
@@ -283,14 +370,22 @@ test('a saved item with a pending request appears once and a second device with 
     await press('Tasks');
     expect(labels().filter(label=>label==='Release checklist')).toHaveLength(1);
     expect(button('Open Release checklist')).toBeDefined();
-    expect(button('Open Release notes')).toBeDefined();
+    expect(button('Open Release notes')).toBeUndefined();
     expect(button('Start Release checklist')).toBeUndefined();
-    expect(button('Important · 2')).toBeDefined();
-    await press('Release checklist');
-    expect(button('Mark done in Togle')).toBeDefined();
+    expect(button('Important · 1')).toBeDefined();
     await press('Open Release checklist');
-    expect(button('Back to Agents')).toBeDefined();
+    expect(button('Back to Tasks')).toBeDefined();
+    expect(button('Mark as done')).toBeDefined();
+    expect(button('YOLO mode')).toBeUndefined();
     expect(writes()).toEqual([]);
+    await press('Mark as done');
+    expect(writes()).toEqual([{op:'todo',change:{action:'done',ref:{line:0,text:'Release checklist'},done:true}}]);
+    expect(button('Reopen task')).toBeDefined();
+    await press('Undo');
+    expect(writes().at(-1)).toEqual({op:'todo',change:{action:'done',ref:{line:0,text:'Release checklist'},done:false}});
+    await press('Open agent');
+    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    expect(labels()).toContain('Work laptop');
   } finally { await dispose(); }
 });
 
@@ -302,7 +397,8 @@ test('starting and scheduling from Tasks opens the selected desktop for review f
     views.work.workers[0].profile = 'Work';
     await press('Ask Geni');
     await press('Tasks');
-    await press('Start Verify the build');
+    await press('Open Verify the build');
+    await press('Start with an agent');
     expect(field('Task instructions')?.props.value).toBe('Verify the build');
     expect(labels()).toContain('Codex · Work · Work laptop');
     await press('Codex · Work · Work laptop');
@@ -345,7 +441,7 @@ test('a team request stays in chat, and Tasks shows and manages the selected hos
     await press('Tasks');
     expect(labels()).toContain('Scheduled');
     expect(labels()).not.toContain('Check queue');
-    await press('Scheduled · 1');
+    await press('Scheduled');
     expect(labels()).toContain('Check queue');
     await press('Options for Check queue');
     await press('Pause');
@@ -362,6 +458,9 @@ test('a UI request opens the selected desktop’s jobs on this phone without mak
     expect(writes()).toHaveLength(0);
     await press('Ask Geni');
     expect(labels()).toContain('The draft is waiting.');
+    await press('Open Scheduled jobs');
+    expect(labels()).toContain('No schedules yet. Ask Geni to schedule a task.');
+    expect(writes()).toHaveLength(0);
   } finally { await dispose(); }
 });
 
@@ -405,7 +504,7 @@ test('Geni owns the tab header and hosts the existing invitation flow without du
     await press('Paste invitation');
     expect(field('Pairing invitation')).toBeDefined();
     expect(query).not.toHaveBeenCalled();
-    await press('Agents');
+    await press('Tasks');
     expect(labels()).toContain('Togle app bar');
     expect(field('Pairing invitation')).toBeDefined();
     await press('Ask Geni');
@@ -510,12 +609,12 @@ test('tracks the named assistant and the active and configured models of the sel
   } finally { dispose(); }
 });
 
-test('Ask Geni has a tab, preserves context across Agents and discards it across managers and lost grants', async () => {
+test('Ask Geni has a tab, preserves context across Tasks and discards it across managers and lost grants', async () => {
   const { query, button, press, field, change, dispose, emit, phone } = await workspace(true);
   try {
     expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
-    await press('Agents');
-    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    await press('Tasks');
+    expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
     expect(button('Agent usage')).toBeDefined();
     expect(query).not.toHaveBeenCalled();
     await press('Ask Geni');
@@ -552,7 +651,7 @@ test('Ask Geni has a tab, preserves context across Agents and discards it across
   } finally { await dispose(); }
 });
 
-test('reads progress in chat, reviews the exact version in Agents and runs saved skills', async () => {
+test('reads progress in chat, reviews the exact version in Tasks and runs saved skills', async () => {
   const { query, button, press, change, writes, dispose } = await workspace();
   try {
     await press('Ask Geni');
@@ -569,7 +668,7 @@ test('reads progress in chat, reviews the exact version in Agents and runs saved
     await press('Send answer');
     expect(writes()).toEqual([{op: 'session', decision: { action: 'reply', id: 'session', version: 'v1', text: 'Use the beta channel', request: 'prompt' }}]);
     await press('Ask Geni'); await press('Choose skill'); await press('Assistant settings');
-    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
     await press('My skills');
     await press('New skill');
     await change('Name', 'Morning triage');
@@ -584,8 +683,30 @@ test('reads progress in chat, reviews the exact version in Agents and runs saved
   } finally { await dispose(); }
 });
 
+test('agent calendars show the managing profile, allow a read-only check and stay out of invitation destinations',async () => {
+  const {views,press,button,writes,labels,dispose} = await workspace();
+  try {
+    const id = 'agent-000000000000000000000048' as const;
+    views.work.calendars.unshift({id,connected:true,configured:true,account:'Work Codex · Studio',
+      agent:{worker:'local/codex',checking:false,automatic:true,canSchedule:true,profileVerified:true}});
+    await press('Meetings');
+    expect(labels()).toContain('Some meetings may be missing. Review calendar sync.');
+    expect(labels()).not.toContain('No meetings on this day.');
+    await press('Manage calendars');
+    expect(labels()).toContain('Work Codex · Studio');
+    expect(labels()).toContain('Read only · Every 30 minutes');
+    expect(button('Disconnect')).toBeUndefined();
+    await press('Check now');
+    expect(writes()).toEqual([{op:'sync',calendar:id}]);
+    await press('Done');
+    await press('New meeting');
+    expect(button('Agent calendar')).toBeUndefined();
+    expect(button('Google Calendar')).toBeDefined();
+  } finally { await dispose(); }
+});
+
 test('the Meetings tab searches calendar events, reviews agent and Inbox summaries, and keeps chat inline', async () => {
-  const {views,query,press,button,field,change,writes,labels,dispose} = await workspace();
+  const {views,query,press,button,field,change,writes,labels,dispose,headings} = await workspace();
   try {
     const v = views.work;
     v.team = [{id:'mail',role:'email',worker:'local/codex',scope:'scope1',
@@ -621,6 +742,8 @@ test('the Meetings tab searches calendar events, reviews agent and Inbox summari
     await change('Message Geni about this meeting','What is at risk?');
     await press('Send to Geni');
     expect(field('Message Geni about this meeting')?.props.value).toBe('');
+    expect(headings()).toContain('What is at risk?');
+    expect(headings()).not.toContain('The draft is waiting.');
     expect(query).toHaveBeenCalledWith('work',expect.objectContaining({op:'ask',
       prompt:expect.objectContaining({mode:'meeting',event:'weekly',text:'What is at risk?'})}));
     expect(button('Open session')).toBeDefined();
@@ -749,7 +872,7 @@ test('schedules a weekday call on the reviewed worker and moves a finding into l
       op: 'call', call: {kind: 'release', timing: 'weekdays', candidates: ['local/codex'],
         scopes: {'local/codex': 'scope1'}, sourceVersions: {session: 'v1'}},
     });
-    await press('Tasks'); await press('Recent runs');
+    await press('Tasks'); await press('Scheduled');
     await press('Work briefing');
     await press('Edit draft');
     await press('Add task');

@@ -15,6 +15,14 @@ export type ChatActivity = {
 }
 
 export const RECORD_WORDS_MOST = 20_000
+export const CHAT_PROGRESS_CHARS = 600
+
+/** A short, plain-text preview. Redact before clipping so a cut cannot expose a partial secret. */
+export function chatProgress(raw: string): string {
+  const line = hideSecrets(raw).replace(/\s+/g, ' ').trim()
+  return line.length <= CHAT_PROGRESS_CHARS ? line
+    : line.slice(0, CHAT_PROGRESS_CHARS - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…'
+}
 
 /** Preserve the conclusion as well as the beginning. Mask before choosing an excerpt so
  * cutting through a credential cannot separate a value from the label that identifies it. */

@@ -103,6 +103,13 @@ rendered() {
     fi
 }
 
+take_pane_input() {
+    # The session title and status sit above the pane tree. Aim a quarter
+    # window down from each row origin, inside the terminal's text area.
+    local_height=$(xdotool getwindowgeometry --shell "$1" | awk -F= '$1 == "HEIGHT" { print $2 }')
+    xdotool mousemove --window "$1" "$(($2 + 42))" "$(($3 + local_height / 4))" click 1
+}
+
 run_window "$ghostty" replay "$recording" allow >"$work/replay.log" 2>&1 &
 window_pid=$!
 wait_for rendered "$work/replay.log"
@@ -134,7 +141,7 @@ fi
 # Allow the initial PTY output and input lease control to paint.
 sleep 0.6
 xdotool windowfocus "$window"
-xdotool mousemove --window "$window" 92 39 click 1
+take_pane_input "$window" 0 0
 xdotool type --delay 10 -- 'touch window-input-confirmed'
 xdotool key Return
 wait_for test -f "$work/window-input-confirmed"
@@ -145,9 +152,11 @@ window_pid=
 wait_for "$host" "$endpoint" input "$session" 'touch after-window-close'
 wait_for test -f "$work/after-window-close"
 if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_SIX_PANES:-0}" = 1 ]; then
+    printf '%s\n' "$started" >"$work/six-sessions"
     index=1
     while [ "$index" -lt 6 ]; do
         shell_row=$("$host" "$endpoint" shell "$session")
+        printf '%s\n' "$shell_row" >>"$work/six-sessions"
         printf '%s\n' "${shell_row%% *}" >>"$work/splits"
         index=$((index + 1))
     done
@@ -157,19 +166,27 @@ if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_SIX_PANES:-0}" = 1 ]; then
     window=$(find_window)
     sleep 0.6
     xdotool windowfocus "$window"
-    for index in 0 1 2 3 4 5; do
-        x=$((108 + index % 2 * 412))
-        y=$((39 + index / 2 * 183))
-        if [ "$index" = 0 ]; then x=92; fi
-        xdotool mousemove --window "$window" "$x" "$y" click 1
-        xdotool type --delay 1 -- "touch pane-$index-confirmed"
+    geometry=$(xdotool getwindowgeometry --shell "$window")
+    width=$(printf '%s\n' "$geometry" | awk -F= '$1 == "WIDTH" { print $2 }')
+    height=$(printf '%s\n' "$geometry" | awk -F= '$1 == "HEIGHT" { print $2 }')
+    index=0
+    # The default split tree gives each side two rows, then divides both left panes.
+    for origin in 0:0 1:0 2:0 0:1 1:1 2:1; do
+        x=$((${origin%:*} * width / 4))
+        y=$((${origin#*:} * height / 2))
+        take_pane_input "$window" "$x" "$y"
+        xdotool type --delay 1 -- "printf '%s\\n' \"\$\$\" > pane-$index-confirmed"
         xdotool key Return
-        wait_for test -f "$work/pane-$index-confirmed"
+        wait_for test -s "$work/pane-$index-confirmed"
+        index=$((index + 1))
     done
+    awk '{ gsub(/[][]/, "", $2); print $2 }' "$work/six-sessions" | sort -n >"$work/six-expected"
+    sort -n "$work"/pane-*-confirmed >"$work/six-actual"
+    diff -u "$work/six-expected" "$work/six-actual"
     xdotool type --delay 1 -- 'seq 1 200; touch pane-scroll-ready'
     xdotool key Return
     wait_for test -f "$work/pane-scroll-ready"
-    xdotool mousemove --window "$window" 550 470 click --repeat 6 4
+    xdotool mousemove --window "$window" "$((x + 90))" "$((y + 100))" click --repeat 6 4
     sleep 0.4
     xdotool key Return
     kill "$window_pid"
@@ -190,7 +207,7 @@ import time
 import pyatspi
 
 def find(node, label):
-    if node.name == label and node.getRole() == pyatspi.ROLE_PUSH_BUTTON:
+    if node.name == label and (mode == "wait-pane" or node.getRole() == pyatspi.ROLE_PUSH_BUTTON):
         return node
     for child in node:
         match = find(child, label)
@@ -205,7 +222,7 @@ while time.monotonic() < deadline:
     try:
         button = find(desktop, label)
         if button is not None:
-            if mode == "wait":
+            if mode in ("wait", "wait-pane"):
                 sys.exit(0)
             action = button.queryAction()
             for index in range(action.nActions):
@@ -214,23 +231,48 @@ while time.monotonic() < deadline:
     except (LookupError, RuntimeError):
         pass
     time.sleep(0.1)
+
+def report(node):
+    if node.name and (node.getRole() == pyatspi.ROLE_PUSH_BUTTON or node.name == label):
+        print(f"  {node.getRoleName()}: {node.name}", file=sys.stderr)
+    for child in node:
+        report(child)
+
+for app in desktop:
+    try:
+        report(app)
+    except (LookupError, RuntimeError):
+        pass
 sys.exit(f"Could not {mode} for {label!r}")
 PY
     }
     /usr/bin/python3 -c 'import pyatspi; pyatspi.Registry.getDesktop(0)'
-    "$host" "$endpoint" shell "$session" >/dev/null
     run_window "$ghostty" attach "$endpoint" "$session" >"$work/maximize-pane.log" 2>&1 &
     window_pid=$!
     wait_for rendered "$work/maximize-pane.log"
     window=$(find_window)
-    pane_button wait "Maximize Project shell 1"
     xdotool windowfocus "$window"
-    xdotool mousemove --window "$window" 520 39 click 1
+    geometry=$(xdotool getwindowgeometry --shell "$window")
+    width=$(printf '%s\n' "$geometry" | awk -F= '$1 == "WIDTH" { print $2 }')
+    height=$(printf '%s\n' "$geometry" | awk -F= '$1 == "HEIGHT" { print $2 }')
+    pane_button activate "Split vertically"
+    pane_button wait "Maximize pane"
+    take_pane_input "$window" "$((width / 2))" 0
     xdotool type --delay 1 -- 'stty size > split-before'
     xdotool key Return
     wait_for test -s "$work/split-before"
 
-    pane_button activate "Maximize Project shell 1"
+    divider_x=$((width * 3 / 5))
+    divider_y=$((height / 2))
+    xdotool mousemove --window "$window" "$((width / 2))" "$divider_y" sleep 0.2 mousedown 1 sleep 0.2 \
+        mousemove --window "$window" "$divider_x" "$divider_y" sleep 0.2 mouseup 1
+    xdotool mousemove --window "$window" "$((width * 4 / 5))" 120 click 1
+    xdotool type --delay 1 -- 'stty size > split-resized'
+    xdotool key Return
+    wait_for test -s "$work/split-resized"
+    [ "$(awk '{print $2}' "$work/split-resized")" -lt "$(awk '{print $2}' "$work/split-before")" ]
+
+    pane_button activate "Maximize pane"
     pane_button wait "Restore panes"
     xdotool type --delay 1 -- 'stty size > split-expanded'
     xdotool key Return
@@ -238,8 +280,27 @@ PY
     [ "$(awk '{print $2}' "$work/split-expanded")" -gt "$(awk '{print $2}' "$work/split-before")" ]
 
     pane_button activate "Restore panes"
-    pane_button wait "Maximize Project shell 1"
-    pane_button activate "Maximize Project shell 1"
+    pane_button wait "Maximize pane"
+    xdotool type --delay 1 -- 'stty size > split-restored'
+    xdotool key Return
+    wait_for test -s "$work/split-restored"
+    diff -u "$work/split-resized" "$work/split-restored"
+
+    pane_button activate "Split horizontally"
+    pane_button wait-pane "Terminal 3"
+    take_pane_input "$window" "$divider_x" "$divider_y"
+    xdotool type --delay 1 -- 'stty size > split-rows'
+    xdotool key Return
+    wait_for test -s "$work/split-rows"
+    [ "$(awk '{print $1}' "$work/split-rows")" -lt "$(awk '{print $1}' "$work/split-restored")" ]
+
+    pane_button activate "Close pane"
+    xdotool mousemove --window "$window" "$((width * 4 / 5))" 120 click 1
+    pane_button activate "Maximize pane"
+    pane_button wait "Restore panes"
+    xdotool key Escape
+    pane_button wait "Maximize pane"
+    pane_button activate "Maximize pane"
     pane_button wait "Restore panes"
     xdotool type --delay 1 -- 'exit'
     xdotool key Return
@@ -252,7 +313,7 @@ PY
     kill "$window_pid"
     wait "$window_pid" 2>/dev/null || true
     window_pid=
-    printf '%s\n' 'X11 maximized and restored a split, then returned to the original primary shell after exit.'
+    printf '%s\n' 'X11 split in both directions, resized and closed panes, restored the split, and returned to the primary shell after exit.'
 fi
 "$host" "$endpoint" stop "$session"
 wait_for "$host" "$endpoint" shutdown
@@ -262,7 +323,20 @@ printf '%s\n' "$backend rendered the Ghostty replay, accepted keyboard input and
 
 if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_GENI_REVIEW:-0}" = 1 ]; then
     tests=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-    /usr/bin/python3 "$tests/linux-geni-review.py" "$host" "$client" "$ghostty" "$work"
+    # Activate the accessibility tree inside this fixture's private bus.
+    XDG_CONFIG_HOME="$work/atspi" dbus-run-session -- sh -ec '
+        gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+            --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>"
+        export PYTHONDONTWRITEBYTECODE=1
+        tests=$1
+        shift
+        /usr/bin/python3 "$tests/linux-paired-tasks.py" "$@"
+        if [ -n "${TOGLE_NATIVE_TEST_GOAL_MODEL:-}" ] && command -v node >/dev/null &&
+           [ -f "${TOGLE_TEST_VPS_SCRIPT:-$tests/../../scripts/dev-native-vps.mjs}" ]; then
+            /usr/bin/python3 "$tests/linux-vps-setup.py" "$@"
+        fi
+        exec /usr/bin/python3 "$tests/linux-geni-review.py" "$@"
+    ' sh "$tests" "$host" "$client" "$ghostty" "$work"
 fi
 
 if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_DESKTOP_UPGRADE:-0}" = 1 ]; then

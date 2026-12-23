@@ -5,6 +5,7 @@ import type { GeniSkill } from '@shared/geni'
 import { Icon } from '../Icon'
 import { Heading, Row, Section, Toggle } from './Common'
 import { useGeni } from './desktop'
+import { PhoneTrust } from './PhoneAccess'
 
 function AssistantName({ current }: { current: string }) {
   const { client, state } = useGeni()
@@ -74,9 +75,7 @@ export function Preferences() {
             else void client.change({ op: 'allow-phone', id: p.id, allowed: false })
           }} />
         {allow === p.id && !p.allowed && p.eligible && <div className="g-confirm">
-          <b>Trust {p.name} to manage this workspace?</b>
-          <p>This phone can read Geni history and work reports, use your AI plan, direct agents across devices, change YOLO,
-            schedule tasks and meetings, invite guests and edit to-dos. Live audio, screens and replies stay on this desktop.</p>
+          <PhoneTrust name={p.name} />
           <div className="g-actions"><button onClick={() => setAllow('')}>Cancel</button>
             <button className="primary" disabled={state.busy || !v.enabled} onClick={() => {
               setAllow('')

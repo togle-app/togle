@@ -1,5 +1,5 @@
 import type { RunnerUsage, UsageWindow } from './runner-usage'
-import type { ChatActivity } from './chat'
+import { CHAT_PROGRESS_CHARS, type ChatActivity } from './chat'
 import { chatAttachments } from './remote-attachments'
 import { isSessionPage, isSessionPageQuery, type SessionPage, type SessionPageQuery } from './session-pages'
 
@@ -16,6 +16,7 @@ export type PhoneQuery =
 
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
 export const CHAT_PAGE_ENTRIES = 24
+export const PROMPT_PREVIEW_CHARS = 104
 
 export function chatTextLimits(chat: boolean, longReplies: boolean): { message: number; reply: number } {
   const message = chat ? 6_000 : 800
@@ -54,12 +55,23 @@ export type PhoneSessionReport<CursorEntry extends string | number = string> = {
   runner?: string
   model?: string
   activity: PhoneActivity[]
+  /** Replace on every recent page, even if no conversation rows changed. */
+  progress?: string
+  /** Context when one turn spans pages. Never a history row or a receipt. */
+  prompt?: Pick<PhoneActivity, 'text' | 'at' | 'delivery'>
   usage: ChatUsage
   queue?: PhoneQueue
   /** Live rows displayed while the reader requests the saved conversation. */
   livePreview?: true
   /** Identifies the agent's conversation when a desktop switches between its record and the live log. */
   history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: CursorEntry[]; delta?: true; token?: string }
+}
+
+/** Showing earlier pages replaces the preview with the full, original message. */
+export function promptPreview(report?: PhoneSessionReport | null): PhoneActivity | undefined {
+  if (!report?.prompt || report.activity.some(entry => entry.kind === 'you' && !entry.queued)) return
+  const { text, at, delivery } = report.prompt
+  return { kind: 'you', text, at, delivery }
 }
 
 export type ChatFollowEvent = { report: PhoneSessionReport; receivedAt?: number } | { error?: 'request-time' }
@@ -196,6 +208,13 @@ function sessionReport(value: unknown, task: string, since?: ChatCursor | null,
     !validChatUsageToken(value.usage, since) || !validLivePreview(value, since) ||
     !Array.isArray(value.activity) || value.activity.length > CHAT_PAGE_ENTRIES) return false
   if (phone && phone.view !== 'chat' && value.history !== undefined) return false
+  if (value.progress !== undefined && ((phone && (phone.view !== 'chat' || phone.older)) ||
+    !words(value.progress, CHAT_PROGRESS_CHARS))) return false
+  const prompt = value.prompt
+  if (prompt !== undefined && ((phone && (phone.view !== 'chat' || phone.older)) ||
+    !record(prompt) || !words(prompt.text, PROMPT_PREVIEW_CHARS) ||
+    (prompt.at !== undefined && !timestamp(prompt.at)) ||
+    (prompt.delivery !== 'sent' && prompt.delivery !== 'delivered'))) return false
   const limits = chatTextLimits(!phone || phone.view === 'chat', !phone || phone.longReplies === true)
   return (value.model === undefined || words(value.model, 140)) && (value.runner === undefined || words(value.runner, 80)) &&
     (value.history === undefined || isSessionHistory(value.history, value.activity.length, since)) && value.activity.every(entry =>
@@ -271,10 +290,13 @@ function emptyLivePage(report: PhoneSessionReport, cached: PhoneSessionReport): 
     report.history.session === cached.history?.session && !report.activity.length && !!cached.activity.length
 }
 
+const cachedRows = ({ activity, history, prompt }: PhoneSessionReport) =>
+  ({ activity, history, ...(prompt ? { prompt } : {}) })
+
 /** For the next read, reuse the last nonempty page and its exact cursor as a pair.
  * Model, usage and other metadata can still change during an empty refresh. */
 export function recentChatPage(report: PhoneSessionReport, cached?: PhoneSessionReport): PhoneSessionReport {
-  return cached && emptyLivePage(report, cached) ? { ...report, activity: cached.activity, history: cached.history } : report
+  return cached && emptyLivePage(report, cached) ? { ...report, ...cachedRows(cached) } : report
 }
 
 /** Rows already seen before the first row of an overlapping page. Queued prompts can disappear independently. */
@@ -302,8 +324,8 @@ export function chatView(report: PhoneSessionReport, shown?: PhoneSessionReport,
     let start = report.activity.length
     while (start && last?.at && !last.queued && (report.activity[start - 1].at ?? 0) > last.at) start--
     if (start === report.activity.length)
-      return { display: { ...report, activity: shown.activity, history: shown.history }, liveRows }
-    page = { ...report, history: shown.history, activity: base.activity }
+      return { display: { ...report, ...cachedRows(shown) }, liveRows }
+    page = { ...report, ...cachedRows(base) }
     tail = report.activity.slice(start)
   } else {
     page = keepChatHistory(report, base, previousPage, loadedEarlier)

@@ -1,0 +1,77 @@
+/* The renderer supplies the window, navigation, to-do list and Geni controls.
+   Everything outside the two windows is for reviewing the prototype. */
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  background: var(--bg);
+  color: var(--ink);
+  overflow: hidden;
+}
+#preview, .preview-actions, .switcher, #guide-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#preview {
+  justify-content: space-between;
+  padding: 10px 16px;
+  flex-wrap: wrap;
+  font: 12px/1.4 var(--font-body);
+}
+.preview-name { font-weight: 650; color: var(--muted); }
+.switcher { border: 1px solid var(--line); border-radius: 10px; padding: 2px; gap: 1px; }
+#preview button, #scenario { min-height: 30px; font-size: 12px; padding: 5px 10px; border-radius: 7px; }
+#scenario { width: 162px; max-width: 100%; color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
+#preview button { background: none; color: var(--muted); border: 0; }
+#preview button:hover { background: var(--raised); color: var(--ink); }
+#preview button[aria-pressed=true] {
+  color: var(--togle);
+  background: var(--surface);
+  box-shadow: 0 1px 4px color-mix(in srgb,var(--shadow) 50%,transparent);
+}
+#preview .preview-actions button { padding: 6px; }
+svg { fill: none; width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#devices { display: grid; gap: 16px; justify-content: center; padding-inline: 16px; min-height: 0; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+#devices[data-view=both] { grid-template-columns: minmax(0, 1fr) min(34vw, 390px); }
+#devices[data-view=phone] { grid-template-columns: min(100%, 390px); }
+#devices iframe { width:100%; height:100%; min-width: 0; min-height: 0; border-radius: 12px; overflow: hidden; background: var(--surface); border: 1px solid var(--line); container-type: inline-size; }
+#devices #phone { border-radius: 24px; }
+#demo-note { text-align: center; color: var(--muted); padding: 9px 12px; font-size: 11px; }
+#guide-dialog { background: var(--surface); color: var(--ink); width: min(440px,94vw); max-height: 90dvh; border: 1px solid var(--line); border-radius: 16px; padding: 20px; line-height: 1.55; }
+#preview #guide { display: flex; align-items: center; gap: 4px; }
+#example { width: 100%; padding: 6px; margin-top: 12px; }
+#guide-dialog:has(#capture:not([hidden])) { width: min(1340px,96vw); }
+#capture { margin-top: 12px; overflow: auto; max-height: calc(90dvh - 142px); border-radius: 8px; }
+#guide-dialog #zoom { width: 100%; display: block; padding: 0; border: none; background: none; cursor: zoom-in; }
+#zoom img { display: block; max-width: 100%; max-height: calc(90dvh - 144px); margin: auto; }
+#guide-dialog #zoom[aria-pressed=true] { width: max-content; cursor: zoom-out; }
+#zoom[aria-pressed=true] img { max-width: none; max-height: none; }
+#guide-dialog::backdrop { background: var(--show-mask); }
+#guide-dialog header { justify-content: space-between; }
+#guide-dialog h2 { font-size: 17px; }
+#guide-dialog p, #guide-dialog h3, #guide-dialog details { margin: 14px 0 0; font-size: 13px; }
+#guide-dialog summary { cursor: pointer; color: var(--togle); }
+#guide-dialog dt { font-family: var(--font-mono); margin-top: 9px; }
+#guide-dialog dd { margin: 0; }
+#guide-dialog a { color: var(--togle); }
+@media (max-width: 850px) {
+  .switcher button[data-view=both] { display: none; }
+  #preview .preview-name { display: none; }
+}
+@media (max-width: 540px) {
+  #devices { padding-inline: 6px; }
+  #preview { padding: 6px; }
+  #preview button, #scenario { font-size: 11px; padding: 5px 6px; }
+  #scenario { width: 130px; }
+  #preview .preview-actions { gap: 1px; }
+  #guide span { display: none; }
+  #preview .preview-actions button { padding: 4px; }
+  #demo-note { padding: 6px; font-size: 10px; }
+}
+@media (max-width: 410px) {
+  #preview { justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) { .g-mark *, .g-mark { animation: none !important; } }

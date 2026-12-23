@@ -1,6 +1,10 @@
 use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
+use togle_native_terminal::ui::{
+    Answer, Answers, Density, dialog,
+    page::{ButtonStyle, Words},
+};
 use togle_session::{Action, Reply, UpdateBlocker, UpdateTerminal};
 
 #[derive(serde::Deserialize)]
@@ -194,27 +198,25 @@ impl HostUpdate {
                     .iter()
                     .any(|item| item.terminal == Some(confirm.target))
         });
-        let response =
-            egui::Modal::new(egui::Id::new("close-terminal-for-update")).show(ctx, |ui| {
-                ui.heading("Close terminal?");
-                ui.label(&confirm.title);
-                if let Some(folder) = &confirm.folder {
-                    ui.weak(folder.display().to_string());
-                }
-                ui.label("Running commands and unsent input in this terminal will be lost.");
-                if !available {
-                    ui.label("This terminal is no longer available to close.");
-                }
-                ui.horizontal(|ui| {
-                    let cancel = ui.button("Cancel").clicked();
-                    let close = ui
-                        .add_enabled(available, egui::Button::new("Close terminal"))
-                        .clicked();
-                    (cancel, close)
-                })
-                .inner
-            });
-        let (cancel, close) = response.inner;
+        let density = Density::Desktop;
+        let id = egui::Id::new("close-terminal-for-update");
+        let response = dialog(ctx, id, density, |ui| {
+            Words::Title.show(ui, density, "Close terminal?");
+            Words::Body.show(ui, density, &confirm.title);
+            if let Some(folder) = &confirm.folder {
+                Words::Small.show(ui, density, folder.display().to_string());
+            }
+            let loss = "Running commands and unsent input in this terminal will be lost.";
+            Words::Note.show(ui, density, loss);
+            if !available {
+                let gone = "This terminal is no longer available to close.";
+                Words::Note.show(ui, density, gone);
+            }
+            let answers = Answers::new("Close terminal", ButtonStyle::Danger);
+            answers.enabled(available).show(ui, density)
+        });
+        let cancel = response.inner == Some(Answer::Cancel);
+        let close = response.inner == Some(Answer::Confirm);
         if cancel || response.should_close() {
             self.confirm = None;
         } else if close && let Some(confirm) = self.confirm.take() {

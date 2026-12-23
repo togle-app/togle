@@ -1,23 +1,30 @@
 #!/bin/sh
 set -eu
 
-[ "$#" -eq 3 ] || { printf '%s\n' 'Usage: pack-macos-app.sh <tag> <notarized-app> <output>' >&2; exit 2; }
 native=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 . "$native/macos-release.sh"
+channel=dev
+if [ "${1:-}" = --channel ]; then
+    channel=${2:?Choose beta or stable after --channel}
+    shift 2
+fi
+[ "$#" -eq 3 ] || { printf '%s\n' 'Usage: pack-macos-app.sh [--channel beta|stable] <tag> <notarized-app> <output>' >&2; exit 2; }
+mac_release_channel "$channel"
 tag=$1
-mac_release_tag "$tag" || mac_release_fail "Invalid release tag."
+mac_release_channel_tag "$channel" "$tag" || mac_release_fail 'The release tag does not match the Native Mac channel.'
 [ "$(uname -s)" = Darwin ] || mac_release_fail "Package the Native Mac app on macOS."
 app=$(CDPATH='' cd -- "$2" && pwd -P)
-[ "${app##*/}" = "Togle Native Dev.app" ] || mac_release_fail "Choose the notarized Togle Native Dev app."
 output=$3
 
 contents="$app/Contents"
 [ -f "$contents/CodeResources" ] && [ ! -L "$contents/CodeResources" ] ||
     mac_release_fail "Staple the notarization ticket to the Native Mac app before packaging."
 /usr/bin/codesign --verify --deep --strict "$app"
+details=$(/usr/bin/codesign -dv --verbose=4 "$app" 2>&1)
+printf '%s\n' "$details" | grep -q '^Authority=Developer ID Application:' ||
+    mac_release_fail 'Use a Developer ID Application certificate for the Native Mac archive.'
 /usr/bin/xcrun stapler validate "$app" >&2
-[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$contents/Info.plist")" = app.togle.native.dev ] ||
-    mac_release_fail "The app has a different native Dev identifier."
+mac_release_check_metadata "$app" "$channel" "$tag" >/dev/null
 
 platform=$(/usr/bin/xcrun lipo -archs "$contents/MacOS/togle-native-terminal")
 case "$platform" in
@@ -40,6 +47,6 @@ bundle="$output/Togle-Native-${tag#v}-$arch-mac.zip"
 [ ! -e "$bundle" ] && [ ! -L "$bundle" ] || mac_release_fail "The Native Mac archive already exists."
 # The stapled ticket and signature resources are ordinary files in this app bundle.
 /usr/bin/ditto -c -k --norsrc --keepParent "$app" "$temporary/bundle.zip"
-mac_release_index "$temporary/bundle.zip" "$temporary/files"
+mac_release_index "$temporary/bundle.zip" "$temporary/files" "$channel"
 ln -- "$temporary/bundle.zip" "$bundle"
 printf '%s\n' "$bundle"

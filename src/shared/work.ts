@@ -62,7 +62,9 @@ export function memberName(view: Pick<GeniSnapshot,'workers'>, member: TeamAgent
 export function teamStatus(view: GeniSnapshot, member: TeamAgent) {
   const worker = teamWorker(view, member)
   const full = view.workers.find(w => w.id === member.worker)
-  return { worker, label: memberName(view, member), service: teamSkills[member.role].name,
+  const latest = view.runs.find(r => r.teamId === member.id && !r.discussion)
+  const problem = latest?.status === 'failed' ? latest.result || 'Check the MCP sign-in and try again.' : undefined
+  return { worker, problem, reviewed: !!latest?.reviewedService, label: memberName(view, member), service: teamSkills[member.role].name,
     schedule: view.schedules.find(j => j.call.team?.id === member.id && !j.finished),
     unread: view.work?.inbox.filter(item => item.member === member.id && !item.handled).length ?? 0,
     status: worker ? worker.name + ' on ' + worker.host : full?.login?.state === 'signed-out' ? 'Sign in again' :

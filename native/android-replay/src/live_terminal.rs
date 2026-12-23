@@ -1,14 +1,24 @@
+#[path = "live_terminal/commands.rs"]
+mod commands;
+#[path = "live_terminal/header.rs"]
+mod header;
+#[path = "live_terminal/keyboard.rs"]
+mod keyboard;
+#[path = "live_terminal/panes.rs"]
+mod panes;
 use super::{
     Answer, Connection, Operation, clipboard::Clipboard, connect_device, remote_operation,
+    task_list::SessionAction,
 };
 use anyhow::Result;
-use eframe::egui::{self, Event, ImeEvent, Key};
+use eframe::egui;
+use panes::{Rendered, Screen};
 use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+        mpsc::{RecvTimeoutError, SyncSender, TrySendError},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -18,31 +28,39 @@ use togle_native_reach::{
 };
 use togle_native_terminal::{
     Frame, Terminal,
-    canvas::{Selection, draw_terminal, draw_touch_selection},
+    canvas::{Reflow, Selection, draw_touch_terminal},
 };
 
 enum Message {
     Select(Option<String>),
-    Keys { pane: Option<String>, bytes: String },
+    Edit {
+        token: String,
+        pane: Option<String>,
+        close: Option<String>,
+    },
+    Keys {
+        pane: Option<String>,
+        bytes: String,
+    },
     History(i32),
     Yolo(bool, TerminalYolo),
-    Query(Operation, SyncSender<Answer>),
+    Query(Box<Operation>, SyncSender<Answer>),
 }
 
 const INPUT_BATCH: Duration = Duration::from_millis(70);
 const MAX_TERMINAL_WRITE: usize = 4096;
 const MAX_PENDING_INPUT: usize = 32 * 1024;
 
-type Screen = Arc<Mutex<Option<std::result::Result<(Frame, u32, Option<TerminalYolo>), String>>>>;
-
 pub enum ViewAction {
+    Ended,
     Back,
+    Task(SessionAction),
+    Chat,
     Reconnect,
 }
 
 struct TerminalSelection {
-    snapshot: Frame,
-    rows_per_line: usize,
+    snapshot: Reflow,
     cells: Selection,
 }
 
@@ -51,23 +69,29 @@ pub struct LiveTerminal {
     task: DeviceTask,
     panes: Vec<DevicePane>,
     selected: usize,
+    reveal_tab: bool,
+    details: bool,
     requested_pane: Option<Option<String>>,
-    worker: SyncSender<Message>,
+    worker: commands::Sender,
+    #[cfg(target_os = "android")]
+    last_edit: Option<Instant>,
     finished: Option<JoinHandle<()>>,
     latest: Screen,
-    closed: Arc<Mutex<Vec<String>>>,
+    offer: Option<togle_session::PaneOffer>,
+    editing: bool,
     frame: Option<Frame>,
     selection: Option<TerminalSelection>,
     copied_at: Option<Instant>,
     history: u32,
     gesture: Option<(f32, f32)>,
-    scratch: String,
+    keys: keyboard::Keyboard,
     pending_input: String,
     input_since: Option<Instant>,
     error: Option<String>,
     last_view: Arc<Mutex<Instant>>,
     visible: Arc<AtomicBool>,
     yolo: Option<TerminalYolo>,
+    yolo_control: togle_native_terminal::ui::YoloControl<TerminalYolo>,
     notice: Arc<Mutex<Option<String>>>,
 }
 
@@ -78,25 +102,35 @@ impl LiveTerminal {
         task: DeviceTask,
         connection: Option<Box<Connection>>,
         prior: Option<Self>,
+        pane: Option<String>,
     ) -> Self {
-        let (worker, input) = mpsc::sync_channel(16);
+        let (worker, input) = commands::channel(16);
         let screen: Screen = Arc::default();
-        let closed = Arc::new(Mutex::new(Vec::new()));
         let last_view = Arc::new(Mutex::new(Instant::now()));
         let visible = Arc::new(AtomicBool::new(true));
         let notice = Arc::new(Mutex::new(None));
+        let panes = task.native_panes.clone().unwrap_or_default();
+        let selected = pane
+            .as_ref()
+            .and_then(|id| panes.iter().position(|pane| pane.id == *id))
+            .map_or(0, |index| index + 1);
         let mut state = Self {
             host: host.clone(),
-            panes: task.native_panes.clone().unwrap_or_default(),
-            selected: 0,
+            panes,
+            selected,
+            reveal_tab: selected != 0,
+            details: false,
             requested_pane: None,
-            scratch: String::new(),
+            keys: keyboard::Keyboard::default(),
             pending_input: String::new(),
             input_since: None,
             worker,
+            #[cfg(target_os = "android")]
+            last_edit: None,
             finished: None,
             latest: screen.clone(),
-            closed: closed.clone(),
+            offer: None,
+            editing: false,
             frame: None,
             selection: None,
             copied_at: None,
@@ -106,10 +140,13 @@ impl LiveTerminal {
             last_view: last_view.clone(),
             visible: visible.clone(),
             yolo: None,
+            yolo_control: Default::default(),
             notice: notice.clone(),
             task,
         };
         let key = state.task.key.clone();
+        let mut active_pane = state.selected_pane();
+        let generation = crate::foreground::generation();
         let started = std::thread::Builder::new()
             .name("togle-phone-terminal".into())
             .spawn(move || {
@@ -117,18 +154,32 @@ impl LiveTerminal {
                     if let Some(prior) = prior {
                         prior.close();
                     }
+                    if crate::foreground::generation() != generation {
+                        return Ok(());
+                    }
                     let reader = match connection {
                         Some(connection) => connection.reader,
                         None => connect_device(root, host)?,
                     };
                     let (mut stream, mut updates) =
-                        TerminalStream::open(reader, &key, None, 52, 32)?;
+                        TerminalStream::open(reader, &key, active_pane.as_deref(), 52, 32)?;
                     log::info!("Paired Terminal connected");
+                    if active_pane.is_some() {
+                        log::info!("Paired Terminal restored a split");
+                    }
                     let mut renderer = new_renderer(52, 32)?;
                     let mut history = 0;
-                    let mut active_pane = None;
                     let mut seen_yolo = None;
+                    let mut seen_offer = None;
+                    let mut added = None;
+                    let mut closed = None;
+                    let mut edited = false;
                     loop {
+                        let paused = || crate::foreground::generation() != generation;
+                        if paused() {
+                            stream.close();
+                            return Ok(());
+                        }
                         let since_view = last_view.lock().unwrap().elapsed();
                         if since_view >= Duration::from_secs(6) {
                             stream.close();
@@ -139,13 +190,68 @@ impl LiveTerminal {
                         stream.set_visible(
                             visible.load(Ordering::Acquire) && since_view < Duration::from_secs(2),
                         );
-                        if !updates.is_empty() || stream.yolo() != seen_yolo {
+                        if !updates.is_empty()
+                            || stream.yolo() != seen_yolo
+                            || edited
+                            || stream.panes() != seen_offer.as_ref()
+                            || closed.is_some()
+                        {
                             apply(&mut renderer, updates)?;
                             seen_yolo = stream.yolo();
-                            *screen.lock().unwrap() =
-                                Some(Ok((renderer.frame()?, history, seen_yolo)));
+                            seen_offer = stream.panes().cloned();
+                            let result = Rendered {
+                                pane: active_pane.clone(),
+                                frame: renderer.frame()?,
+                                history,
+                                yolo: seen_yolo,
+                                offer: seen_offer.clone(),
+                            };
+                            let mut screen = screen.lock().unwrap();
+                            screen.result = Some(Ok(result));
+                            if let Some(id) = closed.take() {
+                                screen.closed.push(id);
+                            }
+                            if added.is_some() {
+                                screen.added = added.take();
+                            }
+                            screen.edited |= std::mem::take(&mut edited);
                         }
-                        let response = match input.recv_timeout(Duration::from_millis(650)) {
+                        // Hold the receipt until the host has answered this command.
+                        let (command, _receipt) =
+                            match input.recv_timeout(Duration::from_millis(650)) {
+                                Ok((command, receipt)) => (Ok(command), Some(receipt)),
+                                Err(error) => (Err(error), None),
+                            };
+                        // The lifecycle callback runs even when the UI surface cannot draw.
+                        if paused() {
+                            stream.close();
+                            return Ok(());
+                        }
+                        let response = match command {
+                            Ok(Message::Edit { token, pane, close }) => {
+                                edited = true;
+                                if pane != active_pane
+                                    || history != 0
+                                    || !visible.load(Ordering::Acquire)
+                                {
+                                    *notice.lock().unwrap() =
+                                        Some("Check the selected terminal and try again.".into());
+                                    Ok(Vec::new())
+                                } else {
+                                    match stream.change_pane(&token, close.as_deref()) {
+                                        Ok((updates, opened)) => {
+                                            *notice.lock().unwrap() = None;
+                                            added = opened;
+                                            Ok(updates)
+                                        }
+                                        Err(error) if error.is::<ClosedPane>() => Err(error),
+                                        Err(error) => {
+                                            *notice.lock().unwrap() = Some(error.to_string());
+                                            stream.read()
+                                        }
+                                    }
+                                }
+                            }
                             Ok(Message::Select(pane)) => {
                                 active_pane = pane;
                                 renderer = new_renderer(52, 32)?;
@@ -153,15 +259,22 @@ impl LiveTerminal {
                                 stream
                                     .select(&key, active_pane.as_deref(), 52, 32)
                                     .inspect(|_| {
+                                        *notice.lock().unwrap() = None;
                                         if active_pane.is_some() {
                                             log::info!("Paired Terminal selected a split");
                                         }
                                     })
                             }
                             Ok(Message::Keys { pane, bytes })
-                                if history == 0 && pane == active_pane =>
+                                if history == 0
+                                    && pane == active_pane
+                                    && (pane.is_some()
+                                        || !stream.panes().is_some_and(|o| o.master_ended)) =>
                             {
-                                stream.input(&bytes)
+                                stream.input(&bytes).inspect(|_| {
+                                    *notice.lock().unwrap() =
+                                        stream.input_notice().map(str::to_owned);
+                                })
                             }
                             Ok(Message::Keys { .. }) => Ok(Vec::new()),
                             Ok(Message::Yolo(enabled, reviewed)) => {
@@ -184,7 +297,7 @@ impl LiveTerminal {
                                 })
                             }
                             Ok(Message::Query(operation, reply)) => {
-                                let result = remote_operation(stream.connection(), operation)
+                                let result = remote_operation(stream.connection(), *operation)
                                     .map(|update| (update, None));
                                 let _ = reply.send(result);
                                 Ok(Vec::new())
@@ -204,7 +317,7 @@ impl LiveTerminal {
                                 let updates = stream.select(&key, None, 52, 32)?;
                                 renderer = new_renderer(52, 32)?;
                                 history = 0;
-                                closed.lock().unwrap().push(pane);
+                                closed = Some(pane);
                                 log::info!("Paired Terminal returned to the primary pane");
                                 updates
                             }
@@ -213,7 +326,15 @@ impl LiveTerminal {
                     }
                 })();
                 if let Err(error) = result {
-                    *screen.lock().unwrap() = Some(Err(error.to_string()));
+                    let mut screen = screen.lock().unwrap();
+                    // A closed split already fell back to the master above. If
+                    // the master is also closed, refresh the item and its grants
+                    // instead of offering to reconnect a nonexistent terminal.
+                    if error.is::<ClosedPane>() && active_pane.is_none() {
+                        screen.master_closed = true;
+                    } else {
+                        screen.result = Some(Err(error.to_string()));
+                    }
                 }
             });
         match started {
@@ -224,12 +345,42 @@ impl LiveTerminal {
     }
 
     pub fn matches(&self, host: &str, task: &str) -> bool {
-        self.host == host && self.task.key == task && self.error.is_none()
+        self.host == host
+            && self.task.key == task
+            && self.error.is_none()
+            && self
+                .finished
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished())
+    }
+
+    /// A tab change can release one-shot modifiers, but must wait until
+    /// every queued write and pane operation is settled on its own stream.
+    pub(super) fn can_leave(&self) -> bool {
+        !self.editing
+            && self.pending_input.is_empty()
+            && self.input_since.is_none()
+            && self.requested_pane.is_none()
+            && self.worker.idle()
+            && !self.keys.reviewing_input()
+    }
+
+    pub(super) fn hide(&mut self) {
+        self.keep_view(false);
+        self.keys = Default::default();
+        self.details = false;
+        self.yolo_control.dismiss();
+        self.selection = None;
+        self.gesture = None;
     }
 
     pub fn keep_view(&self, visible: bool) {
         *self.last_view.lock().unwrap() = Instant::now();
         self.visible.store(visible, Ordering::Release);
+    }
+
+    pub(super) fn device(&self) -> &str {
+        &self.host
     }
 
     pub fn session(&self) -> (String, DeviceTask) {
@@ -240,14 +391,48 @@ impl LiveTerminal {
         (self.host.clone(), task)
     }
 
+    pub(super) fn show_notice(&self, text: &str) {
+        *self.notice.lock().unwrap() = Some(text.into());
+    }
+
+    pub(super) fn update_summary(&mut self, task: DeviceTask, pane: Option<String>) {
+        // The stream owns live pane order, but grants, title and task links
+        // must reflect the latest report when reusing a hidden stream.
+        debug_assert_eq!(self.task.key, task.key);
+        self.task = task;
+        // A notice can target the master while a hidden stream still shows
+        // a shell. Use the same ordered switch as an explicit tab press.
+        if self.selected_pane() != pane {
+            self.requested_pane = Some(pane);
+        }
+    }
+
+    pub(super) fn task_action(
+        &self,
+        ctx: &egui::Context,
+        personal: Option<&super::task_list::PersonalTasks>,
+    ) -> Option<SessionAction> {
+        super::task_list::session_action(ctx, personal, &self.host, &self.task)
+    }
+
+    pub fn selected_pane(&self) -> Option<String> {
+        self.selected
+            .checked_sub(1)
+            .and_then(|index| self.panes.get(index))
+            .map(|pane| pane.id.clone())
+    }
+
     pub(super) fn query(
         &self,
         operation: Operation,
         reply: SyncSender<Answer>,
     ) -> Option<Operation> {
-        match self.worker.try_send(Message::Query(operation, reply)) {
+        match self
+            .worker
+            .try_send(Message::Query(Box::new(operation), reply))
+        {
             Ok(()) => None,
-            Err(TrySendError::Disconnected(Message::Query(operation, _))) => Some(operation),
+            Err(TrySendError::Disconnected(Message::Query(operation, _))) => Some(*operation),
             Err(TrySendError::Full(Message::Query(_, reply))) => {
                 let _ = reply.send(Err(anyhow::anyhow!(
                     "Terminal is busy. Try again in a moment."
@@ -265,87 +450,58 @@ impl LiveTerminal {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, clipboard: Clipboard) -> Option<ViewAction> {
-        for closed in self.closed.lock().unwrap().drain(..) {
-            if let Some(index) = self.panes.iter().position(|pane| pane.id == closed) {
-                self.panes.remove(index);
-                if self.selected == index + 1 {
-                    self.selected = 0;
-                    self.selection = None;
-                    self.pending_input.clear();
-                    self.input_since = None;
-                } else if self.selected > index + 1 {
-                    self.selected -= 1;
-                }
-            }
-        }
-        if let Some(screen) = self.latest.lock().unwrap().take() {
-            match screen {
-                Ok((frame, history, yolo)) => {
-                    self.frame = Some(frame);
-                    self.history = history;
-                    self.yolo = yolo;
-                }
-                Err(error) => {
-                    self.frame = None;
-                    self.error = Some(error);
-                }
-            }
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        clipboard: Clipboard,
+        host: super::agents::SessionHost<'_>,
+        from_chat: bool,
+        task_action: Option<SessionAction>,
+    ) -> Option<ViewAction> {
+        if self.receive_screen() {
+            return Some(ViewAction::Ended);
         }
         ui.ctx().request_repaint_after(Duration::from_millis(180));
         let native_host = self.task.native_panes.is_some();
-        let writable = native_host && self.history == 0 && self.frame.is_some();
-        let mut back = false;
-        let mut select = false;
-        let mut copy = false;
-        let mut paste = false;
-        ui.horizontal(|ui| {
-            back = ui.button("‹").on_hover_text("Back").clicked();
-            ui.strong(&self.task.title);
-            if let Some(selection) = &self.selection {
-                copy = ui
-                    .add_enabled(
-                        !selection.cells.is_empty(),
-                        egui::Button::new("Copy").small(),
-                    )
-                    .clicked();
-                if ui.small_button("Cancel").clicked() {
-                    self.selection = None;
-                }
-            } else if self.frame.is_some() {
-                let just_copied = self
-                    .copied_at
-                    .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
-                select = ui
-                    .small_button(if just_copied { "Copied" } else { "Select" })
-                    .clicked();
-                paste = writable && ui.small_button("Paste").clicked();
+        let writable = native_host
+            && self.history == 0
+            && self.frame.is_some()
+            && !self.editing
+            && !self.stopped_master();
+        let controls = self.header(ui, host, from_chat, writable, task_action);
+        if controls.action.is_some() && !self.editing {
+            self.flush_input(ui, true);
+            if self.pending_input.is_empty() {
+                self.stop_typing(ui);
+                return controls.action;
             }
-            if let Some(yolo) = self.yolo {
-                let label = if yolo.enabled() {
-                    "YOLO on"
-                } else {
-                    "YOLO off"
-                };
-                if ui
-                    .add_enabled(
-                        yolo.controlled || !yolo.enabled(),
-                        egui::Button::new(label).small(),
-                    )
-                    .on_hover_text(
-                        "Use automatic approval only while this shared terminal is open.",
-                    )
-                    .clicked()
-                {
-                    self.send(Message::Yolo(!yolo.enabled(), yolo));
-                }
-            }
-            if self.history > 0 && ui.small_button("Live").clicked() {
-                self.send(Message::History(-(self.history as i32)));
-            }
-        });
-        if back {
-            return Some(ViewAction::Back);
+        }
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(8, 0))
+            .show(ui, |ui| self.page(ui, clipboard, controls, writable))
+            .inner
+    }
+
+    /// What stands below the bar: the screen of the program and its keys.
+    fn page(
+        &mut self,
+        ui: &mut egui::Ui,
+        clipboard: Clipboard,
+        controls: header::Controls,
+        writable: bool,
+    ) -> Option<ViewAction> {
+        let header::Controls {
+            select,
+            copy,
+            paste,
+            action: _,
+        } = controls;
+        let native_host = self.task.native_panes.is_some();
+        if self.stopped_master() {
+            ui.weak("Agent stopped. You can still use the other terminals.");
+        }
+        if !writable {
+            self.stop_typing(ui);
         }
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -357,29 +513,6 @@ impl LiveTerminal {
         if let Some(notice) = self.notice.lock().unwrap().as_deref() {
             ui.colored_label(ui.visuals().error_fg_color, notice);
         }
-        if !self.panes.is_empty() {
-            let previous = self.selected;
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.selected, 0, "Agent");
-                for (index, pane) in self.panes.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut self.selected,
-                        index + 1,
-                        pane.label
-                            .clone()
-                            .unwrap_or_else(|| format!("Terminal {}", index + 2)),
-                    );
-                }
-            });
-            if self.selected != previous {
-                self.requested_pane = Some(
-                    self.selected
-                        .checked_sub(1)
-                        .map(|index| self.panes[index].id.clone()),
-                );
-                self.selected = previous;
-            }
-        }
         if self.requested_pane.is_some() {
             self.flush_input(ui, true);
             if self.pending_input.is_empty() {
@@ -390,26 +523,20 @@ impl LiveTerminal {
             ui.spinner();
             return None;
         };
-        let input_id = ui.make_persistent_id("live-terminal-input");
+        let input_id = self.input_id();
         let cols = ui.fonts_mut(|fonts| fonts.glyph_width(&egui::FontId::monospace(14.0), 'M'));
         let width = (ui.available_width() / cols).floor().max(12.0) as usize;
-        let fitted = wrap(frame, width);
+        let fitted = Reflow::fit(frame, width);
         if select {
             self.selection = Some(TerminalSelection {
-                snapshot: fitted.clone(),
-                rows_per_line: frame
-                    .rows
-                    .first()
-                    .map_or(1, |row| row.len().div_ceil(width).max(1)),
+                snapshot: Reflow::fit(frame, width),
                 cells: Selection::default(),
             });
             self.gesture = None;
             ui.memory_mut(|memory| memory.surrender_focus(input_id));
         }
         if copy && let Some(selection) = self.selection.take() {
-            let text = selection.cells.text(&selection.snapshot, |row| {
-                !(row + 1).is_multiple_of(selection.rows_per_line)
-            });
+            let text = selection.snapshot.selected_text(&selection.cells);
             if text.is_empty() {
                 self.selection = Some(selection);
             } else if clipboard.copy(&text).is_ok() {
@@ -423,19 +550,30 @@ impl LiveTerminal {
         let mut source = egui::scroll_area::ScrollSource::ALL;
         source.drag = !selecting;
         let mut activated = false;
+        let tab_height = if self.panes.is_empty() && self.offer.is_none() && !self.keys.active {
+            0.
+        } else {
+            50.
+        };
+        let height = (ui.available_height() - tab_height).max(40.0);
         let output = egui::ScrollArea::vertical()
             .id_salt((&self.host, &self.task.key, self.selected))
-            .max_height((ui.available_height() - if writable { 28.0 } else { 0.0 }).max(40.0))
+            .max_height(height)
             .stick_to_bottom(true)
             .scroll_source(source)
             .show(ui, |ui| {
                 if let Some(selection) = &mut self.selection {
-                    draw_touch_selection(ui, &selection.snapshot, &mut selection.cells);
+                    draw_touch_terminal(
+                        ui,
+                        &selection.snapshot.frame,
+                        Some(&mut selection.cells),
+                        height,
+                    );
                 } else {
-                    activated = draw_terminal(ui, &fitted, true).clicked();
+                    activated = draw_touch_terminal(ui, &fitted.frame, None, height).clicked();
                 }
             });
-        if native_host && !selecting {
+        if native_host && !selecting && !self.yolo_control.is_open() {
             let (down, pointer, wheel) = ui.input(|input| {
                 (
                     input.pointer.primary_down(),
@@ -443,7 +581,7 @@ impl LiveTerminal {
                     input.smooth_scroll_delta.y,
                 )
             });
-            let step = fitted.rows.len().min(60) as i32 / 3;
+            let step = frame.rows.len().min(60) as i32 / 3;
             if down
                 && let Some(pointer) = pointer.filter(|point| output.inner_rect.contains(*point))
             {
@@ -462,41 +600,11 @@ impl LiveTerminal {
                 self.send(Message::History(-step.max(3)));
             }
         }
-        if writable && !selecting {
-            if paste {
-                let text = clipboard.paste().ok();
-                match text.as_deref() {
-                    Some(text)
-                        if !text.is_empty()
-                            && text.len() <= MAX_TERMINAL_WRITE
-                            && !text.chars().any(char::is_control) =>
-                    {
-                        self.queue_input(text);
-                    }
-                    _ => {
-                        *self.notice.lock().unwrap() =
-                            Some("Paste up to 4 KB of single-line plain text.".into())
-                    }
-                }
-            }
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.scratch)
-                    .id(input_id)
-                    .char_limit(4096)
-                    .frame(false)
-                    .desired_width(f32::INFINITY),
-            );
-            if activated || paste {
-                response.request_focus();
-            }
-            if response.has_focus() || response.lost_focus() {
-                let keys = ui.input(|input| key_bytes(&input.events));
-                self.scratch.clear();
-                self.queue_input(&keys);
-                if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                    response.request_focus();
-                }
-            }
+        if writable && !selecting && !self.yolo_control.is_open() {
+            self.keyboard(ui, &clipboard, activated, paste);
+        } else {
+            self.stop_typing(ui);
+            self.tabs(ui);
         }
         self.flush_input(ui, self.requested_pane.is_some());
         None
@@ -505,6 +613,10 @@ impl LiveTerminal {
     fn queue_input(&mut self, keys: &str) {
         if keys.is_empty() {
             return;
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.last_edit = Some(Instant::now());
         }
         if self.pending_input.len() + keys.len() <= MAX_PENDING_INPUT {
             self.input_since.get_or_insert_with(Instant::now);
@@ -531,6 +643,10 @@ impl LiveTerminal {
         match self.worker.try_send(Message::Select(pane)) {
             Ok(()) => {
                 self.selected = selected;
+                self.reveal_tab = true;
+                self.offer = None;
+                self.keys = keyboard::Keyboard::default();
+                self.gesture = None;
                 self.frame = None;
                 self.selection = None;
                 self.yolo = None;
@@ -560,12 +676,8 @@ impl LiveTerminal {
         let end = self
             .pending_input
             .floor_char_boundary(self.pending_input.len().min(MAX_TERMINAL_WRITE));
-        let pane = self
-            .selected
-            .checked_sub(1)
-            .map(|index| self.panes[index].id.clone());
         let write = Message::Keys {
-            pane,
+            pane: self.selected_pane(),
             bytes: self.pending_input[..end].to_owned(),
         };
         match self.worker.try_send(write) {
@@ -618,62 +730,4 @@ fn new_renderer(cols: u16, rows: u16) -> Result<Terminal> {
         let library = crate::ghostty_library()?;
         unsafe { Terminal::load(&library, cols, rows) }
     }
-}
-
-fn wrap(frame: &Frame, cols: usize) -> Frame {
-    if frame.rows.first().is_none_or(|row| row.len() <= cols) {
-        return frame.clone();
-    }
-    let mut rows = Vec::new();
-    let mut cursor = None;
-    for (y, row) in frame.rows.iter().enumerate() {
-        if let Some((x, _)) = frame.cursor.filter(|(_, cy)| usize::from(*cy) == y) {
-            let offset = usize::from(x);
-            cursor = Some(((offset % cols) as u16, (rows.len() + offset / cols) as u16));
-        }
-        rows.extend(row.chunks(cols).map(<[_]>::to_vec));
-    }
-    Frame {
-        rows,
-        cursor,
-        background: frame.background,
-    }
-}
-
-fn key_bytes(events: &[Event]) -> String {
-    let mut text = String::new();
-    let composing = events.iter().any(|event| {
-        matches!(
-            event,
-            Event::Ime(ImeEvent::Preedit(_) | ImeEvent::Commit(_))
-        )
-    });
-    for event in events {
-        match event {
-            Event::Text(value) if !composing => text.push_str(value),
-            Event::Ime(ImeEvent::Commit(value)) => text.push_str(value),
-            Event::Paste(value) if !value.contains(['\r', '\n']) => text.push_str(value),
-            Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } if !composing => {
-                text.push_str(match (key, modifiers.ctrl) {
-                    (Key::Enter, false) => "\r",
-                    (Key::Backspace, false) => "\x7f",
-                    (Key::Tab, false) => "\t",
-                    (Key::ArrowUp, false) => "\x1b[A",
-                    (Key::ArrowDown, false) => "\x1b[B",
-                    (Key::ArrowRight, false) => "\x1b[C",
-                    (Key::ArrowLeft, false) => "\x1b[D",
-                    (Key::C, true) => "\x03",
-                    _ => "",
-                });
-            }
-            _ => {}
-        }
-    }
-    text.truncate(text.floor_char_boundary(4096));
-    text
 }

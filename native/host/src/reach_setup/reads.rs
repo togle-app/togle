@@ -2,18 +2,26 @@ use super::drafts::PeerBinding;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
 use togle_native_reach::{check_device_protocol, stamp_device_protocol};
 use togle_session::{
-    DeviceAgentRequest, DeviceAgentResult, PairedChatAction, PairedChatDraft, Reply, SharedMessage,
-    SharedSession,
+    DeviceAgentRequest, DeviceAgentResult, PairedChatAction, PairedChatDraft, PairedProjectTask,
+    Reply, SharedMessage, SharedSession,
 };
 
 mod chat;
+#[cfg(feature = "geni-api")]
+pub(crate) mod goals;
+mod message;
+mod services;
 mod terminal;
+
+use togle_session::group_reports::Request as ServiceRequest;
+
+const PROJECT_TASK_READ_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub struct Read {
     pub host: String,
@@ -31,13 +39,38 @@ pub enum ReadProgress {
 }
 
 enum Query {
+    #[cfg(feature = "geni-api")]
+    Goal {
+        id: String,
+        request: Box<crate::geni::goals::peer::Request>,
+    },
+    Message(Box<message::Message>),
     Sessions {
         include_setup: bool,
+    },
+    Service {
+        id: String,
+        request: Box<ServiceRequest>,
+    },
+    ProjectTasks {
+        id: String,
+    },
+    AgentUsage {
+        id: String,
+    },
+    TaskChange {
+        id: String,
+        change: togle_session::ProjectTaskChange,
     },
     Chat {
         id: String,
         task: String,
         rich: bool,
+    },
+    EarlierChat {
+        id: String,
+        task: String,
+        before: String,
     },
     ChatAction {
         id: String,
@@ -54,6 +87,8 @@ enum Query {
 
 #[derive(Debug)]
 enum ReadReply {
+    #[cfg(feature = "geni-api")]
+    Goal(crate::geni::goals::peer::Report),
     Local(Box<Reply>),
     Terminal(terminal::Response),
 }
@@ -62,11 +97,14 @@ struct Ticket {
     client: u64,
     answer: Receiver<Result<ReadReply>>,
     expires: Instant,
-    draft: Option<DraftContext>,
+    context: Option<ReadContext>,
     terminal: Option<terminal::Pending>,
 }
 
-pub(super) type DraftContext = (PeerBinding, String);
+pub(super) enum ReadContext {
+    Draft(PeerBinding, String),
+    Workspace(PeerBinding),
+}
 
 pub struct Reads {
     send: SyncSender<Read>,
@@ -114,6 +152,100 @@ impl Reads {
             Query::Sessions { include_setup }
         };
         self.enqueue(client, host, query, binding)
+    }
+
+    /// Reads the turns before `before`, the first one that shows.
+    pub(super) fn earlier_chat(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        task: String,
+        before: String,
+    ) -> Result<u64> {
+        ensure!((1..=200).contains(&task.len()), "Invalid session ID");
+        ensure!(chat::valid_cursor(&before), chat::NO_EARLIER);
+        let id = request_id()?;
+        self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::EarlierChat { id, task, before },
+            Some(binding),
+        )
+    }
+
+    pub(super) fn agent_usage(&mut self, client: u64, binding: PeerBinding) -> Result<u64> {
+        self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::AgentUsage { id: request_id()? },
+            Some(binding),
+        )
+    }
+
+    pub(super) fn service(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        request: ServiceRequest,
+    ) -> Result<u64> {
+        self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::Service {
+                id: request_id()?,
+                request: Box::new(request),
+            },
+            Some(binding),
+        )
+    }
+
+    pub(super) fn project_tasks(&mut self, client: u64, binding: PeerBinding) -> Result<u64> {
+        self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::ProjectTasks { id: request_id()? },
+            Some(binding),
+        )
+    }
+
+    pub(super) fn task_change(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        change: togle_session::ProjectTaskChange,
+    ) -> Result<u64> {
+        self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::TaskChange {
+                id: request_id()?,
+                change,
+            },
+            Some(binding),
+        )
+    }
+
+    pub(super) fn message(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        request: togle_session::PairedMessage,
+    ) -> Result<Reply> {
+        let mut message = message::Message::new(
+            request.task,
+            request.text,
+            request.image.as_deref(),
+            request.conversation,
+        )?;
+        message.link_task = request.link_task;
+        let message_id = Some(message.id.clone());
+        let ticket = self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::Message(Box::new(message)),
+            Some(binding),
+        )?;
+        Ok(Reply::DeviceChatTicket { ticket, message_id })
     }
 
     pub fn chat_action(
@@ -177,6 +309,7 @@ impl Reads {
                 task,
                 operation: PairedChatAction::Send {
                     text: pending.text.clone(),
+                    quote: pending.quote.clone(),
                 },
                 conversation: Some((draft.runner.clone(), draft.conversation.clone())),
             },
@@ -209,11 +342,29 @@ impl Reads {
             "Too many device requests are waiting"
         );
         let (reply, answer) = sync_channel(1);
-        let draft = match &query {
+        let context = match &query {
             Query::Chat {
                 task, rich: true, ..
-            } => binding.clone().map(|peer| (peer, task.clone())),
+            } => binding
+                .clone()
+                .map(|peer| ReadContext::Draft(peer, task.clone())),
+            Query::Sessions { .. }
+            | Query::Message(_)
+            | Query::EarlierChat { .. }
+            | Query::ProjectTasks { .. }
+            | Query::Service { .. }
+            | Query::TaskChange { .. }
+            | Query::AgentUsage { .. } => binding.clone().map(ReadContext::Workspace),
             _ => None,
+        };
+        let limit = if matches!(query, Query::Message(_)) {
+            Duration::from_secs(115)
+        } else if matches!(query, Query::ProjectTasks { .. } | Query::AgentUsage { .. })
+            || matches!(&query, Query::Service{request,..} if request.list())
+        {
+            PROJECT_TASK_READ_TIMEOUT
+        } else {
+            Duration::from_secs(35)
         };
         let terminal = if let Query::Terminal(operation) = &query {
             Some(operation.pending.clone())
@@ -240,8 +391,8 @@ impl Reads {
             Ticket {
                 client,
                 answer,
-                expires: now + Duration::from_secs(35),
-                draft,
+                expires: now + limit,
+                context,
                 terminal,
             },
         );
@@ -252,7 +403,7 @@ impl Reads {
         &mut self,
         client: u64,
         ticket: u64,
-    ) -> Result<(Reply, Option<DraftContext>)> {
+    ) -> Result<(Reply, Option<ReadContext>)> {
         let request = self
             .tickets
             .get(&ticket)
@@ -276,8 +427,10 @@ impl Reads {
                 .map(|reply| (reply, None));
         }
         match result? {
-            ReadReply::Local(reply) => Ok((*reply, request.draft)),
+            ReadReply::Local(reply) => Ok((*reply, request.context)),
             ReadReply::Terminal(_) => unreachable!("terminal ticket metadata"),
+            #[cfg(feature = "geni-api")]
+            ReadReply::Goal(_) => anyhow::bail!("Invalid device response"),
         }
     }
 
@@ -295,25 +448,65 @@ pub(crate) fn request_id() -> Result<String> {
 }
 
 pub(super) fn validate_reply(text: &str) -> Result<()> {
-    chat::validate(&PairedChatAction::Send { text: text.into() })
+    chat::validate(&PairedChatAction::Send {
+        text: text.into(),
+        quote: None,
+    })
 }
 
 impl Read {
     pub fn expired(&self) -> bool {
-        self.requested.elapsed() > Duration::from_secs(32)
+        #[cfg(feature = "geni-api")]
+        if matches!(self.query, Query::Goal { .. }) {
+            return goals::expired(self.requested);
+        }
+        let limit = if matches!(self.query, Query::Message(_)) {
+            Duration::from_secs(110)
+        } else if matches!(
+            self.query,
+            Query::ProjectTasks { .. } | Query::AgentUsage { .. }
+        ) || matches!(&self.query, Query::Service{request,..} if request.list())
+        {
+            PROJECT_TASK_READ_TIMEOUT
+        } else {
+            Duration::from_secs(32)
+        };
+        self.requested.elapsed() > limit
     }
 
     pub fn note(&self, at: u64) -> Value {
         let mut note = match &self.query {
-            _ if self.reading_list() => json!({"kind": "want", "at": at, "greeting": true}),
+            _ if self.reading_list() => {
+                json!({"kind": "want", "at": at, "greeting": true,"nativeGroups":true})
+            }
+            Query::Message(message) => message.note(at),
+            #[cfg(feature = "geni-api")]
+            Query::Goal { id, request } => {
+                json!({"kind":"native-goal-sources","n":id,"at":at,"request":request})
+            }
+            Query::Service { id, request } => services::note(id, at, request),
+            Query::ProjectTasks { id } => json!({"kind": "project-tasks", "n": id, "at": at}),
+            Query::AgentUsage { id } => json!({"kind": "phone-read", "n": id, "at": at,
+                "query": {"kind": "native-agent-usage"}}),
+            Query::TaskChange { id, change } => {
+                json!({"kind": "native-task-change", "n": id, "at": at, "request": change})
+            }
             Query::Chat { id, task, rich } => chat::request(id, task, at, *rich),
+            Query::EarlierChat { id, task, before } => chat::earlier(id, task, at, before),
             Query::ChatAction {
                 id,
                 task,
                 conversation,
-                ..
+                operation,
             } if !self.protocol_checked => {
                 let mut request = chat::request(&format!("review-{id}"), task, at, false);
+                if matches!(operation, PairedChatAction::Send { quote: Some(_), .. }) {
+                    request["query"]["native_receipts"] = json!(true);
+                }
+                if matches!(operation, PairedChatAction::Continue { .. }) {
+                    request["query"]["native_continue"] = json!(true);
+                    request["query"]["native_drafts"] = json!(true);
+                }
                 if conversation.is_some() {
                     request["query"]["native_drafts"] = json!(true);
                 }
@@ -355,6 +548,31 @@ impl Read {
     }
 
     pub fn reset(&mut self) -> bool {
+        #[cfg(feature = "geni-api")]
+        if self.sent && matches!(self.query, Query::Goal { .. }) {
+            // Another channel cannot confirm or replay this handoff.
+            return false;
+        }
+        if self.sent && matches!(&self.query, Query::Service{request,..} if !request.list()) {
+            let _ = self.reply.try_send(Err(anyhow::anyhow!(
+                "The device did not confirm this action. Review its latest update before trying again."
+            )));
+            return false;
+        }
+        if self.sent && matches!(self.query, Query::TaskChange { .. }) {
+            let _ = self.reply.try_send(Err(anyhow::anyhow!(
+                "The device did not confirm your change. Refresh Tasks before trying again."
+            )));
+            return false;
+        }
+        if let Query::Message(message) = &self.query
+            && (self.sent || message.started())
+        {
+            let _ = self.reply.try_send(Err(anyhow::anyhow!(
+                "The connection changed. Check the conversation before trying again."
+            )));
+            return false;
+        }
         if self.sent
             && (matches!(&self.query, Query::Terminal(_))
                 || self.protocol_checked
@@ -379,6 +597,43 @@ impl Read {
             let _ = self.reply.try_send(Err(error.into()));
             return Some(ReadProgress::Complete);
         }
+        #[cfg(feature = "geni-api")]
+        if let Query::Goal { id, .. } = &self.query {
+            if note["kind"] != "native-goal-sources-report" || note["n"] != *id {
+                return None;
+            }
+            let result = serde_json::from_value(note["response"].clone())
+                .map(ReadReply::Goal)
+                .context("Invalid shared agent response.");
+            let _ = self.reply.try_send(result);
+            return Some(ReadProgress::Complete);
+        }
+        if let Query::Message(message) = &mut self.query {
+            let progress = message.receive(note)?;
+            if matches!(progress, Ok(false)) {
+                self.sent = false;
+                return Some(ReadProgress::Checked);
+            }
+            let answer = progress.map(|_| {
+                let reply = if message.link_task
+                    && togle_session::confirms_delivery(note["delivery"].as_str())
+                    && let Some(id) = note["linkedTask"].as_u64().filter(|id| *id > 0)
+                    && let Some(scope) = self
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| binding.project_tasks_scope().ok())
+                {
+                    Reply::PairedTaskCreated { id, scope }
+                } else {
+                    // A missing checklist receipt must not turn a confirmed
+                    // message into a send error and invite a second delivery.
+                    Reply::Ok
+                };
+                ReadReply::Local(Box::new(reply))
+            });
+            let _ = self.reply.try_send(answer);
+            return Some(ReadProgress::Complete);
+        }
         if let Query::Terminal(operation) = &self.query {
             let response = operation.receive(note)?;
             let _ = self.reply.try_send(response.map(ReadReply::Terminal));
@@ -391,6 +646,18 @@ impl Read {
                     .try_send(Err(anyhow::anyhow!("This device cannot set up agents")));
                 return Some(ReadProgress::Complete);
             }
+            if let Query::Agent {
+                operation: DeviceAgentRequest::Organize { revision, .. },
+                ..
+            } = &self.query
+                && (note["canAct"] != true
+                    || note["nativeGroupAccess"]["revision"].as_str() != Some(revision.as_str()))
+            {
+                let _ = self.reply.try_send(Err(anyhow::anyhow!(
+                    "The shared groups or permissions changed. Refresh Agents and try again."
+                )));
+                return Some(ReadProgress::Complete);
+            }
             self.sent = false;
             self.protocol_checked = true;
             return Some(ReadProgress::Checked);
@@ -398,6 +665,29 @@ impl Read {
         let result = match &self.query {
             Query::Sessions { include_setup } if note["kind"] == "tasks" => {
                 session_list(note, *include_setup)
+            }
+            Query::AgentUsage { id } if note["kind"] == "phone-report" && note["n"] == *id => {
+                agent_usage_report(&self.host, &note["report"])
+            }
+            Query::TaskChange { id, .. }
+                if note["kind"] == "native-task-change-report" && note["n"] == *id =>
+            {
+                serde_json::from_value::<togle_session::ProjectTaskResult>(note["response"].clone())
+                    .context("The host returned an invalid task response")
+                    .and_then(|result| result.check().map_err(anyhow::Error::msg))
+                    .map(|()| Reply::Ok)
+            }
+            Query::Service { id, request } if services::matches(id, request, note) => {
+                services::reply(self.binding.as_ref(), request, note)
+            }
+            Query::ProjectTasks { id }
+                if note["kind"] == "project-tasks-report" && note["n"] == *id =>
+            {
+                self.binding
+                    .as_ref()
+                    .context("The paired Tasks scope is unavailable")
+                    .and_then(PeerBinding::project_tasks_scope)
+                    .and_then(|scope| project_tasks_report(&self.host, scope, note))
             }
             Query::Chat { id, task, rich }
                 if note["kind"] == "phone-report" && note["n"] == *id =>
@@ -407,6 +697,11 @@ impl Read {
                 } else {
                     shared_chat(&note["report"], task)
                 }
+            }
+            Query::EarlierChat { id, task, .. }
+                if note["kind"] == "phone-report" && note["n"] == *id =>
+            {
+                chat::page(&note["report"], task).map(Reply::PairedChatPage)
             }
             Query::ChatAction {
                 id,
@@ -423,7 +718,7 @@ impl Read {
                             .as_ref()
                             .is_none_or(|(runner, tag)| view.runner.as_ref() == Some(runner)
                                 && view.conversation.as_ref() == Some(tag)),
-                        "This conversation changed. Refresh Chat before sending."
+                        "This conversation changed. Check it and send again."
                     );
                     chat::authorize(&view, operation)
                 }) {
@@ -456,13 +751,57 @@ impl Read {
     }
 }
 
+fn agent_usage_report(host: &str, value: &Value) -> Result<Reply> {
+    ensure!(
+        value["kind"] == "native-agent-usage",
+        "The device did not return agent usage"
+    );
+    let report =
+        serde_json::from_value::<Option<togle_session::AgentUsage>>(value["usage"].clone())?;
+    ensure!(
+        report.as_ref().is_none_or(togle_session::AgentUsage::valid),
+        "The device returned invalid agent usage"
+    );
+    Ok(Reply::PairedAgentUsage {
+        device: host.to_owned(),
+        report,
+    })
+}
+
+fn project_tasks_report(host: &str, scope: String, note: &Value) -> Result<Reply> {
+    let allowed = note["allowed"]
+        .as_bool()
+        .context("Invalid project Tasks access status")?;
+    let tasks = if allowed {
+        let rows = note["tasks"]
+            .as_array()
+            .filter(|rows| rows.len() <= 32)
+            .context("Invalid project Tasks report")?;
+        let mut ids = BTreeSet::new();
+        let mut tasks = Vec::with_capacity(rows.len());
+        for row in rows {
+            let task: PairedProjectTask = serde_json::from_value(row.clone())?;
+            ensure!(
+                task.valid() && ids.insert(task.id),
+                "Invalid shared project task"
+            );
+            tasks.push(task);
+        }
+        Some(tasks)
+    } else {
+        None
+    };
+    Ok(Reply::PairedProjectTasks {
+        device: host.into(),
+        scope,
+        tasks,
+    })
+}
+
 fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
-    let rows = note["tasks"]
-        .as_array()
-        .filter(|rows| rows.len() <= 128)
-        .context("Invalid paired session list")?;
+    let rows = togle_native_reach::session_rows(note)?;
     let mut sessions = Vec::new();
-    for row in rows {
+    for row in rows.iter().filter(|row| row["background"] != true) {
         let text = |key: &str, limit| {
             row[key]
                 .as_str()
@@ -471,25 +810,77 @@ fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
                 .take(limit)
                 .collect::<String>()
         };
-        let key = text("key", 201);
-        if key.is_empty() || key.len() > 200 {
-            continue;
-        }
+        let group = if include_setup && !row["nativeGroup"].is_null() {
+            let section = serde_json::from_value::<togle_session::SharedAgentGroup>(
+                row["nativeGroup"].clone(),
+            )?;
+            let program = row["agent"].as_str().unwrap_or_default().trim();
+            ensure!(
+                section.valid() && !program.is_empty() && !program.eq_ignore_ascii_case("terminal"),
+                "Invalid shared group"
+            );
+            Some(section)
+        } else {
+            None
+        };
         sessions.push(SharedSession {
-            key,
+            key: text("key", 200),
+            group,
+            agent: text("agent", 32),
+            profile_label: row["nativeProfileLabel"].as_str().map(str::to_owned),
+            updated_at: row["updatedAt"].as_u64().unwrap_or_default(),
+            waiting: row["pending"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
             title: text("title", 180),
             folder: text("folder", 180),
             state: text("state", 24),
             can_read: row["canRead"].as_bool().unwrap_or(row["mine"] == true),
+            can_send: row["canSend"] == true,
             terminal: include_setup
                 && note["nativeDesktopTerminal"] == true
                 && row["remoteTerminal"] == true,
+            elsewhere: row["nativeElsewhere"] == true,
         });
     }
     if include_setup {
+        for row in &sessions {
+            if let Some(group) = &row.group {
+                let member = group.member.to_string();
+                ensure!(
+                    sessions
+                        .iter()
+                        .any(|other| other.key == member && other.group.as_ref() == Some(group)),
+                    "Invalid shared group membership"
+                );
+            }
+        }
+        let group_access = if note["nativeAgentSetup"] == true
+            && note["canAct"] == true
+            && !note["nativeGroupAccess"].is_null()
+        {
+            let access: togle_session::GroupAccess =
+                serde_json::from_value(note["nativeGroupAccess"].clone())?;
+            ensure!(
+                access.valid(&sessions)
+                    && (access.projects.is_empty() || note["nativeDesktopTerminal"] == true),
+                "Invalid shared group controls"
+            );
+            Some(access)
+        } else {
+            None
+        };
         Ok(Reply::PairedSessions {
             sessions,
+            group_access,
             can_setup: note["nativeAgentSetup"] == true,
+            can_usage: note["nativeUsageShared"].as_bool(),
+            services: (note["nativeProjectCalendar"] == true || note["nativeProjectInbox"] == true)
+                .then(|| togle_session::group_reports::Status {
+                    inbox: (note["nativeProjectInbox"] == true)
+                        .then(|| note["nativeOpenInbox"].as_u64().unwrap_or(0).min(40) as usize),
+                    calendar: note["nativeProjectCalendar"] == true,
+                }),
         })
     } else {
         Ok(Reply::DeviceSessions(sessions))
@@ -523,6 +914,123 @@ fn shared_chat(note: &Value, task: &str) -> Result<Reply> {
 mod tests {
     use super::*;
     use togle_session::{PairedChatPrompt, PairedReplyState, SecretText};
+
+    #[test]
+    fn project_task_ticket_only_accepts_the_current_nonce_and_redacted_shape() -> Result<()> {
+        let (reply, answer) = sync_channel(1);
+        let binding = PeerBinding {
+            account: "fixture".into(),
+            owner: "fixture-owner".into(),
+            local: "fixture-desktop".into(),
+            local_membership: 1,
+            remote: "fixture-host".into(),
+            remote_membership: 2,
+        };
+        let scope = binding.project_tasks_scope()?;
+        let mut read = Read {
+            host: binding.remote.clone(),
+            binding: Some(binding),
+            query: Query::ProjectTasks {
+                id: "live-nonce".into(),
+            },
+            reply,
+            requested: Instant::now(),
+            sent: true,
+            protocol_checked: false,
+        };
+        assert_eq!(read.note(1000)["kind"], "project-tasks");
+        assert!(
+            read.receive(
+                &json!({"kind":"project-tasks-report", "n":"old-nonce", "allowed":true, "tasks":[]})
+            )
+            .is_none()
+        );
+        assert!(matches!(answer.try_recv(), Err(TryRecvError::Empty)));
+        assert!(matches!(read.receive(&json!({"kind":"project-tasks-report", "n":"live-nonce", "allowed":true,
+            "tasks":[{"id":1,"title":"Shared task","done":false,"notes":"must stay private"}], "scheduled":[]})), Some(ReadProgress::Complete)));
+        let ReadReply::Local(value) = answer.try_recv()?? else {
+            panic!("expected local Tasks response")
+        };
+        let Reply::PairedProjectTasks {
+            device,
+            scope: returned_scope,
+            tasks: Some(tasks),
+        } = *value
+        else {
+            panic!("expected paired Tasks")
+        };
+        assert_eq!(device, "fixture-host");
+        assert_eq!(returned_scope, scope);
+        assert_eq!(
+            tasks,
+            [PairedProjectTask {
+                agents: Vec::new(),
+                id: 1,
+                title: "Shared task".into(),
+                done: false,
+                revision: None,
+            }]
+        );
+        let denied = project_tasks_report(
+            "fixture-host",
+            scope.clone(),
+            &json!({"allowed":false,"tasks":[{"id":1,"title":"Private","done":false}]}),
+        )?;
+        assert!(matches!(
+            denied,
+            Reply::PairedProjectTasks { tasks: None, .. }
+        ));
+        let duplicate = json!({"allowed":true,"tasks":[{"id":1,"title":"One","done":false},{"id":1,"title":"Two","done":false}]});
+        assert!(project_tasks_report("fixture-host", scope, &duplicate).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn paired_desktop_does_not_open_jobs_or_ambiguous_master_keys() {
+        let mut report = json!({"tasks":[{"key":"1","title":"Same"},
+            {"key":"2","title":"Same","background":true}]});
+        let Reply::PairedSessions { sessions, .. } = session_list(&report, true).unwrap() else {
+            panic!("missing paired sessions");
+        };
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].key, "1");
+        report["tasks"][1]["key"] = json!("1");
+        assert!(session_list(&report, true).is_err());
+        assert!(session_list(&report, false).is_err());
+    }
+
+    #[test]
+    fn paired_groups_must_point_to_a_present_member_of_the_same_section() {
+        let tag = json!({"member":4,"kind":"custom","name":"Review"});
+        let mut report = json!({"tasks":[
+            {"key":"4","agent":"claude","nativeGroup":tag.clone()},
+            {"key":"5","agent":"claude","nativeGroup":tag.clone()}
+        ]});
+        let Reply::PairedSessions { sessions, .. } = session_list(&report, true).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(sessions[0].group.as_ref().unwrap().name, "Review");
+        let Reply::DeviceSessions(legacy) = session_list(&report, false).unwrap() else {
+            unreachable!()
+        };
+        assert!(legacy.iter().all(|row| row.group.is_none()));
+        for bad in [
+            json!({"member":6,"kind":"custom","name":"Review"}),
+            json!({"member":4,"kind":"project","name":"Other"}),
+            json!({"member":4,"kind":"custom","name":"/unshared/root"}),
+        ] {
+            report["tasks"][1]["nativeGroup"] = bad;
+            assert!(session_list(&report, true).is_err());
+        }
+        report["tasks"][1]["nativeGroup"] = tag;
+        for program in ["TeRminal ", ""] {
+            report["tasks"][0]["agent"] = json!(program);
+            assert!(session_list(&report, true).is_err());
+        }
+        report["tasks"][0]["agent"] = json!("codex");
+        report["tasks"][0]["background"] = json!(true);
+        assert!(session_list(&report, true).is_err());
+    }
 
     #[test]
     fn paired_terminal_requires_advertised_desktop_grant_and_session_scope() {

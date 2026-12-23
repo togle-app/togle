@@ -1,0 +1,434 @@
+//! Perform account and paired-device operations away from the UI thread.
+use super::vault::{Record, Vault};
+use super::{
+    ACCOUNT, Drafts, EXPO_BETA_SCOPE, Operation, PUBLIC, RELAY, ResumeView, Update, attachment,
+    device_scope, now, picture, read_project, task_list,
+};
+use anyhow::{Context, Result, ensure};
+use std::{path::PathBuf, time::Duration};
+use togle_native_reach::{
+    Account, DeviceChat, DeviceKind, DeviceReader, JoinedDevice, NotShared, PictureReply, Refused,
+    RelayEndpoint,
+};
+use zeroize::Zeroizing;
+
+pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
+    let origin = ACCOUNT.context("This build has no account endpoint")?;
+    let relay_url = RELAY.context("This build has no relay endpoint")?;
+    let account = Account::new(origin, PUBLIC.context("This build has no account key")?)?;
+    let relay = RelayEndpoint::parse(relay_url)?;
+    let scope = device_scope(origin, relay_url);
+    let vault = Vault::new(root.clone());
+    let data = vault.read(Record::Account)?;
+    let mut session = data
+        .as_ref()
+        .map(|data| account.restore(data))
+        .transpose()?;
+    let mut recovery_failed = false;
+    match operation {
+        Operation::Code(email) => {
+            account.send_code(&email)?;
+            return Ok(Update::CodeSent);
+        }
+        Operation::SignIn(email, code) => {
+            let at = now()?;
+            let verified = account.verify(&email, code.trim(), at)?;
+            vault.save(Record::Account, &verified.store_payload()?)?;
+            recovery_failed = vault.recover_expo_pairing(&verified, &scope, at).is_err();
+            session = Some(verified);
+        }
+        Operation::SignOut => {
+            if let Some(previous) = session.take() {
+                let at = now()?;
+                let current = if previous.access(at).is_some() {
+                    Some(previous)
+                } else {
+                    let renewed = account.refresh(&previous, at)?;
+                    if let Some(renewed) = &renewed {
+                        vault.save(Record::Account, &renewed.store_payload()?)?;
+                    }
+                    renewed
+                };
+                if let Some(current) = current {
+                    account.sign_out(&current)?;
+                }
+            }
+            vault.forget_account()?;
+        }
+        Operation::Pair(request) => {
+            let signed_in = session
+                .take()
+                .context("Sign in with the account that invited this phone")?;
+            session = Some(request.join(&vault, &account, signed_in, &scope, &relay)?);
+        }
+        Operation::SendPicture(..) => unreachable!("Device connection operation"),
+        Operation::Invite(..) => unreachable!("Handled before it reaches here"),
+        Operation::Sessions(_)
+        | Operation::Project(..)
+        | Operation::Inbox(..)
+        | Operation::TaskFeed(..)
+        | Operation::TaskChange(..)
+        | Operation::Agent(..)
+        | Operation::PrepareMeeting(..)
+        | Operation::GeniDiscover(..)
+        | Operation::Geni(..)
+        | Operation::GeniPage(..)
+        | Operation::ServiceSetup(..)
+        | Operation::Chat(..)
+        | Operation::EarlierChat(..)
+        | Operation::Picture(..)
+        | Operation::Act(..)
+        | Operation::Resume(..) => {
+            unreachable!("Device connection operation")
+        }
+        Operation::Status => {}
+    }
+    let mut drafts = None;
+    let mut computers = Vec::new();
+    let membership = vault.read(Record::Membership)?;
+    let devices = if let Some(data) = &membership {
+        let time = now()?;
+        if let Ok((identity, joined)) = JoinedDevice::restore(data, &scope, time)
+            && let Some(account) = session
+                .as_ref()
+                .filter(|account| account.user() == joined.relay_pass.account_id())
+        {
+            let draft_scope = [
+                account.user().into(),
+                joined.roster.owner().device.clone(),
+                identity.public_keys().device,
+            ];
+            drafts = Some(
+                vault
+                    .read(Record::Drafts)?
+                    .and_then(|data| serde_json::from_str::<Drafts>(&data).ok())
+                    .filter(|drafts| drafts.scope == draft_scope)
+                    .unwrap_or_else(|| Drafts::empty(draft_scope)),
+            );
+            let names = joined.roster.display_names(time);
+            joined
+                .roster
+                .devices(time)
+                .filter(|pass| pass.role.can_host())
+                .map(|pass| {
+                    let entry = (
+                        pass.keys.device.clone(),
+                        names.display(&pass.keys.device, &pass.name).to_owned(),
+                    );
+                    if pass.role == DeviceKind::Computer {
+                        computers.push(entry.clone());
+                    }
+                    entry
+                })
+                .collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    let personal_tasks = session.as_ref().map(|account| {
+        let mut tasks = task_list::PersonalTasks::new(scope.clone(), account.user().into());
+        restore_personal_tasks(&vault, &mut tasks);
+        tasks
+    });
+    Ok(Update::Status {
+        account: session.map(|session| session.email().into()),
+        personal_tasks,
+        devices,
+        computers,
+        picture_drafts: drafts
+            .as_ref()
+            .and_then(|drafts| attachment::Drafts::restore(&root, &drafts.scope).ok()),
+        drafts,
+        membership_saved: membership.is_some(),
+        recovery_failed,
+    })
+}
+
+pub(super) fn restore_personal_tasks(vault: &Vault, tasks: &mut task_list::PersonalTasks) {
+    match vault.read(Record::PersonalTasks) {
+        Ok(stored) => tasks.load(stored.as_deref().map(String::as_str)),
+        Err(_) => tasks.read_failed(),
+    }
+    let (scope, user) = tasks.scope();
+    if !tasks.needs_import() || scope != EXPO_BETA_SCOPE {
+        return;
+    }
+    let legacy = (|| -> Result<_> {
+        let (Some(origin), Some(public)) = (ACCOUNT, PUBLIC) else {
+            return Ok(None);
+        };
+        let Some(saved) = vault.read(Record::Account)? else {
+            return Ok(None);
+        };
+        let session = Account::new(origin, public)?.restore(&saved)?;
+        if session.user() != user || session.access(now()?).is_none() {
+            return Ok(None);
+        }
+        Vault::expo_personal_tasks(scope, user)
+    })();
+    match legacy {
+        Ok(Some(source)) => match std::str::from_utf8(&source) {
+            Ok(json) => {
+                tasks.import_expo(json, |data| vault.save(Record::PersonalTasks, data).is_ok())
+            }
+            Err(_) => tasks.import_failed(),
+        },
+        Ok(None) => {}
+        Err(_) => tasks.import_failed(),
+    }
+}
+
+pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<Update> {
+    match operation {
+        Operation::Sessions(host) => Ok(Update::Sessions(host, reader.tasks()?)),
+        Operation::Project(host, page) => read_project(reader, host, page),
+        Operation::Inbox(host, request) => {
+            let response = reader.inbox_chat(&request)?;
+            Ok(Update::Inbox(host, request, response))
+        }
+        Operation::TaskFeed(host, suggested, review) => {
+            let sessions = reader.tasks()?;
+            let report = if sessions.project_tasks {
+                Some(reader.project_tasks_for_review(review.as_deref())?)
+            } else {
+                None
+            };
+            let suggestions = if suggested && sessions.project_inbox && report.is_some() {
+                match reader.project_inbox() {
+                    Ok(items) => Some(
+                        items
+                            .into_iter()
+                            .filter(|item| !item.handled && !item.next.trim().is_empty())
+                            .collect(),
+                    ),
+                    Err(error) if error.is::<togle_native_reach::DeviceUpdateRequired>() => {
+                        return Err(error);
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                Some(Vec::new())
+            };
+            Ok(Update::TaskFeed(host, sessions, report, suggestions))
+        }
+        Operation::TaskChange(host, change) => {
+            use super::task_feeds::Edit;
+            let edited = matches!(&change, Edit::Create(_) | Edit::Manage(..));
+            match change {
+                Edit::Start { target, text } => {
+                    return Ok(Update::TaskStarted(
+                        host,
+                        reader.start_project_task(&target, &text)?,
+                    ));
+                }
+                Edit::Manage(change) => {
+                    if let Some(task) = reader.manage_schedule(&change)? {
+                        // A reader may have reconnected while inspecting this job.
+                        // Require a fresh list from the very same connection.
+                        let report = reader.project_tasks()?;
+                        return Ok(Update::ScheduleDraft(
+                            host,
+                            change.job,
+                            task,
+                            Box::new(report),
+                        ));
+                    }
+                }
+                Edit::Create(create) => reader.create_schedule(&create)?,
+                Edit::Task(change) => reader.change_project_task(&change)?,
+                Edit::Schedule(change) => reader.change_schedule(&change)?,
+            }
+            Ok(Update::TaskSaved(host, edited))
+        }
+        Operation::Agent(_, operation) => {
+            let response = reader.agent_setup(serde_json::to_value(operation)?)?;
+            Ok(Update::Agent(serde_json::from_value(response)?))
+        }
+        Operation::PrepareMeeting(host, meeting) => {
+            let response = reader.prepare_meeting(meeting)?;
+            Ok(Update::MeetingPreparation(
+                host,
+                serde_json::from_value(response)?,
+            ))
+        }
+        Operation::ServiceSetup(query) => {
+            let reply = reader.service_agent(&query.request)?;
+            Ok(Update::ServiceSetup(query, reply))
+        }
+        Operation::GeniDiscover(host) => {
+            let reply = reader.geni(serde_json::to_value(
+                togle_session::DeviceGeniRequest::Status,
+            )?)?;
+            Ok(Update::GeniDiscovery(host, serde_json::from_value(reply)?))
+        }
+        Operation::GeniPage(host, page) => Ok(Update::GeniPage(host, page, reader.tasks()?)),
+        Operation::Geni(host, request) => {
+            let result = reader.geni(serde_json::to_value(&request)?)?;
+            Ok(Update::Geni(host, request, serde_json::from_value(result)?))
+        }
+        Operation::Chat(host, task) => Ok(match shared(reader.chat(&task))? {
+            Some(chat) => Update::Chat(host, chat.into()),
+            None => Update::ChatUnshared(host, task),
+        }),
+        Operation::EarlierChat(host, task, cursor) => {
+            Ok(match shared(reader.earlier_chat(&task, &cursor))? {
+                Some(page) => Update::EarlierChat(host, page.into()),
+                None => Update::ChatUnshared(host, task),
+            })
+        }
+        Operation::Picture(request) => {
+            let picture = reader.picture(&request.task, &request.picture, || request.canceled());
+            if picture
+                .as_ref()
+                .is_err_and(|error| error.is::<togle_native_reach::DeviceUpdateRequired>())
+            {
+                return Err(picture.err().expect("a protocol update was required"));
+            }
+            let image = picture
+                .ok()
+                .filter(|_| !request.canceled())
+                .and_then(|picture| picture::decode(picture).ok());
+            Ok(Update::Picture(request, image))
+        }
+        Operation::SendPicture(request) => {
+            let attempt = &request.attempt;
+            let outcome = reader.send_picture(
+                PictureReply {
+                    task: &attempt.task,
+                    id: &attempt.id,
+                    text: &request.draft.text,
+                    quote: request.draft.quote.as_ref(),
+                    conversation: request.attempt.conversation.as_deref(),
+                    name: &request.name,
+                    bytes: &request.bytes,
+                },
+                || attempt.canceled(),
+                || attempt.mark_committing(),
+            );
+            Ok(Update::PictureSent(request.attempt, outcome))
+        }
+        Operation::Act(_, task, conversation, action) => {
+            let answer = reader.act_in(&task, conversation.as_deref(), action);
+            Ok(Update::Acted(match answer {
+                Ok(()) => None,
+                Err(error) => Some(error.downcast::<Refused>()?.0),
+            }))
+        }
+        Operation::Resume(_, view) => {
+            let sessions = reader.tasks()?;
+            let mut terminal = None;
+            let view = match view {
+                ResumeView::Chat(task)
+                    if sessions
+                        .tasks
+                        .iter()
+                        .any(|row| row.key == task && row.can_read) =>
+                {
+                    shared(reader.chat(&task))?
+                }
+                ResumeView::Terminal {
+                    task,
+                    pane,
+                    return_to_chat,
+                } => {
+                    let listed = sessions.tasks.iter().find(|row| row.key == task);
+                    terminal = listed
+                        .filter(|row| row.remote_terminal)
+                        .cloned()
+                        .map(|row| (row, pane));
+                    if return_to_chat && listed.is_some_and(|row| row.can_read) {
+                        shared(reader.chat(&task))?
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            Ok(Update::Resumed {
+                sessions,
+                view: view.map(Box::new),
+                terminal,
+            })
+        }
+        _ => unreachable!("Expected a paired device action"),
+    }
+}
+
+/// A conversation, or nothing when its computer does not share it any more.
+fn shared(chat: Result<DeviceChat>) -> Result<Option<DeviceChat>> {
+    match chat {
+        Err(error) if error.is::<NotShared>() => Ok(None),
+        chat => chat.map(Some),
+    }
+}
+
+pub(super) fn reconnect_device(root: PathBuf, host: &str, generation: u32) -> Result<DeviceReader> {
+    let mut retries = 2;
+    loop {
+        ensure!(
+            crate::foreground::generation() == generation,
+            "The app went to the background"
+        );
+        match connect_device(root.clone(), host.to_owned()) {
+            // The host presence may briefly disappear while the old relay connection closes.
+            Err(error) if retries > 0 && error.to_string() == "This host is offline" => {
+                retries -= 1;
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            result => return result,
+        }
+    }
+}
+
+pub(super) fn connect_device(root: PathBuf, peer: String) -> Result<DeviceReader> {
+    connect_device_by(root, peer, None)
+}
+
+pub(super) fn connect_device_by(
+    root: PathBuf,
+    peer: String,
+    deadline: Option<std::time::Instant>,
+) -> Result<DeviceReader> {
+    let origin = ACCOUNT.context("This build has no account endpoint")?;
+    let relay_url = RELAY.context("This build has no relay endpoint")?;
+    let account = Account::new(origin, PUBLIC.context("This build has no account key")?)?;
+    let relay = RelayEndpoint::parse(relay_url)?;
+    let scope = device_scope(origin, relay_url);
+    let vault = Vault::new(root.clone());
+    let data = vault
+        .read(Record::Account)?
+        .context("Sign in to Togle first")?;
+    let mut signed_in = account.restore(&data)?;
+    let data = vault
+        .read(Record::Membership)?
+        .context("Pair this phone first")?;
+    let at = now()?;
+    let (identity, joined) = JoinedDevice::restore(&data, &scope, at)?;
+    if signed_in.access(at).is_none() {
+        signed_in = account
+            .refresh(&signed_in, at)?
+            .context("Sign in to Togle again")?;
+        vault.save(Record::Account, &signed_in.store_payload()?)?;
+    }
+    ensure!(
+        signed_in.user() == joined.relay_pass.account_id(),
+        "Sign in with the account that paired this phone"
+    );
+    let access = signed_in.access(at).context("The Togle sign-in expired")?;
+    DeviceReader::connect_by(
+        &relay,
+        identity,
+        joined,
+        peer,
+        access,
+        deadline,
+        move |identity, joined, at| {
+            let payload = joined
+                .store_payload(identity, &scope, at)
+                .unwrap_or_else(|_| Zeroizing::new("pairing-refresh-required".into()));
+            Vault::new(root.clone()).save(Record::Membership, &payload)
+        },
+    )
+}

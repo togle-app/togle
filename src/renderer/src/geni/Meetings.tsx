@@ -1,6 +1,8 @@
 import { assistantName } from '@shared/geni-presence'
 import { useState } from 'react'
-import { GENI_CALENDARS, geniDate, type GeniCalendarInfo, type GeniEvent, type GeniEventDraft } from '@shared/geni'
+import { runsInTerminal } from '@shared/runner'
+import { AgentFeed, CalendarProfile } from '../CalendarAgent'
+import { GENI_LOCAL, isAgentCalendar, calendarName, geniDate, type GeniCalendarInfo, type GeniEvent, type GeniEventDraft } from '@shared/geni'
 import { conflicts, meetingTime, suggestedCall, upcoming } from '@shared/geni-logic'
 import { meetingDraft } from '@shared/geni-client'
 import { AgentMark } from '../AgentMark'
@@ -9,6 +11,19 @@ import { Heading, Links, Row, Section, SessionPicker, ToolButton } from './Commo
 import { useGeni } from './desktop'
 import { DateTime } from './Work'
 
+export function CalendarAgentSetup() {
+  const { client, state, view } = useGeni()
+  if (!view) return null
+  const linked = new Set(view.calendars.flatMap(c => c.agent ? [c.agent.worker] : []))
+  const inbox = new Set(view.team?.filter(m => m.role === 'email').map(m => m.worker))
+  const profiles = view.workers.filter(w => !linked.has(w.id) && w.scope && w.online && !w.accountChanged &&
+    w.login?.state !== 'signed-out' && !runsInTerminal(w.runner) && (w.start || w.device === GENI_LOCAL && !w.folder))
+    .sort((a,b) => Number(inbox.has(b.id)) - Number(inbox.has(a.id)))
+  if (!profiles.length && linked.size) return null
+  return <CalendarProfile additional={!!linked.size} profiles={profiles} busy={state.busy} connect={worker =>
+    void client.change({op:'calendar-agent', action:'connect', worker:worker.id, scope:worker.scope!})}/>
+}
+
 export function Calendar({ info }: { info: GeniCalendarInfo }) {
   const { client, state, view } = useGeni()
   const [show, setShow] = useState(false)
@@ -16,6 +31,15 @@ export function Calendar({ info }: { info: GeniCalendarInfo }) {
   const [clientId, setClient] = useState('')
   const [secret, setSecret] = useState('')
   const calendar = info.id
+  if (isAgentCalendar(calendar)) {
+    if (!info.agent) return null
+    const agent = info.agent
+    return <AgentFeed profile={view?.workers.find(w => w.id === agent.worker)} label={info.account || 'Agent calendar'}
+      visible={!info.hidden} toggle={info.connected ? () => void client.change({op:'calendar-visibility',calendar,hidden:!info.hidden},undefined,true) : undefined}
+      busy={state.busy} error={info.error} synced={info.syncedAt ? geniDate(info.syncedAt,view!.zone) : undefined}
+      checking={agent.checking} automatic={agent.automatic} canSchedule={agent.canSchedule}
+      change={action => void client.change(action === 'sync' ? {op:'sync', calendar} : {op:'calendar-agent', calendar, action})}/>
+  }
   const connect = async () => {
     setBusy(true)
     const result = await client.change({ op: 'calendar', calendar, action: 'connect',
@@ -25,7 +49,7 @@ export function Calendar({ info }: { info: GeniCalendarInfo }) {
     if (result) setShow(false)
   }
   return <section className="g-confirm">
-    <div className="g-line"><b>{GENI_CALENDARS[calendar]}</b>{info.connected && <span className="g-chip" data-tone="ok">Connected</span>}</div>
+    <div className="g-line"><b>{calendarName(calendar)}</b>{info.connected && <span className="g-chip" data-tone="ok">Connected</span>}</div>
     {info.account && <small>{info.account}</small>}
     {info.error && <p role="alert">{info.error}</p>}
     {info.connected ? <>
@@ -62,6 +86,7 @@ export function Calendars() {
   return <>
     <Heading>Calendars</Heading>
     <p className="g-sub">See upcoming events and schedule meetings on {view!.host}. You review guest invitations before sending. Agents and private prep stay out of invites.</p>
+    <CalendarAgentSetup/>
     {view!.calendars.map(info => <Calendar key={info.id} info={info} />)}
     <p className="g-sub">Choose Togle when scheduling to keep a meeting local.</p>
   </>
@@ -79,7 +104,7 @@ export function EventForm({ initial, event }: { initial: GeniEventDraft; event?:
   const [review, setReview] = useState(false)
   const dated = start !== undefined
   const external = calendar !== 'local'
-  const connected = v.calendars.filter(c => c.connected)
+  const connected = v.calendars.filter(c => c.connected && !c.agent)
   const draft: GeniEventDraft = { title: title.trim(), start, minutes: Number(minutes), calendar,
     guests: external ? guests.split(/[,\s;]+/).filter(Boolean) : [] }
   const collisions = conflicts(draft, v.events, original?.id)
@@ -99,11 +124,11 @@ export function EventForm({ initial, event }: { initial: GeniEventDraft; event?:
   return <>
     <Heading>{review ? 'Review invitations' : label}</Heading>
     {!original && !review && dated && v.memory?.defaultMeeting && Number(minutes) === v.memory.defaultMeeting.minutes &&
-      <small>Usual length · {minutes} minutes{external && calendar === v.memory.defaultMeeting.calendar && ' · ' + GENI_CALENDARS[calendar]}</small>}
+      <small>Usual length · {minutes} minutes{external && calendar === v.memory.defaultMeeting.calendar && ' · ' + calendarName(calendar)}</small>}
     {review ? <section className="g-confirm">
       <b>{draft.title}</b>
       <small>{geniDate(start!, v.zone)} · {draft.minutes} min</small>
-      <p>{GENI_CALENDARS[calendar]} will notify affected guests.</p>
+      <p>{calendarName(calendar)} will notify affected guests.</p>
       {!!draft.guests.length && <p>Invited · {draft.guests.join(', ')}</p>}
       {original?.guests.some(address => !draft.guests.includes(address)) &&
         <p>Removed · {original.guests.filter(address => !draft.guests.includes(address)).join(', ')}</p>}
@@ -116,8 +141,8 @@ export function EventForm({ initial, event }: { initial: GeniEventDraft; event?:
         <label>Calendar<select value={calendar} onChange={e => setCalendar(e.target.value as GeniEventDraft['calendar'])}
           disabled={!!original && original.calendar !== 'local'}>
           <option value="local">Togle · No invites</option>
-          {v.calendars.filter(c => c.connected || c.id === calendar).map(c =>
-            <option key={c.id} value={c.id}>{GENI_CALENDARS[c.id]}</option>)}
+          {v.calendars.filter(c => !c.agent && (c.connected || c.id === calendar)).map(c =>
+            <option key={c.id} value={c.id}>{calendarName(c.id)}</option>)}
         </select></label>
         {external && <label>Guests<textarea rows={2} placeholder="Email addresses, separated by commas" value={guests} onChange={e => setGuests(e.target.value)} /></label>}
         <button className="link" onClick={() => client.push({ page: 'calendars' })}>{connected.length ? 'Manage calendars' : 'Connect Google or Outlook'}</button>
@@ -177,7 +202,7 @@ function Preparation({ event }: { event: GeniEvent }) {
     <button className="g-back link" onClick={() => client.meeting()}><Icon name="back" />All meetings</button>
     <Heading action={!event.readOnly && !event.endedAt && <ToolButton icon={scheduled ? 'pencil' : 'calendar'}
       title={scheduled ? 'Edit meeting' : 'Schedule this meeting'} onClick={edit} />}>{event.title}</Heading>
-    {scheduled ? <small>{geniDate(event.start!, v.zone)} · {event.minutes} min · {GENI_CALENDARS[event.calendar]}</small> :
+    {scheduled ? <small>{geniDate(event.start!, v.zone)} · {event.minutes} min · {calendarName(event.calendar)}</small> :
       <small>{event.cancelled ? 'Unscheduled · Prep saved' : 'Private preparation'}</small>}
     {!!event.guests.length && <details className="g-detail"><summary>Guests · {event.guests.length}</summary><p>{event.guests.join(', ')}</p></details>}
     <div className="g-actions">
@@ -188,10 +213,10 @@ function Preparation({ event }: { event: GeniEvent }) {
       {!scheduled && !event.endedAt && <button onClick={edit}>Schedule</button>}
       {scheduled && !event.readOnly && !past && <button className="link" onClick={() => setCancel(event)}>Cancel meeting</button>}
     </div>
-    {event.readOnly && <small>To change this event, open {GENI_CALENDARS[event.calendar]}.</small>}
+    {event.readOnly && <small>To change this event, open {calendarName(event.calendar)}.</small>}
     {cancel && <div className="g-confirm">
       <b>Cancel “{cancel.title}”?</b>
-      {!!cancel.guests.length && <p>{GENI_CALENDARS[cancel.calendar]} will notify {cancel.guests.join(', ')}.</p>}
+      {!!cancel.guests.length && <p>{calendarName(cancel.calendar)} will notify {cancel.guests.join(', ')}.</p>}
       <p>Your preparation stays in Togle.</p>
       <div className="g-actions">
         <button onClick={() => setCancel(undefined)}>Keep meeting</button>
@@ -247,7 +272,7 @@ export function MeetingHome() {
   const older = v.events.filter(e => (!!e.start || e.endedAt) && !next.includes(e) && (e.prepared || e.call))
   const item = (row: GeniEvent) => <Row key={row.id} icon={row.start ? 'calendar' : 'file'} title={row.title}
     note={[row.start ? geniDate(row.start, v.zone) : '', row.sources.length ? row.sources.length + ' linked' : '',
-      row.endedAt ? 'Ended' : row.prepared ? 'Prepared' : row.start ? GENI_CALENDARS[row.calendar] : 'Open preparation'].filter(Boolean).join(' · ')}
+      row.endedAt ? 'Ended' : row.prepared ? 'Prepared' : row.start ? calendarName(row.calendar) : 'Open preparation'].filter(Boolean).join(' · ')}
     onClick={() => row.endedAt && row.call ? client.followUp(row.call, row.id) : client.meeting(row.id)} />
   return <>
     <Heading action={<button className="link" onClick={() => client.push({ page: 'calendars' })}>

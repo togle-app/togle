@@ -66,10 +66,7 @@ impl MemberPass {
     }
 
     pub(crate) fn matches_membership(&self, pass: &crate::Pass) -> bool {
-        self.claim.keys == pass.keys
-            && self.claim.kind == pass.role
-            && self.claim.issued_at == pass.issued_at
-            && self.claim.expires_at == pass.expires_at
+        self.claim.matches(pass)
     }
 
     /// Verify the pass received through the paired roster using the already pinned owner.
@@ -86,17 +83,9 @@ impl MemberPass {
             valid_identifier(&account, 1, 64),
             "Invalid Togle account identifier"
         );
-        let (payload, signature) = signed_parts(&pass, 2048)?;
-        owner.verify_text(&format!("{ROSTER_PURPOSE}\n{payload}"), signature)?;
-        let claim: Claim = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+        let claim = Self::claim(&owner, &account, &pass, now)?;
         ensure!(
-            claim.owner == owner.device
-                && claim.account == account
-                && claim.keys == identity.public_keys()
-                && claim.kind == kind
-                && claim.issued_at <= now.saturating_add(60_000)
-                && claim.expires_at > now
-                && (1..=7 * 86_400_000).contains(&claim.expires_at.saturating_sub(claim.issued_at)),
+            claim.keys == identity.public_keys() && claim.kind == kind,
             "The relay pass does not match this device or has expired"
         );
         Ok(Self {
@@ -105,6 +94,41 @@ impl MemberPass {
             pass,
             claim,
         })
+    }
+
+    /// A pass for another member, as its managing computer issued it.
+    pub(crate) fn covers(
+        owner: &DeviceKeys,
+        account: &str,
+        pass: &str,
+        member: &crate::Pass,
+        now: u64,
+    ) -> bool {
+        Self::claim(owner, account, pass, now).is_ok_and(|claim| claim.matches(member))
+    }
+
+    fn claim(owner: &DeviceKeys, account: &str, pass: &str, now: u64) -> Result<Claim> {
+        let (payload, signature) = signed_parts(pass, 2048)?;
+        owner.verify_text(&format!("{ROSTER_PURPOSE}\n{payload}"), signature)?;
+        let claim: Claim = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+        ensure!(
+            claim.owner == owner.device
+                && claim.account == account
+                && claim.issued_at <= now.saturating_add(60_000)
+                && claim.expires_at > now
+                && (1..=7 * 86_400_000).contains(&claim.expires_at.saturating_sub(claim.issued_at)),
+            "The relay pass does not match this device or has expired"
+        );
+        Ok(claim)
+    }
+}
+
+impl Claim {
+    fn matches(&self, pass: &crate::Pass) -> bool {
+        self.keys == pass.keys
+            && self.kind == pass.role
+            && self.issued_at == pass.issued_at
+            && self.expires_at == pass.expires_at
     }
 }
 
@@ -465,8 +489,19 @@ impl InvitationRoom {
     }
 
     pub fn receive(&mut self) -> Result<String> {
+        self.wait_for_message(|| false)
+    }
+
+    /// Wait for approval without tying up the phone until the invitation expires.
+    pub fn receive_interruptible(&mut self, cancelled: impl Fn() -> bool) -> Result<String> {
+        socket_read_timeout(&self.socket, Duration::from_millis(250))?;
+        self.wait_for_message(cancelled)
+    }
+
+    fn wait_for_message(&mut self, cancelled: impl Fn() -> bool) -> Result<String> {
         loop {
-            match frame_from(&mut self.socket, self.deadline) {
+            ensure!(!cancelled(), "Pairing canceled");
+            match read_frame(&mut self.socket, self.deadline, &cancelled) {
                 Ok(Frame::RoomSay { room, data }) if room == self.room.as_str() && data.len() <= ROOM_BYTES => return Ok(data),
                 Err(error) if error.downcast_ref::<tungstenite::Error>().is_some_and(|error| matches!(
                     error, tungstenite::Error::Io(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
@@ -658,11 +693,35 @@ impl Courier {
     }
 
     pub fn enroll(&mut self, candidate: &crate::Candidate) -> Result<()> {
+        self.enroll_from(candidate, None)
+    }
+
+    /// The device entered an invitation that another member opened.
+    pub fn enroll_invited(
+        &mut self,
+        candidate: &crate::Candidate,
+        room: &str,
+        inviter: &str,
+    ) -> Result<()> {
+        signed_parts(room, 1017)?;
+        self.enroll_from(candidate, Some((room, inviter)))
+    }
+
+    fn enroll_from(
+        &mut self,
+        candidate: &crate::Candidate,
+        invitation: Option<(&str, &str)>,
+    ) -> Result<()> {
         let id = self.next_request()?;
-        self.socket.send(Message::text(serde_json::json!({
+        let mut request = serde_json::json!({
             "t": "enroll", "id": id, "device": candidate.keys.device, "sign": candidate.keys.sign,
             "agree": candidate.keys.agree, "kind": candidate.kind,
-        }).to_string()))?;
+        });
+        if let Some((room, inviter)) = invitation {
+            request["room"] = room.into();
+            request["approvedBy"] = inviter.into();
+        }
+        self.socket.send(Message::text(request.to_string()))?;
         self.wait_reply(&id)?;
         Ok(())
     }
@@ -759,16 +818,7 @@ impl Courier {
 
     /// Set how long an idle read waits before the caller can service local work.
     pub fn set_idle_poll(&self, interval: Duration) -> Result<()> {
-        let stream = match self.socket.get_ref() {
-            MaybeTlsStream::Plain(stream) => stream,
-            #[cfg(not(target_os = "android"))]
-            MaybeTlsStream::NativeTls(stream) => stream.get_ref(),
-            #[cfg(target_os = "android")]
-            MaybeTlsStream::Rustls(stream) => stream.get_ref(),
-            _ => bail!("This relay transport does not support idle polling"),
-        };
-        stream.set_read_timeout(Some(interval))?;
-        Ok(())
+        socket_read_timeout(&self.socket, interval)
     }
 
     fn next_request(&mut self) -> Result<String> {
@@ -915,8 +965,30 @@ fn prove<S: Read + Write>(
     frame_from(socket, deadline)
 }
 
+fn socket_read_timeout(socket: &Socket, interval: Duration) -> Result<()> {
+    let stream = match socket.get_ref() {
+        MaybeTlsStream::Plain(stream) => stream,
+        #[cfg(not(target_os = "android"))]
+        MaybeTlsStream::NativeTls(stream) => stream.get_ref(),
+        #[cfg(target_os = "android")]
+        MaybeTlsStream::Rustls(stream) => stream.get_ref(),
+        _ => bail!("This relay transport does not support idle polling"),
+    };
+    stream.set_read_timeout(Some(interval))?;
+    Ok(())
+}
+
 fn frame_from<S: Read + Write>(socket: &mut WebSocket<S>, deadline: Instant) -> Result<Frame> {
+    read_frame(socket, deadline, &|| false)
+}
+
+fn read_frame<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Frame> {
     loop {
+        ensure!(!cancelled(), "Request canceled");
         ensure!(Instant::now() < deadline, "The relay did not reply in time");
         match socket.read()? {
             Message::Text(body) => return Ok(serde_json::from_str(body.as_ref())?),
@@ -964,6 +1036,27 @@ fn now() -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_invitation_can_be_canceled_before_its_deadline() -> Result<()> {
+        use tungstenite::protocol::Role;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let socket = TcpStream::connect(listener.local_addr()?)?;
+        let _peer = listener.accept()?;
+        let start = Instant::now();
+        let mut room = InvitationRoom {
+            socket: WebSocket::from_raw_socket(MaybeTlsStream::Plain(socket), Role::Client, None),
+            room: Zeroizing::new("local-test".to_string()),
+            session: Vec::new(),
+            deadline: start + Duration::from_secs(6),
+        };
+        let error = room
+            .receive_interruptible(|| start.elapsed() >= Duration::from_millis(50))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Pairing canceled");
+        assert!(start.elapsed() < Duration::from_secs(3));
+        Ok(())
+    }
 
     #[test]
     fn admission_requires_the_pinned_owner_and_matching_device() -> Result<()> {

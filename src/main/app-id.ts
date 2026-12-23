@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { configureDevAgents } from './dev-agents'
 import { betaBuild, devBuild, productName, profileName } from './release-channel'
 
 /**
@@ -25,6 +26,7 @@ export const appUserModelId = (packaged: boolean): string => (packaged ? APP_ID 
 
 export const TOAST_ACTIVATOR = devBuild ? '{381F6AD1-ED9D-4BFA-BF88-4CBEE3FD538C}' : betaBuild ? '{F35B2FFB-B9CC-42BE-A01A-85FDEE820394}' : '{38D38FEF-DC19-4C9F-A11D-30B1AC603BD9}'
 
+export let terminalAgents = false
 if (devBuild || (betaBuild && app?.isPackaged)) {
   const folder = path.join(app.getPath('appData'), profileName)
   mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -32,14 +34,6 @@ if (devBuild || (betaBuild && app?.isPackaged)) {
   app.setPath('userData', folder)
   if (devBuild) {
     app.setPath('sessionData', folder)
-    // A login, logout or account switch in a Dev runner must not change the user's daily CLI login.
-    for (const [name, provider] of [['CODEX_HOME', 'codex'], ['CLAUDE_CONFIG_DIR', 'claude'], ['HERMES_HOME', 'hermes']]) {
-      const home = path.join(folder, 'defaults', provider)
-      mkdirSync(home, { recursive: true, mode: 0o700 })
-      process.env[name] = home
-    }
-    for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) {
-      delete process.env[key]
-    }
+    terminalAgents = configureDevAgents(folder, path.join(folder, 'defaults'))
   }
 }

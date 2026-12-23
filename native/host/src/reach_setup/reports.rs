@@ -1,45 +1,51 @@
+mod continuation;
+mod groups;
+pub(crate) use groups::organize::{Decision as GroupDecision, authorize};
+mod inbox;
 mod pictures;
+mod project;
+// The device key of these tests stays in the credential store of Windows.
+#[cfg(all(test, target_os = "windows"))]
+mod repeated;
+mod scope;
 mod uploads;
-
-use super::{access::Access, vault::Vault};
-use crate::server::SessionState;
-use crate::{
-    acp,
-    codex::{self, Codex},
+pub(crate) use project::{
+    ViewGrant, change_task, project_report, request_id as project_request_id, shared_schedule,
 };
+use scope::state;
+pub(crate) use scope::{in_scope, scope_sessions};
+
+use super::{access::Access, broker::shares, vault::Vault};
+pub(crate) use crate::credentials::redacted;
+use crate::server::SessionState;
+use crate::{chat_history::display, cli, codex};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use pictures::{Location, Pictures, Scope};
-use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::LazyLock;
 use togle_native_reach::{DeviceKind, Pass, Roster};
 use togle_session::{
-    Chat, ChatMessage, ChatPage, ChatRequest, Delivery, PairedReply, Prompt, Question, Service,
-    ServiceRows, Session, WorkspaceView,
+    Chat, ChatMessage, ChatPage, Delivery, PairedQueue, PairedReply, Service, ServiceRows, Session,
+    TurnControl, WorkspaceView,
 };
 use uploads::Uploads;
 
 const REQUEST_WINDOW: u64 = 60_000;
-static FORMATTED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)|\b(?:(?:sk|pk|rk|gh[pousr]|github_pat|glpat|hf|npm|pypi)[-_][A-Za-z0-9_-]{16,}|xox[aboprs][-_][A-Za-z0-9_-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{16,}|whsec_[A-Za-z0-9+/=]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|GOCSPX-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"
-).expect("credential formats are constant")
-});
-static LABEL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r#"(?i)\b(?:password|passwd|pwd|secret|token|(?:api|access|private|signing)[-_]?key|client[-_]?secret|service[-_]?role[-_]?key|authorization|cookie)"?[ \t]*(?:=|:)|\b(?:bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{16,}|https://(?:hooks\.slack\.com/services/|(?:discord|discordapp)\.com/api/webhooks/)|\b(?:Account|SharedAccess)Key=|\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@|\b(?:curl|mysql|mysqldump|mysqladmin|docker)\b[^\r\n]{0,200}?(?:--password|--user|[ \t]-[pu])[ \t=]+"#
-).expect("credential labels are constant")
-});
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum Query {
     Want {
         at: u64,
+        #[serde(default, rename = "nativeAgentUsage")]
+        usage: bool,
+        #[serde(default, rename = "nativeBadges")]
+        badges: bool,
+        #[serde(default, rename = "nativeGroups")]
+        groups: bool,
     },
     PhoneRead {
         n: String,
@@ -56,6 +62,7 @@ enum Query {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum ReadQuery {
+    NativeAgentUsage,
     Session {
         task: String,
         #[serde(default)]
@@ -64,85 +71,82 @@ enum ReadQuery {
         native_receipts: bool,
         #[serde(default)]
         native_drafts: bool,
+        #[serde(default)]
+        native_continue: bool,
+        #[serde(default, rename = "longReplies")]
+        long_replies: bool,
         before: Option<String>,
     },
 }
 
 pub struct Shared<'a> {
     pub folder: &'a Path,
+    pub workspace: &'a crate::workspace::Workspace,
+    pub meter: &'a mut crate::usage::Meter,
     pub sessions: Vec<Session>,
-    pub active: &'a BTreeMap<u64, Codex>,
-    pub acp: &'a BTreeMap<u64, acp::Agent>,
+    pub groups: Option<&'a togle_session::AgentGroups>,
+    pub cli: &'a BTreeMap<u64, cli::Journal>,
+    pub notices: BTreeMap<u64, togle_session::DeviceNotice>,
     pub terminals: Option<&'a BTreeMap<u64, SessionState>>,
 }
 
-enum Agent<'a> {
-    Codex(&'a Codex),
-    Acp(&'a acp::Agent),
-}
-
-impl Agent<'_> {
-    fn session(&self) -> &Session {
-        match self {
-            Self::Codex(agent) => &agent.session,
-            Self::Acp(agent) => &agent.session,
-        }
-    }
-
-    fn chat(&self) -> Chat {
-        match self {
-            Self::Codex(agent) => agent.chat(),
-            Self::Acp(agent) => agent.chat(),
-        }
-    }
-
-    fn earlier(&self, before: &str) -> Result<ChatPage> {
-        match self {
-            Self::Codex(agent) => agent.earlier(before),
-            Self::Acp(agent) => agent.earlier(before),
-        }
-    }
-
-    fn send(&self, text: String, origin: PairedReply) -> Result<()> {
-        match self {
-            Self::Codex(agent) => agent.send_paired(&text, origin),
-            Self::Acp(agent) => agent.send_paired(text, origin),
-        }
-    }
-
-    fn decide(&self, request: u64, allow: bool) -> Result<()> {
-        match self {
-            Self::Codex(agent) => agent.decide(request, allow),
-            Self::Acp(agent) => agent.decide(request, allow),
-        }
-    }
-}
-
 impl Shared<'_> {
-    fn agent(&self, session: u64) -> Option<Agent<'_>> {
-        self.active
+    fn agent_usage(
+        &mut self,
+        access: &mut Access,
+        peer: &Peer<'_>,
+    ) -> Result<Option<togle_session::AgentUsage>> {
+        if !access.project(peer.book, peer.pass, self.folder, WorkspaceView::AgentUsage)? {
+            return Ok(None);
+        }
+        let mut report = self.meter.report();
+        for profile in &mut report.profiles {
+            profile.name = redacted(&profile.name, 60);
+        }
+        Ok(report.valid().then_some(report))
+    }
+
+    fn agent(&self, session: u64) -> Option<&cli::Journal> {
+        self.cli
             .get(&session)
-            .map(Agent::Codex)
-            .or_else(|| self.acp.get(&session).map(Agent::Acp))
-            .filter(|agent| in_scope(agent.session(), self.folder))
+            .filter(|agent| in_scope(&agent.session, self.folder))
+    }
+
+    // Chat polls more often than the Agents list. Both must be able to
+    // open a resumed master, or a surviving shell, without changing pages.
+    fn available_terminals(&self, session: &Session) -> Option<&BTreeMap<u64, SessionState>> {
+        self.terminals.filter(|terminals| {
+            terminals
+                .get(&session.id)
+                .is_some_and(|state| !state.process.ended())
+                || super::terminal::retained_master(terminals, session)
+                || self
+                    .cli
+                    .get(&session.id)
+                    .is_some_and(|agent| !agent.live().ended)
+        })
     }
 
     fn chat_session(&self, id: u64) -> Option<&Session> {
         self.sessions.iter().find(|session| {
             session.id == id
-                && (session.codex_profile.is_some() || session.acp)
+                && (session.codex_profile.is_some() || session.terminal_history())
                 && in_scope(session, self.folder)
         })
     }
 
-    fn attachment_agent(&self, id: u64, role: DeviceKind) -> Result<&Codex> {
+    fn attachment_agent(&self, id: u64, role: DeviceKind) -> Result<&cli::Journal> {
         self.chat_session(id)
             .context("This conversation is outside the shared folder")?;
-        let Some(Agent::Codex(agent)) = self.agent(id) else {
-            anyhow::bail!("Open an active Native Codex Chat to attach an image");
-        };
+        let agent = self
+            .agent(id)
+            .context("Open an active Chat to attach an image")?;
         ensure!(
-            role == DeviceKind::Phone && agent.accepts_paired_image(),
+            self.terminals.is_some(),
+            "Terminal input access is required"
+        );
+        ensure!(
+            matches!(role, DeviceKind::Phone | DeviceKind::Computer) && agent.accepts_image(),
             "This conversation cannot accept an image now"
         );
         Ok(agent)
@@ -158,31 +162,26 @@ pub struct Peer<'a> {
 
 #[derive(Default)]
 pub struct Control {
-    reviews: BTreeMap<(String, u64, u64), Review>,
+    continuations: BTreeMap<(String, u64), continuation::Offer>,
     pictures: Pictures,
     uploads: Uploads,
 }
 
-struct Review {
-    token: String,
-    revision: u64,
-    until: u64,
-}
-
+/// The same message came before, and no agent has a clear record of it.
 #[derive(Debug)]
-struct ReplyAlreadyReceived;
+struct Unconfirmed;
 
-impl std::fmt::Display for ReplyAlreadyReceived {
+impl std::fmt::Display for Unconfirmed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("This message was already received. Check Chat for delivery.")
+        f.write_str("Delivery could not be confirmed. Check the conversation on your computer.")
     }
 }
 
-impl std::error::Error for ReplyAlreadyReceived {}
+impl std::error::Error for Unconfirmed {}
 
 impl Control {
     pub fn clear(&mut self, device: &str) {
-        self.reviews.retain(|(peer, _, _), _| peer != device);
+        self.continuations.retain(|(peer, _), _| peer != device);
         self.pictures.clear(device);
         self.uploads.clear(device);
     }
@@ -200,7 +199,7 @@ pub fn response(
     };
     let now = peer.now;
     let at = match &query {
-        Query::Want { at } | Query::PhoneRead { at, .. } | Query::Act { at, .. } => *at,
+        Query::Want { at, .. } | Query::PhoneRead { at, .. } | Query::Act { at, .. } => *at,
     };
     ensure!(
         now.saturating_sub(at) <= REQUEST_WINDOW && at <= now.saturating_add(10_000),
@@ -240,14 +239,21 @@ pub fn response(
                 }
                 Err(error) => {
                     let mut reply = json!({"kind": "acted", "n": n, "ok": false, "message": error.to_string(), "at": now});
-                    if image_reply && !error.is::<ReplyAlreadyReceived>() {
+                    let certain = !error.is::<Unconfirmed>() && !error.is::<cli::Typed>();
+                    if image_reply && certain {
                         reply["image_rejected"] = json!(true);
                     }
                     reply
                 }
             }
         }
-        Query::Want { .. } => {
+        Query::Want {
+            usage,
+            badges,
+            groups,
+            ..
+        } => {
+            let badges = badges && peer.pass.role == DeviceKind::Phone;
             let desktop_terminal =
                 peer.pass.role == DeviceKind::Computer && access.terminal(peer.book, peer.pass)?;
             let project_tasks =
@@ -262,48 +268,135 @@ pub fn response(
                 shared.folder,
                 WorkspaceView::AgentSetup,
             )?;
+            let geni_queries = cfg!(feature = "geni-api") && peer.pass.role == DeviceKind::Phone;
             let mut tasks = Vec::new();
-            shared
-                .sessions
-                .retain(|session| in_scope(session, shared.folder));
-            shared
-                .sessions
-                .sort_by_key(|session| std::cmp::Reverse(session.id));
-            for session in shared.sessions.iter().take(60) {
-                let mut row = task(session, now);
-                if can_act && let Some(agent) = shared.agent(session.id) {
-                    let chat = agent.chat();
-                    row["mine"] = json!(chat.ready && !chat.disconnected);
-                    row["canSend"] = json!(chat.ready && !chat.disconnected);
-                    row["pending"] =
-                        json!(control.pending(session.id, &peer, shared.folder, chat.pending));
+            scope_sessions(&mut shared.sessions, shared.folder, shared.terminals);
+            // The phone only needs to know that a task exists. Its title
+            // and current membership are fetched on demand under the Tasks
+            // grant. An out-of-project link excludes the entire task.
+            let linked = if project_tasks
+                && shared.terminals.is_some()
+                && peer.pass.role == DeviceKind::Phone
+            {
+                project::linked_tasks(shared.workspace, &shared.sessions, shared.folder)
+            } else {
+                Default::default()
+            };
+            let visible = &shared.sessions[..shared.sessions.len().min(60)];
+            let sections = if groups && peer.pass.role == DeviceKind::Computer {
+                shared
+                    .groups
+                    .map(|library| groups::visible(library, visible, shared.folder))
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            for session in visible {
+                let changed = if session.terminal_history() {
+                    codex::dev_home()
+                        .ok()
+                        .and_then(|home| cli::last_change(&home, session.id))
+                } else if session.codex_profile.is_some() {
+                    codex::last_change(session.id)
+                } else {
+                    None
+                };
+                let title = shared
+                    .groups
+                    .and_then(|groups| groups.titles.get(&session.id));
+                let mut row = task(
+                    session,
+                    title.map(String::as_str),
+                    session.updated_at.min(now).max(activity_time(changed, now)),
+                );
+                if let Some(group) = sections.get(&session.id) {
+                    row["nativeGroup"] = json!(group);
                 }
-                if let Some(terminals) = shared.terminals
-                    && (terminals
-                        .get(&session.id)
-                        .is_some_and(|state| !state.process.ended())
-                        || shared
-                            .active
-                            .get(&session.id)
-                            .is_some_and(|agent| agent.thread().is_ok())
-                        || shared
-                            .acp
-                            .get(&session.id)
-                            .is_some_and(|agent| !agent.live().ended))
+                if session.agent_item()
+                    && let Some(open) = linked.get(&session.id)
                 {
+                    row["nativeLinkedTask"] = json!(true);
+                    if badges {
+                        row["nativeOpenTask"] = json!(open);
+                    }
+                }
+                if can_act
+                    && shared.terminals.is_some()
+                    && let Some(agent) = shared.agent(session.id)
+                {
+                    let chat = agent.chat();
+                    row["mine"] = json!(!chat.disconnected);
+                    if badges
+                        && !chat.disconnected
+                        && let Some(notice) = shared.notices.get(&session.id)
+                    {
+                        row["nativeNotice"] = json!(notice);
+                    }
+                    // Its queue takes what the CLI cannot take right now.
+                    row["canSend"] = json!(!chat.disconnected);
+                    if chat.can_interrupt {
+                        row["canStop"] = json!(true);
+                    }
+                    if let Some(need) = chat.asks.filter(|_| !chat.disconnected) {
+                        row["waitingFor"] = json!(need.words());
+                    }
+                }
+                if let Some(terminals) = shared.available_terminals(session) {
                     row["remoteTerminal"] = json!(true);
-                    row["nativePanes"] = json!(terminals.iter().filter(|(_, state)| {
-                        state.process.session.parent == Some(session.id) && !state.process.ended()
-                    }).map(|(id, state)| json!({
-                        "id": super::terminal::pane_key(*id), "label": state.process.session.label
-                    })).collect::<Vec<_>>());
+                    row["nativePanes"] = json!(super::terminal::panes(terminals, session.id));
                 }
                 tasks.push(row);
             }
-            json!({"kind": "tasks", "at": now, "canAct": can_act, "phoneReports": true,
+            let mut reply = json!({"kind": "tasks", "at": now, "canAct": can_act, "phoneReports": true,
                 "desktopReports": true, "nativeProjectTasks": project_tasks, "nativeProjectInbox": inbox,
                 "nativeProjectCalendar": calendar, "nativeAgentSetup": agent_setup,
-                "nativeDesktopTerminal": desktop_terminal, "tasks": tasks})
+                "nativeGeniQueries": geni_queries,
+                "nativeDesktopTerminal": desktop_terminal, "tasks": tasks});
+            if groups && peer.pass.role == DeviceKind::Computer {
+                if let Some(library) = shared.groups
+                    && let Some(authority) = groups::organize::authority(
+                        access,
+                        &peer,
+                        shared.folder,
+                        library,
+                        visible,
+                        &sections,
+                    )?
+                {
+                    reply["nativeGroupAccess"] = json!(authority.access);
+                }
+                // Advertise the permission without reading profile totals.
+                // Each actual read checks this grant again.
+                reply["nativeUsageShared"] = json!(access.project(
+                    peer.book,
+                    peer.pass,
+                    shared.folder,
+                    WorkspaceView::AgentUsage
+                )?);
+            }
+            if badges {
+                reply["nativeBadges"] = json!(true);
+            }
+            if (badges || groups && peer.pass.role == DeviceKind::Computer) && inbox {
+                reply["nativeOpenInbox"] =
+                    json!(inbox::Inbox::shared(shared.workspace, shared.folder).open());
+            }
+            if usage
+                && peer.pass.role == DeviceKind::Phone
+                && let Some(report) = shared.agent_usage(access, &peer)?
+            {
+                reply["nativeAgentUsage"] = serde_json::to_value(report)?;
+            }
+            reply
+        }
+        Query::PhoneRead {
+            n,
+            query: ReadQuery::NativeAgentUsage,
+            ..
+        } => {
+            ensure!(receipt(&n), "Invalid usage request");
+            json!({"kind": "phone-report", "n": n, "at": now,
+                "report": {"kind": "native-agent-usage", "usage": shared.agent_usage(access, &peer)?}})
         }
         Query::PhoneRead {
             n,
@@ -313,23 +406,35 @@ pub fn response(
                     native_history,
                     native_receipts,
                     native_drafts,
+                    native_continue,
+                    long_replies,
                     before,
                 },
             ..
         } => {
-            ensure!(receipt(&n) && task.len() <= 20, "Invalid chat request");
-            let Ok(id) = task.parse::<u64>() else {
-                return Ok(None);
+            ensure!(receipt(&n), "Invalid chat request");
+            let Some((id, shared_session)) = task
+                .parse::<u64>()
+                .ok()
+                .and_then(|id| shared.chat_session(id).map(|session| (id, session)))
+            else {
+                // Do not distinguish a private session from a missing one or
+                // strand the sender waiting for a reply that will never come.
+                return Ok(Some(json!({"kind": "phone-report", "n": n,
+                    "report": {"kind": "unavailable"}})));
             };
-            let shared_session = shared
-                .chat_session(id)
-                .context("This conversation is outside the shared folder")?;
             let agent = shared.agent(id);
-            let runner = if shared_session.acp { "acp" } else { "codex" };
+            let runner = if let Some(profile) = &shared_session.cli {
+                profile.provider.key()
+            } else if shared_session.terminal_history() {
+                "archive"
+            } else {
+                "codex"
+            };
             let history_allowed = native_history && can_act;
             let scope = Scope::new(&peer, shared.folder);
             let mut attachments = |message: &ChatMessage| {
-                let Some(Agent::Codex(agent)) = agent.as_ref() else {
+                let Some(agent) = agent else {
                     return Vec::new();
                 };
                 if !message.user {
@@ -357,15 +462,35 @@ pub fn response(
                     })
                     .collect::<Vec<_>>()
             };
+            // Phones and computers use the same opaque conversation identity.
+            // A numeric task key alone is insufficient after a host restore.
+            // Local drafts stay attached to this conversation even while
+            // reply access is disabled. Neither draft text nor a grant is shared.
+            let identity = if native_drafts
+                && matches!(peer.pass.role, DeviceKind::Computer | DeviceKind::Phone)
+            {
+                paired_conversation_id(shared_session, agent).ok()
+            } else {
+                None
+            };
             if let Some(before) = &before {
                 let mut report = json!({"kind": "session", "task": task, "runner": runner,
                     "activity": [], "usage": {"readings": [], "limits": []}, "history_allowed": history_allowed});
+                if let Some(tag) = identity {
+                    report["conversation"] = json!(tag);
+                }
                 if history_allowed {
-                    match read_earlier(agent.as_ref(), shared_session, before) {
+                    match read_earlier(agent, shared_session, before) {
                         Ok(page) => {
-                            let start = page.messages.len().saturating_sub(24);
+                            let shown = Shown {
+                                cursors: true,
+                                long: long_replies,
+                                work: native_drafts,
+                            };
+                            let (items, start) =
+                                activity(&page.messages, Vec::new(), shown, attachments);
                             let recent = &page.messages[start..];
-                            report["activity"] = json!(activity(recent, true, attachments));
+                            report["activity"] = Value::Array(items);
                             if start > 0 || page.earlier {
                                 report["earlier"] = json!(cursor(recent));
                             }
@@ -382,171 +507,155 @@ pub fn response(
             }
             let chat = if let Some(agent) = &agent {
                 agent.chat()
-            } else if shared_session.acp {
-                acp::saved_chat(&codex::dev_home()?, id)?
+            } else if shared_session.terminal_history() {
+                cli::saved_chat(&codex::dev_home()?, id)?
             } else {
                 codex::saved_chat(id)?
             };
-            let mut report = conversation(&task, &chat, runner, history_allowed, &mut attachments);
-            if native_drafts
-                && peer.pass.role == DeviceKind::Computer
-                && let Ok(tag) = paired_conversation_id(shared_session, agent.as_ref())
-            {
+            let shown = Shown {
+                cursors: history_allowed,
+                long: long_replies,
+                work: native_drafts,
+            };
+            let mut report = conversation(&task, &chat, runner, shown, &mut attachments);
+            if native_continue {
+                report["native_terminal"] =
+                    json!(shared.available_terminals(shared_session).is_some());
+            }
+            if let Some(tag) = identity {
+                if native_continue
+                    && can_act
+                    && shared.terminals.is_some()
+                    && chat.disconnected
+                    && chat.can_resume
+                    && !chat.working
+                    && !chat.ready
+                    && chat.pending.is_empty()
+                    && task == id.to_string()
+                    && let Some(offer) = control.offer_continuation(
+                        &peer,
+                        &scope,
+                        shared_session,
+                        shared.cli.get(&id),
+                        &tag,
+                    )
+                {
+                    report["native_continue"] = json!(offer);
+                }
                 report["conversation"] = json!(tag);
             }
-            if can_act && native_receipts {
-                report["receipts"] = json!(reply_receipts(&chat, peer.pass));
-            }
-            report["canSend"] = json!(can_act && chat.ready && !chat.disconnected);
-            if can_act
-                && peer.pass.role == DeviceKind::Phone
-                && chat.ready
+            let can_send = can_act
                 && !chat.disconnected
-                && matches!(agent, Some(Agent::Codex(_)))
+                && (!shared_session.terminal_history() || shared.terminals.is_some());
+            let queue = agent
+                .filter(|_| can_send)
+                .and_then(cli::Journal::paired_queue);
+            if can_act && native_receipts {
+                report["receipts"] = json!(reply_receipts(&chat, peer.pass, queue.is_some()));
+                report["native_quotes"] = json!(true);
+            }
+            // The queue takes what the CLI cannot take right now.
+            report["canSend"] = json!(can_send);
+            report["canStop"] = json!(can_send && chat.can_interrupt);
+            report["native_stopping"] = json!(can_send && chat.queue.stopping);
+            report["native_holds"] = json!(chat.queue.holds);
+            if can_send && let Some(need) = chat.asks {
+                report["waitingFor"] = json!(need.words());
+            }
+            if let Some(queue) = queue {
+                report["queue"] = json!(PairedQueue {
+                    messages: queue
+                        .messages
+                        .iter()
+                        .map(|text| match display::queued(text) {
+                            text if text.is_empty() => "Picture".into(),
+                            text => text,
+                        })
+                        .collect(),
+                    ..queue
+                });
+            }
+            report["state"] = json!(if shared_session.outside.is_some() {
+                state(shared_session)
+            } else if chat.disconnected {
+                "stopped"
+            } else if chat.working {
+                "working"
+            } else if shared_session.waiting > 0 && !chat.ready {
+                "waiting"
+            } else {
+                "idle"
+            });
+            if can_send
+                && matches!(peer.pass.role, DeviceKind::Phone | DeviceKind::Computer)
+                && chat.queue.accepts
             {
                 report["native_image_upload"] = json!(true);
             }
-            report["pending"] = json!(if can_act {
-                control.pending(id, &peer, shared.folder, chat.pending)
-            } else {
-                Vec::new()
-            });
+            report["pending"] = json!([]);
             json!({"kind": "phone-report", "n": n, "report": report})
         }
     };
     Ok(Some(result))
 }
 
-pub fn project_report(
-    workspace: &crate::workspace::Workspace,
-    folder: &Path,
-    sessions: &[Session],
-    allowed: bool,
-    now: u64,
-    request: Value,
-    view: WorkspaceView,
-) -> Result<Value> {
-    let id = request["n"]
-        .as_str()
-        .filter(|n| receipt(n))
-        .context("Invalid project request")?;
-    let at = request["at"]
-        .as_u64()
-        .context("Missing project request time")?;
-    ensure!(
-        now.saturating_sub(at) <= REQUEST_WINDOW && at <= now.saturating_add(10_000),
-        "The project request expired"
-    );
-    let kind = match view {
-        WorkspaceView::Tasks => "project-tasks-report",
-        WorkspaceView::Inbox => "project-inbox-report",
-        WorkspaceView::Calendar => "project-calendar-report",
-        WorkspaceView::AgentSetup => anyhow::bail!("Invalid project report"),
-    };
-    let base = json!({"kind": kind, "n": id, "allowed": allowed});
-    if !allowed {
-        return Ok(base);
+fn service_source(job: &togle_session::ScheduledJob) -> String {
+    if job.schedule.profile == crate::workspace::PHONE_PROFILE {
+        return redacted(&job.schedule.title, 120);
     }
-    if view != WorkspaceView::Tasks {
-        return Ok(service_view(
-            workspace,
-            folder,
-            base,
-            view,
-            (now / 1000) as i64,
-        ));
-    }
-    let tasks = workspace
-        .tasks()
-        .into_iter()
-        .filter(|task| {
-            !task.sessions.is_empty()
-                && task.sessions.iter().all(|id| {
-                    sessions
-                        .iter()
-                        .any(|session| session.id == *id && in_scope(session, folder))
-                })
-        })
-        .take(32)
-        .map(|task| {
-            json!({
-                "id": task.id, "title": redacted(&task.title, 180), "done": task.done,
-            })
-        })
-        .collect::<Vec<_>>();
-    let jobs = workspace.scheduled_jobs((now / 1_000) as i64).jobs.into_iter().filter(|job| {
-        job.schedule.service.is_none() && job.schedule.meeting.is_none()
-            && job.schedule.folder.canonicalize().is_ok_and(|path| path.starts_with(folder))
-    }).take(24).map(|job| json!({
-        "title": redacted(&job.schedule.title, 180), "enabled": job.enabled, "next": job.next_at,
-        "state": job.latest.map(|run| run.state),
-    })).collect::<Vec<_>>();
-    let mut report = base;
-    report["tasks"] = json!(tasks);
-    report["scheduled"] = json!(jobs);
-    Ok(report)
+    let profile = crate::local::profile(togle_session::Provider::Codex, &job.schedule.profile)
+        .map_or_else(|_| job.schedule.title.clone(), |profile| profile.name);
+    let service = job
+        .schedule
+        .service
+        .map_or("Service", |service| service.label());
+    redacted(&format!("{service} · {profile}"), 120)
 }
 
-fn service_view(
+fn event_key(job: u64, remote: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"togle:shared-calendar-event:v1");
+    hash.update(job.to_be_bytes());
+    hash.update(remote.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+fn calendar_view(
     workspace: &crate::workspace::Workspace,
     folder: &Path,
     mut report: Value,
-    view: WorkspaceView,
     now: i64,
 ) -> Value {
-    let jobs = workspace
-        .scheduled_jobs(now)
-        .jobs
-        .into_iter()
-        .filter(|job| {
-            let matches = match view {
-                WorkspaceView::Inbox => matches!(
-                    job.schedule.service,
-                    Some(Service::Email | Service::Slack | Service::Jira)
-                ),
-                WorkspaceView::Calendar => job.schedule.service == Some(Service::Calendar),
-                WorkspaceView::Tasks | WorkspaceView::AgentSetup => false,
-            };
-            matches
-                && job
-                    .schedule
-                    .folder
-                    .canonicalize()
-                    .is_ok_and(|path| path.starts_with(folder))
-        });
+    let schedule = workspace.scheduled_jobs(now);
+    let zone = schedule
+        .timezone
+        .parse::<chrono_tz::Tz>()
+        .unwrap_or(chrono_tz::UTC);
+    report["today"] = json!(schedule.today);
+    report["timezone"] = json!(schedule.timezone);
     let mut rows = Vec::new();
-    for job in jobs {
-        let Some(service) = job.schedule.service else {
+    let mut checks = Vec::new();
+    for (job, snapshot) in workspace.service_snapshots() {
+        let ServiceRows::Calendar { events, .. } = &snapshot.rows else {
             continue;
         };
-        let profile = crate::local::profile(togle_session::Provider::Codex, &job.schedule.profile)
-            .map_or_else(|_| job.schedule.title.clone(), |profile| profile.name);
-        let source = redacted(&format!("{} · {profile}", service.label()), 120);
-        for snapshot in workspace.service_report(job.id) {
-            match snapshot.rows {
-                ServiceRows::Inbox { items } if view == WorkspaceView::Inbox => {
-                    rows.extend(items.into_iter().take(20).map(|item| {
-                        json!({
-                            "title": redacted(&item.title, 200), "source": source,
-                            "next": redacted(&item.next, 360), "urgent": item.urgent,
-                        })
-                    }));
-                }
-                ServiceRows::Calendar { events, .. } if view == WorkspaceView::Calendar => {
-                    let zone = job
-                        .schedule
-                        .timezone
-                        .parse::<chrono_tz::Tz>()
-                        .unwrap_or(chrono_tz::UTC);
-                    rows.extend(
+        if job.schedule.service != Some(Service::Calendar) || !shares(folder, &job.schedule.folder)
+        {
+            continue;
+        }
+        let source = service_source(job);
+        if checks.len() < 40 {
+            checks.push((job, snapshot, source.clone()));
+        }
+        rows.extend(
                         events
-                            .into_iter()
+                            .iter()
                             .filter(|event| event.end >= now)
                             .take(40)
                             .filter_map(|event| {
-                                let start = chrono::DateTime::from_timestamp(event.start, 0)?;
+                                let start = chrono::DateTime::from_timestamp(event.start, 0)?.with_timezone(&zone);
                                 let when = start
-                                    .with_timezone(&zone)
                                     .format("%a, %b %-d · %H:%M %Z")
                                     .to_string();
                                 let preparation = workspace
@@ -560,30 +669,39 @@ fn service_view(
                                             .collect::<String>()
                                     });
                                 let prepare = workspace.calendar_preparation(job.id, &event.remote, folder)
-                                    .map(|(meeting, state)| json!({
-                                        "meeting": meeting,
+                                    .map(|(meeting, version, state)| json!({
+                                        "meeting": meeting, "version": version,
                                         "working": state.is_some_and(|state| state.active()),
                                         "ready_for_review": state == Some(togle_session::JobState::Finished) && preparation.is_none(),
                                         "failed": matches!(state, Some(togle_session::JobState::Failed | togle_session::JobState::Interrupted)),
                                     }));
                                 Some(json!({
                                     "title": redacted(&event.title, 200), "source": source,
+                                    "calendar": job.id, "key": event_key(job.id,&event.remote), "day": start.date_naive().to_string(),
+                                    "time": start.format("%-I:%M %p").to_string(),
+                                    "minutes": event.end.saturating_sub(event.start).max(0) / 60,
                                     "start": event.start, "when": when, "preparation": preparation, "prepare": prepare,
                                 }))
                             }),
                     );
-                }
-                _ => {}
-            }
-        }
     }
-    if view == WorkspaceView::Calendar {
-        rows.sort_by_key(|row| row["start"].as_i64());
-    } else {
-        rows.sort_by_key(|row| row["urgent"] != true);
-    }
+    rows.sort_by_key(|row| row["start"].as_i64());
     rows.truncate(40);
-    report["items"] = json!(rows);
+    let checks = checks
+        .into_iter()
+        .filter_map(|(job, snapshot, source)| {
+            let label = if rows.iter().any(|row| row["calendar"] == job.id) {
+                source
+            } else {
+                Service::Calendar.label().into()
+            };
+            togle_session::group_reports::CheckStatus::from_job(job, label, Some(snapshot))
+        })
+        .collect::<Vec<_>>();
+    if !checks.is_empty() {
+        report["checks"] = json!(checks);
+    }
+    report["items"] = Value::Array(rows);
     report
 }
 
@@ -598,182 +716,124 @@ enum RemoteAct {
         id: String,
         created_at: u64,
         text: String,
+        quote: Option<togle_session::Quote>,
     },
-    ReplyChoice {
-        request: u64,
-        choice: usize,
-    },
-    AllowOnce {
-        request: u64,
-        token: String,
-    },
-    RefuseApproval {
-        request: u64,
-        token: String,
+    Stop,
+    ManageQueue {
+        revision: String,
+        action: QueueAct,
+        index: Option<usize>,
     },
 }
 
-impl Control {
-    fn pending(
-        &mut self,
-        session: u64,
-        peer: &Peer<'_>,
-        root: &Path,
-        requests: Vec<ChatRequest>,
-    ) -> Vec<Value> {
-        self.reviews
-            .retain(|_, review| review.until > peer.now && review.revision == peer.book.revision());
-        requests
-            .into_iter()
-            .filter_map(|request| {
-                let id = request.id.to_string();
-                let question = single_question(&request);
-                let command = command_review(&request, root);
-                if question.is_none() && command.is_none() {
-                    return None;
-                }
-                let key = (peer.pass.keys.device.clone(), session, request.id);
-                if !self.reviews.contains_key(&key) {
-                    if self.reviews.len() >= 2048 {
-                        return None;
-                    }
-                    let mut random = [0; 32];
-                    getrandom::fill(&mut random).ok()?;
-                    self.reviews.insert(
-                        key.clone(),
-                        Review {
-                            token: URL_SAFE_NO_PAD.encode(random),
-                            revision: peer.book.revision(),
-                            until: peer.now.saturating_add(REQUEST_WINDOW),
-                        },
-                    );
-                }
-                if let Some(question) = question {
-                    Some(
-                        json!({"kind": "question", "id": id, "question": question.text,
-                        "choices": question.options}),
-                    )
-                } else {
-                    let (command, folder) = command?;
-                    Some(json!({"kind": "command", "id": id, "command": command,
-                        "folder": folder, "approval": self.reviews.get(&key)?.token}))
-                }
-            })
-            .collect()
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum QueueAct {
+    Send,
+    Remove,
+}
 
+impl Control {
     fn dispatch(
         &mut self,
         access: &mut Access,
         shared: &Shared<'_>,
         peer: &Peer<'_>,
-        mut act: Value,
+        act: Value,
     ) -> Result<Option<&'static str>> {
         let session = read_id(&act, "task").context("Unknown shared conversation")?;
         let agent = shared
             .agent(session)
             .context("This conversation is unavailable or outside the shared folder")?;
+        ensure!(
+            shared.terminals.is_some(),
+            "Terminal input access is required"
+        );
         if let Some(tag) = act.get("conversation") {
             ensure!(
-                tag.as_str().is_some_and(|tag| paired_conversation_id(
-                    agent.session(),
-                    Some(&agent)
-                )
-                .is_ok_and(|current| current == tag)),
-                "This conversation changed. Refresh Chat before sending."
+                tag.as_str()
+                    .is_some_and(|tag| paired_conversation_id(&agent.session, Some(agent))
+                        .is_ok_and(|current| current == tag)),
+                "This conversation changed. Check it and send again."
             );
         }
         ensure!(
-            (act["attachments"].is_null() || act["what"] == "send-message")
-                && act["quote"].is_null()
+            ((act["attachments"].is_null() && act["quote"].is_null())
+                || act["what"] == "send-message")
                 && act["ifLogin"].is_null(),
             "This host cannot accept that type of reply"
         );
-        // The Reach wire encodes request and task IDs as strings.
-        if let Some(request) = read_id(&act, "request") {
-            act["request"] = json!(request);
-        }
-        let operation = RemoteAct::deserialize(&act).context("This phone action is unavailable")?;
-        let request_id = match operation {
+        // Questions and command approvals stay in the original terminal.
+        // Reject old approval actions before reserving a reply or writing.
+        let (id, created_at, text, quote) = match RemoteAct::deserialize(&act)
+            .context("Use the agent terminal for this action")?
+        {
             RemoteAct::SendMessage {
                 id,
                 created_at,
                 text,
+                quote,
+            } => (id, created_at, text, quote),
+            RemoteAct::Stop => {
+                agent.control(TurnControl::Stop)?;
+                return Ok(None);
+            }
+            RemoteAct::ManageQueue {
+                revision,
+                action,
+                index,
             } => {
-                ensure!(
-                    (!text.trim().is_empty() || !act["attachments"].is_null())
-                        && text.len() <= 4000
-                        && text
-                            .chars()
-                            .all(|ch| !ch.is_control() || matches!(ch, '\t' | '\n' | '\r')),
-                    "Enter a message up to 4 KB"
-                );
-                ensure!(agent.chat().ready, "This agent is not ready");
-                let image = if act["attachments"].is_null() {
-                    None
-                } else {
-                    let codex = shared.attachment_agent(session, peer.pass.role)?;
-                    Some((
-                        codex,
-                        self.uploads.finish(peer, shared.folder, session, &act)?,
-                    ))
+                let index = match action {
+                    QueueAct::Send => None,
+                    QueueAct::Remove => Some(index.context("That message is no longer queued.")?),
                 };
-                if !access.reserve_reply(peer.pass, &id, created_at, peer.now)? {
-                    return Err(ReplyAlreadyReceived.into());
-                }
-                let origin = PairedReply {
-                    device: peer.pass.keys.device.clone(),
-                    membership: peer.pass.membership(),
-                    request: id,
-                };
-                if let Some((codex, (name, bytes))) = image {
-                    codex.send_paired_image(&text, origin, name, &bytes)?;
-                } else {
-                    agent.send(text, origin)?;
-                }
-                return Ok(Some("queued"));
+                agent.change_paired_queue(&revision, index)?;
+                return Ok(None);
             }
-            RemoteAct::ReplyChoice { request, .. }
-            | RemoteAct::AllowOnce { request, .. }
-            | RemoteAct::RefuseApproval { request, .. } => request,
         };
-        let chat = agent.chat();
-        let pending = chat
-            .pending
-            .iter()
-            .find(|pending| pending.id == request_id)
-            .context("This request was already resolved")?;
-        let key = (peer.pass.keys.device.clone(), session, request_id);
-        let review = self
-            .reviews
-            .get(&key)
-            .filter(|review| review.revision == peer.book.revision() && review.until > peer.now)
-            .context("Refresh Chat and review the current request")?;
-        match operation {
-            RemoteAct::ReplyChoice { choice, .. } => {
-                let Agent::Codex(agent) = agent else {
-                    anyhow::bail!("Answer this question in the ACP session");
-                };
-                let question =
-                    single_question(pending).context("Read this question in desktop Chat")?;
-                let option = question.options.get(choice).context("Unknown answer")?;
-                self.reviews.remove(&key);
-                agent.answer(request_id, vec![(question.id.clone(), option.clone())])?;
-            }
-            RemoteAct::AllowOnce { ref token, .. }
-            | RemoteAct::RefuseApproval { ref token, .. } => {
-                command_review(pending, shared.folder)
-                    .context("Review this command on the host")?;
-                ensure!(
-                    review.token == *token,
-                    "Refresh Chat and review the current command"
-                );
-                self.reviews.remove(&key);
-                agent.decide(request_id, matches!(operation, RemoteAct::AllowOnce { .. }))?;
-            }
-            RemoteAct::SendMessage { .. } => unreachable!("reply handled before review"),
+        ensure!(
+            (!text.trim().is_empty() || (quote.is_none() && !act["attachments"].is_null()))
+                && togle_session::quote::fits_reply(&text)
+                && text
+                    .chars()
+                    .all(|ch| !ch.is_control() || matches!(ch, '\t' | '\n' | '\r')),
+            "Enter a message up to 4,000 characters"
+        );
+        let origin = PairedReply {
+            device: peer.pass.keys.device.clone(),
+            membership: peer.pass.membership(),
+            request: id,
+        };
+        let delivery = |waits| Ok(Some(if waits { "queued" } else { "sent" }));
+        // The answer to a repeated message is the one that got lost.
+        if let Some(waits) = agent.waits(&origin) {
+            return delivery(waits);
         }
-        Ok(None)
+        ensure!(agent.chat().queue.accepts, PairedQueue::FULL);
+        let image = if act["attachments"].is_null() {
+            None
+        } else {
+            shared.attachment_agent(session, peer.pass.role)?;
+            Some(self.uploads.finish(peer, shared.folder, session, &act)?)
+        };
+        if !access.reserve_reply(peer.pass, &origin.request, created_at, peer.now)? {
+            return Err(Unconfirmed.into());
+        }
+        let reply = origin.clone();
+        let taken = if let Some((name, bytes)) = image {
+            agent.reply_image(text, quote, reply, name, &bytes)
+        } else {
+            agent.reply(text, quote, reply, None)
+        };
+        match taken {
+            Ok(waits) => delivery(waits),
+            Err(error) => {
+                if !error.is::<cli::Typed>() {
+                    access.release_reply(peer.pass, &origin.request)?;
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -783,84 +843,53 @@ pub(crate) fn read_id(value: &Value, key: &str) -> Option<u64> {
     (id.to_string() == text).then_some(id)
 }
 
-fn single_question(request: &ChatRequest) -> Option<&Question> {
-    let Prompt::Questions { questions } = &request.prompt else {
-        return None;
-    };
-    let [question] = questions.as_slice() else {
-        return None;
-    };
-    (!question.secret
-        && !question.text.trim().is_empty()
-        && question.text == redacted(&question.text, 1000)
-        && (1..=10).contains(&question.options.len())
-        && question
-            .options
-            .iter()
-            .all(|choice| !choice.trim().is_empty() && *choice == redacted(choice, 200)))
-    .then_some(question)
+// Polling a session list must not make old sessions "Recent". A missing
+// activity time is unknown. The client treats zero as outside the time filter.
+fn activity_time(changed: Option<std::time::SystemTime>, now: u64) -> u64 {
+    changed
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or_default()
+        .min(now)
 }
 
-fn command_review<'a>(request: &'a ChatRequest, root: &Path) -> Option<(&'a str, &'a str)> {
-    let Prompt::Command {
-        command,
-        folder,
-        approve: true,
-        deny: true,
-    } = &request.prompt
-    else {
-        return None;
-    };
-    (!command.trim().is_empty()
-        && *command == redacted(command, 2400)
-        && *folder == redacted(folder, 400)
-        && Path::new(folder)
-            .canonicalize()
-            .is_ok_and(|folder| folder.starts_with(root)))
-    .then_some((command, folder))
-}
-
-pub(crate) fn in_scope(session: &Session, root: &Path) -> bool {
-    !session.sign_in
-        && session.imported.is_none()
-        && session.parent.is_none()
-        && session.background_job.is_none()
-        && session
-            .folder
-            .canonicalize()
-            .is_ok_and(|folder| folder.starts_with(root))
-}
-
-fn task(session: &Session, observed_at: u64) -> Value {
+fn task(session: &Session, custom_title: Option<&str>, updated_at: u64) -> Value {
     let folder = session
         .folder
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("Project");
-    let title = session.label.as_deref().unwrap_or("Project terminal");
-    let state = if session.waiting > 0 {
-        "waiting"
-    } else if session.working {
-        "working"
-    } else if session.ended {
-        "stopped"
-    } else {
-        "idle"
-    };
-    json!({"key": session.id.to_string(), "title": redacted(title, 150), "folder": redacted(folder, 120),
-        "agent": if session.codex_profile.is_some() { "codex" } else if session.acp { "acp" } else { "terminal" },
-        "state": state, "line": "", "pending": [], "mine": false, "commandsRunning": false,
-        "updatedAt": observed_at,
-        "canRead": session.codex_profile.is_some() || session.acp})
+    let title = custom_title
+        .filter(|_| session.agent_item())
+        .or(session.label.as_deref())
+        .unwrap_or("Project terminal");
+    let mut result = json!({"key": session.id.to_string(), "title": redacted(title, 150), "folder": redacted(folder, 120),
+        "agent": if let Some(cli) = &session.cli { cli.provider.key() } else if session.codex_profile.is_some() { "codex" } else if session.terminal_history() { "archive" } else { "terminal" },
+        "state": state(session), "line": "", "pending": [], "mine": false, "commandsRunning": false,
+        "updatedAt": updated_at,
+        "canRead": session.codex_profile.is_some() || session.terminal_history()});
+    // Never send a profile path, sign-in identifier or a local profile ID.
+    if session.agent_item()
+        && let Some(profile) = &session.cli
+        && profile.name != profile.id
+        && togle_session::AgentProfile::valid_shared_name(&profile.name)
+        && redacted(&profile.name, 200) == profile.name
+    {
+        result["nativeProfileLabel"] = json!(profile.name);
+    }
+    if session.elsewhere() {
+        result["nativeElsewhere"] = json!(true);
+    }
+    result
 }
 
-fn read_earlier(agent: Option<&Agent<'_>>, session: &Session, cursor: &str) -> Result<ChatPage> {
+fn read_earlier(agent: Option<&cli::Journal>, session: &Session, cursor: &str) -> Result<ChatPage> {
     ensure!(cursor.len() <= 172, "Invalid conversation cursor");
     let before = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor)?)?;
     if let Some(agent) = agent {
         agent.earlier(&before)
-    } else if session.acp {
-        acp::earlier_saved_chat(&codex::dev_home()?, session.id, &before)
+    } else if session.terminal_history() {
+        cli::earlier_saved_chat(&codex::dev_home()?, session.id, &before)
     } else {
         anyhow::bail!("Open the saved conversation on the host to view its earlier messages");
     }
@@ -881,16 +910,13 @@ fn chat_picture(
     }
     let session = shared.chat_session(id)?;
     let agent = shared.agent(id)?;
-    let Agent::Codex(codex) = &agent else {
-        return None;
-    };
     let location = pictures.locate(peer.now, &Scope::new(peer, shared.folder), id, picture)?;
     let history_allowed = location.history_allowed && can_act;
     let messages = if let Some(before) = &location.before {
         if !history_allowed {
             return None;
         }
-        read_earlier(Some(&agent), session, before).ok()?.messages
+        read_earlier(Some(agent), session, before).ok()?.messages
     } else {
         agent.chat().messages
     };
@@ -907,7 +933,7 @@ fn chat_picture(
     {
         return None;
     }
-    let source = codex.shared_picture_asset(&message.id, location.image)?;
+    let source = agent.shared_picture_asset(&message.id, location.image)?;
     pictures.chunk(picture, &source, offset as usize)
 }
 
@@ -917,7 +943,9 @@ fn cursor(messages: &[ChatMessage]) -> Option<String> {
         .map(|message| URL_SAFE_NO_PAD.encode(&message.id))
 }
 
-fn reply_receipts(chat: &Chat, pass: &Pass) -> Vec<Value> {
+/// `listed` says that the report also shows the messages that wait. Their
+/// words stand there, so their receipts come without them.
+fn reply_receipts(chat: &Chat, pass: &Pass, listed: bool) -> Vec<Value> {
     let owns = |reply: &PairedReply| {
         reply.device == pass.keys.device && reply.membership == pass.membership()
     };
@@ -935,49 +963,117 @@ fn reply_receipts(chat: &Chat, pass: &Pass) -> Vec<Value> {
             } else {
                 "queued"
             };
-            receipts.push(json!({"id": reply.request, "state": state,
-                "text": redacted(&queued.text, 2400)}));
+            let mut receipt = json!({"id": reply.request, "state": state});
+            if !listed || queued.state != Delivery::Queued {
+                receipt["text"] = json!(redacted(&queued.text, 2400));
+            }
+            receipts.push(receipt);
         }
     }
     receipts
 }
 
-fn activity(
-    messages: &[ChatMessage],
-    include_id: bool,
-    mut attachments: impl FnMut(&ChatMessage) -> Vec<Value>,
-) -> Vec<Value> {
-    messages
-        .iter()
-        .filter_map(|message| {
-            let attachments = attachments(message);
-            if message.text.is_empty() && attachments.is_empty() {
-                return None;
+fn activity_text(text: &str) -> String {
+    display::shared(text, 2400, 2400)
+}
+
+/// How much of each message another device gets.
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    /// Names every message, for a device that may read the ones before.
+    cursors: bool,
+    long: bool,
+    /// Work without an answer. Older clients would show an empty bubble.
+    work: bool,
+}
+
+/// What waits in the agent's own queue. It comes last in the conversation.
+fn taken(chat: &Chat) -> Vec<Value> {
+    let rows = &chat.queue.taken;
+    let rows = &rows[rows.len().saturating_sub(12)..];
+    rows.iter()
+        .map(|row| {
+            let mut shared = json!({"kind": "you", "text": display::queued(&row.text),
+                "delivery": "sent", "queued": true});
+            if row.at > 0 {
+                shared["at"] = json!(row.at);
             }
-            let mut row = json!({"kind": if message.user { "you" } else { "agent" },
-                "text": redacted(&message.text, 2400)});
-            if include_id {
-                row["cursor"] = json!(URL_SAFE_NO_PAD.encode(&message.id));
-            }
-            if !attachments.is_empty() {
-                row["attachments"] = json!(attachments);
-            }
-            Some(row)
+            shared
         })
         .collect()
 }
 
-fn paired_conversation_id(session: &Session, agent: Option<&Agent<'_>>) -> Result<String> {
+fn activity(
+    messages: &[ChatMessage],
+    taken: Vec<Value>,
+    shown: Shown,
+    mut attachments: impl FnMut(&ChatMessage) -> Vec<Value>,
+) -> (Vec<Value>, usize) {
+    // Keep a contiguous suffix. Reserve room for receipts, prompts and
+    // the encrypted relay envelope, just like reach/phone-report.ts.
+    const BUDGET: usize = 115 * 1024;
+    let size = |row: &Value| serde_json::to_vec(row).map_or(BUDGET, |data| data.len() + 1);
+    let count = if shown.cursors { 24 } else { 16 } - taken.len().min(12);
+    let mut rows = Vec::new();
+    let mut bytes = 2 + taken.iter().map(size).sum::<usize>();
+    let mut start = messages.len();
+    for message in messages.iter().rev().take(count) {
+        let attachments = attachments(message);
+        let work = shown.work && !message.user && !message.meta.steps.is_empty();
+        if message.text.is_empty() && attachments.is_empty() && !work {
+            start -= 1;
+            continue;
+        }
+        let text = if shown.long {
+            let limit = if message.user {
+                togle_session::PAIRED_MESSAGE_UNITS
+            } else {
+                togle_session::PAIRED_REPLY_UNITS
+            };
+            display::shared(&message.text, limit * 3, limit)
+        } else {
+            activity_text(&message.text)
+        };
+        let mut row = json!({"kind": if message.user { "you" } else { "agent" },
+                "text": text});
+        if let Some(at) = message.meta.at {
+            row["at"] = json!(at);
+        }
+        if message.user
+            && let Some(state) = message.meta.delivery
+        {
+            row["delivery"] = json!(state);
+        }
+        if !message.user && !message.meta.steps.is_empty() {
+            row["nativeSteps"] = json!(message.meta.steps);
+        }
+        if shown.cursors {
+            row["cursor"] = json!(URL_SAFE_NO_PAD.encode(&message.id));
+        }
+        if !attachments.is_empty() {
+            row["attachments"] = json!(attachments);
+        }
+        let size = size(&row);
+        if !rows.is_empty() && bytes + size > BUDGET {
+            break;
+        }
+        bytes += size;
+        start -= 1;
+        rows.push(row);
+    }
+    rows.reverse();
+    rows.extend(taken);
+    (rows, start)
+}
+
+fn paired_conversation_id(session: &Session, agent: Option<&cli::Journal>) -> Result<String> {
     let root = codex::dev_home()?;
     let material = match agent {
-        Some(Agent::Codex(active)) => {
-            codex::paired_conversation_material(session.id, Some(active))?
+        Some(active) => cli::paired_conversation_material(&root, session.id, Some(active))?,
+        None if session.terminal_history() => {
+            cli::paired_conversation_material(&root, session.id, None)?
         }
-        Some(Agent::Acp(active)) => {
-            acp::paired_conversation_material(&root, session.id, Some(active))?
-        }
-        None if session.acp => acp::paired_conversation_material(&root, session.id, None)?,
-        None => codex::paired_conversation_material(session.id, None)?,
+        None => codex::paired_conversation_material(session.id)?,
     };
     Vault::new(&root)?.paired_conversation_id(&material)
 }
@@ -986,17 +1082,20 @@ fn conversation(
     task: &str,
     chat: &Chat,
     runner: &str,
-    history_allowed: bool,
+    shown: Shown,
     attachments: impl FnMut(&ChatMessage) -> Vec<Value>,
 ) -> Value {
-    let start = chat
-        .messages
-        .len()
-        .saturating_sub(if history_allowed { 24 } else { 16 });
+    let (items, start) = activity(&chat.messages, taken(chat), shown, attachments);
     let recent = &chat.messages[start..];
     let mut report = json!({"kind": "session", "task": task, "runner": runner,
-        "activity": activity(recent, history_allowed, attachments), "usage": {"readings": [], "limits": []}});
-    if history_allowed {
+        "activity": items, "usage": {"readings": [], "limits": []}});
+    report["working"] = json!(chat.working);
+    if chat.working
+        && let Some(progress) = &chat.progress
+    {
+        report["progress"] = json!(progress);
+    }
+    if shown.cursors {
         report["history_allowed"] = json!(true);
         if start > 0 || chat.earlier {
             report["earlier"] = json!(cursor(recent));
@@ -1012,28 +1111,133 @@ fn receipt(message: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-pub(crate) fn redacted(text: &str, limit: usize) -> String {
-    let masked = FORMATTED.replace_all(text, "••••");
-    let mut cleaned = String::new();
-    for line in masked.lines() {
-        if !cleaned.is_empty() {
-            cleaned.push('\n');
-        }
-        if LABEL.is_match(line) {
-            cleaned.push_str("••••");
-        } else {
-            cleaned.push_str(line);
-        }
-        if cleaned.len() >= limit {
-            cleaned.truncate(cleaned.floor_char_boundary(limit));
-            break;
-        }
-    }
-    cleaned
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_approval_actions_cannot_be_treated_as_terminal_input() {
+        let mut act = serde_json::json!({
+            "what": "send-message", "id":"reply-1", "createdAt":100, "text":"yes"
+        });
+        assert!(RemoteAct::deserialize(&act).is_ok());
+        for kind in [
+            "reply-choice",
+            "allow-once",
+            "refuse-approval",
+            "approve-command",
+        ] {
+            act["what"] = serde_json::json!(kind);
+            assert!(RemoteAct::deserialize(&act).is_err());
+        }
+    }
+
+    #[test]
+    fn negotiated_chat_pagination_preserves_both_ends_and_never_skips_a_card() {
+        let messages = (0..9)
+            .map(|i| ChatMessage {
+                id: format!("turn-{i}"),
+                user: false,
+                images: Vec::new(),
+                meta: togle_session::ChatMeta::saved(100 + i, false),
+                text: format!(
+                    "Opening {i}\npassword=hidden\n{}\nConclusion {i}",
+                    "文".repeat(19_900)
+                ),
+            })
+            .collect::<Vec<_>>();
+        let full = Shown {
+            cursors: true,
+            long: true,
+            work: true,
+        };
+        let mut end = messages.len();
+        while end > 0 {
+            let (rows, start) = activity(&messages[..end], Vec::new(), full, |_| vec![]);
+            assert!(!rows.is_empty() && rows.len() == end - start);
+            assert!(serde_json::to_vec(&rows).unwrap().len() <= 115 * 1024);
+            for (index, row) in rows.iter().enumerate() {
+                let i = start + index;
+                let text = row["text"].as_str().unwrap();
+                assert_eq!(
+                    text.encode_utf16().count(),
+                    togle_session::PAIRED_REPLY_UNITS
+                );
+                assert!(
+                    text.starts_with(&format!("Opening {i}"))
+                        && text.ends_with(&format!("Conclusion {i}"))
+                );
+                assert!(!text.contains("hidden"));
+                assert_eq!(row["cursor"], URL_SAFE_NO_PAD.encode(&messages[i].id));
+                assert_eq!(row["at"], 100 + i);
+            }
+            assert_eq!(
+                cursor(&messages[start..end]).as_deref(),
+                rows[0]["cursor"].as_str()
+            );
+            end = start;
+        }
+        let (legacy, _) = activity(
+            &messages,
+            Vec::new(),
+            Shown {
+                long: false,
+                ..full
+            },
+            |_| vec![],
+        );
+        assert!(
+            legacy
+                .iter()
+                .all(|row| row["text"].as_str().unwrap().len() <= 2400)
+        );
+    }
+
+    #[test]
+    fn work_without_an_answer_goes_only_to_a_device_that_can_show_it() {
+        let mut meta = togle_session::ChatMeta::saved(100, false);
+        meta.steps.commands = 2;
+        let running = ChatMessage {
+            id: "turn-1".into(),
+            user: false,
+            images: Vec::new(),
+            meta,
+            text: String::new(),
+        };
+        let messages = [running];
+        let shown = Shown {
+            work: true,
+            ..Shown::default()
+        };
+        let (rows, _) = activity(&messages, Vec::new(), shown, |_| vec![]);
+        assert_eq!(rows[0]["nativeSteps"]["commands"], 2);
+        let (rows, start) = activity(&messages, Vec::new(), Shown::default(), |_| vec![]);
+        assert!(rows.is_empty() && start == 0);
+    }
+
+    #[test]
+    fn long_replies_keep_the_end_without_exposing_clipped_credentials() {
+        let answer = format!(
+            "{}\npassword = {}\n{}Done",
+            "Note".repeat(100),
+            "x".repeat(2700),
+            "🌱".repeat(602)
+        );
+        let preview = super::activity_text(&answer);
+        assert!(preview.starts_with("Note") && preview.ends_with("Done"));
+        assert!(preview.contains("\n\n…\n\n"));
+        assert!(preview.len() <= 2400);
+        assert!(!preview.contains("xxx"));
+        let private = format!("password = {}\nDone", "x".repeat(2800));
+        assert_eq!(super::activity_text(&private), "••••\nDone");
+    }
+
+    #[test]
+    fn reading_a_session_does_not_advance_its_activity_time() {
+        let saved = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        assert_eq!(super::activity_time(Some(saved), 100_001), 100_000);
+        assert_eq!(super::activity_time(Some(saved), 200_000_000), 100_000);
+        assert_eq!(super::activity_time(None, 200_000_000), 0);
+        assert_eq!(super::activity_time(Some(saved), 94_000), 94_000);
+    }
     use super::*;
 
     #[test]
@@ -1116,13 +1320,29 @@ mod tests {
                 workspace,
                 &folder,
                 &[],
-                allowed,
+                ViewGrant {
+                    terminal: false,
+                    allowed,
+                    edit_epoch: None,
+                    schedule_epoch: None,
+                },
                 at as u64 * 1000,
                 json!({"n":"calendarFixture","at":at * 1000}),
                 WorkspaceView::Calendar,
             )
         };
-        assert!(report(&workspace, true)?["items"][0]["preparation"].is_null());
+        let calendar_report = report(&workspace, true)?;
+        let schedule = workspace.scheduled_jobs(at);
+        assert_eq!(calendar_report["timezone"], schedule.timezone);
+        assert_eq!(calendar_report["today"], schedule.today);
+        let item = &calendar_report["items"][0];
+        assert_eq!(item["minutes"], 50);
+        assert_eq!(item["calendar"], calendar.id);
+        assert_eq!(item["start"], at + 600);
+        assert!(item["time"].as_str().is_some_and(|time| !time.is_empty()));
+        assert_eq!(item["day"], workspace.scheduled_jobs(at + 600).today);
+        assert!(item.get("remote").is_none());
+        assert!(item["preparation"].is_null());
         assert!(report(&workspace, true)?["items"][0]["meeting_chat"].is_null());
         assert!(
             workspace
@@ -1140,8 +1360,11 @@ mod tests {
         assert!(report(&workspace, true)?["items"][0]["preparation"].is_null());
         assert!(report(&workspace, true)?["items"][0]["prepare"].is_null());
         let current = workspace.meeting(meeting.id)?;
-        let paired_preparation =
-            workspace.allow_device_preparation(current.id, current.version, true)?;
+        let paired_preparation = workspace.allow_device_preparation(
+            current.id,
+            current.version,
+            Some("a".repeat(64)),
+        )?;
         assert_eq!(
             report(&workspace, true)?["items"][0]["prepare"]["meeting"],
             paired_preparation.id
@@ -1189,7 +1412,9 @@ mod tests {
         let shared = shared.canonicalize()?;
         let mut workspace = crate::workspace::Workspace::load(root.path())?;
         let sessions = [
-            serde_json::from_value(json!({"id": 1, "pid": 0, "folder": shared}))?,
+            serde_json::from_value(json!({"id": 1, "pid": 0, "folder": shared,
+                "cli":{"provider":"claude", "name":"Shared CLI", "id":"default"}
+            }))?,
             serde_json::from_value(json!({"id": 2, "pid": 0, "folder": private}))?,
         ];
         for (title, links) in [
@@ -1245,6 +1470,9 @@ mod tests {
                             urgent: true,
                             next: "Review the summary".into(),
                             draft: Some("A private draft".into()),
+                            thread: None,
+                            handled: false,
+                            state_version: 0,
                         }],
                     },
                     binding: Some("fixture-account".into()),
@@ -1261,7 +1489,12 @@ mod tests {
             &workspace,
             &shared,
             &sessions,
-            false,
+            ViewGrant {
+                terminal: false,
+                allowed: false,
+                edit_epoch: None,
+                schedule_epoch: None,
+            },
             1000,
             request.clone(),
             WorkspaceView::Tasks,
@@ -1272,15 +1505,43 @@ mod tests {
             &workspace,
             &shared,
             &sessions,
-            true,
+            ViewGrant {
+                terminal: true,
+                allowed: true,
+                edit_epoch: None,
+                schedule_epoch: None,
+            },
             1000,
             request,
             WorkspaceView::Tasks,
         )?;
         assert_eq!(report["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(report["tasks"][0]["title"], "Shared task");
+        assert_eq!(report["tasks"][0]["agents"], json!(["1"]));
+        assert!(!report.to_string().contains("Shared CLI"));
         assert_eq!(report["scheduled"].as_array().unwrap().len(), 1);
         assert_eq!(report["scheduled"][0]["title"], "Project build");
+        assert!(report["scheduled"][0].get("details").is_none());
+        let epoch = "b".repeat(32);
+        let controlled = project_report(
+            &workspace,
+            &shared,
+            &sessions,
+            ViewGrant {
+                terminal: false,
+                allowed: true,
+                edit_epoch: None,
+                schedule_epoch: Some(epoch.clone()),
+            },
+            1000,
+            json!({"kind":"project-tasks","n":"fixture","at":1000}),
+            WorkspaceView::Tasks,
+        )?;
+        let details = &controlled["scheduled"][0]["details"];
+        assert_eq!(details["target"]["grant"], epoch);
+        assert!(details["target"]["version"].as_u64().is_some_and(|v| v > 0));
+        assert!(!controlled.to_string().contains("Unshared job prompt"));
+        assert!(!controlled.to_string().contains("Private notes"));
         let encoded = report.to_string();
         assert!(!encoded.contains("Private notes"));
         assert!(!encoded.contains("Unshared job prompt"));
@@ -1289,7 +1550,12 @@ mod tests {
             &workspace,
             &shared,
             &[],
-            false,
+            ViewGrant {
+                terminal: false,
+                allowed: false,
+                edit_epoch: None,
+                schedule_epoch: None,
+            },
             1000,
             inbox_request.clone(),
             WorkspaceView::Inbox,
@@ -1299,13 +1565,23 @@ mod tests {
             &workspace,
             &shared,
             &[],
-            true,
+            ViewGrant {
+                terminal: false,
+                allowed: true,
+                edit_epoch: None,
+                schedule_epoch: None,
+            },
             1000,
             inbox_request.clone(),
             WorkspaceView::Inbox,
         )?;
         assert_eq!(inbox["items"].as_array().unwrap().len(), 1);
         assert_eq!(inbox["items"][0]["title"], "Shared Inbox row");
+        assert_eq!(inbox::Inbox::shared(&workspace, &shared).open(), 1);
+        assert_eq!(
+            project::linked_tasks(&workspace, &sessions, &shared),
+            BTreeMap::from([(1, true)])
+        );
         assert!(inbox["items"][0].get("draft").is_none());
         let current = workspace
             .scheduled_jobs(at)
@@ -1319,7 +1595,12 @@ mod tests {
             &workspace,
             &shared,
             &[],
-            true,
+            ViewGrant {
+                terminal: false,
+                allowed: true,
+                edit_epoch: None,
+                schedule_epoch: None,
+            },
             1000,
             inbox_request,
             WorkspaceView::Inbox,

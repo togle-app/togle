@@ -2,17 +2,25 @@ mod access;
 mod broker;
 mod drafts;
 mod manager;
+mod paired_geni;
 mod reads;
 mod reports;
 mod terminal;
 pub(crate) mod vault;
-pub(crate) use access::Permission;
-pub(crate) use broker::Broker;
-pub(crate) use reports::{Control, Peer, Shared, in_scope, project_report, redacted, response};
-pub(crate) use terminal::{TerminalAccess, Terminals};
+pub(crate) use access::{Permission, TaskAccess};
+pub(crate) use broker::{Broker, shares, shares_everything};
+pub(crate) use paired_geni::{Assistant, PairedGeni};
+#[cfg(feature = "geni-api")]
+pub(crate) use reads::goals::{Computer as GoalComputer, GoalRead};
+pub(crate) use reports::{
+    Control, GroupDecision, Peer, Shared, ViewGrant, authorize as authorize_group, change_task,
+    in_scope, project_report, project_request_id, read_id, redacted, response, scope_sessions,
+    shared_schedule,
+};
+pub(crate) use terminal::{PaneEdit, Terminals, pane_key};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -77,6 +85,20 @@ pub struct Setup {
     pub manager: Arc<Mutex<manager::Manager>>,
 }
 
+pub(crate) fn schedule_creation_available() -> bool {
+    cfg!(feature = "geni-api")
+}
+
+/// A server can answer an authorized phone. It remains unable to initiate
+/// reads on other hosts, create a group or act as a managing computer.
+fn service_host(role: DeviceKind) -> bool {
+    role == if std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some() {
+        DeviceKind::Server
+    } else {
+        DeviceKind::Computer
+    }
+}
+
 impl Setup {
     pub fn new(root: PathBuf) -> Self {
         Self {
@@ -109,7 +131,10 @@ impl Setup {
     pub fn status(&mut self) -> Result<DeviceSetup> {
         let busy = self.busy();
         let Some(connection) = Connection::configured() else {
-            return Ok(DeviceSetup::default());
+            return Ok(DeviceSetup {
+                name: crate::computer::name(),
+                ..Default::default()
+            });
         };
         let account = Account::new(&connection.account_origin, &connection.public_key)?;
         let vault = Vault::new(&self.root)?;
@@ -118,11 +143,13 @@ impl Setup {
             .map(|data| account.restore(&data))
             .transpose()?
             .map(|session| session.email().to_owned());
+        let mut name = crate::computer::name();
         let mut notice = self.notice.clone();
         let mut phones = Vec::new();
         let mut hosts = Vec::new();
         let mut paired = false;
         let mut manages = false;
+        let mut server_recipients = Vec::new();
         let folder = broker::shared_folder();
         let saved_membership = vault.read(Record::Membership)?;
         if let Some(data) = &saved_membership {
@@ -131,8 +158,32 @@ impl Setup {
                 Ok((identity, members)) => {
                     paired = true;
                     let this_device = identity.public_keys().device;
+                    let names = members.roster.display_names(at);
+                    if let Some(pass) = members.roster.trusted(&this_device, at) {
+                        name = Some(names.display(&this_device, &pass.name).to_owned());
+                    }
                     manages = this_device == members.roster.owner().device;
                     let headless = std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some();
+                    if manages && !headless {
+                        server_recipients = members
+                            .roster
+                            .devices(at)
+                            .filter_map(|pass| {
+                                let mut r = access::recipient(&members.roster, pass)?;
+                                r.name = names.display(&r.device, &r.name).to_owned();
+                                Some(r)
+                            })
+                            .collect();
+                        server_recipients.sort_by_key(|recipient| recipient.phone);
+                    }
+                    let local_computer = members
+                        .roster
+                        .trusted(&this_device, at)
+                        .filter(|pass| cfg!(feature = "geni-api") && service_host(pass.role));
+                    let project_reader = members
+                        .roster
+                        .trusted(&this_device, at)
+                        .filter(|pass| !headless && pass.role == DeviceKind::Computer);
                     for member in members.roster.devices(at).filter(|pass| {
                         pass.keys.device != this_device
                             && (pass.role == DeviceKind::Computer
@@ -140,7 +191,7 @@ impl Setup {
                     }) {
                         hosts.push(PairedHost {
                             device: member.keys.device.clone(),
-                            name: member.name.clone(),
+                            name: names.display(&member.keys.device, &member.name).to_owned(),
                             server: member.role == DeviceKind::Server,
                             chat_access: match (member.role, folder.is_some()) {
                                 (DeviceKind::Computer, true) => {
@@ -152,6 +203,96 @@ impl Setup {
                                 (DeviceKind::Computer, true) => {
                                     Some(self.access.terminal(&members.roster, member)?)
                                 }
+                                _ => None,
+                            },
+                            services: match (member.role, &folder) {
+                                (DeviceKind::Computer, Some(folder)) => {
+                                    let mut shared = |view| {
+                                        self.access.project(&members.roster, member, folder, view)
+                                    };
+                                    Some(togle_session::group_reports::Grants {
+                                        inbox: shared(WorkspaceView::Inbox)?,
+                                        discussion: shared(WorkspaceView::InboxChat)?,
+                                        calendar: shared(WorkspaceView::Calendar)?,
+                                        schedule_control: Some(shared(
+                                            WorkspaceView::ScheduleControl,
+                                        )?),
+                                        schedule_creation: if schedule_creation_available()
+                                            && local_computer.is_some()
+                                        {
+                                            Some(shared(WorkspaceView::ScheduleCreation)?)
+                                        } else {
+                                            None
+                                        },
+                                        inbox_agents: local_computer
+                                            .map(|_| shared(WorkspaceView::InboxAgents))
+                                            .transpose()?,
+                                        github_agents: local_computer
+                                            .map(|_| shared(WorkspaceView::GithubAgents))
+                                            .transpose()?,
+                                        calendar_agents: local_computer
+                                            .map(|_| shared(WorkspaceView::CalendarAgents))
+                                            .transpose()?,
+                                    })
+                                }
+                                _ => None,
+                            },
+                            project_tasks: match (member.role, &folder) {
+                                (DeviceKind::Computer, Some(folder)) => Some(self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::Tasks,
+                                )?),
+                                _ => None,
+                            },
+                            task_changes: match &folder {
+                                Some(folder) => self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::TaskChanges,
+                                )?,
+                                None => false,
+                            },
+                            agent_usage: match (member.role, &folder) {
+                                (DeviceKind::Computer, Some(folder)) => Some(self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::AgentUsage,
+                                )?),
+                                _ => None,
+                            },
+                            project_task_scope: project_reader
+                                .map(|local| {
+                                    drafts::PeerBinding {
+                                        account: members.relay_pass.account_id().into(),
+                                        owner: members.roster.owner().device.clone(),
+                                        local: this_device.clone(),
+                                        local_membership: local.membership(),
+                                        remote: member.keys.device.clone(),
+                                        remote_membership: member.membership(),
+                                    }
+                                    .project_tasks_scope()
+                                })
+                                .transpose()?,
+                            task_creation: match (member.role, &folder) {
+                                (DeviceKind::Computer, Some(folder)) => Some(self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::TaskCreation,
+                                )?),
+                                _ => None,
+                            },
+                            group_changes: match (member.role, &folder) {
+                                (DeviceKind::Computer, Some(folder)) => Some(self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::GroupChanges,
+                                )?),
                                 _ => None,
                             },
                             can_start_here: match &folder {
@@ -173,7 +314,7 @@ impl Setup {
                         {
                             phones.push(PairedPhone {
                                 device: member.keys.device.clone(),
-                                name: member.name.clone(),
+                                name: names.display(&member.keys.device, &member.name).to_owned(),
                                 chat: self.access.allowed(&members.roster, member)?,
                                 terminal: self.access.terminal(&members.roster, member)?,
                                 yolo: self.access.yolo(&members.roster, member)?,
@@ -183,18 +324,123 @@ impl Setup {
                                     folder,
                                     WorkspaceView::Tasks,
                                 )?,
+                                task_creation: if cfg!(feature = "geni-api") {
+                                    Some(self.access.project(
+                                        &members.roster,
+                                        member,
+                                        folder,
+                                        WorkspaceView::TaskCreation,
+                                    )?)
+                                } else {
+                                    None
+                                },
+                                schedule_creation: if schedule_creation_available() {
+                                    Some(self.access.project(
+                                        &members.roster,
+                                        member,
+                                        folder,
+                                        WorkspaceView::ScheduleCreation,
+                                    )?)
+                                } else {
+                                    None
+                                },
+                                schedule_control: Some(self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::ScheduleControl,
+                                )?),
+                                task_changes: self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::TaskChanges,
+                                )?,
                                 inbox: self.access.project(
                                     &members.roster,
                                     member,
                                     folder,
                                     WorkspaceView::Inbox,
                                 )?,
+                                inbox_agents: local_computer
+                                    .map(|_| {
+                                        self.access.project(
+                                            &members.roster,
+                                            member,
+                                            folder,
+                                            WorkspaceView::InboxAgents,
+                                        )
+                                    })
+                                    .transpose()?,
+                                github_agents: local_computer
+                                    .map(|_| {
+                                        self.access.project(
+                                            &members.roster,
+                                            member,
+                                            folder,
+                                            WorkspaceView::GithubAgents,
+                                        )
+                                    })
+                                    .transpose()?,
+                                calendar_agents: local_computer
+                                    .map(|_| {
+                                        self.access.project(
+                                            &members.roster,
+                                            member,
+                                            folder,
+                                            WorkspaceView::CalendarAgents,
+                                        )
+                                    })
+                                    .transpose()?,
+                                inbox_chat: Some(self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::InboxChat,
+                                )?),
+                                agent_usage: Some(self.access.project(
+                                    &members.roster,
+                                    member,
+                                    folder,
+                                    WorkspaceView::AgentUsage,
+                                )?),
                                 calendar: self.access.project(
                                     &members.roster,
                                     member,
                                     folder,
                                     WorkspaceView::Calendar,
                                 )?,
+                                task_checks: match local_computer {
+                                    Some(host) => Some(
+                                        self.access
+                                            .checks_epoch(&members.roster, host, member, folder)?
+                                            .is_some(),
+                                    ),
+                                    None => None,
+                                },
+                                assistant_history: match local_computer {
+                                    Some(host) => match self.access.geni_epoch(
+                                        &members.roster,
+                                        host,
+                                        member,
+                                        folder,
+                                    )? {
+                                        Some(epoch) => Some(
+                                            self.access
+                                                .history_allowed(&member.keys.device, &epoch)?,
+                                        ),
+                                        None => None,
+                                    },
+                                    None => None,
+                                },
+                                geni: match local_computer {
+                                    Some(host) => Some(
+                                        self.access
+                                            .geni_epoch(&members.roster, host, member, folder)?
+                                            .is_some(),
+                                    ),
+                                    None => None,
+                                },
                                 can_start_here: self.access.project(
                                     &members.roster,
                                     member,
@@ -217,6 +463,8 @@ impl Setup {
         }
         Ok(DeviceSetup {
             available: true,
+            name,
+            headless: std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some(),
             busy,
             email,
             paired,
@@ -225,7 +473,9 @@ impl Setup {
             phones,
             hosts,
             shared_project: folder.is_some(),
+            all_projects: folder.is_some() && shares_everything(),
             manager: manages.then(|| manager.status.clone()),
+            server_recipients,
         })
     }
 
@@ -276,10 +526,176 @@ impl Setup {
     }
 
     pub fn set_project(&mut self, device: &str, view: WorkspaceView, enabled: bool) -> Result<()> {
+        ensure!(
+            !enabled || view != WorkspaceView::ScheduleCreation || schedule_creation_available(),
+            "This host cannot offer schedule creation."
+        );
         let folder = broker::shared_folder().context("This host has no shared folder")?;
-        let (_, joined, at) = self.membership()?;
+        let (identity, joined, at) = self.membership()?;
+        if enabled
+            && matches!(
+                view,
+                WorkspaceView::InboxAgents
+                    | WorkspaceView::GithubAgents
+                    | WorkspaceView::CalendarAgents
+            )
+        {
+            ensure!(
+                cfg!(feature = "geni-api")
+                    && joined
+                        .roster
+                        .trusted(&identity.public_keys().device, at)
+                        .is_some_and(|host| service_host(host.role)),
+                "Service setup is unavailable on this host"
+            );
+        }
         self.access
             .set_project(&joined.roster, device, folder, view, enabled, at)
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub fn current_worker_grant(
+        &mut self,
+        folder: &Path,
+        device: &str,
+        service: togle_session::Service,
+    ) -> Result<Option<String>> {
+        if broker::shared_folder().as_deref() != Some(folder) {
+            return Ok(None);
+        }
+        let (identity, joined, at) = self.membership()?;
+        let Some(pass) = joined.roster.trusted(device, at) else {
+            return Ok(None);
+        };
+        if !joined
+            .roster
+            .trusted(&identity.public_keys().device, at)
+            .is_some_and(|host| service_host(host.role))
+        {
+            return Ok(None);
+        }
+        self.access
+            .worker_epoch(&joined.roster, pass, folder, service)
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub fn current_schedule_grant(
+        &mut self,
+        folder: &Path,
+        device: &str,
+    ) -> Result<Option<String>> {
+        if !schedule_creation_available() || broker::shared_folder().as_deref() != Some(folder) {
+            return Ok(None);
+        }
+        let (identity, joined, at) = self.membership()?;
+        let Some(phone) = joined.roster.trusted(device, at) else {
+            return Ok(None);
+        };
+        if !joined
+            .roster
+            .trusted(&identity.public_keys().device, at)
+            .is_some_and(|host| service_host(host.role))
+        {
+            return Ok(None);
+        }
+        self.access.creation_grant(&joined.roster, phone, folder)
+    }
+
+    pub fn current_checks(&mut self, folder: &Path, device: &str) -> Result<Option<String>> {
+        if !cfg!(feature = "geni-api") || broker::shared_folder().as_deref() != Some(folder) {
+            return Ok(None);
+        }
+        let (identity, joined, at) = self.membership()?;
+        let Some(phone) = joined.roster.trusted(device, at) else {
+            return Ok(None);
+        };
+        let Some(host) = joined
+            .roster
+            .trusted(&identity.public_keys().device, at)
+            .filter(|host| service_host(host.role))
+        else {
+            return Ok(None);
+        };
+        self.access
+            .checks_epoch(&joined.roster, host, phone, folder)
+    }
+
+    pub fn set_checks(&mut self, device: &str, enabled: bool) -> Result<()> {
+        if !enabled {
+            return self.access.revoke_checks(device);
+        }
+        ensure!(
+            cfg!(feature = "geni-api"),
+            "This host cannot share To-do checks."
+        );
+        let folder = broker::shared_folder().context("Share a project first.")?;
+        let (identity, joined, at) = self.membership()?;
+        let host = joined
+            .roster
+            .trusted(&identity.public_keys().device, at)
+            .filter(|host| service_host(host.role))
+            .context("Pair this computer or VPS first.")?;
+        let phone = joined
+            .roster
+            .trusted(device, at)
+            .context("Pair this phone first.")?;
+        self.access
+            .allow_checks(&joined.roster, host, phone, &folder)
+    }
+
+    pub fn set_geni_history(&mut self, device: &str, enabled: bool) -> Result<()> {
+        ensure!(
+            cfg!(feature = "geni-api"),
+            "This host cannot share Ask Geni."
+        );
+        let folder = broker::shared_folder().context("This host has no shared folder")?;
+        let (identity, joined, at) = self.membership()?;
+        let host = joined
+            .roster
+            .trusted(&identity.public_keys().device, at)
+            .filter(|host| service_host(host.role))
+            .context("Pair this computer or VPS first.")?;
+        let phone = joined
+            .roster
+            .trusted(device, at)
+            .context("Pair this phone first")?;
+        self.access
+            .set_history(&joined.roster, host, phone, &folder, enabled)
+    }
+
+    pub fn set_geni(&mut self, device: &str, enabled: bool) -> Result<()> {
+        ensure!(
+            cfg!(feature = "geni-api"),
+            "This host cannot share Ask Geni."
+        );
+        let folder = broker::shared_folder().context("This host has no shared folder")?;
+        let (identity, joined, at) = self.membership()?;
+        let host = joined
+            .roster
+            .trusted(&identity.public_keys().device, at)
+            .filter(|host| service_host(host.role))
+            .context("Pair this computer or VPS first.")?;
+        self.access
+            .set_geni(&joined.roster, host, device, &folder, enabled, at)
+    }
+
+    pub fn geni_epoch(&mut self, folder: &Path, peer: &Peer<'_>) -> Result<Option<String>> {
+        if !cfg!(feature = "geni-api") || peer.pass.role != DeviceKind::Phone {
+            return Ok(None);
+        }
+        let (identity, joined, _) = self.membership()?;
+        if joined.roster.owner() != peer.book.owner() {
+            return Ok(None);
+        }
+        let local = identity.public_keys().device;
+        let Some(host) = peer
+            .book
+            .trusted(&local, peer.now)
+            .filter(|host| service_host(host.role))
+        else {
+            return Ok(None);
+        };
+        self.access.geni_epoch(peer.book, host, peer.pass, folder)
     }
 
     fn membership(&self) -> Result<(Identity, JoinedDevice, u64)> {
@@ -327,7 +743,7 @@ impl Setup {
         include_setup: bool,
         rich_chat: bool,
     ) -> Result<Reply> {
-        let binding = (rich_chat && task.is_some())
+        let binding = (rich_chat && (task.is_some() || include_setup))
             .then(|| self.paired_peer(&device))
             .transpose()?;
         Ok(Reply::DeviceReadTicket(self.reads.start(
@@ -340,12 +756,96 @@ impl Setup {
         )?))
     }
 
+    pub fn start_earlier_chat(
+        &mut self,
+        client: u64,
+        host: &str,
+        task: String,
+        before: String,
+    ) -> Result<Reply> {
+        let binding = self.paired_peer(host)?;
+        let ticket = self.reads.earlier_chat(client, binding, task, before)?;
+        Ok(Reply::DeviceReadTicket(ticket))
+    }
+
+    pub fn start_message(
+        &mut self,
+        client: u64,
+        host: &str,
+        message: togle_session::PairedMessage,
+    ) -> Result<Reply> {
+        let binding = self.paired_peer(host)?;
+        ensure!(
+            !message.link_task || message.conversation.is_some(),
+            "Review the agent before creating a task."
+        );
+        self.reads.message(client, binding, message)
+    }
+
+    pub fn start_agent_usage(&mut self, client: u64, host: &str) -> Result<Reply> {
+        let binding = self.paired_peer(host)?;
+        Ok(Reply::DeviceReadTicket(
+            self.reads.agent_usage(client, binding)?,
+        ))
+    }
+
+    pub fn start_service(
+        &mut self,
+        client: u64,
+        host: &str,
+        scope: &str,
+        request: togle_session::group_reports::Request,
+    ) -> Result<Reply> {
+        let binding = self.paired_peer(host)?;
+        ensure!(
+            binding.project_tasks_scope()? == scope,
+            "Pairing changed. Refresh this view before continuing."
+        );
+        ensure!(request.valid(), "Invalid service request");
+        Ok(Reply::DeviceReadTicket(
+            self.reads.service(client, binding, request)?,
+        ))
+    }
+
+    pub fn start_project_tasks(&mut self, client: u64, host: &str) -> Result<Reply> {
+        let binding = self.paired_peer(host)?;
+        Ok(Reply::DeviceReadTicket(
+            self.reads.project_tasks(client, binding)?,
+        ))
+    }
+
+    pub fn start_task_change(
+        &mut self,
+        client: u64,
+        host: &str,
+        scope: &str,
+        change: togle_session::ProjectTaskChange,
+    ) -> Result<Reply> {
+        let binding = self.paired_peer(host)?;
+        ensure!(
+            binding.project_tasks_scope()? == scope,
+            "Pairing changed. Reopen Tasks."
+        );
+        ensure!(change.valid(), "Invalid task change");
+        Ok(Reply::DeviceReadTicket(
+            self.reads.task_change(client, binding, change)?,
+        ))
+    }
+
     pub fn read_result(&mut self, client: u64, ticket: u64) -> Result<Reply> {
         let (mut reply, metadata) = self.reads.result(client, ticket)?;
         if let Reply::PairedTerminal(view) = &reply {
             self.check_terminal_binding(client, view.handle)?;
         }
-        if let (Reply::PairedChat(view), Some((binding, task))) = (&mut reply, metadata) {
+        if let Some(reads::ReadContext::Workspace(binding)) = &metadata {
+            ensure!(
+                *binding == self.paired_peer(&binding.remote)?,
+                "Pairing changed. Refresh this device to load its shared data."
+            );
+        }
+        if let (Reply::PairedChat(view), Some(reads::ReadContext::Draft(binding, task))) =
+            (&mut reply, metadata)
+        {
             ensure!(
                 binding == self.paired_peer(&binding.remote)?,
                 "Pairing changed. Reopen this conversation."
@@ -426,9 +926,10 @@ impl Setup {
         );
         let draft = drafts::edit(&self.root, scope, runner, conversation, version, |row| {
             match &edit {
-                PairedDraftEdit::Save { text } => {
+                PairedDraftEdit::Save { text, quote } => {
                     ensure!(text.len() <= 16_000, "Drafts can be up to 16 KB");
                     row.text.clone_from(text);
+                    row.quote.clone_from(quote);
                 }
                 PairedDraftEdit::Clear { id } => {
                     ensure!(
@@ -448,6 +949,7 @@ impl Setup {
                     row.pending = Some(PairedDraftReply {
                         id: reads::request_id()?,
                         text: std::mem::take(&mut row.text),
+                        quote: row.quote.take(),
                     });
                 }
             }
@@ -493,7 +995,7 @@ fn execute(root: &std::path::Path, connection: Connection, operation: Operation)
     match operation {
         Operation::SendCode(email) => {
             account.send_code(email.trim())?;
-            Ok("Check your email for the Togle sign-in code".into())
+            Ok(togle_session::server_setup::SENT_NOTICE.into())
         }
         Operation::Verify { email, code } => {
             ensure!(

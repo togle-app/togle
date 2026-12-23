@@ -1,6 +1,7 @@
+import { chatTurns } from '@shared/chat-turns'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { GENI_CALENDARS, type GeniEvent, type GeniSnapshot } from '@shared/geni'
-import { agendaGroups, briefPrompt, calendarLabel, clock, dayLabel, dayOf, editMeeting, eventStatus, newEvent,
+import { calendarName, isAgentCalendar, type GeniEvent, type GeniSnapshot } from '@shared/geni'
+import { agendaGroups, briefPrompt, calendarLabel, calendarNotice, clock, dayLabel, dayOf, editMeeting, eventStatus, newEvent,
   range, visibleEvents, type CalendarRoute } from '@shared/calendar'
 import { chosenSources, meetingSources, sourceCount, sourceFilterFor, sourceIds } from '@shared/meeting-sources'
 import type { CallSession } from '@shared/types'
@@ -40,6 +41,7 @@ export function MeetingAgenda({calendar,query,setQuery,list,liveId,onWriteDown,o
   const [saved,confirm]=useState<string>()
   const [explicit,openDetail]=useState(false)
   const groups=agendaGroups(calendar,day,query)
+  const notice=calendarNotice(calendar,query.trim()?undefined:day)
   const rows=groups.flatMap(g=>g.rows)
   const events=visibleEvents(calendar)
   const current=events.find(e=>e.id===selected)
@@ -115,20 +117,21 @@ export function MeetingAgenda({calendar,query,setQuery,list,liveId,onWriteDown,o
         changeDay(next);select(undefined);openDetail(false)
       }}/>}
       <div ref={list} className="cal-agenda">
-        {!query.trim() && !connected.length && <div className="cal-onboarding">
+        {!query.trim() && !connected.length && !notice && <div className="cal-onboarding">
           <strong>Bring your meetings into Togle</strong>
-          <p>Connect Outlook or Google Calendar to see your day and find time with Geni.</p>
+          <p>Use your agent’s calendar to see upcoming meetings and prepare with Geni.</p>
           <button className="primary small" disabled={unavailable} onClick={()=>open({mode:'calendars'})}>Connect calendar</button>
         </div>}
-        {calendar.calendars.some(c=>c.error) && <button className="link" onClick={()=>open({mode:'calendars'})}>Review calendar sync</button>}
-        {!groups.length && (query.trim() || !!connected.length) && <p className="meeting-empty">
+        {notice && <p className="meeting-empty" role="status">
+          <button className="link" onClick={()=>open({mode:'calendars'})}>{notice}</button></p>}
+        {!notice && !groups.length && (query.trim() || !!connected.length) && <p className="meeting-empty">
           {query.trim()?'No matching events.':'No meetings on this day.'}</p>}
         {groups.map(group=><section aria-label={group.title} key={group.title}>
           <h3 className="tasks-label">{group.title}</h3>
           {group.rows.map(e=><button key={e.id} type="button" className="meeting-pick" data-record={e.id}
             data-provider={e.calendar} aria-current={row?.id===e.id || undefined} title={e.title} onClick={()=>pick(e)}>
             <span className="cal-rail"/><span><strong>{e.title}</strong>
-              <small>{GENI_CALENDARS[e.calendar]} · {eventStatus(e)}</small></span>
+              <small>{isAgentCalendar(e.calendar) ? calendarLabel(e.calendar,calendar) : calendarName(e.calendar)} · {eventStatus(e)}</small></span>
             {e.start && <time>{query || e.past ? dayLabel(e.start,calendar):clock(e.start,zone)}</time>}
           </button>)}
         </section>)}
@@ -225,9 +228,9 @@ function MeetingSheet({row,calendar,openNotes,open,liveId,onOpenLive,back,prepar
     void client.ask(state.draft)
   }
   function conversation(items:typeof messages) {
-    return items.map(m=>(
-      <div className="meeting-turn" key={m.id}>
-        {m.role==='user'?<div className="meeting-you">{m.text}</div>:<>
+    return chatTurns(items,m=>m.role==='user').map(turn=>(
+      <div className="meeting-turn" key={turn[0].id}>
+        {turn.map(m=>m.role==='user'?<div className="meeting-you" key={m.id}>{m.text}</div>:<div className="meeting-answer" key={m.id}>
           <strong>{m.author || 'Geni'}</strong><div className="meeting-body"><Markdown text={m.text}/></div>
           {m.calendar?.items?.map(id=>{
             const event=calendar.events.find(e=>e.id===id)
@@ -245,7 +248,7 @@ function MeetingSheet({row,calendar,openNotes,open,liveId,onOpenLive,back,prepar
               nav.follow({page:'meeting',event:row.id})
               client.review(proposal,m.epoch)
             }}>{proposalLabel(proposal)}</button>)}
-        </>}
+        </div>)}
       </div>
     ))
   }
@@ -256,7 +259,7 @@ function MeetingSheet({row,calendar,openNotes,open,liveId,onOpenLive,back,prepar
       <button className="meeting-return" aria-label="Back to meetings" onClick={back}><Icon name="back" size={19}/></button>
       <div><h2 tabIndex={-1}>{row.title}</h2>
         <span className="cal-when" title={calendarLabel(row.calendar,calendar)}><i className="cal-dot" data-provider={row.calendar}/>
-          {row.cancelled?'Saved in Togle · Off calendar':GENI_CALENDARS[row.calendar]+(row.start?
+          {row.cancelled?'Saved in Togle · Off calendar':calendarName(row.calendar)+(row.start?
             ' · '+dayLabel(row.start,calendar)+' · '+range(row,calendar):' · Unscheduled')}</span>
       </div>
       {editable && <Tool icon="pencil" label="Edit meeting" onClick={()=>open(editMeeting(row))}/>}
@@ -270,7 +273,7 @@ function MeetingSheet({row,calendar,openNotes,open,liveId,onOpenLive,back,prepar
       <div>
         {!row.cancelled && <div className="meeting-guests">
           <Icon name="agents" size={16}/><span>{['You',...row.guests].join(', ')}</span>
-          {row.readOnly && <small>Managed by the organizer</small>}
+          {row.readOnly && <small>{isAgentCalendar(row.calendar) ? 'Read only · Edit in your calendar' : 'Managed by the organizer'}</small>}
         </div>}
         <article className="meeting-brief">
           <div className="meeting-author"><GeniMark state={status}/><b>Geni</b>

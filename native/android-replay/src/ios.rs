@@ -19,14 +19,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    #[cfg(feature = "workspace-client")]
+    let title = phone::window_name();
+    #[cfg(not(feature = "workspace-client"))]
+    let title = "Togle Native Dev";
     eframe::run_native(
-        "Togle Native Dev",
+        title,
         options,
         Box::new(move |context| {
             #[cfg(feature = "workspace-client")]
             {
                 context.egui_ctx.set_theme(eframe::egui::Theme::Light);
                 togle_native_terminal::theme::apply(&context.egui_ctx);
+                foreground::register(&context.egui_ctx);
                 Ok(Box::new(phone::Phone::new()?))
             }
             #[cfg(not(feature = "workspace-client"))]

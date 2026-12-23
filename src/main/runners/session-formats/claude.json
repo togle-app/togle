@@ -206,7 +206,14 @@
         "id": "id",
         "model": "model",
         "content": "content",
-        "usage": "usage"
+        "usage": "usage",
+        "stopReason": ["stop_reason","stopReason"]
+      },
+      "values": {
+        "stopReason": {
+          "progress": ["tool_use","pause_turn"],
+          "final": ["end_turn","stop_sequence"]
+        }
       }
     },
     "origin": {

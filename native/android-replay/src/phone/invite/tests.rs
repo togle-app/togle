@@ -1,0 +1,188 @@
+use super::*;
+use eframe::egui::{self, Event, accesskit};
+use std::collections::VecDeque;
+use togle_native_reach::DeviceKind;
+
+/// An invitation that answers with the given steps, one for each poll. It
+/// adds the device only after someone said yes.
+struct Script {
+    steps: VecDeque<Option<InviteStep>>,
+    approved: bool,
+    canceled: Arc<Mutex<bool>>,
+    /// What happens on the screen before a poll, by its number.
+    screen: Box<dyn FnMut(usize)>,
+    polls: usize,
+}
+
+impl Held for Script {
+    fn poll(&mut self) -> Result<Option<InviteStep>> {
+        (self.screen)(self.polls);
+        self.polls += 1;
+        assert!(self.polls < 50, "The invitation never ends");
+        if matches!(self.steps.front(), Some(Some(InviteStep::Added))) && !self.approved {
+            return Ok(None);
+        }
+        Ok(self.steps.pop_front().flatten())
+    }
+
+    fn approve(&mut self) -> Result<()> {
+        assert!(!self.approved, "Asked twice");
+        self.approved = true;
+        Ok(())
+    }
+
+    fn cancel(self) {
+        *self.canceled.lock().unwrap() = true;
+    }
+}
+
+fn script(steps: Vec<InviteStep>, screen: impl FnMut(usize) + 'static) -> Script {
+    Script {
+        steps: steps.into_iter().map(Some).collect(),
+        approved: false,
+        canceled: Default::default(),
+        screen: Box::new(screen),
+        polls: 0,
+    }
+}
+
+fn review(name: &str) -> InviteStep {
+    InviteStep::Review {
+        name: name.into(),
+        kind: DeviceKind::Computer,
+    }
+}
+
+/// Draws the sheet and returns its words, and what a press on `label` asks for.
+fn draw(stage: &Stage, label: &str) -> (Vec<String>, Option<Press>) {
+    let ctx = egui::Context::default();
+    togle_native_terminal::theme::apply(&ctx);
+    ctx.enable_accesskit();
+    let mut press = None;
+    let mut frame = |events: Vec<Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(360., 720.),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                press = content(ui, stage, None);
+            });
+        })
+    };
+    let mut words = Vec::new();
+    let mut target = None;
+    let output = frame(Vec::new());
+    for (id, node) in output.platform_output.accesskit_update.unwrap().nodes {
+        if node.role() == accesskit::Role::TextRun {
+            continue;
+        }
+        let text = node.label().or(node.value()).unwrap_or_default().to_owned();
+        if text == label && node.role() == accesskit::Role::Button {
+            target = Some(id);
+        }
+        words.push(text);
+    }
+    if let Some(target) = target {
+        frame(vec![Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target,
+                data: None,
+            },
+        )]);
+    }
+    (words, press)
+}
+
+fn says(words: &[String], text: &str) -> bool {
+    words.iter().any(|word| word == text)
+}
+
+#[test]
+fn the_device_joins_only_after_a_yes_and_keeps_its_name() {
+    let invite = Invitation::new("Studio PC");
+    let screen = invite.clone();
+    let steps = vec![InviteStep::Joined, review("Laptop"), InviteStep::Added];
+    let held = script(steps, move |poll| match poll {
+        1 => assert!(matches!(screen.progress().stage, Stage::Checking)),
+        5 => {
+            // Nothing happened during three more polls. Now someone agrees.
+            assert!(matches!(&screen.progress().stage, Stage::Review(name) if name == "Laptop"));
+            screen.add();
+            assert!(matches!(&screen.progress().stage, Stage::Adding(name) if name == "Laptop"));
+        }
+        _ => {}
+    });
+    assert!(invite.hold(held).unwrap());
+    let stage = invite.progress().stage.clone();
+    let (words, press) = draw(&stage, "Done");
+    assert!(says(&words, "Device added") && says(&words, "Laptop was added."));
+    assert_eq!(press, Some(Press::Close));
+}
+
+#[test]
+fn cancel_reaches_the_other_device_and_later_steps_change_nothing() {
+    let invite = Invitation::new("Studio PC");
+    let screen = invite.clone();
+    let held = script(vec![InviteStep::Joined, review("Laptop")], move |poll| {
+        if poll == 1 {
+            screen.fail("This invitation expired. Create a new one.");
+        }
+    });
+    let canceled = held.canceled.clone();
+    assert!(!invite.hold(held).unwrap());
+    assert!(*canceled.lock().unwrap());
+    let stage = invite.progress().stage.clone();
+    let (words, press) = draw(&stage, "Done");
+    let expired = "This invitation expired. Create a new one.";
+    assert!(says(&words, expired) && !says(&words, "Add Laptop?"));
+    assert_eq!(press, Some(Press::Close));
+}
+
+#[test]
+fn each_step_offers_the_answers_of_the_original() {
+    let open = Stage::Open {
+        code: Zeroizing::new("togle-pair:v2:fixture".into()),
+        expires: u64::MAX,
+    };
+    let (words, press) = draw(&open, "Share invitation");
+    assert_eq!(press, Some(Press::Share));
+    assert!(says(&words, "Cancel invitation"));
+    assert!(!words.iter().any(|word| word.contains("togle-pair")));
+
+    let (words, press) = draw(&Stage::Review("Laptop".into()), "Add device");
+    assert_eq!(press, Some(Press::Add));
+    assert!(says(&words, "Add Laptop?"));
+    assert!(says(
+        &words,
+        "It will share this phone’s access to your devices."
+    ));
+
+    // The computer decides now, so neither button works.
+    for label in ["Adding…", "Cancel invitation"] {
+        assert_eq!(draw(&Stage::Adding("Laptop".into()), label).1, None);
+    }
+    for stage in [Stage::Creating, Stage::Checking] {
+        let (words, press) = draw(&stage, "Cancel invitation");
+        assert_eq!(press, Some(Press::Close));
+        assert!(!says(&words, "Share invitation"));
+    }
+}
+
+#[test]
+fn problems_name_the_managing_computer() {
+    let invite = Invitation::new("Studio PC");
+    let words = |text: &str| invite.words(&anyhow::anyhow!("{text}"));
+    let closed = "Open Togle on Studio PC to add a device.";
+    assert_eq!(words("This host is offline"), closed);
+    assert_eq!(words("The host did not reply"), closed);
+    assert_eq!(words("Anything else"), "Anything else");
+    assert!(!invite.run(Err(anyhow::anyhow!("This host is offline"))));
+    assert!(matches!(&invite.progress().stage, Stage::Failed(why) if why == closed));
+    assert!(!invite.is_running());
+}

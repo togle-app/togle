@@ -100,7 +100,7 @@ export interface ReachTasks {
   decideApproval?(key: string, request: string, decision: 'allow-once' | 'refuse', matches: (request: ViewRequest) => boolean): void
   workIdentity?(key: string): RemoteTask['work']
   setYolo?(key: string, enabled: boolean, version: string, allowed: () => boolean, lease?: string): void
-  replyChoice(key: string, inputId: string, choice: number): void
+  replyChoice(key: string, inputId: string, choice: number): void | Promise<void>
   stop(key: string): Promise<void>
   endCommands(key: string): Promise<number>
   phone?: PhoneReportSources
@@ -885,9 +885,7 @@ export class Reach extends EventEmitter<{
         if (account !== this.options.account?.who()?.user) throw new Error('Sign in with your Togle account first.')
         this.cancelInvitation()
       }
-      const token = await this.options.account?.token()
-      if (!token || account !== this.options.account?.who()?.user) throw new Error('Sign in to your Togle account first.')
-      await this.connectCloudflareGroup(account, token, resuming, previous)
+      await this.connectCloudflareGroup(account, resuming, previous)
     } catch (error) {
       if (!resuming && this.standing !== 'member') {
         this.claimingOwner = false
@@ -908,9 +906,13 @@ export class Reach extends EventEmitter<{
     return recovery.key
   }
 
-  private async connectCloudflareGroup(account: string, token: string, resuming: boolean, previous?: RecoveryKey): Promise<void> {
+  private async connectCloudflareGroup(account: string, resuming: boolean, previous?: RecoveryKey): Promise<void> {
     if (resuming && this.needsCloudflareInvitation() && !this.recoveryNotice) throw new Error('Ask the managing computer for a new invitation to reconnect.')
+    // Existing members refresh and verify their token during link admission.
+    // Fetching it before starting the link would skip retries on a cold start.
     if (!resuming) {
+      const token = await this.options.account?.token()
+      if (!token || account !== this.options.account?.who()?.user) throw new Error('Sign in to your Togle account first.')
       const request = new AbortController()
       this.groupRequest = request
       try {
@@ -3255,9 +3257,12 @@ export class Reach extends EventEmitter<{
   }
 
   private mayContinueCodex(pass: Pass, task: TaskView): boolean {
-    return this.options.kind === 'server' && pass.role === 'computer' && this.shareTerminalSessions &&
-      this.access.shareTerminalHistory && this.access.mayManageHost(pass.device) && this.access.mayUseTerminal(pass.device) &&
-      this.access.mayRead(pass) && this.access.mayReply(pass) && canReopenChat(task) && !task.accountChanged
+    if (this.options.kind !== 'server' || !this.shareTerminalSessions || !this.access.shareTerminalHistory ||
+        !canReopenChat(task) || task.accountChanged || !this.access.mayRead(pass) || !this.access.mayReply(pass)) return false
+    // A phone must have its own keyboard grant. It only receives an offer for
+    // saved Chat, never a live takeover or the managing desktop's offer.
+    if (pass.role === 'phone') return this.access.mayDrivePhoneTerminal(pass) && this.connectedDevice(pass.device, 'phone')
+    return pass.role === 'computer' && this.access.mayManageHost(pass.device) && this.access.mayUseTerminal(pass.device)
   }
 
   private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number,
@@ -4414,7 +4419,7 @@ export class Reach extends EventEmitter<{
         if (!offer || offer.token !== act.token) return answer(false, 'This terminal session changed. Check it and try again.')
         const codex = offer.kind === 'saved' && profileAgent(task.runner) === 'codex'
         if (codex && (!this.mayContinueCodex(pass, task) || act.interrupt !== undefined))
-          return answer(false, 'This Codex session needs the managing desktop with Chat and Terminal access.')
+          return answer(false, 'Continuing this Codex session requires Chat and Terminal access on this device.')
         if (chatContinuation && (act.interrupt !== undefined || chatContinueToken(offer) !== act.token))
           return answer(false, 'Continue this session on its host.')
         const root = codex && this.access.sharingFolder()
@@ -4460,7 +4465,7 @@ export class Reach extends EventEmitter<{
         const question = task && answerableQuestion(task)
         if (!task || !question || question.id !== act.request) return answer(false, 'That Codex question is no longer available.')
         if (!Number.isSafeInteger(act.choice) || act.choice < 0 || act.choice >= question.choices.length) return answer(false, 'Select one of the answers shown.')
-        tasks.replyChoice(task.key, question.id, act.choice)
+        await tasks.replyChoice(task.key, question.id, act.choice)
         what = `Answered a Codex question in ${task.title}`
       } else if (!task) return answer(false, 'That task is gone.')
       else if (!task.mine) return answer(false, 'Togle doesn’t run that task, so it is answered where it runs.')

@@ -86,7 +86,7 @@ impl LegacyResume {
             .as_ref()
             .context("This session has no original Codex profile")?;
         ensure!(
-            session.id >= crate::acp::IMPORTED_SESSION_BASE
+            session.id >= crate::cli::IMPORTED_SESSION_BASE
                 && source.provider == Provider::Codex
                 && source.thread == thread
                 && session.codex_profile.as_ref() == Some(&source.profile)
@@ -145,13 +145,13 @@ pub(crate) fn stage(
         owner.is_absolute() && rollout.is_absolute(),
         "Use absolute paths to the copied Codex owner record and rollout"
     );
-    let crate::acp::CopiedCodex {
+    let crate::cli::CopiedCodex {
         mut session,
         draft,
         queue,
         images,
         next_image,
-    } = crate::acp::copied_codex(root, id)?;
+    } = crate::cli::copied_codex(root, id)?;
     let source = session
         .imported
         .as_ref()

@@ -20,13 +20,8 @@ const project = path.join(root, 'project with spaces')
 const thread = randomUUID()
 const user = randomUUID()
 const original = 'Keep the original company question exactly once.'
-const adapter = path.join(root, windows ? 'adapter.cmd' : 'adapter')
-const adapterErrors = path.join(root, 'adapter.stderr')
-const harness = path.resolve(__dirname, 'acp-fixture.cjs')
-const encodeCmd = file => '"' + file + '"'
-const encodeSh = file => "'" + file.replaceAll("'", "'\\''") + "'"
-const env = {...process.env, TOGLE_NATIVE_DEV_DATA: data, TOGLE_NATIVE_CLAUDE: process.execPath,
-  TOGLE_NATIVE_CLAUDE_ACP: adapter, TOGLE_ACP_FIXTURE_PROFILE: 'claude', TOGLE_ACP_COPY_FIXTURE: '1'}
+const terminal = path.join(root, windows ? 'claude-test.exe' : 'claude-test')
+const env = {...process.env, TOGLE_NATIVE_DEV_DATA: data, TOGLE_NATIVE_CLAUDE: terminal}
 const write = (target, value) => fs.writeFileSync(target, JSON.stringify(value))
 const invoke = (program, ...args) => execFileSync(program, [endpoint, ...args], {
   cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 12000,
@@ -59,18 +54,9 @@ async function stop(program = host) {
 async function check() {
   fs.mkdirSync(home, {recursive:true, mode:0o700})
   fs.mkdirSync(project)
-  const quote = windows ? encodeCmd : encodeSh
-  const launch = `${quote(process.execPath)} ${quote(harness)} 2>>${quote(adapterErrors)}`
-  const script = windows ? `@echo off\r\n${launch}\r\n` : `#!/bin/sh\nexec ${launch}\n`
-  fs.writeFileSync(adapter, script, {mode:0o700})
+  execFileSync(process.env.RUSTC || 'rustc', ['--edition=2024', path.join(__dirname, 'terminal-agent.rs'), '-o', terminal], {windowsHide:true})
   write(path.join(home, 'togle-profile.json'), {provider:'claude', id:profile, name:'Company'})
   const status = path.join(home, 'fixture-status.json')
-  fs.writeFileSync(path.join(home, 'auth'), [
-    "const assert = require('node:assert/strict')",
-    "assert.deepEqual(process.argv.slice(2), ['status', '--json'])",
-    "assert.equal(require('node:path').resolve(process.env.CLAUDE_CONFIG_DIR), process.cwd())",
-    "console.log(require('node:fs').readFileSync('fixture-status.json', 'utf8'))",
-  ].join('\n'))
   const auth = {loggedIn:true, authMethod:'claude.ai', userUuid:'test-user', orgId:'company', configDirectory:home}
   write(status, {...auth, orgId:'personal'})
   const ownerTag = createHash('sha256').update(JSON.stringify(
@@ -96,7 +82,8 @@ async function check() {
   const staged = path.join(data, 'claude-copy-sources', session + '.jsonl')
   const archive = path.join(data, 'imported-conversations', session + '.json')
   const untouched = fs.readFileSync(archive, 'utf8')
-  const ledger = path.join(project, 'acp-restores.jsonl')
+  const launches = () => fs.readdirSync(home).filter(file => /^fixture-\d+\.txt$/.test(file)).map(file =>
+    fs.readFileSync(path.join(home, file), 'utf8').trimEnd().split(/\r?\n/))
   assert.equal(JSON.parse(call('stage-legacy-claude', session, owner, transcript, '--preview')).applied, false)
   assert.equal(fs.existsSync(staged), false)
   assert.equal(JSON.parse(call('stage-legacy-claude', session, owner, transcript, '--apply')).applied, true)
@@ -105,22 +92,21 @@ async function check() {
 
   await start()
   const chat = () => JSON.parse(call('chat', session))
-  const resume = () => call('resume-acp', session)
-  const failed = () => { const current = chat(); return current.disconnected && current }
+  const resume = () => call('resume-cli', session)
+  const refuse = pattern => {
+    assert.throws(resume, error => pattern.test(error.stderr.toString()))
+    assert.equal(chat().disconnected, true)
+    assert.equal(launches().length, 0)
+  }
   assert.equal(chat().can_resume, true)
-  resume()
-  assert.match((await retry(failed)).notice, /original verified Claude account/)
+  refuse(/original verified Claude account/)
   assert.equal(fs.existsSync(path.join(home, 'projects')), false)
-  assert.equal(fs.existsSync(ledger), false)
   write(status, {loggedIn:true, authMethod:'claude.ai', email:'example.invalid', configDirectory:home})
-  resume()
-  assert.match((await retry(failed)).notice, /original verified Claude account/)
-  assert.equal(fs.existsSync(ledger), false)
+  refuse(/original verified Claude account/)
   write(status, auth)
-  fs.writeFileSync(path.join(home, 'omit-replay'), '')
-  resume()
-  assert.match((await retry(failed)).notice, /did not replay/)
-  fs.unlinkSync(path.join(home, 'omit-replay'))
+  fs.appendFileSync(staged, 'changed')
+  refuse(/changed|different|damaged|match/i)
+  fs.writeFileSync(staged, bytes)
   resume()
   const connected = await retry(() => {
     const current = chat()
@@ -134,12 +120,20 @@ async function check() {
   const picture = path.join(root, 'recovered.png')
   call('save-copied-image', session, connected.draft.images[0].id, picture)
   assert.equal(fs.readFileSync(picture).toString('base64'), photo)
+  const stopTerminal = async () => {
+    call('stop', session)
+    await retry(() => chat().disconnected)
+  }
+  await stopTerminal()
   await stop()
   await start()
   resume()
   await retry(() => chat().ready)
-  const restores = fs.readFileSync(ledger,'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(restores.map(row => [row.method,row.sessionId]), Array(3).fill(['session/load',thread]))
+  assert.deepEqual(launches(), Array(2).fill([project, 'CLAUDE_CONFIG_DIR', '--resume ' + thread]))
+  assert.deepEqual(chat().messages, connected.messages)
+  assert.deepEqual(chat().draft, connected.draft)
+  assert.deepEqual(chat().queued, connected.queued)
+  await stopTerminal()
   assert.equal(fs.readFileSync(archive, 'utf8'), untouched)
   assert.equal(fs.readFileSync(transcript, 'utf8'), bytes)
   await stop()
@@ -157,10 +151,6 @@ async function check() {
 
 check().catch(error => {
   console.error(error.stderr?.toString() || error)
-  if (fs.existsSync(adapterErrors)) {
-    const stderr = fs.readFileSync(adapterErrors, 'utf8').trim()
-    if (stderr) console.error('Claude fixture adapter stderr:\n' + stderr)
-  }
   process.exitCode = 1
 }).finally(async () => {
   if (processHost?.exitCode === null) {

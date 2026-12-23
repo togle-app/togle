@@ -1,13 +1,14 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { modelLine } from '@shared/model-words'
-import { chatReply } from '@shared/chat'
+import { chatProgress, chatReply } from '@shared/chat'
+import { splitQuote } from '@shared/quote'
 import { chatCursorToken } from '@shared/chat-cursor-token'
 import { phoneQueueToken } from '@shared/phone-queue-token'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
-import { CHAT_PAGE_ENTRIES, CHAT_USAGE_TOKEN_MIN_CHARS, chatTextLimits, type ChatCursor, type ChatUsage, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneUsage, type WirePhoneReport } from '@shared/phone-report'
-import { commandsWithApproval, stepsLine, type AgentQueuedPrompt, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
+import { CHAT_PAGE_ENTRIES, CHAT_USAGE_TOKEN_MIN_CHARS, PROMPT_PREVIEW_CHARS, chatTextLimits, type ChatCursor, type ChatUsage, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneUsage, type WirePhoneReport } from '@shared/phone-report'
+import { commandsWithApproval, hasActiveTurn, stepsLine, type AgentQueuedPrompt, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
 import type { PictureSource } from './attachments'
@@ -98,7 +99,7 @@ async function usage(source: PhoneReportSources, runner: string, accountUsage: b
     ...visible, sources: visible.sources.slice(0, 20).map(source => ({ ...source, provider: text(source.provider, 80) || 'Provider' }))
   } : visible
   const limitsAt = desktop && accountUsage && !sessionId && limits.length ? source.limitsAt?.(runner) : undefined
-  return { ...(limitsAt ? { limitsAt } : {}), readings: readings(visible).map(line => text(line, 180)).filter(Boolean), limits, ...(desktop ? { measured } : {}) }
+  return { ...(limitsAt ? { limitsAt } : {}), readings: readings(visible).map(line => text(line, 180)).filter(Boolean), limits, ...(desktop || (accountUsage && !sessionId) ? { measured } : {}) }
 }
 
 function compactChatUsage(usage: PhoneUsage, session: string, requested?: string | true): ChatUsage {
@@ -200,7 +201,25 @@ function activity(log: LogEntry[], end: number, chat: boolean, more: boolean, lo
   return { entries: shown.reverse(), earlier }
 }
 
-type BuiltReport = { report: WirePhoneReport; cursor?: ChatCursor & { token: string }; external?: true }
+/** Only inspect the already loaded recent log. A preview must not move the
+ * page boundary, issue picture handles or take a slot away from a reply. */
+function latestPrompt(log: LogEntry[]) {
+  const floor = Math.max(0, log.length - 2048)
+  for (let index = log.length - 1; index >= floor; index--) {
+    const entry = log[index]
+    if (entry.kind !== 'you' || entry.queued) continue
+    const raw = entry.images?.length ? entry.text.replace(/\[Image #\d+\]\s*/g, '') : entry.text
+    const words = splitPictures(raw).words.trim()
+    const trimmed = hideSecrets(splitQuote(words)?.reply ?? words).replace(/\s+/g, ' ')
+    if (!trimmed) return
+    const text = trimmed.length <= PROMPT_PREVIEW_CHARS ? trimmed
+      : trimmed.slice(0, PROMPT_PREVIEW_CHARS - 1).replace(/[\uD800-\uDBFF]$/, '') + '…'
+    return { text, delivery: entry.delivery ?? 'delivered',
+      ...(entry.at > 0 && entry.at < 8.64e15 ? { at: entry.at } : {}) }
+  }
+}
+
+type BuiltReport = { report: WirePhoneReport; cursor?: ChatCursor & { token: string }; pollTranscript?: true }
 
 export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: Exclude<PhoneQuery, { kind: 'session-page' }>, includeQueue = false, accountUsage = false, includeTerminalHistory = false, desktop = false, installed: { runner: string; name: string }[] = [], picture?: (source: PictureSource) => string): Promise<BuiltReport | undefined> {
   if (query.kind === 'usage') {
@@ -253,6 +272,8 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const page = activity(log, boundary, query.view === 'chat', !older && history?.more === true,
     query.longReplies === true, picture, task.mine && !older && query.view === 'chat' ? history?.queued : undefined,
     !older || fromFile ? history?.earlier : undefined)
+  const prompt = !older && query.view === 'chat' && page.earlier &&
+    !page.entries.some(entry => entry.kind === 'you' && !entry.queued) ? latestPrompt(log) : undefined
   // Hash the rendered rows so edits to a message with the same ID are included in the refresh.
   const cursor = !older && query.since !== undefined
     ? page.entries.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
@@ -276,7 +297,11 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
     }),
     ...(pending.note ? { note: text(pending.note, 220) } : {})
   }
+  const progress = !older && query.view === 'chat' && hasActiveTurn(detail.task) &&
+    chatProgress(history?.progress ?? detail.progress ?? '')
   const report: WirePhoneReport = { kind: 'session', task: task.key, activity: updates,
+    ...(progress ? { progress } : {}),
+    ...(prompt ? { prompt } : {}),
     usage: compactChatUsage(measured, session, query.usageToken), ...(name ? { model: name } : {}),
     ...(livePreview ? { livePreview: true } : {}),
     ...(desktop ? { runner: text(task.runner, 80) } : {}),
@@ -284,5 +309,6 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
       ...(!livePreview && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
       ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}), ...(cached ? { token: cached.token } : {}) } } : {}),
     ...(queue ? { queue: query.queueToken && phoneQueueToken(queue) === query.queueToken ? 'unchanged' : queue } : {}) }
-  return { report, cursor: cached, ...(!task.mine ? { external: true } : {}) }
+  const pollTranscript = !task.mine || (detail.task.screen && detail.task.state === 'working' && !detail.task.turnOver)
+  return { report, cursor: cached, ...(pollTranscript ? { pollTranscript: true } : {}) }
 }

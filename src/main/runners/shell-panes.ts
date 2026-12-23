@@ -24,7 +24,7 @@ class ShellTerminal extends TerminalTask {
 export class ShellPanes {
   private readonly shells = new Map<string, Pane>()
 
-  constructor(private readonly changed: () => void) {}
+  constructor(private readonly ended: (key: string) => void) {}
 
   primary(key: string, owner: TaskHandle) {
     const entry = this.shells.get(key)
@@ -86,10 +86,15 @@ export class ShellPanes {
     if (!program) throw new Error('This session’s shell is unavailable.')
     const term = openTerminal(pty, program, args, folder, env, size)
     const key = primaryKey ?? 'pane/' + randomBytes(16).toString('base64url')
-    const terminal = new ShellTerminal(owner.runner, key, 'Shell', folder, 'Shell', term, undefined, chunk => {
+    // Only the main project shell has a restart surface. Splits disappear when
+    // their process exits, whether it was ended from here or from a viewer.
+    const Shell = primaryKey ? ShellTerminal : TerminalTask
+    const terminal = new Shell(owner.runner, key, 'Shell', folder, 'Shell', term, undefined, chunk => {
       if (this.get(key, owner) === terminal) output({ ...chunk, key })
     }, () => {
-      if (this.get(key, owner) === terminal) this.changed()
+      if (this.get(key, owner) !== terminal) return
+      if (!primaryKey) this.shells.delete(key)
+      this.ended(key)
     })
     this.shells.set(key, { owner, terminal, primary: !!primaryKey, restartId })
     return key

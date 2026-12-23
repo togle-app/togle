@@ -275,7 +275,10 @@ async function read(name: GeniOperation, fields: GeniFields, ctx: ToolContext, p
       return { id: String(line), text, done, queued: view.checks?.queued.includes(line) || undefined,
         session: linked ? sessionIndex(ctx, linked).id : task ? 'unavailable' : undefined }
     })
-    case 'calendars.list': return view.calendars.map(({ id, connected, syncedAt }) => ({ id, connected, syncedAt }))
+    case 'calendars.list': return view.calendars.map(({ id, connected, syncedAt, agent, account, error }) => ({
+      id, connected, syncedAt, ...(agent ? { profile:account, readOnly:true, checking:agent.checking,
+        through:agent.through, incomplete:!agent.through || !!error } : {})
+    }))
     case 'events.list': return view.events.filter(e => !fields.calendar || fields.calendar === e.calendar)
       .map(({ id, title, start, minutes, prepared, calendar }) => ({ id, title, start, minutes, calendar, prepared })).slice(0, 25)
     case 'event.read': return event && { title: event.title, start: event.start, minutes: event.minutes, guests: event.guests.length }
@@ -398,7 +401,7 @@ function stage(name: GeniOperation, f: GeniFields, ctx: ToolContext): GeniPropos
     const event = name === 'event.edit' ? view.events.find(e => e.id === id) : undefined
     requireThat(name !== 'event.edit' || event && !event.readOnly)
     const guests = f.guests ? String(f.guests).split(/[,\s;]+/).filter(Boolean) : event?.guests || []
-    const calendar = f.calendar ?? event?.calendar ?? (guests.length ? view.calendars.find(item => item.connected)?.id : 'local')
+    const calendar = f.calendar ?? event?.calendar ?? (guests.length ? view.calendars.find(item => item.connected && !item.agent)?.id : 'local')
     requireThat(calendar === 'google' || calendar === 'outlook' || calendar === 'local' && !guests.length)
     requireThat(guests.length <= 50 && guests.every(g => /^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(g)))
     const title = String(f.title || event?.title || '')

@@ -34,8 +34,34 @@ if (argv[0] === '--version') {
 }
 
 // ---- A screen ----
-if (argv[0] === '--remote') {
+if (argv[0] === '--no-daemon') {
+  const id = argv[argv.indexOf('resume') + 1]
+  if (!argv.includes('resume') || process.env.CODEX_HOME !== process.env.FAKE_HOME) process.exit(1)
+  const rule = '─'.repeat(64)
+  const draw = (state, draft = '') => process.stdout.write(
+    '\x1b]0;' + state + '\x07\x1b[?2004h\x1b[H\x1b[2J' +
+    'CODEX ' + process.env.FAKE_PROFILE + ' ' + id +
+    '\x1b[4;1H' + rule + '\x1b[5;1H› ' + (draft || '\x1b[2mAsk Codex to do anything\x1b[0m') +
+    '\x1b[6;1H' + rule + '\x1b[7;1H  ? for shortcuts\x1b[5;3H')
+  process.stdin.setRawMode(true)
+  let input = ''
+  process.stdin.on('data', chunk => {
+    input += chunk.toString()
+    const paste = /^\x1b\[200~(.*)\x1b\[201~/s.exec(input)
+    if (!paste) return
+    if (input.endsWith('\r')) {
+      draw('Working')
+      process.stdout.write('\x1b[2;1HReceived ' + paste[1] + '\x1b[5;3H')
+      input = ''
+    } else draw('Ready', paste[1])
+  })
+  draw('Ready')
+} else if (argv[0] === '--remote') {
   const id = argv[argv.indexOf('resume') + 1] ?? ''
+  if (argv.some(arg => arg.startsWith('features.'))) {
+    process.stdout.write('Background server has incompatible feature settings\r\n')
+    process.exit(1)
+  }
   // FAKE_SCREEN_FAILS: a screen that could not open (the server is not there) prints why and ends.
   if (process.env.FAKE_SCREEN_FAILS) {
     process.stdout.write(`Error: ${process.env.FAKE_SCREEN_FAILS}\r\n`)
@@ -128,8 +154,8 @@ function core() {
   let login
   const threads = new Map()
   if (process.env.FAKE_SAVED_CODEX) {
-    const { id, folder, updatedAt } = JSON.parse(process.env.FAKE_SAVED_CODEX)
-    threads.set(id, { id, cwd: folder, status: { type: 'systemError' }, updatedAt, name: 'Saved task',
+    const { id, folder, updatedAt, writerBusy } = JSON.parse(process.env.FAKE_SAVED_CODEX)
+    threads.set(id, { id, cwd: folder, status: { type: 'systemError' }, updatedAt, writerBusy, name: 'Saved task',
       subscribers: new Set(), pending: new Map(), persisted: true })
   }
   const conns = new Set()
@@ -194,7 +220,13 @@ function core() {
       setStatus(thread, 'idle')
       toSubscribers(thread, 'turn/completed', { threadId: thread.id, turn: { id: turn.id, status, items: [] } })
     }
-    const say = (text) => toSubscribers(thread, 'item/completed', { threadId: thread.id, turnId: turn.id, item: { id: `m${Math.random()}`, type: 'agentMessage', text } })
+    const say = (text, phase) => toSubscribers(thread, 'item/completed', { threadId: thread.id, turnId: turn.id, item: { id: `m${Math.random()}`, type: 'agentMessage', text, phase } })
+    if (prompt === 'show updates') {
+      say('First update', 'commentary')
+      say('Last update', 'commentary')
+      say('Final response', 'final_answer')
+      return finish('completed')
+    }
     const item = (kind, fields) => ({ id: `${kind}${turn.id}`, ...fields })
     const run = /^run (\S+)/.exec(prompt)
     if (run) {
@@ -311,14 +343,34 @@ function core() {
         return reply({ codexHome: 'fake', platformFamily: 'windows', platformOs: 'windows', userAgent: 'fake' })
       case 'initialized':
         return undefined
+      case 'account/logout':
+        if (!process.env.FAKE_DEVICE_LOGIN) return fail('unavailable')
+        account = null
+        broadcast('account/updated', { authMode: null, planType: null })
+        return reply({})
       case 'account/login/start': {
-        if (!process.env.FAKE_DEVICE_LOGIN || params.type !== 'chatgptDeviceCode' || account || login) return fail('unavailable')
-        const loginId = login = 'login-1'
-        reply({ type: params.type, loginId, verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'DEMO-1234' })
+        if (!process.env.FAKE_DEVICE_LOGIN || !['chatgptDeviceCode', 'chatgpt'].includes(params.type) || account || login) return fail('unavailable')
+        const loginId = login = 'login-' + nextKey++
+        if (params.type === 'chatgpt') {
+          const authUrl = 'https://auth.openai.com/oauth/authorize?' + new URLSearchParams({
+            response_type: 'code', client_id: 'app_EMoamEEZ73f0CkXaXp7hrann',
+            redirect_uri: 'http://127.0.0.1:1455/auth/callback', state: 's'.repeat(43),
+            code_challenge: 'k'.repeat(43), code_challenge_method: 'S256', scope: 'openid email profile'
+          })
+          reply({ type: params.type, loginId, authUrl })
+          if (process.env.FAKE_ABANDONED_BROWSER) {
+            // The terminal takes over. There is never a completion for the
+            // browser's original login ID.
+            login = undefined
+            return
+          }
+        } else reply({ type: params.type, loginId, verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'DEMO-1234' })
         broadcast('account/login/completed', { loginId: 'different', success: false })
         setTimeout(() => {
           if (login !== loginId) return
           login = undefined
+          if (process.env.FAKE_DEVICE_LOGIN === 'failed')
+            return broadcast('account/login/completed', { loginId, success: false, error: 'sensitive provider detail' })
           account = { type: 'chatgpt', email: process.env.FAKE_DEVICE_LOGIN === 'same' ? 'work@example.test' : 'personal@example.test' }
           broadcast('account/login/completed', { loginId, success: true, error: null })
         }, 60)
@@ -367,10 +419,18 @@ function core() {
       case 'thread/loaded/list':
         return reply({ data: [...threads.keys()], nextCursor: null })
       case 'thread/resume': {
+        if (process.env.FAKE_DRAINING) {
+          delete process.env.FAKE_DRAINING
+          return fail('Server is draining; retry after reconnecting')
+        }
         const known = threads.get(params.threadId)
         if (process.env.FAKE_SAVED_CODEX && known) {
           if (!account || params.approvalPolicy !== 'untrusted' || params.sandbox !== 'workspace-write')
             return fail('Saved threads require a login and normal remote approvals')
+          if (known.writerBusy) {
+            known.writerBusy = false
+            return fail(`Failed to create session: thread-store conflict: thread ${known.id} already has an active writer`)
+          }
           known.status = { type: 'idle' }
         }
         if (known && !known.persisted) return fail(`no rollout found for thread id ${known.id}`)

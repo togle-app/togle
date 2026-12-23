@@ -8,7 +8,11 @@ pub mod agent_setup;
 #[cfg(feature = "canvas")]
 pub mod canvas;
 #[cfg(feature = "canvas")]
+pub mod keyboard;
+#[cfg(feature = "canvas")]
 pub mod theme;
+#[cfg(feature = "canvas")]
+pub mod ui;
 
 #[derive(Deserialize)]
 pub struct Recording {
@@ -21,7 +25,8 @@ pub struct Recording {
 
 impl Recording {
     pub fn open(path: &Path) -> Result<Self> {
-        Ok(serde_json::from_reader(std::fs::File::open(path)?)?)
+        let file = std::fs::File::open(path)?;
+        Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
     }
 
     pub fn parse(text: &str) -> Result<Self> {

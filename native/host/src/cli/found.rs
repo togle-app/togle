@@ -1,0 +1,438 @@
+//! Conversations that agent programs keep on this computer and that Togle did
+//! not start. This only reads: the folders of the agents stay as they are.
+//! Continue turns one of them into a session of Togle with the same number,
+//! so its links, its name and its place in a group stay.
+use super::{Archive, ResumeRecord, history, profile};
+use crate::local::{self, accounts};
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock, Mutex,
+        mpsc::{Receiver, TryRecvError, sync_channel},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use togle_session::{AgentProfile, Chat, ImportedConversation, Outside, Provider, Session};
+
+mod claude;
+mod codex;
+mod hermes;
+mod open;
+mod reader;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use reader::settle;
+
+/// Numbers of these conversations. Togle's own sessions count up below them
+/// and imported ones lie above.
+pub(crate) const BASE: u64 = 1 << 51;
+
+/// How often the folders are looked at while someone has the list open.
+const EVERY: Duration = Duration::from_secs(4);
+/// New accounts and programs show up more rarely.
+const ACCOUNTS_EVERY: Duration = Duration::from_secs(60);
+/// The newest conversations of one account.
+const MOST: usize = 400;
+const TITLE: usize = 90;
+
+/// The same conversation in the hands of Togle and of its agent.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Thread {
+    pub provider: Provider,
+    pub profile: String,
+    pub thread: String,
+}
+
+impl Thread {
+    pub fn imported(source: &ImportedConversation) -> Self {
+        Self {
+            provider: source.provider,
+            profile: source.profile.clone(),
+            thread: source.thread.clone(),
+        }
+    }
+}
+
+/// What a session of Togle can tell before its agent names the conversation.
+pub(crate) struct Starting {
+    pub provider: Provider,
+    pub profile: String,
+    pub folder: PathBuf,
+    pub since: u64,
+}
+
+#[derive(Clone)]
+struct Row {
+    id: u64,
+    profile: AgentProfile,
+    thread: String,
+    folder: PathBuf,
+    /// The folder of the agent.
+    home: PathBuf,
+    /// Its place in there. Hermes has a database instead.
+    file: Option<PathBuf>,
+    title: String,
+    created: u64,
+    updated: u64,
+    /// Its folder is still there, and the agent finds the conversation in it.
+    continues: bool,
+    open: Option<open::Open>,
+}
+
+/// What one look at a file told, until the file changes.
+#[derive(Clone)]
+struct Head {
+    title: String,
+    folder: PathBuf,
+    created: u64,
+    continues: bool,
+    window: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    changed: SystemTime,
+}
+
+type Heads = HashMap<PathBuf, (Stamp, Option<Head>)>;
+
+/// A conversation file, and when its agent last wrote to it.
+struct Record {
+    path: PathBuf,
+    thread: String,
+    stamp: Stamp,
+}
+
+#[derive(Default)]
+struct Finder {
+    rows: Arc<Vec<Row>>,
+    heads: Heads,
+    looked: Option<Instant>,
+    accounts: Option<Instant>,
+    work: Option<Receiver<(Vec<Row>, Heads)>>,
+}
+
+static FINDERS: LazyLock<Mutex<BTreeMap<PathBuf, Finder>>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn is(id: u64) -> bool {
+    (BASE..super::IMPORTED_SESSION_BASE).contains(&id)
+}
+
+fn number(provider: Provider, profile: &str, thread: &str) -> u64 {
+    let mut hash = Sha256::new();
+    for part in [provider.key(), profile, thread] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    let bytes: [u8; 8] = hash.finalize()[..8].try_into().expect("eight bytes");
+    BASE | (u64::from_be_bytes(bytes) & (BASE - 1))
+}
+
+fn millis(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|time| u64::try_from(time.as_millis()).ok())
+        .unwrap_or_default()
+}
+
+/// One line without credentials, the way a list shows it.
+fn title(text: &str) -> String {
+    let cut = &text[..text.floor_char_boundary(2000)];
+    let line = togle_session::credentials::redacted(cut, 2000);
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= TITLE {
+        return line;
+    }
+    let short: String = line.chars().take(TITLE - 1).collect();
+    format!("{}…", short.trim_end())
+}
+
+impl Finder {
+    /// Take in a finished look, and start the next one when it is time.
+    fn poll(&mut self, root: &Path) {
+        if let Some(work) = &self.work {
+            match work.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+                Ok((rows, heads)) => {
+                    self.rows = Arc::new(rows);
+                    self.heads = heads;
+                }
+            }
+            self.work = None;
+            self.looked = Some(Instant::now());
+        }
+        if self.looked.is_some_and(|last| last.elapsed() < EVERY) {
+            return;
+        }
+        let mut heads = std::mem::take(&mut self.heads);
+        let fresh = self
+            .accounts
+            .is_none_or(|last| last.elapsed() >= ACCOUNTS_EVERY);
+        if fresh {
+            self.accounts = Some(Instant::now());
+        }
+        let (tell, work) = sync_channel(1);
+        let root = root.to_owned();
+        let started = std::thread::Builder::new()
+            .name("togle-sessions".into())
+            .spawn(move || {
+                if fresh {
+                    let _ = accounts::refresh(&root);
+                }
+                let rows = look(&root, &mut heads);
+                let _ = tell.send((rows, heads));
+            });
+        if started.is_ok() {
+            self.work = Some(work);
+        }
+    }
+}
+
+/// Look through every account that Togle knows.
+fn look(root: &Path, heads: &mut Heads) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut kept = Heads::new();
+    for provider in [Provider::Claude, Provider::Codex, Provider::Hermes] {
+        for profile in local::profiles_in(root, provider).unwrap_or_default() {
+            let Ok(account) = local::account_in(root, provider, &profile.id) else {
+                continue;
+            };
+            rows.extend(match provider {
+                Provider::Claude => claude::rows(&account.home, &profile, heads, &mut kept),
+                Provider::Codex => {
+                    codex::rows(&account.home, &profile, account.found(), heads, &mut kept)
+                }
+                Provider::Hermes => hermes::rows(&account.home, &profile),
+            });
+        }
+    }
+    *heads = kept;
+    // Two accounts can share a folder of conversations. The newest copy wins.
+    rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
+    let mut seen = BTreeSet::new();
+    rows.retain(|row| seen.insert((row.profile.provider, row.thread.clone())));
+    rows
+}
+
+/// The records of one account whose first and last lines have to be read.
+fn heads(
+    mut records: Vec<Record>,
+    before: &Heads,
+    kept: &mut Heads,
+    read: impl Fn(&Record) -> Option<Head>,
+) -> Vec<(Record, Head)> {
+    records.sort_by_key(|record| std::cmp::Reverse(record.stamp.changed));
+    records.truncate(MOST);
+    records
+        .into_iter()
+        .filter_map(|record| {
+            let known = before
+                .get(&record.path)
+                .filter(|(stamp, _)| *stamp == record.stamp);
+            let head = known.map_or_else(|| read(&record), |(_, head)| head.clone());
+            kept.insert(record.path.clone(), (record.stamp, head.clone()));
+            Some((record, head?))
+        })
+        .collect()
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let data = path.metadata().ok().filter(|data| data.is_file())?;
+    Some(Stamp {
+        size: data.len(),
+        changed: data.modified().ok()?,
+    })
+}
+
+impl Row {
+    fn thread(&self) -> Thread {
+        Thread {
+            provider: self.profile.provider,
+            profile: self.profile.id.clone(),
+            thread: self.thread.clone(),
+        }
+    }
+
+    fn session(&self) -> Session {
+        let mut session = Session {
+            id: self.id,
+            pid: 0,
+            folder: self.folder.clone(),
+            parent: None,
+            ended: true,
+            codex_profile: None,
+            cli: Some(self.profile.clone()),
+            updated_at: self.updated,
+            label: Some(self.title.clone()),
+            sign_in: false,
+            waiting: 0,
+            working: false,
+            new_turn: None,
+            background_job: None,
+            can_resume: self.continues,
+            legacy_chat: false,
+            imported: None,
+            outside: Some(Outside::Saved),
+        };
+        self.opened(&mut session);
+        session
+    }
+
+    /// Somebody has the conversation open outside Togle.
+    fn opened(&self, session: &mut Session) {
+        if let Some(open) = &self.open {
+            session.outside = Some(open.how);
+            session.waiting = u16::from(open.waiting);
+            session.working = open.working;
+            session.can_resume = false;
+            session.updated_at = session.updated_at.max(self.updated);
+        }
+    }
+
+    fn source(&self, root: &Path) -> Result<ResumeRecord> {
+        let account = local::account_in(root, self.profile.provider, &self.profile.id)?;
+        Ok(ResumeRecord {
+            thread: self.thread.clone(),
+            folder: self
+                .folder
+                .canonicalize()
+                .unwrap_or_else(|_| self.folder.clone()),
+            binding: profile::Binding::record(&account)?,
+            rollout: self.file.clone(),
+            original_header: None,
+            found: true,
+        })
+    }
+
+    /// How much its agent has written until now.
+    fn state(&self) -> Stamp {
+        let file = self.file.as_ref();
+        file.and_then(|file| stamp(&self.home.join(file)))
+            .unwrap_or(Stamp {
+                size: 0,
+                changed: SystemTime::UNIX_EPOCH + Duration::from_millis(self.updated),
+            })
+    }
+
+    fn archive(&self, root: &Path) -> Result<Archive> {
+        let mut archive = Archive::blank(&self.source(root)?);
+        archive.session = self.session();
+        Ok(archive)
+    }
+}
+
+/// What the last look found. The next look runs on its own.
+fn rows(root: &Path) -> Arc<Vec<Row>> {
+    let mut finders = FINDERS.lock().unwrap();
+    let finder = finders.entry(root.to_owned()).or_default();
+    finder.poll(root);
+    Arc::clone(&finder.rows)
+}
+
+fn row(root: &Path, id: u64) -> Option<Row> {
+    rows(root).iter().find(|row| row.id == id).cloned()
+}
+
+/// Wait for the first look after a start, so a list does not begin without
+/// the conversations that its tabs show. Call this without the host's lock.
+pub(crate) fn first_look(root: &Path, patience: Duration) {
+    if !accounts::enabled() {
+        return;
+    }
+    let limit = Instant::now() + patience;
+    loop {
+        rows(root);
+        let looked = |finder: &Finder| finder.looked.is_some();
+        if FINDERS.lock().unwrap().get(root).is_some_and(looked) || Instant::now() >= limit {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Togle's own sessions with the names their agents gave them, then every
+/// conversation that none of them holds, newest first.
+pub(crate) fn complete(
+    root: &Path,
+    own: Vec<(Session, Option<Thread>)>,
+    starting: &[Starting],
+) -> Vec<Session> {
+    if !accounts::enabled() {
+        return own.into_iter().map(|(session, _)| session).collect();
+    }
+    joined(&rows(root), own, starting)
+}
+
+fn joined(
+    rows: &[Row],
+    own: Vec<(Session, Option<Thread>)>,
+    starting: &[Starting],
+) -> Vec<Session> {
+    let mut found: BTreeMap<_, _> = rows.iter().map(|row| (row.thread(), row)).collect();
+    let mut sessions = Vec::with_capacity(own.len() + rows.len());
+    for (mut session, thread) in own {
+        if let Some(row) = thread.and_then(|thread| found.remove(&thread)) {
+            session.label = Some(row.title.clone());
+            if session.ended {
+                row.opened(&mut session);
+            }
+        }
+        sessions.push(session);
+    }
+    // An agent names its conversation a little after its start.
+    let begins = |row: &Row| {
+        starting.iter().any(|session| {
+            session.provider == row.profile.provider
+                && session.profile == row.profile.id
+                && row.created.saturating_add(2_000) >= session.since
+                && local::same_folder(&session.folder, &row.folder)
+        })
+    };
+    let others = rows
+        .iter()
+        .filter(|row| found.contains_key(&row.thread()) && !begins(row));
+    sessions.extend(others.map(Row::session));
+    sessions
+}
+
+/// Whether this number stands for a conversation that Togle has not continued.
+pub(crate) fn outside(root: &Path, id: u64) -> bool {
+    is(id) && !history::path(root, id).exists()
+}
+
+/// The conversation as Chat shows it, or `None` when Togle has its own record.
+pub(super) fn chat(root: &Path, id: u64) -> Option<Result<Chat>> {
+    outside(root, id).then(|| reader::chat(root, id))
+}
+
+/// The conversation of a number that Togle has not continued yet.
+pub(super) fn archive(root: &Path, id: u64) -> Result<Option<Archive>> {
+    outside(root, id)
+        .then(|| reader::archive(root, id))
+        .transpose()
+}
+
+/// The same without its messages.
+#[cfg(feature = "reach-setup")]
+pub(super) fn identity(root: &Path, id: u64) -> Result<Option<Archive>> {
+    if !outside(root, id) {
+        return Ok(None);
+    }
+    let row = row(root, id).context("This conversation is no longer on this computer.")?;
+    row.archive(root).map(Some)
+}
+
+/// Right before Togle starts the agent: nobody else may have it open.
+pub(super) fn check_free(home: &Path, provider: Provider, thread: &str) -> Result<()> {
+    ensure!(
+        open::now(home, provider, thread).is_none(),
+        "This conversation is open in another window. Close it there first."
+    );
+    Ok(())
+}

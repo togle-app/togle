@@ -271,11 +271,11 @@ async function checkCall(T, agent) {
   await ui.wait("document.querySelector('.call-answer .task-agent')?.textContent.startsWith('Yes.')")
   assert.equal(await ui.evaluate("document.querySelector('.call-answer .state-chip').textContent"), 'Answered')
   await ui.capture('live-call-answer')
-  // It needs to read a file first: its card is there, and Allow once answers the task.
+  // Approve a single file read from the call's request card.
   await ui.evaluate("window.togleUITest.askOutside('claude:s9', { id: 'q9', kind: 'command', command: 'cat notes/pricing.md', raw: 'cat notes/pricing.md', folder: 'C:\\\\work\\\\website', offersAlways: false })")
   await ui.wait("!!document.querySelector('.call-answer .task-request')")
   assert.equal(await ui.evaluate("document.querySelector('.call-answer .task-command').textContent"), 'cat notes/pricing.md')
-  await ui.click('.call-answer .task-request button', 'Allow once')
+  await ui.click('.call-answer .task-request button', 'Approve once')
   assert.deepEqual((await ui.calls('answerRunnerTask')).at(-1), ['claude:s9', 'q9', 'allow-once'])
   // A task that took no question: the reason, in words, and the question stays in the box.
   await ui.evaluate("window.togleUITest.giveFails('claude:s9', 'It is working')")
@@ -293,7 +293,7 @@ async function checkCall(T, agent) {
   await ui.wait("document.querySelector('.call-agents .primary').disabled===true")
   // Which agents are ticked, and the question typed, stay when another place is shown and the call again.
   await ui.fill('.call-ask input', 'What did Marta say about the deadline?')
-  await ui.click('.workspace-nav button', 'Agents')
+  await ui.click('.workspace-nav button', 'Tasks')
   await ui.wait("!!document.querySelector('.tasks')")
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait('!!' + LIVE)
@@ -689,7 +689,7 @@ async function checkMeetings(T, agent) {
   assert.equal(await ui.evaluate(rowOf('Rebuild the pricing page') + ".querySelector('small').textContent"), 'Claude Code · website · idle', 'a task that is idle can take the call')
   assert.equal(await ui.evaluate(rowOf('Write the release notes') + ".querySelector('small').textContent"), 'Hermes · notes · working', 'a running conversation receives handoffs through its chat')
   assert.equal(await ui.evaluate(rowOf('Write the release notes') + ".querySelector('input').disabled"), false)
-  assert.equal(await ui.evaluate(rowOf('Check refunds') + ".querySelector('small').textContent"), 'Claude Code · Open it in Agents first', 'a task Togle does not run is not written to')
+  assert.equal(await ui.evaluate(rowOf('Check refunds') + ".querySelector('small').textContent"), 'Claude Code · Open it in Tasks first', 'a task Togle does not run is not written to')
   assert.equal(await ui.evaluate("document.querySelector('.give-panel .primary').disabled"), true, 'nothing is ticked: nothing to give')
   assert.equal(await ui.evaluate("document.querySelector('.give-field .primary')===document.querySelector('.give-panel .primary')&&!!document.querySelector('.give-field .give-words')"), true, 'the words and the button that gives the call share one box, as the design draws it')
   await ui.evaluate(rowOf('Rebuild the pricing page') + ".querySelector('input').click()")
@@ -800,7 +800,7 @@ async function checkMeetings(T, agent) {
   await ui.click('.meetings-top button', 'Return to live meeting')
   await ui.wait('!!' + LIVE)
   assert.deepEqual(await ui.calls('setListening'), listeningBeforeBack)
-  await ui.click('.workspace-nav button', 'Agents')
+  await ui.click('.workspace-nav button', 'Tasks')
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait('!!' + LIVE)
   await ui.click('.live-head button', 'Stop')
@@ -1064,7 +1064,16 @@ async function checkSettings(T, agent) {
   await new Promise(resolve => setTimeout(resolve, 300))
   assert.equal(await ui.evaluate("!!document.querySelector('.menu-overlay')"), false, 'a press on the name of the row opens nothing')
   assert.equal(await ui.evaluate(shownChoice('Language')), 'English', 'and nothing was chosen by any of this')
-  assert.equal(await ui.evaluate("!!document.querySelector('.settings .card-note, .settings .setting > .note')"), false, 'no notes under the rows: everything fits on one screen')
+  const devHomes = rendererProduct === require('../scripts/channels.cjs').channels.dev
+  assert.deepEqual(await texts(ui, '.settings .card-note, .settings .setting > .note'), devHomes
+    ? ['Dev uses separate sign-ins. Switch to see the sessions you already use in your terminal.'] : [],
+    'only Dev explains its terminal profile switch')
+  if (devHomes) {
+    await ui.click('#settings-agents .setting button','Use terminal profiles')
+    await ui.wait("document.querySelector('#settings-agents .setting .note')?.innerText.includes('Restart Togle Dev')")
+    await ui.click('#settings-agents .setting button','Undo')
+    await ui.wait("document.querySelector('#settings-agents .setting .note')?.innerText.includes('Dev uses separate sign-ins')")
+  }
   if (process.platform === 'win32') assert.deepEqual(await texts(ui, '#settings-meetings .setting > .name'), ['Zoom, Meet, Teams, Other calls', 'Remembered voices'], 'the call apps the design names, together while Togle does the same in each')
   assert.equal(await ui.evaluate("document.querySelector('#settings-meetings .setting:last-of-type .choice')?.textContent"), 'None')
   assert.ok(await ui.evaluate("(()=>{const s=document.querySelector('.sets');return s.scrollHeight<=innerHeight})()"), 'the groups fit on one screen')

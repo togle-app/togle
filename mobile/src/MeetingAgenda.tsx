@@ -1,8 +1,9 @@
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {BackHandler, Keyboard, Pressable, ScrollView, Text, TextInput, View} from 'react-native';
-import {GENI_CALENDARS, GENI_TEXT_LIMIT, geniDate, type GeniEvent} from '../../src/shared/geni';
+import {PromptTitle, StickyMessages, StickyTurn, useTurnScroll} from './StickyTurn';
+import {Animated, BackHandler, Keyboard, Pressable, ScrollView, Text, TextInput, View} from 'react-native';
+import {calendarName, GENI_TEXT_LIMIT, geniDate, type GeniEvent} from '../../src/shared/geni';
 import {displayState} from '../../src/shared/geni-client';
-import {agendaGroups, briefPrompt, calendarLabel, clock, dayLabel, dayOf, editMeeting, eventStatus, happeningOn,
+import {agendaGroups, briefPrompt, calendarLabel, calendarNotice, clock, dayLabel, dayOf, editMeeting, eventStatus, happeningOn,
   newEvent, offset, range, visibleEvents, week, type CalendarRoute} from '../../src/shared/calendar';
 import {chosenSources, filterSources, meetingSources, sourceCount, sourceEdit, sourceFilterFor, sourceIds,
   sourceLabel, sourceLimit, type SourceFilter} from '../../src/shared/meeting-sources';
@@ -50,20 +51,22 @@ function Calendars({close}:{close():void}) {
   const {view,state,client} = useGeni();
   const {s} = useTheme();
   const toggle = (calendar:GeniEvent['calendar'],hidden=false) => <Chip
-    label={(hidden?'Show ':'Hide ')+GENI_CALENDARS[calendar]} disabled={state.busy}
+    label={(hidden?'Show ':'Hide ')+calendarName(calendar)} disabled={state.busy}
     onPress={()=>void client.change({op:'calendar-visibility',calendar,hidden:!hidden})}/>;
   return <View style={g.stack}>
     <Text style={s.h2}>Calendars</Text>
-    <Tip>Connect accounts and choose allowed agent profiles on {view.host}. Hidden calendars still count toward availability.</Tip>
+    <Tip>Add a calendar from an agent profile in Meetings on {view.host}. Hidden calendars still count toward availability.</Tip>
     {toggle('local',view.localHidden)}
     {view.calendars.map(row=><Card key={row.id}>
-      <Text style={s.title}>{GENI_CALENDARS[row.id]}</Text>
-      <Text style={s.secondary}>{row.connected?row.account || 'Connected':'Not connected'}</Text>
+      <Text style={s.title}>{row.agent ? row.account : calendarName(row.id)}</Text>
+      <Text style={s.secondary}>{row.agent ? row.agent.automatic ? 'Read only · Every 30 minutes' : 'Read only · Manual checks' :
+        row.connected?row.account || 'Connected':'Not connected'}</Text>
       {!!row.syncedAt && <Text style={s.meta}>Last synced {geniDate(row.syncedAt,view.zone)}</Text>}
       {!!row.error && <Tip warn>{row.error}</Tip>}
-      {row.connected && <View style={g.wrap}>
-        {toggle(row.id,row.hidden)}
-        <Chip label={'Sync '+GENI_CALENDARS[row.id]} disabled={state.busy}
+      {(row.connected || !!row.agent) && <View style={g.wrap}>
+        {row.connected && toggle(row.id,row.hidden)}
+        <Chip label={row.agent?.checking ? 'Checking…' : row.agent ? 'Check now' : 'Sync '+calendarName(row.id)}
+          disabled={state.busy || row.agent?.checking}
           onPress={()=>void client.change({op:'sync',calendar:row.id})}/>
       </View>}
     </Card>)}
@@ -148,6 +151,7 @@ function Meeting({event,open,back,prepare}:{event:GeniEvent;open:Open;back():voi
   const gutter = useGutter();
   const log = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const bottom = useRef(false);
+  const {pin, scrollProps} = useTurnScroll(event.id,bottom);
   const sources = sourceIds(event);
   const stale = chosenSources(meetingSources(view,event),event).length!==sources.length;
   const ready = displayState(view)==='online';
@@ -175,10 +179,8 @@ function Meeting({event,open,back,prepare}:{event:GeniEvent;open:Open;back():voi
       {editable && <Chip label={event.start?'Edit':'Schedule'} onPress={()=>open(editMeeting(event,'edit',
         event.start?event:{...event,start:newEvent(view).start}))}/>}
     </View>
-    <ScrollView ref={log} style={s.fill} contentContainerStyle={[g.stack,{paddingVertical:14}]} keyboardShouldPersistTaps="handled"
-      onScroll={e=>{const {contentSize,layoutMeasurement,contentOffset}=e.nativeEvent;
-        bottom.current=contentSize.height-layoutMeasurement.height-contentOffset.y<50;}}
-      scrollEventThrottle={120} onContentSizeChange={()=>{if (bottom.current) log.current?.scrollToEnd({animated:false});}}>
+    <Animated.ScrollView ref={log} style={s.fill} contentContainerStyle={[g.stack,{paddingVertical:14}]} keyboardShouldPersistTaps="handled"
+      {...scrollProps} onContentSizeChange={()=>{if (bottom.current) log.current?.scrollToEnd({animated:false});}}>
       <Text style={s.meta}>{calendarLabel(event.calendar,view,view.host)} · {view.zone}</Text>
       {!!event.guests.length && <Text selectable style={s.secondary}>{['You',...event.guests].join(', ')}</Text>}
       {event.live && <Tip>This meeting is live. Open Togle on {view.host} for private live help.</Tip>}
@@ -204,17 +206,17 @@ function Meeting({event,open,back,prepare}:{event:GeniEvent;open:Open;back():voi
           onPress={()=>stale?pick():prepare()}/>
       </View>}
       <LinkTask source={{kind:'meeting',id:event.id}} create={false}/>
-      {messages.map((m,i)=>m.text===event.brief?.text || (m.text===briefPrompt && messages[i+1]?.text===event.brief?.text)
-        ? null : <View key={m.id} style={g.tight}>
-          <Text style={s.meta}>{m.role==='user'?'You':m.author || 'Geni'}</Text>
+      <StickyMessages pin={pin} rows={messages.filter((m,i)=>m.text!==event.brief?.text &&
+        !(m.text===briefPrompt && messages[i+1]?.text===event.brief?.text))}
+        render={m=>m.role==='user' ? <PromptTitle key={m.id} text={m.text}/> : <View key={m.id} style={g.tight}>
+          <Text style={s.meta}>{m.author || 'Geni'}</Text>
           <Text selectable style={s.text}>{m.text}</Text>
-          {m.role!=='user' && <MessageActions message={m}/>}
-        </View>)}
-      {pending && <View style={g.stack}>
-        <Text style={s.text}>{pending.text}</Text>
+          <MessageActions message={m}/>
+        </View>}/>
+      {pending && <StickyTurn pin={pin} heading={<PromptTitle text={pending.text}/>} summary={pending.text} gap={10}>
         <Text style={s.secondary}>{pending.answer || 'Preparing…'}</Text>
-      </View>}
-    </ScrollView>
+      </StickyTurn>}
+    </Animated.ScrollView>
     <WorkNotice/>
     {active && (ready ? <View style={[g.row,{paddingVertical:8}]}>
       <TextInput multiline maxLength={GENI_TEXT_LIMIT} editable={same} value={same?state.draft:''} onChangeText={client.setDraft}
@@ -267,6 +269,8 @@ export function MeetingAgenda() {
   const original = view.events.find(e=>e.id===dialog?.event);
   const target = work.destination?.page==='meeting' ? work.destination : undefined;
   const groups = agendaGroups(view,day,query);
+  const notice = calendarNotice(view,query.trim() ? undefined : day);
+  const connected = view.calendars.some(c=>c.connected);
   const close = () => display(undefined);
   const select = React.useCallback((row?:GeniEvent) => {
     Keyboard.dismiss();
@@ -327,14 +331,16 @@ export function MeetingAgenda() {
           <Week day={day} choose={choose}/>}
         <WorkNotice/>
         <Text style={s.meta}>{view.host} · {view.zone}</Text>
+        {!!notice && <Text style={s.secondary} accessibilityLiveRegion="polite">{notice}</Text>}
         {groups.map(group=><View style={g.tight} key={group.title}>
           <Text style={s.section}>{group.title}</Text>
           {group.rows.map(e=><Item key={e.id} title={e.title} divider onPress={()=>select(e)}
             detail={[e.start && (group.title==='Recent' || query?geniDate(e.start,view.zone):clock(e.start,view.zone)),
-              GENI_CALENDARS[e.calendar],eventStatus(e)].filter(Boolean).join(' · ')}/>)}
+              calendarLabel(e.calendar,view),eventStatus(e)].filter(Boolean).join(' · ')}/>)}
         </View>)}
-        {!groups.length && <Text style={s.secondary}>{query?'No matching meetings.':'No meetings on this day.'}</Text>}
-        {!view.calendars.some(c=>c.connected) && <Button title="Connect calendar" onPress={()=>open({mode:'calendars'})}/>}
+        {!notice && !groups.length && (connected || !!query) &&
+          <Text style={s.secondary}>{query?'No matching meetings.':'No meetings on this day.'}</Text>}
+        {!notice && !connected && <Button title="Connect calendar" onPress={()=>open({mode:'calendars'})}/>}
       </ScrollView>}
     {dialog && <Sheet onClose={close}>
       {dialog.mode==='calendars' ? <Calendars close={close}/> :

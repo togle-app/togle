@@ -1,4 +1,7 @@
-use super::vault::{Record, Vault};
+use super::{
+    ChatDraft,
+    vault::{Record, Vault},
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use eframe::egui;
@@ -52,7 +55,8 @@ impl Picker {
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Pending {
     pub id: String,
-    pub text: String,
+    #[serde(flatten)]
+    pub draft: ChatDraft,
     pub acknowledged: bool,
 }
 
@@ -60,17 +64,21 @@ pub(super) struct Pending {
 pub(super) struct Attempt {
     pub host: String,
     pub task: String,
+    pub conversation: Option<String>,
+    pub key: String,
     pub id: String,
-    pub committing: Arc<AtomicBool>,
+    committing: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
     generation: u32,
 }
 
 impl Attempt {
-    pub fn new(host: String, task: String, id: String) -> Self {
+    pub fn new(host: String, chat: &togle_native_reach::DeviceChat, id: String) -> Self {
         Self {
             host,
-            task,
+            task: chat.task.clone(),
+            conversation: chat.conversation.clone(),
+            key: chat.draft_key(),
             id,
             committing: Arc::default(),
             canceled: Arc::default(),
@@ -89,11 +97,16 @@ impl Attempt {
     pub fn mark_committing(&self) {
         self.committing.store(true, Ordering::Release);
     }
+
+    /// Its computer may have it already.
+    pub fn is_committing(&self) -> bool {
+        self.committing.load(Ordering::Acquire)
+    }
 }
 
 pub(super) struct Submission {
     pub attempt: Attempt,
-    pub text: String,
+    pub draft: ChatDraft,
     pub name: String,
     pub bytes: Zeroizing<Vec<u8>>,
 }
@@ -103,7 +116,6 @@ pub(super) enum Compose {
     Preview,
     Remove,
     Cancel,
-    Send(String),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -112,6 +124,10 @@ pub(super) struct Attachment {
     pub task: String,
     pub name: String,
     data: String,
+    // Each picked file has a distinct in-memory identity, even when the
+    // user picks a different photo under exactly the same display name.
+    #[serde(skip)]
+    pub instance: Arc<()>,
     pub pending: Option<Pending>,
 }
 
@@ -151,6 +167,7 @@ impl Attachment {
             task,
             name,
             data: URL_SAFE_NO_PAD.encode(data),
+            instance: Arc::new(()),
             pending: None,
         })
     }
@@ -209,6 +226,20 @@ impl Drafts {
 
     pub fn get(&self, host: &str, task: &str) -> Option<&Attachment> {
         self.index(host, task).map(|index| &self.images[index])
+    }
+
+    pub fn bind_legacy(&mut self, root: &Path, host: &str, task: &str, key: &str) -> Result<()> {
+        if task != key
+            && self.index(host, key).is_none()
+            && let Some(index) = self.index(host, task)
+        {
+            self.images[index].task = key.to_owned();
+            if let Err(error) = self.save(root) {
+                self.images[index].task = task.to_owned();
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     pub fn set(&mut self, root: &Path, attachment: Attachment) -> Result<()> {

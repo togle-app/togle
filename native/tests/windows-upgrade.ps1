@@ -265,6 +265,14 @@ try {
         Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint -PassThru
     }
     $first = (Test-Request @{ action = 'host_info' }).data.revision
+    $initialOwner = Get-TogleNativeEndpointOwner $endpoint $root
+    $initialRecord = (Get-FileHash -LiteralPath $installed.RecordPath).Hash
+    Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint -PrepareReload
+    if ((Get-TogleNativeHostInfo $endpoint).revision -ne $first -or
+        (Get-TogleNativeEndpointOwner $endpoint $root).ProcessId -ne $initialOwner.ProcessId -or
+        (Get-FileHash -LiteralPath $installed.RecordPath).Hash -ne $initialRecord) {
+        throw 'Preparing a watched Dev build replaced the existing host or modified its record.'
+    }
     $saved = (Test-Request @{ action = 'save_task'; title = 'Native upgrade fixture'; notes = 'Before upgrade'; done = $false }).data
     $profile = Test-Request @{ action = 'save_profile'; provider = 'codex'; name = 'Company upgrade fixture' }
     if ($profile.result -ne 'profile') { throw 'Could not save the fixture profile.' }

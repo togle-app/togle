@@ -58,6 +58,7 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
       key: item.key, title: item.title, agent: item.agent, folder: item.folder, state: item.state,
       ...(item.setup === 'model-provider' || item.setup === 'terminal-build' ? { setup: item.setup } : {}),
       ...(waitingOn ? { waitingOn } : {}),
+      ...(item.turnOver === true ? { turnOver: true } : {}),
       ...(item.background === true ? { background: true } : {}),
       ...(panes ? { panes } : {}), ...(yolo ? { yolo } : {}),
       line: item.line, mine: item.mine, updatedAt, commandsRunning,

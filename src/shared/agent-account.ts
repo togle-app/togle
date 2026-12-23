@@ -28,12 +28,18 @@ export const validProfileName = (name: unknown): name is string => typeof name =
   name.length <= 50 && !/[\x00-\x1f\x7f\u2028-\u202e\u2066-\u2069]/.test(name)
 
 /** A display label for the new configuration, never a provider identity. */
-export function nextAccountName(profiles: readonly AgentProfile[], agent: ProfileAgent) {
+export function nextAccountName(profiles: readonly AgentProfile[], agent: ProfileAgent, defaultName?: string) {
   const names = new Set(profiles.filter(row => row.agent === agent).map(row => row.name.toLowerCase()))
+  if (defaultName) names.add(defaultName.toLowerCase())
   let n = 2
   while (names.has('account ' + n)) n++
   return 'Account ' + n
 }
+
+/** Local and paired views receive the same display name. Keep separators
+ * inside the user-chosen label, and never use the label for routing. */
+export const accountLabel = (name: string): string | undefined =>
+  /^(?:Claude Code|Codex) · (.+)$/u.exec(name)?.[1]
 
 export const loginLabel = (login?: Pick<AgentLogin, 'state'>) => {
   if (login?.state === 'verified') return 'Verified sign-in'

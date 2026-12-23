@@ -5,7 +5,7 @@ import { SPACE_MEMBERS } from '@shared/geni-space'
 import { remoteFolderName, remoteFolderPath } from '@shared/reach'
 import { isDeviceId } from '@shared/courier-protocol'
 import {
-  GENI_RESERVES, GENI_SOURCE_LIMIT, GENI_TEXT_LIMIT, type GeniCall, type GeniCommand, type GeniDecision,
+  isAgentCalendar, GENI_RESERVES, GENI_SOURCE_LIMIT, GENI_TEXT_LIMIT, type GeniCall, type GeniCommand, type GeniDecision,
   type GeniEventDraft, type GeniOwnerCommand, type GeniQuery, type GeniTodo
 } from '@shared/geni'
 import { inboxIntent, safeSkillKey, GENI_SKILLS } from '@shared/geni-logic'
@@ -151,6 +151,7 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
     case 'catch-up': return
     case 'reserve': return requireThat(GENI_RESERVES.some(p => p === c.percent))
     case 'dismiss': return requireThat(word(c.id, 3000))
+    case 'read-notices': return requireThat(id(c.version))
     case 'seen':
     case 'cancel': return requireThat(id(c.id))
     case 'session': return checkDecision(c.decision)
@@ -177,12 +178,12 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
     case 'save-event':
       requireThat(c.id === undefined || id(c.id) && version(c.version))
       return checkEvent(c.draft)
-    case 'calendar-visibility': return requireThat((calendar(c.calendar) || c.calendar === 'local') && bool(c.hidden))
+    case 'calendar-visibility': return requireThat((calendar(c.calendar) || isAgentCalendar(c.calendar) || c.calendar === 'local') && bool(c.hidden))
     case 'sources': return requireThat(id(c.id) && version(c.version) && ids(c.ids) &&
       (c.reports === undefined || ids(c.reports, 24) && c.reports.every(r => /^report\/[a-f0-9]{24,32}$/.test(r))) &&
       optional(c.reviewed, reviewedSources))
     case 'clear': return requireThat(optional(c.event, id))
-    case 'sync': return requireThat(calendar(c.calendar))
+    case 'sync': return requireThat(calendar(c.calendar) || isAgentCalendar(c.calendar))
   }
   requireThat(owner, 'Change these settings at the selected desktop.')
   switch (c.op) {
@@ -227,7 +228,10 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
       prose(c.text, 6000) && hideSecrets(c.text) === c.text && Array.isArray(c.followUps) && c.followUps.length <= 20 &&
       c.followUps.every(text => word(text,300) && !/[\r\n]/.test(text) && hideSecrets(text) === text),
       'Review the recap and follow-ups. Leave out passwords and private codes.')
-    case 'calendar-access': return requireThat(calendar(c.calendar) && id(c.revision) &&
+    case 'calendar-agent':
+      return requireThat(c.action === 'connect' ? word(c.worker) && id(c.scope) :
+        ['disconnect', 'manual', 'automatic'].includes(c.action) && isAgentCalendar(c.calendar))
+    case 'calendar-access': return requireThat((calendar(c.calendar) || isAgentCalendar(c.calendar)) && id(c.revision) &&
       ids(c.profiles, 64) && c.profiles.every(id))
     case 'calendar':
       return requireThat(calendar(c.calendar) && ['connect', 'disconnect', 'cancel'].includes(c.action) &&

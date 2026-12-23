@@ -294,6 +294,19 @@ test('a chat-only agent gets one project shell and same-folder splits in the pro
   assert.equal(restarted.shellEnded, undefined)
   assert.equal(wrapped.length, 3)
   assert.deepEqual(hub.terminalPanes(key), [pane])
+  const extra = await hub.openTerminalPane(key)
+  await until(() => chunks.some(chunk => chunk.key === extra), 'split shell startup', 15000)
+  const viewer = await hub.acquireRemoteTerminal(key, folder, undefined, extra)
+  viewer.write('exit\r')
+  await until(() => !hub.terminalPanes(key).includes(extra), 'closing the exited split', 15000)
+  assert.equal(viewer.active(), false)
+  assert.throws(() => hub.terminalRead(extra))
+  assert.deepEqual((await hub.detail(key)).task.paneKeys, [pane], 'only the exited pane disappeared')
+  assert.ok(plain(pane).includes('isolated-test-98134||'), 'the other terminal kept its screen')
+  viewer.close()
+  hub.terminalWrite(pane, 'exit\r')
+  await until(() => !hub.terminalPanes(key).length, 'closing the last split', 15000)
+  assert.equal((await hub.detail(key)).task.screenId, restarted.screenId, 'the main shell was not restarted')
   await hub.close(key)
   assert.throws(() => hub.terminalRead(key))
   assert.throws(() => hub.terminalRead(pane))
@@ -1328,6 +1341,50 @@ test('always is passed on only where the agent offered it, and never for a comma
   }
 })
 
+test('live updates are scoped to one running session and never become log entries or notifications', async () => {
+  const backend = new FakeBackend('codex')
+  const { hub } = hubOf([backend])
+  try {
+    const folder = scratch()
+    const { key } = await hub.start({ runner: 'codex', folder, prompt: 'Check the changes' })
+    const other = await hub.start({ runner: 'codex', folder, prompt: 'Another task' })
+    const task = backend.started[0]
+    const update = text => task.emit({ type: 'progress', text })
+    update('Looking around')
+    update('Running tests')
+    assert.equal((await hub.detail(key)).progress, 'Running tests')
+    assert.equal((await hub.detail(key, 'report')).progress, 'Running tests')
+    assert.equal((await hub.detail(other.key)).progress, undefined)
+    assert.deepEqual(hub.activity(key).map(row => row.kind), ['you'])
+    assert.doesNotMatch(JSON.stringify(await hub.list()), /Looking around|Running tests/)
+    const replay = []
+    task.on(event => replay.push(event))()
+    assert.equal(replay.some(event => event.type === 'progress'), false)
+    const rows = [{ kind: 'you', text: 'Check the changes', at: 0, id: 1 },
+      { kind: 'agent', phase: 'progress', text: 'Checking files', at: 1, id: 2 }]
+    backend.history = async () => ({ entries: rows, more: false })
+    assert.equal((await hub.history(key, false)).progress, 'Checking files')
+    assert.equal((await hub.history(key, true, undefined, 'older')).progress, undefined)
+    assert.equal((await hub.history(key, true, undefined, 'older')).entries.length, 1)
+    rows.push({ kind: 'agent', text: 'All good', at: 2, id: 3 })
+    task.say('All good')
+    assert.equal((await hub.history(key, false)).progress, undefined)
+    assert.equal((await hub.detail(key)).progress, undefined)
+    task.done()
+    assert.deepEqual((await hub.detail(key)).log.map(row => row.text), ['Check the changes', 'All good'])
+    for (const outcome of ['failed', 'interrupted']) {
+      await task.send('Check again')
+      update('Unfinished')
+      task.emit({ type: 'turn-ended', outcome, error: null })
+      assert.equal((await hub.detail(key)).progress, undefined)
+    }
+    update('Clear this')
+    task.emit({ type: 'cleared' })
+    assert.equal((await hub.detail(key)).progress, undefined)
+    assert.deepEqual(hub.activity(key), [])
+  } finally { await hub.dispose() }
+})
+
 test('what happens in a task is written down: words, commands with their outcome, files, and the second press', async () => {
   const codex = new FakeBackend('codex')
   const { hub } = hubOf([codex])
@@ -1576,6 +1633,22 @@ test('closing the screen of a task in the background lets nothing go: the task s
   } finally {
     await hub.dispose()
   }
+})
+
+test('a direct CLI screen belongs in the quit warning even though its conversation can reopen', async () => {
+  const codex = new FakeBackend('codex', { screens: true })
+  const { hub } = hubOf([codex])
+  try {
+    const session = await hub.start({ runner: 'codex', folder: scratch(), prompt: 'Review the project' })
+    const program = codex.started[0]
+    program.screen.stopsOnQuit = true
+    assert.deepEqual(hub.busy().map(task => task.key), [session.key])
+    assert.deepEqual(hub.keepsGoing(), [])
+    assert.equal(hub.idleForRestart(), false)
+    program.done()
+    assert.deepEqual(hub.busy(), [])
+    assert.equal(hub.idleForRestart(), true)
+  } finally { await hub.dispose() }
 })
 
 test('quitting stops what would stop and leaves a task in the background running; the question says which', async () => {
@@ -1848,7 +1921,7 @@ test('giving to a saved session resumes it once and respects ownership and pendi
   const { hub } = hubOf([claude])
   try {
     await assert.rejects(hub.giveToTask('claude:outside', 'Follow up'), /runs in your terminal/)
-    await assert.rejects(hub.giveToTask('claude:waiting', 'Follow up'), /Open it in Agents first/)
+    await assert.rejects(hub.giveToTask('claude:waiting', 'Follow up'), /Open it in Tasks first/)
     await assert.rejects(hub.giveToTask('claude:old', '  '), /what to send/)
     assert.equal(claude.resumed.length, 0)
     await Promise.all([hub.open('claude:old'), hub.giveToTask('claude:old', 'First follow-up')])
@@ -1967,14 +2040,103 @@ test('agents the person adds are checked, saved, worked with, and removed', asyn
   }
 })
 
+test('a Codex account switch requires the same idle task, destination and saved origin throughout review', async t => {
+  const folder = scratch()
+  const backend = new FakeBackend('codex', { screens:true })
+  const login = id => ({ state:'observed', tag:id.repeat(32) })
+  let current = login('a'), fail = false, saved
+  const profiles = new T.RunnerProfiles(folder, null, data => {
+    if (fail) throw new Error('private file error')
+    saved = structuredClone(data)
+  })
+  backend.account = async () => current
+  backend.codexAccountLabel = async () => 'personal@example.test'
+  const {hub} = hubOf([backend], {accounts:profiles})
+  t.after(() => hub.dispose())
+  const { key, origin } = await hub.start({ runner:'codex', folder, prompt:'Keep me private' })
+  const other = await hub.start({ runner:'codex', folder, prompt:'Do not transfer' })
+  const [task, waiting] = backend.started
+  waiting.setBase('waiting')
+  assert.equal(await hub.sendFromPhone(other.key, 'Original queue', undefined, origin), 'queued')
+  task.supportsYolo = true
+  hub.setYolo(key, true, task.yolo.version)
+  const lease = await hub.acquireRemoteTerminal(key, folder)
+  const change = confirm => hub.continueCodexSession(key, login('b').tag, confirm)
+  const deny = () => assert.fail('not eligible for confirmation')
+  const accept = async () => true
+  const stillPrivate = () => {
+    assert.equal(profiles.get(key), origin)
+    assert.equal(hub.managedView(key).origin, origin)
+    assert.equal(hub.managedView(key).accountChanged, true)
+    assert.deepEqual(task.sent, ['Keep me private'])
+  }
+  current = {state:'signed-out'}
+  await assert.rejects(change(deny), /account changed/)
+  stillPrivate()
+  assert.equal(lease.active(), false)
+  assert.equal(task.yolo.enabled, false)
+  hub.terminalWrite(key, '/login')
+  current = {state:'unknown'}
+  await assert.rejects(change(deny), /account changed/)
+  current = login('b')
+  await assert.rejects(change(deny), /stop the current work/)
+  await assert.rejects(hub.handBack(key), /account changed/)
+  await assert.rejects(hub.sendFromPhone(other.key, 'Wrong account', undefined, origin), /account changed/)
+  waiting.done()
+  assert.equal(hub.managedView(other.key).heldPaused, true)
+  assert.equal(hub.phoneQueue(other.key).canSend, false)
+  await assert.rejects(hub.held(other.key, 'send'), /account changed/)
+  await assert.rejects(hub.continueCodexSession(other.key, current.tag, deny), /Remove queued messages/)
+  assert.deepEqual(hub.managedView(other.key).held, ['Original queue'])
+  await hub.held(other.key, 'drop')
+  assert.equal(hub.managedView(other.key).held, undefined)
+  assert.deepEqual(waiting.sent, ['Do not transfer'])
+  assert.throws(() => hub.terminalWrite(key, 'unreviewed'), /account changed/)
+  assert.throws(() => hub.setYolo(key, true, task.yolo.version), /account changed/)
+  await assert.rejects(hub.acquireRemoteTerminal(key, folder))
+  task.done()
+  await assert.rejects(change(async () => { current = login('c'); return true }), /account changed/)
+  stillPrivate()
+  current = login('b')
+  await assert.rejects(change(async () => { task.setBase('working'); return true }), /account changed/)
+  task.done()
+  await assert.rejects(change(async () => { task.sessionNow = 'other-thread'; return true }), /account changed/)
+  task.sessionNow = task.id
+  stillPrivate()
+  const pending = Promise.withResolvers()
+  const asked = Promise.withResolvers()
+  const first = change(() => { asked.resolve(); return pending.promise })
+  await asked.promise
+  await assert.rejects(change(deny), /account changed/)
+  await assert.rejects(hub.open(key), /account changed/)
+  pending.resolve(false)
+  assert.equal(await first, false)
+  fail = true
+  await assert.rejects(change(accept), /couldn’t save the account change/)
+  stillPrivate()
+  fail = false
+  assert.equal(await change(accept), true)
+  assert.equal(hub.managedView(key).accountChanged, undefined)
+  assert.equal(hub.managedView(key).origin, current.tag)
+  assert.equal(hub.managedView(other.key).accountChanged, true)
+  assert.equal(hub.managedView(other.key).origin, origin)
+  assert.equal(new T.RunnerProfiles(folder, saved, () => {}).get(key), current.tag)
+  assert.deepEqual(task.sent, ['Keep me private'])
+  await hub.send(key, 'Reviewed')
+  assert.deepEqual(task.sent, ['Keep me private', 'Reviewed'])
+  current = login('a')
+  await assert.rejects(hub.send(key, 'Old account cannot take over'), /account changed/)
+})
+
 test('ordinary agent sign-in adds isolated accounts without routing through Geni or accepting a renderer path', async () => {
   const handlers = new Map(), opened = []
   const profiles = {
     list: [{agent:'codex', name:'Account 2', id:'codex-p-' + 'a'.repeat(20)}],
+    defaultNames: { codex: 'Account 3' },
     register: () => {},
     add: async (agent, name, path) => {
       assert.equal(path, undefined)
-      return {agent, name, id:agent + '-p-' + 'b'.repeat(20)}
+      return {agent, name, id:agent + '-p-' + (name === 'Company' ? 'c' : 'b').repeat(20)}
     }
   }
   const hub = T.registerRunners({
@@ -1990,7 +2152,9 @@ test('ordinary agent sign-in adds isolated accounts without routing through Geni
     await signIn('claude',{profile:'add'})
     const id = await signIn('codex',{profile:'add', directory:'ignored'})
     assert.equal(id, opened[1].id)
-    assert.deepEqual(opened.map(row => row.name), ['Account 2','Account 3'])
+    await signIn('codex',{profile:'add', name:'Company'})
+    await assert.rejects(signIn('codex',{profile:'add', name:12}))
+    assert.deepEqual(opened.map(row => row.name), ['Account 2','Account 4','Company'])
   } finally { await hub.dispose() }
 })
 

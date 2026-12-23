@@ -1,0 +1,432 @@
+use super::*;
+
+fn host(id: &str, scope: &str) -> PairedHost {
+    serde_json::from_value(serde_json::json!({
+        "device":id, "name":format!("Server {id}"), "project_task_scope":scope,
+        "server":true
+    }))
+    .unwrap()
+}
+fn row(key: &str) -> SharedSession {
+    SharedSession {
+        key: key.into(),
+        group: None,
+        title: format!("Ticket {key}"),
+        agent: "claude".into(),
+        profile_label: None,
+        folder: "/project".into(),
+        state: "running".into(),
+        waiting: false,
+        updated_at: 101,
+        can_read: true,
+        can_send: true,
+        terminal: true,
+        elsewhere: false,
+    }
+}
+fn report(entry: &mut Entry, at: Instant, rows: Vec<SharedSession>) {
+    entry.requested = Some(at);
+    entry.receive(
+        Some(Reply::PairedSessions {
+            sessions: rows,
+            can_setup: true,
+            can_usage: Some(true),
+            services: None,
+            group_access: None,
+        }),
+        at,
+    );
+}
+
+#[test]
+fn shared_review_needs_one_current_readable_agent_on_the_same_pairing() {
+    use crate::devices::PairedTasks;
+    use togle_native_terminal::ui::TaskStatus;
+    use togle_session::PairedProjectTask;
+
+    let now = Instant::now();
+    let mut directory = PairedSessions::default();
+    directory.replace_hosts(vec![host("one", "scope"), host("two", "elsewhere")]);
+    let mut task = PairedProjectTask {
+        id: 8,
+        title: "Review".into(),
+        done: false,
+        agents: vec!["7".into()],
+        revision: None,
+    };
+    let mut tasks = PairedTasks::from_report(host("one", "scope"), now, task.clone());
+    report(
+        directory.catalog.entries.get_mut("two").unwrap(),
+        now,
+        vec![row("7")],
+    );
+    assert!(tasks.conversation("one", 8, &directory, false).is_none());
+    let update = |directory: &mut PairedSessions, at, rows| {
+        report(directory.catalog.entries.get_mut("one").unwrap(), at, rows)
+    };
+    let mut a = row("7");
+    update(&mut directory, now - EXPIRY, vec![a.clone()]);
+    assert!(tasks.conversation("one", 8, &directory, false).is_none());
+    a.profile_label = Some("Research".into());
+    update(&mut directory, now, vec![a.clone()]);
+    assert_eq!(
+        tasks.activity("one", &task, &directory).status,
+        TaskStatus::Working
+    );
+    {
+        let linked = tasks.conversation("one", 8, &directory, true).unwrap();
+        assert_eq!(
+            linked.identity(),
+            (7, "Server one", "Claude Code · Research")
+        );
+        assert!(!linked.can_mark());
+        assert!(linked.can_open(&directory));
+        directory.chat.sending = true;
+        assert!(!linked.can_open(&directory));
+        directory.chat.sending = false;
+    }
+    let mut expired = PairedTasks::from_report(host("one", "scope"), now - EXPIRY, task.clone());
+    assert!(expired.conversation("one", 8, &directory, false).is_none());
+    let mut replacement = PairedTasks::from_report(host("one", "new"), now, task.clone());
+    assert!(
+        replacement
+            .conversation("one", 8, &directory, false)
+            .is_none()
+    );
+    let mut ambiguous = task.clone();
+    ambiguous.agents.push("12".into());
+    let mut multi = PairedTasks::from_report(host("one", "scope"), now, ambiguous);
+    assert!(multi.conversation("one", 8, &directory, false).is_none());
+    // Older replies cannot supersede the current grant.
+    update(&mut directory, now - EXPIRY, vec![]);
+    assert!(tasks.conversation("one", 8, &directory, false).is_some());
+    a.waiting = true;
+    update(&mut directory, now, vec![a.clone()]);
+    assert_eq!(
+        tasks.activity("one", &task, &directory).status,
+        TaskStatus::NeedsInput
+    );
+    task.done = true;
+    assert_eq!(
+        tasks.activity("one", &task, &directory).status,
+        TaskStatus::Resolved
+    );
+    task.done = false;
+    a.can_read = false;
+    update(&mut directory, now, vec![a.clone()]);
+    assert!(tasks.conversation("one", 8, &directory, false).is_none());
+    assert_eq!(
+        tasks.activity("one", &task, &directory).status,
+        TaskStatus::Open
+    );
+    a.can_read = true;
+    a.agent = "terminal".into();
+    update(&mut directory, now, vec![a]);
+    assert!(tasks.conversation("one", 8, &directory, false).is_none());
+}
+
+#[test]
+fn paired_usage_follows_only_the_current_incoming_session_report() {
+    let mut paired = PairedSessions::default();
+    let mut device = host("one", "scope");
+    device.agent_usage = Some(false);
+    paired.replace_hosts(vec![device]);
+    let access = |paired: &PairedSessions, now: Instant| paired.usage_hosts(now).next().unwrap().1;
+    assert_eq!(access(&paired, Instant::now()), UsageAccess::Offline);
+    paired.device = Some("one".into());
+    paired.received_list(Vec::new(), false, Some(true), None, None);
+    assert_eq!(access(&paired, Instant::now()), UsageAccess::Shared);
+    paired.received_list(Vec::new(), true, Some(false), None, None);
+    assert_eq!(access(&paired, Instant::now()), UsageAccess::Private);
+    paired.received_list(Vec::new(), true, None, None, None);
+    assert_eq!(access(&paired, Instant::now()), UsageAccess::Unknown);
+    assert_eq!(
+        access(&paired, Instant::now() + EXPIRY),
+        UsageAccess::Offline
+    );
+}
+
+#[test]
+fn reload_only_reveals_an_unsaved_draft_on_its_currently_shared_device() {
+    let mut paired = PairedSessions::default();
+    let now = Instant::now();
+    paired.replace_hosts(vec![host("one", "first"), host("two", "second")]);
+    let key = ("one".to_owned(), "same".to_owned());
+    paired.drafts.entry(key.clone()).or_default().draft = "Hidden edit".into();
+    report(
+        paired.catalog.entries.get_mut("two").unwrap(),
+        now,
+        vec![row("same")],
+    );
+    assert!(paired.pending_draft(now).is_none());
+    report(
+        paired.catalog.entries.get_mut("one").unwrap(),
+        now,
+        vec![row("same")],
+    );
+    assert_eq!(paired.pending_draft(now), Some(key.clone()));
+    assert!(paired.pending_draft(now + EXPIRY).is_none());
+    let mut hidden = row("same");
+    hidden.can_read = false;
+    report(
+        paired.catalog.entries.get_mut("one").unwrap(),
+        now + POLL,
+        vec![hidden],
+    );
+    assert!(paired.pending_draft(now + POLL).is_none());
+    assert_eq!(paired.drafts[&key].draft, "Hidden edit");
+    paired.replace_hosts(vec![host("one", "replacement"), host("two", "second")]);
+    assert!(!paired.drafts.contains_key(&key));
+}
+
+#[test]
+fn late_or_failed_reports_cannot_authorize_a_session() {
+    let mut entry = Entry::new(host("one", "original"));
+    let start = Instant::now();
+    entry.requested = Some(start);
+    entry.ticket = Some((34, start));
+    entry.retry();
+    entry.receive(Some(Reply::DeviceReadPending), start + POLL);
+    assert_eq!(entry.ticket, Some((34, start)));
+    assert_eq!(entry.requested, Some(start));
+    entry.receive(
+        Some(Reply::DeviceSessions(vec![row("one")])),
+        start + EXPIRY,
+    );
+    assert!(entry.failed && entry.current(start + EXPIRY).is_none());
+    report(&mut entry, start + EXPIRY, vec![row("two")]);
+    assert_eq!(entry.current(start + EXPIRY).unwrap().rows[0].key, "two");
+    assert!(entry.current(start + EXPIRY * 2).is_none());
+    entry.receive(
+        Some(Reply::Error(togle_session::UPDATE_REQUIRED.into())),
+        start + EXPIRY + POLL,
+    );
+    assert!(entry.snapshot.is_none() && entry.failed && entry.update);
+}
+
+#[test]
+fn fresh_foreground_read_wins_over_a_slower_background_request() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("one", "first")]);
+    paired.device = Some("one".into());
+    let before = Instant::now() - POLL;
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    entry.requested = Some(before);
+    entry.ticket = Some((17, before));
+    paired.received_list(vec![row("new")], true, Some(true), None, None);
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    entry.receive(
+        Some(Reply::DeviceSessions(vec![row("old")])),
+        Instant::now(),
+    );
+    assert_eq!(entry.snapshot.as_ref().unwrap().rows[0].key, "new");
+    assert!(entry.ticket.is_none());
+}
+
+#[test]
+fn new_sessions_and_dev_reload_require_current_reports_on_the_same_host() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("two", "second"), host("one", "primary")]);
+    assert!(paired.session_hosts().is_empty());
+    let at = Instant::now();
+    for entry in paired.catalog.entries.values_mut() {
+        report(entry, at, vec![row("same-key")]);
+    }
+    paired.device = Some("one".into());
+    paired.selected = Some(("same-key".into(), "First".into()));
+    paired.show_terminal = true;
+    let view = paired.dev_view().expect("current session");
+    assert_eq!(paired.session_hosts()[0].0, "one");
+    let saved = serde_json::to_value(view).unwrap();
+    assert_eq!(saved["scope"], "primary");
+    assert_eq!(saved["device"], "one");
+    assert_eq!(saved["terminal"], true);
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    entry.requested = Some(at);
+    entry.receive(
+        Some(Reply::PairedSessions {
+            sessions: vec![],
+            can_setup: false,
+            can_usage: Some(false),
+            services: None,
+            group_access: None,
+        }),
+        at,
+    );
+    assert!(paired.dev_view().is_none());
+    let hosts = paired.session_hosts();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].0, "two");
+    paired.replace_hosts(vec![host("two", "replacement")]);
+    assert!(paired.session_hosts().is_empty() && paired.dev_view().is_none());
+}
+
+#[test]
+fn replacing_a_pairing_discards_only_that_device_and_its_tickets() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("one", "first"), host("two", "other")]);
+    let at = Instant::now();
+    for (id, entry) in &mut paired.catalog.entries {
+        report(entry, at, vec![row(id)]);
+        entry.ticket = Some((22, at));
+        paired
+            .drafts
+            .insert((id.clone(), "42".into()), Default::default());
+    }
+    paired.device = Some("one".into());
+    paired.selected = Some(("one".into(), "Current session".into()));
+    paired.ticket = Some(77);
+    paired.replace_hosts(vec![host("one", "replacement"), host("two", "other")]);
+    assert!(!paired.in_use());
+    assert!(paired.ticket.is_none() && paired.selected.is_none() && paired.reset_terminal);
+    let one = &paired.catalog.entries["one"];
+    assert!(one.snapshot.is_none() && one.ticket.is_none());
+    let two = &paired.catalog.entries["two"];
+    assert!(two.snapshot.is_some() && two.ticket.is_some());
+    assert_eq!(paired.drafts.len(), 1);
+    assert!(paired.drafts.contains_key(&("two".into(), "42".into())));
+    paired.replace_hosts(Vec::new());
+    assert!(paired.drafts.is_empty() && paired.catalog.entries.is_empty());
+}
+
+#[test]
+fn session_permissions_and_counts_follow_the_latest_report() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("one", "first"), host("two", "second")]);
+    let at = Instant::now();
+    let mut first = row("first");
+    first.waiting = true;
+    first.can_read = false;
+    let mut other = row("other");
+    other.agent = "codex".into();
+    other.updated_at = 0;
+    report(
+        paired.catalog.entries.get_mut("one").unwrap(),
+        at,
+        vec![first.clone()],
+    );
+    report(
+        paired.catalog.entries.get_mut("two").unwrap(),
+        at,
+        vec![other],
+    );
+    for (search, expected) in [
+        ("", [2, 1, 1, 1]),
+        ("CLAUDE", [1, 1, 0, 1]),
+        ("Server Two", [1, 0, 1, 0]),
+        ("waiting", [1, 1, 0, 1]),
+        ("missing", [0; 4]),
+    ] {
+        let mut counts = [0; 4];
+        paired.counts(&mut counts, search, 500);
+        assert_eq!(counts, expected, "{search}");
+    }
+    paired.device = Some("one".into());
+    paired.selected = Some(("first".into(), "Old title".into()));
+    paired.chat.view.can_send = true;
+    paired.ticket = Some(18);
+    paired.sync_selection(at);
+    assert!(paired.show_terminal && paired.ticket.is_none() && !paired.chat.view.can_send);
+    assert_eq!(paired.selected.as_ref().unwrap().1, first.title);
+    first.can_read = true;
+    first.terminal = false;
+    report(
+        paired.catalog.entries.get_mut("one").unwrap(),
+        at + POLL,
+        vec![first],
+    );
+    paired.sync_selection(at + POLL);
+    assert!(paired.reset_terminal && !paired.show_terminal && paired.selected.is_some());
+    report(
+        paired.catalog.entries.get_mut("one").unwrap(),
+        at + 2 * POLL,
+        Vec::new(),
+    );
+    paired.sync_selection(at + 2 * POLL);
+    assert!(paired.selected.is_none());
+    assert!(paired.notice.is_some());
+}
+
+#[test]
+fn paired_layouts_clear_on_permission_and_pairing_changes() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("one", "first"), host("two", "second")]);
+    let now = Instant::now();
+    for (id, scope) in [("one", "first"), ("two", "second")] {
+        report(
+            paired.catalog.entries.get_mut(id).unwrap(),
+            now,
+            vec![row("same")],
+        );
+        let view = serde_json::from_value(serde_json::json!({
+            "tree":{"Pane":"Primary"},"current":"Primary","zoom":null,"numbers":{"extra":1}
+        }))
+        .unwrap();
+        paired.device = Some(id.into());
+        paired.selected = Some(("same".into(), "Same title".into()));
+        paired.terminals.restore_layout(Some(view));
+        paired.leave_terminal_view();
+        assert!(
+            paired
+                .layouts
+                .contains_key(&(id.into(), scope.into(), "same".into()))
+        );
+    }
+    paired.prune_layouts(now);
+    assert_eq!(paired.layouts.len(), 2);
+    let mut denied = row("same");
+    denied.terminal = false;
+    report(
+        paired.catalog.entries.get_mut("two").unwrap(),
+        now,
+        vec![denied],
+    );
+    paired.prune_layouts(now);
+    assert_eq!(paired.layouts.len(), 1);
+    paired.replace_hosts(vec![host("one", "replacement"), host("two", "second")]);
+    assert!(paired.layouts.is_empty());
+}
+
+#[test]
+fn plain_terminal_reports_never_count_as_agents() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("pc", "first")]);
+    let mut plain = row("shell");
+    plain.agent = "terminal".into();
+    plain.can_read = false;
+    report(
+        paired.catalog.entries.get_mut("pc").unwrap(),
+        Instant::now(),
+        vec![plain, row("real")],
+    );
+    let mut counts = [0; 4];
+    paired.counts(&mut counts, "", 500);
+    assert_eq!(counts[0], 1);
+}
+
+#[path = "tests/departure.rs"]
+mod departure;
+
+#[test]
+fn group_edits_drain_an_older_catalog_read_without_dropping_the_active_master() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("one", "scope"), host("two", "other")]);
+    let at = Instant::now();
+    for item in paired.catalog.entries.values_mut() {
+        report(item, at, vec![row("1")]);
+    }
+    paired.device = Some("one".into());
+    paired.selected = Some(("1".into(), "Task".into()));
+    paired.sync_selection(at);
+    let source = paired.catalog.entries.get_mut("one").unwrap();
+    source.requested = Some(at + POLL);
+    source.ticket = Some((5, at + POLL));
+    paired.refresh_groups("one");
+    let source = paired.catalog.entries.get_mut("one").unwrap();
+    source.receive(Some(Reply::DeviceSessions(vec![])), at + POLL * 2);
+    assert!(source.ticket.is_none() && source.requested.is_none());
+    assert_eq!(source.current(at + POLL * 2).unwrap().rows[0].key, "1");
+    assert_eq!(paired.catalog.entries["two"].requested, Some(at));
+    paired.sync_selection(at + POLL * 2);
+    assert_eq!(paired.selected.unwrap().0, "1");
+}

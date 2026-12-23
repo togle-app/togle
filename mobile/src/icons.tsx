@@ -1,4 +1,5 @@
 import React from 'react';
+import { profileAgent } from '../../src/shared/agent-account';
 import { remoteDeliveryLabel } from '../../src/shared/chat-delivery';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { Pop } from './motion';
@@ -35,6 +36,7 @@ const icons = {
   close: require('../assets/icons/close.png'),
   todo: require('../assets/icons/todo.png'),
   agents: require('../assets/icons/agents.png'),
+  bot: require('../assets/icons/bot.png'),
   laptop: require('../assets/icons/laptop.png'),
   server: require('../assets/icons/server.png'),
   left: require('../assets/icons/left.png'),
@@ -76,6 +78,14 @@ function provider(agent: string) {
   return Object.hasOwn(agents, id)
     ? agents[id as keyof typeof agents]
     : undefined;
+}
+
+/** Keep the full profile label. Only the icon inherits the underlying CLI. */
+export function agentIconName(agent: string, runner?: string) {
+  const cli = runner && profileAgent(runner).replace(/^(codex|claude)[-_ ]account[-_ ]?\d+$/i, '$1');
+  if (cli && provider(cli)) return cli;
+  const base = agent.split(/\s+·\s+|[-_ ]account[-_ ]?\d+$/i, 1)[0];
+  return provider(base) ? base : agent;
 }
 
 export function agentName(agent: string) {
@@ -128,15 +138,17 @@ export function DeliveryTicks({ state }: { state: PhoneReceipt | 'sending' }) {
 /** An agent's mark in its grey tile, or bare beside the agent's name. */
 export function AgentMark({
   agent,
+  runner,
   size = 31,
   bare,
 }: {
   agent: string;
+  runner?: string;
   size?: number;
   bare?: boolean;
 }) {
   const { colors, s } = useTheme();
-  const mark = provider(agent);
+  const mark = provider(agentIconName(agent, runner));
   const drawn = Math.round(size * (bare ? 0.9 : 0.64));
   return (
     <View

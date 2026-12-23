@@ -25,7 +25,8 @@ module.exports = function install(fixture) {
   let finishCodexLogin = () => {}
   const localSetup = fixture.localSignedOut ? [
     { runner:'claude', name:'Claude Code', installed:true, login:{state:'signed-out'} }
-  ] : []
+  ] : fixture.localCodex ? [{ runner:'codex', name:'Codex', installed:true, login:{state:'observed',tag:'a'.repeat(32)} }] : []
+  let confirmSwitch = false
   let finishLocalSignIn = () => {}
   let releaseRemoteReply = () => {}
   let releaseEarlierHistory = () => {}
@@ -35,6 +36,7 @@ module.exports = function install(fixture) {
   let loseStartReply = () => {}
   let setStartHostOnline = () => {}
   let remoteFolderApproved = false
+  let codexWriterBusy = fixture.remoteCodexLogin === 'history-busy'
   let recordRemoteReply = () => {}
   const apiConnections = []
   const emit = (name, value) => {
@@ -93,6 +95,7 @@ module.exports = function install(fixture) {
   }
   api.removeApiConnection = async id => { record('removeApiConnection', [id]); apiConnections.splice(apiConnections.findIndex(connection => connection.id === id), 1); emit('onApiConnectionsChanged') }
   api.dictationStatus = async () => ({ phase: 'idle' })
+  api.toggleDictation = async () => { record('toggleDictation', []); emit('onDictation', {phase:'recording'}) }
   // Togle Studio, the separate app: not installed, unless the scenario has it (installed, running, off; or signed
   // out of it, waiting in its own window for that).
   const signedOut = fixture.scenario === 'togle-microphone-signed-out'
@@ -229,6 +232,12 @@ module.exports = function install(fixture) {
   api.platform = fixture.platform ?? process.platform
   api.listHotkeys = async () => [{ id: 'dictate', keys: 'F9', defaultKeys: 'F9', label: 'Talk', ok: true }, { id: 'show', keys: 'F8', defaultKeys: 'F8', label: 'Show', ok: true }, { id: 'task', keys: 'F10', defaultKeys: 'F10', label: 'Task', ok: true }]
   api.getSettings = async () => clone(fixture.settings)
+  let nextHomes = false
+  api.devAgentHomes = async next => {
+    record('devAgentHomes', next === undefined ? [] : [next])
+    if (typeof next === 'boolean') nextHomes = next
+    return {terminal:false,next:nextHomes}
+  }
   let update = { phase: 'none', channel: 'stable', current: '0.1.0', canInstallOnQuit: true, ...fixture.update }
   api.updateStatus = async () => clone(update)
   api.checkForUpdates = async () => {
@@ -382,11 +391,39 @@ module.exports = function install(fixture) {
     } }),
     task('codex:t9', { title: 'Port the settings screen', folder: 'C:\\work\\mobile-app', updatedAt: Date.now() - 72 * hour })
   ]
-  const runnerView = ({ log, history, ...view }) => view
+  const runnerView = ({ log, history, progress, ...view }) => view
   if (fixture.yolo) runnerTasks[0].yolo = { enabled: false, version: 'local-mode' }
   const runnerFind = key => { const found = runnerTasks.find(item => item.key === key); if (!found) throw new Error('That task is gone.'); return found }
   const runnerRank = item => item.state === 'waiting' ? 0 : item.state === 'working' ? 1 : 2
   const runnerChanged = () => emit('onRunnersChanged')
+  const setLocalCodex = state => {
+    const agent = localSetup.find(item => item.runner === 'codex')
+    agent.login = state === 'unknown' || state === 'signed-out' ? { state } : { state:'observed', tag:state.repeat(32) }
+    delete agent.signingIn
+    delete agent.signInFailed
+    for (const task of runnerTasks) if (task.runner === 'codex' && task.origin) {
+      task.accountChanged = task.origin !== agent.login.tag
+      if (!task.accountChanged && task.signedOut) {
+        task.state = 'idle'
+        delete task.signedOut
+      }
+    }
+    runnerChanged()
+  }
+  api.cancelCodexSignIn = async runner => {
+    record('cancelCodexSignIn', [runner])
+    delete localSetup.find(agent => agent.runner === runner).signingIn
+    runnerChanged()
+  }
+  api.continueCodexSession = async (key, expected) => {
+    record('continueCodexSession', [key, expected])
+    if (!confirmSwitch) return false
+    const task = runnerFind(key)
+    if (!task.accountChanged || localSetup.find(item => item.runner === task.runner)?.login.tag !== expected) throw new Error('The account changed.')
+    Object.assign(task, { mine:true, origin:expected, accountChanged:false, signedOut:false, state:'idle', screen:true })
+    runnerChanged()
+    return true
+  }
   // The task the window has on screen: one that finished is not new once seen, as main has it (titles.ts).
   let onScreen = null
   api.taskOnScreen = key => {
@@ -426,10 +463,15 @@ module.exports = function install(fixture) {
   const addedAgents = []
   // Agents Togle finds by itself that were taken off its lists (Remove): listed as removed, so that they can be added back.
   const removedKnown = new Set()
+  const defaultNames = new Map()
   // (`fixture.agentsFound`: a scenario that has none by default, given them: a call with an agent to start for it.)
   const knownAgents = () => (['tasks', 'geni', 'confirm-names'].includes(fixture.scenario) || fixture.agentsFound ? [{ runner: 'claude', name: 'Claude Code', installed: true, version: '2.1.322' }, { runner: 'codex', name: 'Codex', installed: true, version: '0.166.0' }, { runner: 'hermes', name: 'Hermes', installed: !!fixture.hermesMeters }] : []).map(agent => removedKnown.has(agent.runner) ? { runner: agent.runner, name: agent.name, installed: false, removed: true } : agent)
   api.renameAgentProfile = async (runner, name) => {
     record('renameAgentProfile', [runner, name])
+    if (runner === 'codex' || runner === 'claude') {
+      defaultNames.set(runner, name)
+      return
+    }
     const selected = addedAgents.find(row => row.runner === runner && row.profile)
     if (!selected) throw new Error('Wrong profile')
     selected.name = selected.name.split(' · ')[0] + ' · ' + name
@@ -447,6 +489,8 @@ module.exports = function install(fixture) {
     runnerChanged()
   }
   api.runnerStatus = async folder => [...(fixture.emptyLocal ? clone(localSetup) : knownAgents()), ...clone(addedAgents)].map(agent =>
+    defaultNames.has(agent.runner) ? {...agent, name: agent.name + ' · ' + defaultNames.get(agent.runner)} : agent
+  ).map(agent =>
     fixture.localUpgrade?.agent === agent.runner ? {...agent,upgrade:clone(fixture.localUpgrade)} :
     folder && fixture.preferred?.[folder.split(/[\\/]/).at(-1)] === agent.runner ? {...agent, preferred:true} : agent)
   api.attachmentPath = file => webUtils.getPathForFile(file)
@@ -496,6 +540,7 @@ module.exports = function install(fixture) {
   api.removeCodingAgent = async id => { record('removeCodingAgent', [id]); if (['claude', 'codex', 'hermes'].includes(id)) removedKnown.add(id); else addedAgents.splice(addedAgents.findIndex(agent => agent.runner === id), 1); return api.runnerStatus() }
   api.restoreCodingAgent = async id => { record('restoreCodingAgent', [id]); removedKnown.delete(id); return api.runnerStatus() }
   // Devices and their tasks, when a check asks for Reach.
+  let remoteForChecklist = []
   if (fixture.reach) {
     let reach = {
       available: true, link: 'member', connection: 'on', standing: 'member', canManageDevices: true, me: { device: 'pc', name: 'Windows PC', role: 'computer' },
@@ -525,6 +570,7 @@ module.exports = function install(fixture) {
     ] }, { device: 'mac', name: 'MacBook', role: 'computer', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:color', title: 'Set the chart color', agent: 'Codex', folder: 'website', state: 'waiting', line: 'Asks: Which color should I use?', pending: [{ id: 'live-color', kind: 'question', question: 'Which color should I use?', choices: ['Blue', 'Green'] }], mine: true, commandsRunning: false, updatedAt: Date.now() }
     ] }, { device: 'travel', name: 'Travel laptop', role: 'computer', online: false, at: 0, tasks: [] }]
+    if (fixture.linkSessions) remoteForChecklist = remote
     if (fixture.deviceUpgrade) {
       Object.assign(reach.devices.find(peer => peer.device === 'travel'), { online: true, updateRequired: true })
       remote.find(peer => peer.device === 'travel').updateRequired = true
@@ -686,7 +732,7 @@ module.exports = function install(fixture) {
       Object.assign(task, { state: 'failed', pending: [], line: 'Codex is signed out.', remoteTerminal: true })
       if (fixture.remoteCodexLogin !== 'legacy') {
         host.start.codexDeviceLogin = true
-        if (['browser', 'blocked', 'history', 'history-unavailable', 'logged-out'].includes(fixture.remoteCodexLogin)) host.start.codexBrowserLogin = true
+        if (['browser', 'blocked', 'history', 'history-busy', 'history-unavailable', 'logged-out'].includes(fixture.remoteCodexLogin)) host.start.codexBrowserLogin = true
         task.signedOut = true
       }
       const history = String(fixture.remoteCodexLogin).startsWith('history')
@@ -938,6 +984,7 @@ module.exports = function install(fixture) {
         { id: 2, at, kind: 'agent', text: 'I reviewed the **chart** colors.' }
       ]
       if (!task.pending.length) activity.push({ id: activity.length + 1, at, kind: 'agent', text: task.line })
+    if (key === 'codex:color') activity.push({ id:activity.length+1, at, kind:'you', text:'Choose a color for the line.', delivery:'delivered' })
       if (key === 'hermes:report') {
         if (fixture.agentSetup) activity.push({ id: 8, at: Date.now(), kind: 'you', text: 'Write the nightly report', delivery: 'delivered' })
         activity.push(...recordedReplies)
@@ -988,7 +1035,11 @@ module.exports = function install(fixture) {
       if (act.what === 'stop') task.state = 'stopped'
       if (act.what === 'take-over') {
         if (fixture.remoteCodexLogin === 'history-unavailable') throw new Error('Codex could not find this saved conversation.')
-        if (fixture.remoteCodexLogin === 'history') Object.assign(task, { remoteTerminal: true, origin: 'a'.repeat(32) })
+        if (codexWriterBusy) {
+          codexWriterBusy = false
+          throw new Error('Another Codex session has this conversation open. Close it there, then try again.')
+        }
+        if (String(fixture.remoteCodexLogin).startsWith('history')) Object.assign(task, { remoteTerminal: true, origin: 'a'.repeat(32) })
         if (fixture.savedFolderReview && task.key === 'claude:saved' && !remoteFolderApproved) {
           throw new Error('Review this folder in Claude Code before starting the task.')
         }
@@ -1084,7 +1135,7 @@ module.exports = function install(fixture) {
     }
   }
   api.runnerTasks = async () => clone(runnerTasks.map(runnerView)).sort((a, b) => runnerRank(a) - runnerRank(b) || b.updatedAt - a.updatedAt)
-  api.runnerDetail = async key => { const found = runnerFind(key); return clone({ task: runnerView(found), log: found.log }) }
+  api.runnerDetail = async key => { const found = runnerFind(key); return clone({ task: runnerView(found), log: found.log, progress: found.progress }) }
   // A conversation as its agent keeps it: a task given `history` has it (its last turns, and with `all` the older ones too); any other has none to read.
   api.runnerHistory = async (key, all, before) => {
     record('runnerHistory', before ? [key, all === true, before] : [key, all === true])
@@ -1098,6 +1149,7 @@ module.exports = function install(fixture) {
     const queued = found.history.queued?.map((text, index) => ({ id: Number.MAX_SAFE_INTEGER - index, at: found.updatedAt, text }))
     return clone({ entries: all && found.history.older ? [...found.history.older, ...found.history.entries] : found.history.entries,
       more: !!found.history.earlier || (!!found.history.older && all !== true), earlier: found.history.earlier,
+      progress: found.history.progress,
       ...(queued?.length ? { queued } : {}), ...(found.history.questions ? { questions: found.history.questions } : {}) })
   }
   // What a step holds (what a command printed, a thought's words), as a task given `history.details` keeps it by the step's key.
@@ -1117,7 +1169,16 @@ module.exports = function install(fixture) {
     if (method?.profile === 'default' && fixture.emptyLocal) {
       const agent = localSetup.find(a => a.runner === runner)
       agent.signingIn = true
-      finishLocalSignIn = () => {
+      delete agent.signInFailed
+      runnerChanged()
+      finishLocalSignIn = (result = 'f') => {
+        if (result === 'failed') {
+          delete agent.signingIn
+          agent.signInFailed = true
+          runnerChanged()
+          return
+        }
+        if (runner === 'codex') return setLocalCodex(result)
         agent.login = { state:'observed', tag:'f'.repeat(32) }
         delete agent.signingIn
         runnerChanged()
@@ -1127,7 +1188,8 @@ module.exports = function install(fixture) {
     if (method?.profile === 'add') {
       const id = runner + '-p-' + 'a'.repeat(20)
       const name = knownAgents().find(agent => agent.runner === runner).name
-      addedAgents.push({runner:id, name:name + ' · Account 2', profile:'Account 2', installed:true,
+      const profile = method.name || 'Account 2'
+      addedAgents.push({runner:id, name:name + ' · ' + profile, profile, installed:true,
         login:{state:'verified', tag:'b'.repeat(32)}})
       return id
     }
@@ -1156,7 +1218,9 @@ module.exports = function install(fixture) {
   }
   // A task in the background has the agent's own screen: opening a task whose screen is closed opens it again, a new screen.
   api.openRunnerTask = async key => {
-    record('openRunnerTask', [key]); const found = runnerFind(key); found.mine = true
+    record('openRunnerTask', [key]); const found = runnerFind(key)
+    if (fixture.openError) throw new Error(fixture.openError)
+    found.mine = true
     if (found.screen && !found.terminal) {
       found.terminal = true; found.screenId = '3f2a9c1e-' + ++found.screens; delete found.screenClosed
       const printed = 'Claude Code v2.1.323\r\n> '
@@ -1185,6 +1249,7 @@ module.exports = function install(fixture) {
   }
   api.sendToRunnerTask = async (key, text) => {
     record('sendToRunnerTask', [key, text]); const found = runnerFind(key)
+    if (fixture.sendError) throw new Error(fixture.sendError)
     if (takesNoWords(found)) { found.held = [...(found.held ?? []), text]; delete found.heldNote; delete found.heldPaused; runnerChanged(); return }
     found.log.push({ id: 200 + ++sequence, at: Date.now(), kind: 'you', text }); found.state = 'working'; found.line = 'Working…'; runnerChanged()
   }
@@ -1378,13 +1443,21 @@ module.exports = function install(fixture) {
   api.callNoticeNow = async () => { record('callNoticeNow', []); return clone(fixture.callNoticeNow ?? null) }
   api.keysNoticeNow = async () => { record('keysNoticeNow', []); return clone(fixture.keysNoticeNow ?? null) }
   // The to-do list, in memory: the lines of its file, each with the words it had when it was shown.
-  const todoItems = fixture.scenario === 'tasks' ? [
+  const todoItems = fixture.savedTasks ?? (fixture.scenario === 'tasks' ? [
     { text: 'Review the onboarding copy', done: false },
     { text: 'Fix the login redirect', done: false, task: 'claude:s2' },
     { text: 'Write the release notes', done: false, task: 'claude:s3' },
     { text: 'Send the invoice to Marta', done: true }
-  ] : []
-  const todoView = () => ({ items: todoItems.map((item, line) => ({ line, text: item.text, done: item.done, ...(item.task ? { task: item.task } : {}) })), file: 'C:\\Users\\demo\\AppData\\Roaming\\Togle\\to-do.md' })
+  ] : fixture.scenario === 'geni' ? [{ text:'Rebuild the pricing page', done:false, task:'claude:s2' }] : [])
+  // Chat tests opt into a saved checklist. The default data deliberately
+  // leaves sessions unassigned and uses independent task titles.
+  const saveSession = (row, key = row.key) => todoItems.push({ text: row.title, done: false, task: key })
+  if (fixture.linkSessions) {
+    todoItems.splice(0)
+    for (const row of runnerTasks) saveSession(row)
+    for (const host of remoteForChecklist) for (const row of host.tasks) saveSession(row, 'remote:' + host.device + ':' + row.key)
+  }
+  const todoView = () => ({ items: todoItems.map((item, line) => ({ line, workId: item.workId, text: item.text, done: item.done, ...(item.task ? { task: item.task } : {}) })), file: 'C:\\Users\\demo\\AppData\\Roaming\\Togle\\to-do.md' })
   const todoAt = ref => { const item = todoItems[ref.line]; if (!item || item.text !== ref.text) throw new Error('The list changed while you were looking at it. Look at it again.'); return item }
   api.todoList = async () => clone(todoView())
   api.addTodo = async text => { record('addTodo', [text]); if (!text.trim()) throw new Error('Say what the item is.'); todoItems.push({ text: text.trim(), done: false }); return clone(todoView()) }
@@ -1442,6 +1515,14 @@ module.exports = function install(fixture) {
   }
   if (fixture.scenario === 'geni') {
     const { ipcRenderer } = require('electron')
+    api.reachState = async () => ({
+      available: true, link: 'member', connection: 'on', standing: 'member', canManageDevices: true,
+      me: { device: 'pc', name: 'Studio PC', role: 'computer' }, actOnThis: true, acted: [],
+      devices: [
+        { device: 'pc', name: 'Studio PC', role: 'computer', me: true, online: true, phoneAccess: [{ device: 'phone', access: 'chat', terminal: true }] },
+        { device: 'phone', name: 'Pixel', role: 'phone', online: true, remoteControl: true, chatReplies: true }
+      ]
+    })
     api.geni = async query => {
       record('geni', [query])
       return ipcRenderer.invoke('test:geni', query, current())
@@ -1464,7 +1545,8 @@ module.exports = function install(fixture) {
     confirmQueuedReply: delivery => confirmQueuedReply(delivery),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
     finishCodexLogin: state => finishCodexLogin(state),
-    finishLocalSignIn: () => finishLocalSignIn(),
+    finishLocalSignIn: result => finishLocalSignIn(result),
+    setLocalCodex, confirmLocalSwitch: () => { confirmSwitch = true },
     pushRemoteChat: (token, report) => emit('onReachChatUpdate', { token, event: { report } }),
     releaseRemoteReply: (error, delivery) => releaseRemoteReply(error, delivery),
     releaseEarlierHistory: () => releaseEarlierHistory(),
@@ -1494,7 +1576,13 @@ module.exports = function install(fixture) {
     },
     askOutside: (key, request) => { const found = runnerFind(key); found.pending = [clone(request)]; found.state = 'waiting'; found.line = 'Wants to run ' + (request.command ?? ''); runnerChanged() },
     // A task of an agent without ACP, in a terminal of Togle's own that has printed `printed` so far.
-    terminalTask: (props, printed) => { const added = task(props.key, { mine: true, state: 'working', terminal: true, line: 'Working…', ...props }); runnerTasks.push(added); terminals.set(added.key, { text: printed, end: printed.length }); runnerChanged() },
+    terminalTask: (props, printed) => {
+      const added = task(props.key, { mine: true, state: 'working', terminal: true, line: 'Working…', ...props })
+      runnerTasks.push(added)
+      terminals.set(added.key, { text: printed, end: printed.length })
+      if (fixture.linkSessions) { saveSession(added); emit('onTodoChanged') }
+      runnerChanged()
+    },
     // A task Togle runs stops: by the person's Stop, or by itself (an error, or its agent signed out: `extra`).
     stopTask: (key, state, line, extra) => { const found = runnerFind(key); found.state = state; found.line = line; found.pending = []; Object.assign(found, extra ?? {}); runnerChanged() },
     // A task changes by itself: its subject given, it finishes and is new (unless it is on screen), it is touched.

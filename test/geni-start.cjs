@@ -26,7 +26,7 @@ module.exports = async function testGeniSetup({ T, agent, open }) {
       const starter = () => ui.wait("document.querySelector('.g-start button')?.textContent.trim()==='Set up AI'")
       assert.equal(await originalTab(),'Tasks')
       if (plan) {
-        await ui.click('.workspace-nav button','Agents')
+        await ui.click('.workspace-nav button','Inbox')
         await query("window.togleUITest.slow('apiConnections',450);window.togleUITest.failNext('subscriptionAccounts')")
       }
       await click('Ask Geni')
@@ -50,7 +50,7 @@ module.exports = async function testGeniSetup({ T, agent, open }) {
       if (plan) {
         await click('Cancel setup')
         await starter()
-        assert.equal(await originalTab(),'Agents')
+        assert.equal(await originalTab(),'Inbox')
         assert.deepEqual(await ui.calls('signInAccount'),[])
         await click('Set up AI')
         await focusAccount()
@@ -74,7 +74,7 @@ module.exports = async function testGeniSetup({ T, agent, open }) {
       await ui.emit('onGeniChanged')
       await ready()
       await waitText('What would you like help with first?')
-      assert.equal(await originalTab(),plan ? 'Agents' : 'Tasks')
+      assert.equal(await originalTab(),plan ? 'Inbox' : 'Tasks')
       await ui.fitsWidth()
       await ui.capture('geni-connected-'+method)
       if (plan) {

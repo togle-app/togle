@@ -48,7 +48,8 @@ export function addedBackend(agent: AddedAgent, version: string, told?: (chunk: 
 export interface RunnerDeps {
   programs?: AgentPrograms
   profiles?: RunnerProfiles
-  loginProfile?: (profile: AgentProfile, complete: () => void) => Promise<void>
+  loginProfile?: (profile: AgentProfile, complete: (ok: boolean) => void, cancel: AbortSignal, hub: RunnerHub) => Promise<void>
+  confirmCodexSwitch?: (title: string, account: string) => Promise<boolean>
   /** Enable Codex's input tool for threads in the private phone smoke test. */
   pilotInputTool?: boolean
   /** `ipcMain.handle`, without the event the window's message came with. */
@@ -76,6 +77,8 @@ export interface RunnerDeps {
   keep?: string
   /** A folder of Togle's own where Codex and Hermes keep what their tasks need between runs (a folder of each one's name in it). */
   keepIn?: string
+  /** Dev keeps default agents' resume files separate for each choice of homes. */
+  defaultAgentState?: string
   /** The agents the person added (any that speaks ACP), and keeping a changed list. */
   added?(): AddedAgent[]
   saveAdded?(agents: AddedAgent[]): Promise<void>
@@ -113,25 +116,33 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
     const options = { env: profileEnv(p), told: profileOutput(p.id, told),
       keep: deps.keepIn && path.join(deps.keepIn, 'profiles', p.id, 'state') }
     return profiled(p.agent === 'claude' ? new ClaudeBackend(options) :
-      new CodexBackend({ ...options, isolated: true, version: deps.version, accountChanged: accountChanged(p.id) }), p)
+      new CodexBackend({ ...options, isolated: true, directTerminal: true, version: deps.version, accountChanged: accountChanged(p.id) }), p)
   }
   const claude = () => {
     const backend = new ClaudeBackend({ told, ...(deps.keep ? { keep: deps.keep } : {}) })
     return deps.profiles ? profiled(backend, { id: 'claude', agent: 'claude', name: '', directory: claudeHome() }) : backend
   }
   // The agents Togle finds by itself, one by its id: what is started again when one is added back.
+  const defaults = deps.defaultAgentState ?? deps.keepIn
   const known = (runner: string): Backend | undefined =>
     runner === 'codex'
-      ? new CodexBackend({ version: deps.version, told, accountChanged: accountChanged('codex'), pilotInputTool: deps.pilotInputTool, ...(deps.keepIn ? { keep: path.join(deps.keepIn, 'codex') } : {}) })
+      ? new CodexBackend({ isolated: true, directTerminal: true, version: deps.version, told, accountChanged: accountChanged('codex'), pilotInputTool: deps.pilotInputTool, ...(defaults ? { keep: path.join(defaults, 'codex') } : {}) })
       : runner === 'claude'
         ? claude()
         : runner === 'hermes'
-          ? new HermesBackend({ told, ...(deps.keepIn ? { keep: path.join(deps.keepIn, 'hermes') } : {}) })
+          ? new HermesBackend({ told, ...(defaults ? { keep: path.join(defaults, 'hermes') } : {}) })
           : undefined
   const hidden = (): string[] => deps.hidden?.() ?? []
+  const signingIn = new Map<string, AbortController>()
+  const failedSignIns = new Set<string>()
+  const loginChanged = () => {
+    deps.send('runners:changed', null)
+    deps.changed?.()
+  }
   const hub = new RunnerHub({
     shellOutput: told,
     accounts: deps.profiles,
+    defaultName: runner => deps.profiles?.defaultName(runner),
     limitsChanged: (runner, windows) => deps.send('runners:limits-changed', { runner, windows }),
     backends: [
       // The ones the person took off Togle's lists are not started.
@@ -140,8 +151,14 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
       ...(deps.added?.() ?? []).map((agent) => addedBackend(agent, deps.version, told, deps.keepIn))
     ],
     changed: () => {
-      deps.send('runners:changed', null)
-      deps.changed?.()
+      // Terminal can finish a different login while a browser tab is open.
+      // Retire only our own pending attempt once the profile is signed in.
+      for (const [runner, pending] of signingIn) {
+        if (profileAgent(runner) !== 'codex' || !hub.currentLogin(runner)?.tag) continue
+        signingIn.delete(runner)
+        pending.abort()
+      }
+      loginChanged()
     },
     titles: deps.titles,
     records: deps.records,
@@ -173,7 +190,6 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   void hub.restore()
   const { handle } = deps
   // What Togle works with, and the agents it finds that were taken off its lists, so that Settings can add them back.
-  const signingIn = new Set<string>()
   const statusOf = async (folder?: string): Promise<RunnerStatus[]> => {
     const added = deps.added?.() ?? []
     // An added agent says its command, so that its Edit form can show it.
@@ -195,17 +211,21 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   }
   handle('runners:status', async (folder, preflight) => {
     const rows = await statusOf(typeof folder === 'string' ? folder : undefined)
-    if (preflight !== true) return rows
     return Promise.all(rows.map(async row => {
       if (row.installed && setupAgent(profileAgent(row.runner))) {
-        const login = await hub.readAccount(row.runner)
-        return { ...row, login, ...(signingIn.has(row.runner) ? { signingIn: true as const } : {}) }
+        const login = preflight === true || preflight === row.runner
+          ? await hub.readAccount(row.runner, preflight === row.runner) : row.login
+        if (login?.tag) failedSignIns.delete(row.runner)
+        return { ...row, ...(login ? { login } : {}),
+          ...(!login?.tag && signingIn.has(row.runner) ? { signingIn: true as const } : {}),
+          ...(failedSignIns.has(row.runner) ? { signInFailed: true as const } : {}) }
       }
       return row
     }))
   })
   handle('runners:rename-profile', async (runner, name) => {
-    if (!deps.profiles || typeof runner !== 'string' || !isProfile(runner) || typeof name !== 'string') throw new Error('Choose an agent profile.')
+    if (!deps.profiles || typeof runner !== 'string' || !hub.has(runner) ||
+        !setupAgent(profileAgent(runner)) || typeof name !== 'string') throw new Error('Choose an agent profile.')
     await deps.profiles.rename(runner, name)
     await hub.rescanAgents()
   })
@@ -244,6 +264,10 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   }
   handle('runners:start', request => hub.start(startRequest(request)))
   handle('runners:open', (key) => hub.open(word(key, 'The task')))
+  handle('runners:continue-codex', (key, expected) => {
+    if (!deps.confirmCodexSwitch) throw new Error('Open this conversation on its computer to change accounts.')
+    return hub.continueCodexSession(word(key, 'The task'), word(expected, 'The account'), deps.confirmCodexSwitch)
+  })
   handle('runners:give', async (key, text, item): Promise<{ todoProblem?: string }> => {
     const task = word(key, 'The task')
     const prompt = word(text, 'The message')
@@ -330,6 +354,14 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   // An agent that refused a task until the person signs in (Cline, for one): the ways it offered, and Sign in, which the agent does
   // itself in its own page and answers when the person is done there.
   handle('runners:sign-in-choices', (runner) => (typeof runner === 'string' ? hub.signInChoices(runner) : []))
+  handle('runners:cancel-codex-sign-in', runner => {
+    if (typeof runner !== 'string' || profileAgent(runner) !== 'codex') throw new Error('Choose a Codex account.')
+    const pending = signingIn.get(runner)
+    if (!pending) return
+    signingIn.delete(runner)
+    pending.abort()
+    loginChanged()
+  })
   handle('runners:sign-in', async (runner, method) => {
     if (typeof runner !== 'string' || !hub.has(runner)) throw new Error('Pick an agent.')
     // Only the local account picker can request a new, isolated configuration.
@@ -337,26 +369,39 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
     if (method && typeof method === 'object' && 'profile' in method) {
       const { profiles, loginProfile } = deps
       if (!loginProfile || (!profiles && method.profile !== 'default')) throw new Error('Account settings are unavailable on this computer.')
+      const name = 'name' in method ? method.name : undefined
+      if (name !== undefined && (method.profile !== 'add' || typeof name !== 'string')) throw new Error('Enter an account name.')
       const profile = method.profile === 'default' && setupAgent(runner) && (await hub.readAccount(runner, true)).state === 'signed-out'
         ? { id: runner, agent: runner, name: '', directory: '' }
         : method.profile === 'add' && profiles && (runner === 'claude' || runner === 'codex')
-        ? await profiles.add(runner, nextAccountName(profiles.list, runner))
+        ? await profiles.add(runner, name ?? nextAccountName(profiles.list, runner, profiles.defaultNames?.[runner]))
         : method.profile === 'resume' && profiles?.list.find(p => p.id === runner)
       if (!profile) throw new Error('Choose a Claude Code or Codex account.')
-      if (signingIn.has(profile.id)) return profile.id
       if (method.profile === 'resume' && (await hub.readAccount(profile.id, true)).state !== 'signed-out')
         throw new Error('Check the selected profile before signing in again.')
-      signingIn.add(profile.id)
+      if (signingIn.has(profile.id)) return profile.id
+      const controller = new AbortController()
+      signingIn.set(profile.id, controller)
+      failedSignIns.delete(profile.id)
+      loginChanged()
       try {
-        await loginProfile(profile, () => {
-          void hub.readAccount(profile.id, true).catch(() => {}).finally(() => {
+        await loginProfile(profile, ok => {
+          // A cancelled attempt may settle after a retry has already started.
+          if (signingIn.get(profile.id) !== controller) return
+          const finish = () => {
+            if (signingIn.get(profile.id) !== controller) return
             signingIn.delete(profile.id)
-            deps.send('runners:changed', null)
-            deps.changed?.()
-          })
-        })
+            if (profile.agent === 'codex' && !hub.currentLogin(profile.id)?.tag) failedSignIns.add(profile.id)
+            loginChanged()
+          }
+          // Codex already confirmed a successful login on this profile.
+          if (ok && profile.agent === 'codex') finish()
+          else void hub.readAccount(profile.id, true).then(finish, finish)
+        }, controller.signal, hub)
       } catch (error) {
+        if (signingIn.get(profile.id) !== controller) return profile.id
         signingIn.delete(profile.id)
+        loginChanged()
         throw error
       }
       return profile.id

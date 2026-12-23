@@ -10,6 +10,7 @@ public final class TerminalModule: Module {
 
     // The engine runs on every iPhone that the app supports.
     Constant("available") { true }
+    Constant("tapToType") { true }
 
     // Recorded terminals to try the view with. Only a build made for the trial carries any.
     Constant("recordings") { Recordings.names }
@@ -19,7 +20,7 @@ public final class TerminalModule: Module {
     }
 
     View(TerminalHost.self) {
-      Events("onInput", "onGrid", "onTextSize", "onModifiersUsed", "onUnsafePaste")
+      Events("onRequestInput", "onInput", "onGrid", "onTextSize", "onModifiersUsed", "onUnsafePaste")
 
       Prop("cols") { (view: TerminalHost, cols: Int) in
         view.terminal?.wantedCols = cols
@@ -92,6 +93,7 @@ final class TerminalHost: ExpoView {
   let onInput = EventDispatcher()
   let onGrid = EventDispatcher()
   let onTextSize = EventDispatcher()
+  let onRequestInput = EventDispatcher()
   let onModifiersUsed = EventDispatcher()
   let onUnsafePaste = EventDispatcher()
 
@@ -108,8 +110,12 @@ final class TerminalHost: ExpoView {
       // A key can be more than text: base64 keeps every byte on its way to the computer.
       self?.onInput(["data": bytes.base64EncodedString(), "text": String(decoding: bytes, as: UTF8.self)])
     }
+    view.onWheel = { [weak self] bytes in
+      self?.onInput(["data": bytes.base64EncodedString(), "text": String(decoding: bytes, as: UTF8.self), "wheel": true])
+    }
     view.onGrid = { [weak self] cols, rows in self?.onGrid(["cols": cols, "rows": rows]) }
     view.onTextSize = { [weak self] step in self?.onTextSize(["step": step]) }
+    view.onRequestInput = { [weak self] in self?.onRequestInput() }
     view.onModifiersUsed = { [weak self] in self?.onModifiersUsed() }
     view.onUnsafePaste = { [weak self] in self?.onUnsafePaste() }
     addSubview(view)

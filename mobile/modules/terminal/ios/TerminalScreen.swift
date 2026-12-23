@@ -189,6 +189,16 @@ final class TerminalScreen {
     togle_terminal_scroll_to_end(engine)
   }
 
+  var wantsWheel: Bool { togle_terminal_wants_wheel(engine) }
+
+  func wheel(up: Bool, at point: Place) -> Data {
+    var bytes = [UInt8](repeating: 0, count: 64)
+    let written = bytes.withUnsafeMutableBufferPointer {
+      togle_terminal_wheel(engine, up, UInt16(point.col), UInt16(point.row), $0.baseAddress, $0.count)
+    }
+    return Data(bytes.prefix(written))
+  }
+
   /// Shows the rows from this one on, counted from the start of the history.
   func scroll(to row: Int) {
     togle_terminal_scroll_to(engine, UInt64(max(0, row)))

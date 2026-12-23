@@ -1,3 +1,4 @@
+import { chatTurns } from '@shared/chat-turns'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { GeniSnapshot } from '@shared/geni'
 import { geniError } from '@shared/geni'
@@ -36,7 +37,7 @@ function TurnTools({text,quote}:{text:string;quote():void}) {
 function Discussion({view,member,item}:{view:GeniSnapshot;member:TeamAgent;item?:InboxItem}) {
   const {client,state,nav,openTask} = useGeni()
   const openSource = useOpenSource()
-  const {worker,label,service,schedule,status} = teamStatus(view,member)
+  const {worker,label,service,schedule,status,problem:checkProblem,reviewed} = teamStatus(view,member)
   const thread = item?.id
   const key = thread ?? member.id
   const [draft,setDraft] = useState(() => client.inboxDraft(key))
@@ -101,15 +102,18 @@ function Discussion({view,member,item}:{view:GeniSnapshot;member:TeamAgent;item?
       <div>
         {!item && <div className="inbox-overview">
           <strong>{service} agent</strong>
-          <p>{updates.length ? updates.length+' '+(updates.length===1?'update':'updates')+' to review.' :
-            'No open updates. Ask a question or check for new activity.'}</p>
+          {updates.length ? <p>{updates.length} {updates.length===1?'update':'updates'} to review.</p> :
+            !checking && !checkProblem && <p>{reviewed ? 'No open updates. Ask a question or check for new activity.' :
+              'Run the first check to see what needs your attention.'}</p>}
           <div className="inbox-topics">{updates.map(i => <button type="button" key={i.id}
             onClick={() => nav.follow({page:'inbox',member:member.id,thread:i.id})}>{i.title}<Icon name="geniExternal"/></button>)}</div>
+          {checkProblem && !checking && <p role="alert">{checkProblem}</p>}
           <div className="inbox-actions"><button type="button" disabled={!!checking || !!active || locked} className="small"
             onClick={() => void client.change({op:'team-run',id:member.id},view.epoch,true)}>{checking?'Checking…':'Run now'}</button>
             {member.billing==='api' && <small>Uses your API account.</small>}</div>
         </div>}
-        {turns?.filter(t => item || t.role!=='update').map(entry => {
+        {chatTurns(turns?.filter(t => item || t.role!=='update') ?? [], t => t.role==='user').map(group =>
+          <div className="inbox-exchange" key={group[0].id}>{group.map(entry => {
           const mine = entry.role==='user'
           const update = entry.role==='update'
           return <article key={entry.id} className={update?'inbox-report':'inbox-turn'+(mine?' from-me':'')}>
@@ -133,7 +137,7 @@ function Discussion({view,member,item}:{view:GeniSnapshot;member:TeamAgent;item?
                 <Icon name="check" size={14}/>{item.handled?'Mark unhandled':'Mark handled'}</button>
             </div>}
           </article>
-        })}
+        })}</div>)}
         {(active || checking) && <div className="inbox-notice" role="status">{(active ?? checking)?.status==='waiting' ?
           <button className="link" onClick={() => openTask((active ?? checking)!.session!)}>Review the agent’s request</button>
           : (active ?? checking)?.status==='unknown' ? 'Waiting for the device to confirm delivery.' : service+' agent is working…'}</div>}

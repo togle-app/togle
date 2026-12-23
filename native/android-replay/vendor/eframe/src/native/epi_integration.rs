@@ -248,7 +248,41 @@ impl EpiIntegration {
             self.can_drag_window = true;
         }
 
-        egui_winit.on_window_event(window, event)
+        // Keep the key-down modifiers for widgets that handle Ctrl+C/X
+        // themselves. At frame time a short chord may already be released.
+        let count = egui_winit.egui_input().events.len();
+        let response = egui_winit.on_window_event(window, event);
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && matches!(event.logical_key, winit::keyboard::Key::Character(_))
+        {
+            let input = egui_winit.egui_input_mut();
+            let m = input.modifiers;
+            if m.ctrl && !m.mac_cmd && !m.alt && !m.shift {
+                for translated in input.events.iter_mut().skip(count) {
+                    let key = match translated {
+                        egui::Event::Copy => egui::Key::C,
+                        egui::Event::Cut => egui::Key::X,
+                        _ => continue,
+                    };
+                    if let Some(id) = self.egui_ctx.memory(|memory| memory.focused())
+                        && self
+                            .egui_ctx
+                            .data(|d| d.get_temp::<epi::RawControlKeys>(id))
+                            .is_some()
+                    {
+                        *translated = egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: event.repeat,
+                            modifiers: m,
+                        };
+                    }
+                }
+            }
+        }
+        response
     }
 
     pub fn pre_update(&mut self) {

@@ -3,6 +3,7 @@ import {
   Alert,
   BackHandler,
   Keyboard,
+  type GestureResponderEvent,
   Pressable,
   ScrollView,
   StatusBar,
@@ -15,6 +16,7 @@ import type { TerminalSize } from '../../src/shared/remote-terminal';
 import { DARK_TERMINAL, LIGHT_TERMINAL } from '../../src/shared/terminal-colors';
 import { AgentMark, Icon } from './icons';
 import { Appear, Spin } from './motion';
+import { needsLegacyTap } from './terminal';
 import {
   TerminalView,
   type HeldKey,
@@ -24,7 +26,6 @@ import {
 import {
   Button,
   Palette,
-  Rounded,
   Sheet,
   useInsets,
   useKeyboardSpace,
@@ -33,7 +34,7 @@ import {
 
 export type TerminalTab = {
   id: string;
-  /** Its word in the pill. An agent shows its mark instead. */
+  /** The pane name. Numbered shells use a short label on the tab bar. */
   label: string;
   agent?: string;
   title: string;
@@ -85,17 +86,19 @@ const ARROWS = ['←', '↑', '↓', '→'];
 
 // A terminal of few columns stays in the middle of a wide screen. Its text does not grow without end.
 const WIDEST_CELL = 11;
+const SCREEN_INSET = 6;
 
-/**
- * A terminal over the whole screen, light or dark as the phone is. The pill at the bottom moves between the agent's
- * terminals, with its Chat first. The page opens watching: keys go to the terminal only after Type.
- */
+/** One terminal at a time. A tap can start typing only while this pane has a writer. */
 export function TerminalPage(props: {
+  /** While Chat is in front, the grid stays live but takes no gestures, keys or Back actions. */
+  visible?: boolean;
   tabs: TerminalTab[];
   open: string;
   feed?: TerminalFeed;
   /** A question over the terminal, in a card of its own. */
   card?: React.ReactNode;
+  /** A live approval has no keyboard shortcut in the agent's prompt. */
+  approvalId?: string;
   onOpen(id: string): void;
   /** Left out, there is no way to open another terminal here. */
   onAdd?(): void;
@@ -104,13 +107,11 @@ export function TerminalPage(props: {
   onRemove?(): void;
   onChat(): void;
   onClose(): void;
-  onTextSize(step: 1 | -1): void;
+  onTextSize?(step: 1 | -1): void;
   /** What else the menu offers for the terminal that is open. */
   actions?: { title: string; run(): void }[];
   /** Starts with the keyboard up: a terminal that was opened to type in. */
   typeAtOnce?: boolean;
-  /** How many of the terminal's columns the width holds. The rest is reached by sliding. Left out, it holds them all. */
-  across?: number;
   /** Words over the bar, with something to press when there is something to do. */
   notice?: { text: string; action?: { title: string; run(): void } };
 }) {
@@ -122,10 +123,12 @@ export function TerminalPage(props: {
 }
 
 function Page({
+  visible = true,
   tabs,
   open,
   feed,
   card,
+  approvalId,
   onOpen,
   onAdd,
   embedded = false,
@@ -135,18 +138,18 @@ function Page({
   onTextSize,
   actions = [],
   typeAtOnce = false,
-  across,
   notice,
 }: React.ComponentProps<typeof TerminalPage>) {
   const { s, colors, isDark } = useTheme();
   const insets = useInsets();
   const keyboard = useKeyboardSpace();
   const terminal = useRef<TerminalHandle>(null);
-  const pill = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const [typing, setTyping] = useState(false);
+  const tabStrip = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [focused, setFocused] = useState<string>();
+  const canType = visible && !!feed?.input;
+  const typing = canType && focused === open;
   const [held, setHeld] = useState<HeldKey[]>([]);
   const [menu, setMenu] = useState(false);
-  const [room, setRoom] = useState(0);
   const tab = tabs.find(item => item.id === open) ?? tabs[0];
   const { width, height } = useWindowDimensions();
   // Sideways there is room beside the terminal for the card, and none under it.
@@ -157,21 +160,29 @@ function Page({
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
+    if (!visible) {
+      setMenu(false);
+      return;
+    }
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       close.current();
       return true;
     });
     // Putting the keyboard away ends typing.
     const away = Keyboard.addListener('keyboardDidHide', () => {
-      if (!asking.current) setTyping(false);
+      if (!asking.current) setFocused(undefined);
     });
     return () => {
       back.remove();
       away.remove();
     };
-  }, []);
-  const canType = !!feed?.input;
-  useEffect(() => setTyping(typeAtOnce && canType), [open, typeAtOnce, canType]);
+  }, [visible]);
+  useEffect(() => {
+    setFocused(typeAtOnce && canType ? open : undefined);
+  }, [open, typeAtOnce, canType]);
+  useEffect(() => {
+    if (visible && approvalId) setFocused(undefined);
+  }, [visible, approvalId]);
   useEffect(() => {
     if (!typing) setHeld([]);
   }, [typing]);
@@ -196,6 +207,15 @@ function Page({
     setMenu(false);
     run();
   };
+  const requestInput = () => {
+    if (canType && !menu && !asking.current) setFocused(open);
+  };
+  // Earlier runtime 3 installs can receive this bundle before the native tap event.
+  const legacyTap = useRef<{ x: number; y: number; at: number } | undefined>(undefined);
+  const moved = ({ nativeEvent: e }: GestureResponderEvent) => {
+    const tap = legacyTap.current;
+    return !tap || e.touches.length > 1 || Math.hypot(e.pageX - tap.x, e.pageY - tap.y) > 8;
+  };
   const screen = feed ? (
     <Screen
       key={feed.key}
@@ -204,6 +224,7 @@ function Page({
       terminal={terminal}
       typing={typing}
       held={held}
+      onRequestInput={requestInput}
       onHeldUsed={() => setHeld([])}
       onUnsafePaste={askToPaste}
       onTextSize={onTextSize}
@@ -255,26 +276,25 @@ function Page({
       </>}
       <View style={[styles.body, sideways && styles.row]}>
         <View
+          {...(needsLegacyTap && canType && !typing && {
+            onTouchStart: ({ nativeEvent: e }: GestureResponderEvent) => {
+              legacyTap.current = e.touches.length === 1 ? { x: e.pageX, y: e.pageY, at: e.timestamp } : undefined;
+            },
+            onTouchMove: (e: GestureResponderEvent) => { if (moved(e)) legacyTap.current = undefined; },
+            onTouchCancel: () => { legacyTap.current = undefined; },
+            onTouchEnd: (e: GestureResponderEvent) => {
+              const tap = legacyTap.current;
+              legacyTap.current = undefined;
+              if (tap && !e.nativeEvent.touches.length && e.nativeEvent.timestamp - tap.at < 300 &&
+                  Math.hypot(e.nativeEvent.pageX - tap.x, e.nativeEvent.pageY - tap.y) <= 8) requestInput();
+            },
+          })}
           style={[
             styles.screen,
-            feed && { maxWidth: (across ?? feed.cols) * WIDEST_CELL },
+            feed && { maxWidth: feed.cols * WIDEST_CELL + 2 * SCREEN_INSET },
           ]}
         >
-          {across === undefined ? (
-            screen
-          ) : (
-            <ScrollView
-              horizontal
-              bounces={false}
-              overScrollMode="never"
-              onLayout={({ nativeEvent }) => setRoom(nativeEvent.layout.width)}
-              contentContainerStyle={{
-                width: room * Math.max(1, (feed?.cols ?? 0) / across),
-              }}
-            >
-              {room ? screen : null}
-            </ScrollView>
-          )}
+          {screen}
         </View>
         {card && !typing ? (
           <Appear
@@ -316,85 +336,75 @@ function Page({
           onKey={(key, withKeys) => terminal.current?.press(key, withKeys)}
           onText={text => terminal.current?.type(text)}
           onPaste={() => terminal.current?.paste(false)}
-          onDone={() => setTyping(false)}
+          onDone={() => setFocused(undefined)}
         />
       ) : (
-        <View style={styles.bar}>
-          <View
-            style={[
-              styles.pill,
-              { backgroundColor: colors.raised, borderColor: colors.line },
-            ]}
+        <View style={[styles.bar, { borderColor: colors.line }]}>
+          <ScrollView
+            ref={tabStrip}
+            horizontal
+            style={styles.tabStrip}
+            showsHorizontalScrollIndicator={false}
+            accessibilityRole="tablist"
+            contentContainerStyle={styles.tabs}
+            onContentSizeChange={() => {
+              if (tab.id === tabs[tabs.length - 1].id)
+                tabStrip.current?.scrollToEnd({ animated: false });
+            }}
           >
-            <ScrollView
-              ref={pill}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              accessibilityRole="tablist"
-              contentContainerStyle={styles.pillTabs}
-              // A terminal that was just opened is the last one.
-              onContentSizeChange={() => {
-                if (tab.id === tabs[tabs.length - 1].id)
-                  pill.current?.scrollToEnd({ animated: false });
-              }}
-            >
-              {!embedded && <PillTab label="Chat" onPress={onChat}>
-                <Icon name="geniChat" size={19} color={colors.muted} />
-              </PillTab>}
-              {tabs.map(item => (
-                <PillTab
+            {!embedded && (
+              <PaneTab label="Chat" onPress={onChat}>
+                <Icon name="geniChat" size={16} color={colors.muted} />
+              </PaneTab>
+            )}
+            {tabs.map(item => {
+              const selected = item.id === tab.id;
+              const number = /^Terminal (\d+)$/.exec(item.label)?.[1];
+              const ink = selected ? colors.accent : colors.muted;
+              return (
+                <PaneTab
                   key={item.id}
                   label={item.agent ? item.title : item.label}
-                  selected={item.id === tab.id}
-                  state={embedded || item.id === tab.id ? undefined : item.state}
+                  selected={selected}
+                  state={embedded || selected ? undefined : item.state}
                   onPress={() => onOpen(item.id)}
                 >
                   {item.agent ? (
-                    <View style={styles.tabLabel}>
-                      <AgentMark agent={item.agent} size={embedded ? 16 : 22} bare />
-                      {embedded && <Text numberOfLines={1} style={[s.small, {color: item.id === tab.id ? colors.accent : colors.ink}]}>{item.label}</Text>}
-                    </View>
-                  ) : (
+                    <AgentMark agent={item.agent} size={14} bare />
+                  ) : number ? (
+                    <Text style={[s.mono, styles.prompt, { color: ink }]}>{'>_'}</Text>
+                  ) : null}
+                  {(!item.agent || embedded) && (
                     <Text
-                      maxFontSizeMultiplier={1.3}
-                      style={[
-                        s.mono,
-                        {
-                          color:
-                            item.id === tab.id ? colors.accent : colors.ink,
-                        },
-                      ]}
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={1.25}
+                      style={[s.small, styles.tabText, { color: ink }]}
                     >
-                      {item.label}
+                      {number ?? item.label}
                     </Text>
                   )}
-                </PillTab>
-              ))}
-            </ScrollView>
-          </View>
-          {!!onRemove && <Round label="Close pane" onPress={onRemove}>
-            <Icon name="close" size={17} color={colors.ink} />
-          </Round>}
-          {onAdd ? (
-            <Round label={embedded ? 'Add terminal' : 'New terminal'} onPress={onAdd}>
-              <Icon name="plus" size={19} color={colors.ink} />
-            </Round>
-          ) : null}
-          {feed?.input ? (
-            <Round label="Type in the terminal" onPress={() => setTyping(true)}>
-              <Text maxFontSizeMultiplier={1.3} style={s.label}>
-                Type
-              </Text>
-            </Round>
-          ) : null}
+                </PaneTab>
+              );
+            })}
+          </ScrollView>
+          {onAdd && (
+            <BarButton icon="plus" label={embedded ? 'Add terminal' : 'New terminal'} onPress={onAdd} />
+          )}
+          {onRemove && (
+            <View style={styles.trailing}>
+              <BarButton icon="close" label="Close pane" onPress={onRemove} />
+            </View>
+          )}
         </View>
       )}
       <Sheet open={menu} onClose={() => setMenu(false)}>
         <Text accessibilityRole="header" style={s.h2}>
           {tab.title}
         </Text>
-        <Button title="Larger text" onPress={() => onTextSize(1)} />
-        <Button title="Smaller text" onPress={() => onTextSize(-1)} />
+        {onTextSize && <>
+          <Button title="Larger text" onPress={() => onTextSize(1)} />
+          <Button title="Smaller text" onPress={() => onTextSize(-1)} />
+        </>}
         {actions.map(action => (
           <Button
             key={action.title}
@@ -415,6 +425,7 @@ function Screen({
   terminal,
   typing,
   held,
+  onRequestInput,
   onHeldUsed,
   onUnsafePaste,
   onTextSize,
@@ -424,9 +435,10 @@ function Screen({
   terminal: React.RefObject<TerminalHandle | null>;
   typing: boolean;
   held: HeldKey[];
+  onRequestInput(): void;
   onHeldUsed(): void;
   onUnsafePaste(): void;
-  onTextSize(step: 1 | -1): void;
+  onTextSize?(step: 1 | -1): void;
 }) {
   const leave = useRef<() => void>(undefined);
   useEffect(() => () => leave.current?.(), []);
@@ -434,6 +446,7 @@ function Screen({
     <TerminalView
       ref={terminal}
       accessibilityLabel={name}
+      accessibilityHint={feed.input ? 'Tap to type in the terminal' : undefined}
       style={styles.terminal}
       cols={feed.cols}
       rows={feed.rows}
@@ -444,11 +457,14 @@ function Screen({
         if (terminal.current)
           leave.current ??= feed.watch(terminal.current, { cols, rows });
       }}
-      onInput={({ nativeEvent }) => feed.input?.(nativeEvent.text)}
+      onRequestInput={needsLegacyTap ? undefined : onRequestInput}
+      onInput={({ nativeEvent }) => {
+        if (typing || nativeEvent.wheel === true) feed.input?.(nativeEvent.text);
+      }}
       onModifiersUsed={onHeldUsed}
       onUnsafePaste={onUnsafePaste}
       onTextSize={({ nativeEvent }) =>
-        onTextSize(nativeEvent.step > 0 ? 1 : -1)
+        onTextSize?.(nativeEvent.step > 0 ? 1 : -1)
       }
     />
   );
@@ -484,33 +500,38 @@ function KeyRow({
     press: () => void,
     down?: boolean,
   ) => (
-    <Rounded key={name} radius={8}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={name}
-        accessibilityState={down === undefined ? undefined : { selected: down }}
-        android_ripple={{ color: colors.line }}
-        onPress={press}
-        style={[
-          styles.key,
-          { backgroundColor: down ? colors.accent : colors.raised },
-        ]}
-      >
-        <Text
-          maxFontSizeMultiplier={1.2}
+    <Pressable
+      key={name}
+      accessibilityRole="button"
+      accessibilityLabel={name}
+      accessibilityState={down === undefined ? undefined : { selected: down }}
+      onPress={press}
+      style={styles.control}
+    >
+      {({ pressed }) => (
+        <View
           style={[
-            s.mono,
-            ARROWS.includes(label) && styles.arrow,
-            { color: down ? colors.bg : colors.ink },
+            styles.key,
+            (pressed || down) && { backgroundColor: colors.tint },
           ]}
         >
-          {label}
-        </Text>
-      </Pressable>
-    </Rounded>
+          <Text
+            maxFontSizeMultiplier={1.2}
+            style={[
+              s.mono,
+              styles.keyText,
+              ARROWS.includes(label) && styles.arrow,
+              { color: pressed || down ? colors.accent : colors.ink },
+            ]}
+          >
+            {label}
+          </Text>
+        </View>
+      )}
+    </Pressable>
   );
   return (
-    <View style={styles.keys}>
+    <View style={[styles.bar, { borderColor: colors.line }]}>
       <ScrollView
         horizontal
         keyboardShouldPersistTaps="always"
@@ -531,7 +552,7 @@ function KeyRow({
         )}
         {key('Paste', 'Paste', onPaste)}
       </ScrollView>
-      <Corner icon="down" label="Stop typing" onPress={onDone} />
+      <BarButton icon="down" label="Stop typing" onPress={onDone} />
     </View>
   );
 }
@@ -558,7 +579,7 @@ function StateMark({ state }: { state: TerminalTab['state'] }) {
   return <View style={[styles.mark, { backgroundColor: ink[state] }]} />;
 }
 
-function PillTab({
+function PaneTab({
   label,
   selected,
   state,
@@ -574,59 +595,54 @@ function PillTab({
   const { colors } = useTheme();
   const asks = state === 'waiting' || state === 'failed';
   return (
-    <Rounded radius={19}>
-      <Pressable
-        accessibilityRole="tab"
-        accessibilityLabel={
-          state === 'waiting' ? `${label}, waiting for you` : label
-        }
-        accessibilityState={{ selected: !!selected }}
-        android_ripple={{ color: colors.line }}
-        onPress={onPress}
-        style={[styles.pillTab, selected && { backgroundColor: colors.tint }]}
-      >
-        {children}
-        {asks ? (
-          <View
-            style={[
+    <Pressable
+      accessibilityRole="tab"
+      accessibilityLabel={state === 'waiting' ? `${label}, waiting for you` : label}
+      accessibilityState={{ selected: !!selected }}
+      onPress={onPress}
+      style={styles.control}
+    >
+      {({ pressed }) => (
+        <View style={[
+          styles.tab,
+          selected ? { backgroundColor: colors.tint } : pressed && { backgroundColor: colors.raised },
+        ]}>
+          {children}
+          {asks && (
+            <View style={[
               styles.badge,
-              {
-                backgroundColor:
-                  state === 'waiting' ? colors.wait : colors.danger,
-              },
-            ]}
-          />
-        ) : null}
-      </Pressable>
-    </Rounded>
+              { backgroundColor: state === 'waiting' ? colors.wait : colors.danger },
+            ]} />
+          )}
+        </View>
+      )}
+    </Pressable>
   );
 }
 
-function Round({
+function BarButton({
+  icon,
   label,
   onPress,
-  children,
 }: {
+  icon: 'plus' | 'close' | 'down';
   label: string;
   onPress(): void;
-  children: React.ReactNode;
 }) {
   const { colors } = useTheme();
   return (
-    <Rounded radius={23}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        android_ripple={{ color: colors.line }}
-        onPress={onPress}
-        style={[
-          styles.round,
-          { backgroundColor: colors.raised, borderColor: colors.line },
-        ]}
-      >
-        {children}
-      </Pressable>
-    </Rounded>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={styles.control}
+    >
+      {({ pressed }) => (
+        <View style={[styles.key, pressed && { backgroundColor: colors.raised }]}>
+          <Icon name={icon} size={icon === 'close' ? 15 : 17} color={colors.muted} />
+        </View>
+      )}
+    </Pressable>
   );
 }
 
@@ -655,7 +671,6 @@ function Corner({
 
 const styles = StyleSheet.create({
   page: { elevation: 24 },
-  tabLabel: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 165 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -680,10 +695,11 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
     marginHorizontal: 'auto',
-    paddingHorizontal: 8,
+    minWidth: 0,
+    paddingHorizontal: SCREEN_INSET,
     overflow: 'hidden',
   },
-  terminal: { flex: 1 },
+  terminal: { flex: 1, marginHorizontal: 6 },
   cardFrame: { paddingHorizontal: 12, paddingTop: 8 },
   cardBeside: { width: 340, alignSelf: 'flex-end' },
   card: { borderWidth: 1, borderRadius: 14, padding: 14, gap: 10 },
@@ -692,51 +708,34 @@ const styles = StyleSheet.create({
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 6,
   },
-  pill: { flexShrink: 1, borderWidth: 1, borderRadius: 23, overflow: 'hidden' },
-  pillTabs: { padding: 3, gap: 2 },
-  pillTab: {
-    minWidth: 46,
-    height: 38,
-    paddingHorizontal: 12,
-    borderRadius: 19,
+  tabStrip: { flexShrink: 1, flexGrow: 0 },
+  tabs: { alignItems: 'center', gap: 2 },
+  control: { minWidth: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  tab: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  badge: {
-    position: 'absolute',
-    top: 6,
-    right: 8,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  round: {
-    minWidth: 46,
-    height: 46,
-    paddingHorizontal: 13,
-    borderWidth: 1,
-    borderRadius: 23,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  keys: { flexDirection: 'row', alignItems: 'center' },
-  keyList: {
-    alignItems: 'center',
-    gap: 6,
+    minWidth: 36,
+    height: 28,
     paddingHorizontal: 8,
-    paddingVertical: 5,
+    gap: 5,
+    borderRadius: 6,
   },
-  arrow: { fontSize: 19, lineHeight: 22 },
+  tabText: { maxWidth: 110 },
+  prompt: { fontSize: 11, letterSpacing: -1 },
+  badge: { position: 'absolute', top: 2, right: 2, width: 6, height: 6, borderRadius: 3 },
+  trailing: { marginLeft: 'auto' },
+  keyList: { alignItems: 'center' },
+  keyText: { fontSize: 12 },
+  arrow: { fontSize: 18, lineHeight: 22 },
   key: {
-    minWidth: 42,
-    height: 40,
-    paddingHorizontal: 10,
-    borderRadius: 8,
+    minWidth: 36,
+    height: 28,
+    paddingHorizontal: 6,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },

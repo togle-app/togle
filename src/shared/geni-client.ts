@@ -1,3 +1,5 @@
+import { noticeHabits, noticeInsights } from './geni-notices'
+
 /** Shared interaction state for the desktop panel and native phone tab.
  * One instance per selected host. No localStorage copy of private drafts. */
 import {
@@ -83,9 +85,26 @@ export function displayState(view?: GeniSnapshot): 'online' | 'paused' | 'offlin
 export function otherNotices(view?: GeniSnapshot): number {
   return view?.spaces?.reduce((n, item) => n + (!item.current && item.status === 'online' ? item.count : 0), 0) || 0
 }
+export function noticeKeys(view: GeniSnapshot): string[] {
+  const keys = noticeInsights(view)
+    .map(i => {
+      // Session versions also change on reconnect, permission and usage updates.
+      // A still-pending decision only becomes unread for a new request.
+      if (i.kind !== 'waiting' && i.kind !== 'question' && i.kind !== 'overlap' && i.kind !== 'failure') return i.id
+      const sources = i.sources.slice().sort().map(id => {
+        const session = view.sessions.find(s => s.id === id)
+        if (!session) return id
+        if (session.requests.length) return [id, session.requests.map(q => [q.id, q.kind, q.text])]
+        return i.kind === 'overlap' ? id : [id, session.at, session.line]
+      })
+      return JSON.stringify([i.kind, sources])
+    })
+  const habits = noticeHabits(view)
+  if (habits.length) keys.push('habits/' + habits.map(h => h.id).sort().join('/'))
+  return keys
+}
 export function noticeCount(view?: GeniSnapshot): number {
-  return !view || displayState(view) !== 'online' ? 0 :
-    view.insights.filter(i => i.kind !== 'meeting' && i.kind !== 'capacity' || i.priority < 6).length + Number(!!view.memory?.enabled && view.memory.habits.some(h => !h.muted && h.action))
+  return !view || displayState(view) !== 'online' ? 0 : view.notices?.count ?? noticeKeys(view).length
 }
 export const agentScope = (view: GeniSnapshot) => {
   const devices = new Set([...view.workers, ...view.sessions].filter(s => s.online).map(s => s.device))
@@ -511,6 +530,25 @@ export class GeniClient {
     return response.data
   }
 
+  private readingNotices?: string
+  /** A passive receipt must never lock the composer or block a UI tool. */
+  readNotices = async () => {
+    const { view, mode, offline } = this.state
+    const version = view?.notices?.version
+    if (!view || !version || !noticeCount(view) || offline || this.disposed || mode !== 'agents' ||
+      this.readingNotices === version || this.readingChat?.() === false) return
+    this.readingNotices = version
+    try {
+      const request = { id: geniRequestId(), epoch: view.epoch, change: { op: 'read-notices' as const, version } }
+      await this.dispatch({ op: 'change', request })
+      if (!this.disposed && this.state.view?.epoch === view.epoch) await this.refresh()
+    } catch {
+      // Leave the badge intact until the current client can confirm this view.
+    } finally {
+      if (this.readingNotices === version) this.readingNotices = undefined
+    }
+  }
+
   change = async (change: GeniCommand | GeniOwnerCommand, epoch?: string, quiet = false): Promise<GeniResult | undefined> => {
     const view = this.state.view
     if (!view) return
@@ -838,7 +876,7 @@ export class GeniClient {
         const usual = view.memory?.enabled && view.memory.defaultMeeting
         if (usual) {
           draft.minutes = usual.minutes
-          if (view.calendars.some(c => c.connected && c.id === usual.calendar)) draft.calendar = usual.calendar
+          if (view.calendars.some(c => c.connected && !c.agent && c.id === usual.calendar)) draft.calendar = usual.calendar
         }
         if (this.calendar) this.openCalendar({mode:'new',draft})
         else go({page:'event',draft})

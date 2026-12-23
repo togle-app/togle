@@ -6,6 +6,74 @@ mac_release_tag() {
         case "$1" in *[!a-z0-9.-]*) return 1 ;; esac
 }
 
+mac_release_channel() {
+    case "$1" in
+        dev) mac_app_name='Togle Native Dev'; mac_bundle_id=app.togle.native.dev; mac_state_name='Togle Native Dev' ;;
+        beta) mac_app_name='Togle Beta'; mac_bundle_id=io.togle.app.beta; mac_state_name='Togle Native Beta' ;;
+        stable) mac_app_name='Togle'; mac_bundle_id=io.togle.app; mac_state_name='Togle Native' ;;
+        *) mac_release_fail 'Choose dev, beta or stable for the Native Mac channel.' ;;
+    esac
+}
+
+mac_release_channel_tag() {
+    mac_release_tag "$2" || return 1
+    case "$1:$2" in
+        dev:*|beta:*-beta.*) return 0 ;;
+        stable:*-beta.*) return 1 ;;
+        stable:*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+mac_release_short_version() (
+    version=${1#v}
+    printf '%s\n' "${version%%-beta.*}"
+)
+
+mac_release_build_version() {
+    printf '%s\n' "$1" | LC_ALL=C grep -Eq '^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]?)){0,2}$' &&
+        case "$1" in *[!0-9.]*) return 1 ;; esac
+}
+
+mac_release_newer_build() {
+    mac_release_build_version "$1" && mac_release_build_version "$2" || return 1
+    LC_ALL=C awk -v next_build="$1" -v previous="$2" 'BEGIN {
+        split(next_build, next_parts, "[.]")
+        split(previous, previous_parts, "[.]")
+        for (i = 1; i <= 3; i++) {
+            if (next_parts[i]+0 != previous_parts[i]+0) exit !(next_parts[i]+0 > previous_parts[i]+0)
+        }
+        exit 1
+    }'
+}
+
+mac_release_check_metadata() (
+    app=$1 channel=$2 expected_tag=${3:-}
+    mac_release_channel "$channel"
+    [ "${app##*/}" = "$mac_app_name.app" ] || mac_release_fail "Choose the signed $mac_app_name app."
+    plist="$app/Contents/Info.plist"
+    actual_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
+    [ "$actual_id" = "$mac_bundle_id" ] || mac_release_fail 'The Native Mac app has a different channel identifier.'
+    marker="$app/Contents/Resources/native-channel"
+    if [ "$channel" = dev ]; then
+        [ ! -e "$marker" ] && [ ! -L "$marker" ] || mac_release_fail 'The Native Mac Dev app has a release channel marker.'
+        exit 0
+    fi
+    [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(cat "$marker")" = "$channel" ] ||
+        mac_release_fail 'The Native Mac app has a different release channel marker.'
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$plist")" = "$mac_app_name" ] &&
+        [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = togle-native-terminal ] ||
+        mac_release_fail 'The Native Mac app declares a different name or executable.'
+    tag=$(/usr/libexec/PlistBuddy -c 'Print :TogleReleaseTag' "$plist")
+    mac_release_channel_tag "$channel" "$tag" && { [ -z "$expected_tag" ] || [ "$tag" = "$expected_tag" ]; } ||
+        mac_release_fail 'The Native Mac app has a different release tag.'
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$(mac_release_short_version "$tag")" ] ||
+        mac_release_fail 'The Native Mac app version does not match its release tag.'
+    build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
+    mac_release_build_version "$build" || mac_release_fail 'The Native Mac app has an invalid build version.'
+    printf '%s\n' "$build"
+)
+
 mac_release_revision() {
     [ "${#1}" -eq 64 ] || return 1
     case "$1" in *[!0-9a-f]*) return 1 ;; esac
@@ -21,15 +89,16 @@ mac_release_copy() (
 )
 
 mac_release_index() (
-    archive=$1 output=$2
+    archive=$1 output=$2 channel=${3:-dev}
+    mac_release_channel "$channel"
     size=$(LC_ALL=C wc -c <"$archive")
     [ "$size" -gt 0 ] && [ "$size" -le 805306368 ] ||
         mac_release_fail "The Native Mac archive has an invalid size."
     LC_ALL=C unzip -Z -l "$archive" >"$output.index" ||
         mac_release_fail "Could not read the Native Mac archive."
-    LC_ALL=C awk '
+    LC_ALL=C awk -v app="$mac_app_name" -v channel="$channel" '
         BEGIN {
-            a = "Togle Native Dev.app/"
+            a = app ".app/"
             c = a "Contents/"
             dirs[a] = dirs[c] = dirs[c "MacOS/"] = dirs[c "Helpers/"] = 1
             dirs[c "Frameworks/"] = dirs[c "Resources/"] = dirs[c "_CodeSignature/"] = 1
@@ -38,6 +107,7 @@ mac_release_index() (
             max[c "Resources/native-revision"] = 65
             max[c "Info.plist"] = 65536
             max[c "_CodeSignature/CodeResources"] = max[c "CodeResources"] = 1048576
+            if (channel != "dev") max[c "Resources/native-channel"] = 16
         }
         NR == 1 && /^Archive:/ { next }
         NR == 2 && /^Zip file size:/ && $NF ~ /^[0-9]+$/ { entries = $NF; next }
@@ -63,8 +133,9 @@ mac_release_index() (
 )
 
 mac_release_stage() (
-    trusted_host=$1 tag=$2 arch=$3 manifest=$4 signature=$5 asset=$6 stage=$7
-    mac_release_tag "$tag" || mac_release_fail "Invalid release tag."
+    trusted_host=$1 tag=$2 arch=$3 manifest=$4 signature=$5 asset=$6 stage=$7 channel=${8:-dev}
+    mac_release_channel "$channel"
+    mac_release_channel_tag "$channel" "$tag" || mac_release_fail 'The release tag does not match the Native Mac channel.'
     case "$arch" in arm64|x64) ;; *) mac_release_fail "Unsupported Native Mac release architecture." ;; esac
     name="Togle-Native-${tag#v}-$arch-mac.zip"
     [ "${asset##*/}" = "$name" ] || mac_release_fail "Choose the Native Mac bundle for $tag and $arch."
@@ -77,7 +148,7 @@ mac_release_stage() (
 
     # The release has two Mach-O executables, one dylib, the signature resources and
     # the stapled ticket. Extract only these regular files to fixed paths.
-    mac_release_index "$snapshot" "$stage/files" || exit 1
+    mac_release_index "$snapshot" "$stage/files" "$channel" || exit 1
     published="$stage/published"
     mkdir "$published"
     tab=$(printf '\t')
@@ -92,7 +163,7 @@ mac_release_stage() (
             mac_release_fail "A Native Mac app file differs from its archived size."
         case "$entry" in */MacOS/togle-native-terminal|*/Helpers/togle-native-host) chmod 700 "$destination" ;; esac
     done <"$stage/files"
-    contents="$published/Togle Native Dev.app/Contents"
+    contents="$published/$mac_app_name.app/Contents"
     revision=$(cat "$contents/Resources/native-revision")
     mac_release_revision "$revision" || mac_release_fail "Invalid Native Mac app revision."
     checksum=$(shasum -a 256 "$snapshot")
@@ -104,16 +175,18 @@ mac_release_stage() (
 
 # The caller holds the per-cache publication lock on macOS.
 mac_release_publish() (
-    stage=$1 cache=$2 revision=$3
+    stage=$1 cache=$2 revision=$3 channel=${4:-dev}
+    mac_release_channel "$channel"
     mac_release_revision "$revision" || mac_release_fail "Invalid Native Mac app revision."
     destination="$cache/$revision"
     published="$stage/published"
     if [ -e "$destination" ] || [ -L "$destination" ]; then
-        [ -d "$destination/Togle Native Dev.app" ] && [ ! -L "$destination" ] &&
+        [ -d "$destination/$mac_app_name.app" ] && [ ! -L "$destination" ] &&
+            [ ! -L "$destination/$mac_app_name.app" ] &&
             cmp -s "$published/archive.sha256" "$destination/archive.sha256" ||
             mac_release_fail "A different archive already occupies this Native Mac revision."
     else
         mv "$published" "$destination" || mac_release_fail "Could not publish the verified Native Mac app."
     fi
-    printf '%s\n' "$destination/Togle Native Dev.app"
+    printf '%s\n' "$destination/$mac_app_name.app"
 )

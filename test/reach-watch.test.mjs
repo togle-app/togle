@@ -73,19 +73,23 @@ function page() {
   }
 }
 
-test('a phone with control watches a real terminal as it is on the computer', async t => {
+test('a phone watches the same real terminal at its own width while the desktop resizes', async t => {
   const { hub, computer, phone, folder, key, id } = await world(t)
   const view = page()
   const stop = phone.watchTerminal(id, key, { cols: 52, rows: 40 }, view)
   await until(() => view.text().includes('ready>'), 'the screen on the phone')
-  assert.deepEqual(view.seen.sizes, ['120x32'], 'an open terminal keeps the size it has on the computer')
+  assert.equal(view.screen.cols, 52)
+  assert.deepEqual((await hub.watchTerminal(key, folder)).size(), { cols: 120, rows: 32 })
+  const first = view.seen.resets
 
   hub.terminalWrite(key, 'typed on the computer\r')
   await until(() => view.text().includes('heard: typed on the computer'), 'live output')
   hub.terminalResize(key, 90, 25)
-  await until(() => view.seen.sizes.at(-1) === '90x25', 'the new size')
+  assert.deepEqual((await hub.watchTerminal(key, folder)).size(), { cols: 90, rows: 25 })
   hub.terminalWrite(key, 'after the resize\r')
-  await until(() => view.text().includes('heard: after the resize'), 'output after the resize')
+  // The agent writes its reply and the next prompt separately. Wait for
+  // both before comparing the live phone view to the desktop snapshot.
+  await until(() => view.text().endsWith('heard: after the resize\nready>'), 'output and prompt after the resize')
   const onComputer = page()
   onComputer.screen.resize(90, 25)
   await onComputer.draw({ data: (await (await hub.watchTerminal(key, folder)).snapshot()).text })
@@ -93,7 +97,11 @@ test('a phone with control watches a real terminal as it is on the computer', as
 
   // Watching holds nothing: a desktop can still take the keyboard, and it is the one that decides the size.
   const desktop = await hub.acquireRemoteTerminal(key, folder, { cols: 100, rows: 30 })
-  await until(() => view.seen.sizes.at(-1) === '100x30', 'the size of the desktop')
+  assert.deepEqual((await hub.watchTerminal(key, folder)).size(), { cols: 100, rows: 30 })
+  desktop.write('after desktop took over\r')
+  await until(() => view.text().includes('heard: after desktop took over'), 'output from the desktop')
+  assert.equal(view.screen.cols, 52)
+  assert.equal(view.seen.resets, first, 'desktop resizes do not reset the phone')
   desktop.close()
   assert.equal(computer.state().acted.filter(item => item.what === 'Watched a terminal').length, 1)
   assert.equal(view.seen.ended, undefined)
@@ -136,6 +144,7 @@ test('an explicit phone terminal grant types in the right session, creates a sam
   await until(() => !!write, 'the extra shell keyboard')
   write('pwd\r')
   await until(() => other.text().includes(path.basename(folder)), 'the agent folder in the project shell')
+  assert.equal(other.screen.cols, 64, 'a same-folder shell also fits the phone')
   stale('stale-tab\r')
   assert.ok(!hub.terminalRead(key).text.includes('stale-tab'))
   await change(token, shell)
@@ -328,6 +337,44 @@ class ScreenAgent {
     return task
   }
 }
+
+test('each Codex client can scroll and edit its own prompt with a current grant while a shared PTY stays exclusive', async t => {
+  const agent = new ScreenAgent('codex')
+  const hub = new RunnerHub({ backends: [agent], changed() {} })
+  t.after(() => hub.dispose())
+  const folder = os.tmpdir()
+  const { key } = await hub.start({ runner: 'codex', folder, prompt: 'Go' })
+  const { task } = agent
+  const desktopKeys = [], phoneKeys = []
+  let grant = true
+  const desktop = await hub.acquireRemoteTerminal(key, folder, { cols: 150, rows: 50 })
+  task.terminal.write = text => desktopKeys.push(text)
+  const size = { cols: 52, rows: 28 }
+  const shared = await hub.watchTerminal(key, folder, size, undefined, () => grant)
+  assert.throws(() => shared.write('shared'), /open on a desktop/)
+  shared.close()
+  let closed = 0
+  task.screen.phoneScreen = async (check, room) => {
+    check()
+    return { program: 9, size: () => room, read: () => ({ text: '', end: 0 }),
+      write: text => phoneKeys.push(text), close: async () => { closed++ } }
+  }
+  const phone = await hub.watchTerminal(key, folder, size, undefined, () => grant)
+  assert.deepEqual(phone.size(), size)
+  const wheel = '\x1b[<64;1;12M'
+  phone.write(wheel)
+  phone.write('my draft')
+  desktop.write('desktop draft')
+  assert.deepEqual(desktopKeys, ['desktop draft'])
+  assert.deepEqual(phoneKeys, [wheel, 'my draft'])
+  grant = false
+  assert.throws(() => phone.write(wheel), /only be watched/)
+  phone.close()
+  phone.close()
+  assert.equal(closed, 1)
+  assert.equal(desktop.active(), true)
+  desktop.close()
+})
 
 test('a look opens a closed screen only when that takes it from nobody', async t => {
   const agent = new ScreenAgent('claude')

@@ -1,12 +1,22 @@
+mod invite;
+mod problem;
+mod request;
+mod task_launch;
 use crate::{
     Courier, Identity, JoinedDevice, PeerExchange, PeerMessage, RelayAuthorization, RelayEndpoint,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::Deserialize;
+pub use invite::{DeviceInvite, InviteStep};
+pub use problem::{NotShared, Refused};
+use problem::{accepted, message};
+pub use request::{DevicePermission, DevicePrompt, DeviceRequest, DeviceReview};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use togle_session::{PairedQueue, TerminalNeed};
 
 #[derive(Clone, Deserialize)]
 pub struct DeviceTask {
@@ -14,18 +24,53 @@ pub struct DeviceTask {
     pub title: String,
     pub folder: String,
     pub state: String,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(rename = "nativeProfileLabel", default)]
+    pub profile_label: Option<String>,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: u64,
     #[serde(rename = "canRead", default)]
     pub can_read: bool,
     #[serde(default)]
     pub mine: bool,
     #[serde(rename = "canSend", default)]
     pub can_send: bool,
+    #[serde(rename = "canStop", default)]
+    pub can_stop: bool,
+    /// What the agent asks for on its own screen.
+    #[serde(rename = "waitingFor", default)]
+    waiting_for: Option<String>,
     #[serde(default)]
     pub pending: Vec<DeviceRequest>,
     #[serde(rename = "remoteTerminal", default)]
     pub remote_terminal: bool,
     #[serde(rename = "nativePanes", default)]
     pub native_panes: Option<Vec<DevicePane>>,
+    #[serde(default, rename = "nativeLinkedTask")]
+    pub linked_task: bool,
+    #[serde(default, rename = "nativeOpenTask")]
+    pub open_task: Option<bool>,
+    #[serde(default, rename = "nativeNotice")]
+    pub notice: Option<togle_session::DeviceNotice>,
+    /// Its agent runs in a window that Togle did not open.
+    #[serde(default, rename = "nativeElsewhere")]
+    pub elsewhere: bool,
+    #[serde(default)]
+    background: bool,
+}
+
+impl DeviceTask {
+    /// A conversation that nobody runs now, as far as its computer knows.
+    pub fn is_saved(&self) -> bool {
+        self.can_read && !self.mine && !self.elsewhere && rests(&self.state)
+    }
+}
+
+/// "stopped" is for a session that Togle ran. A conversation from outside Togle
+/// is "idle" while nobody works in it.
+pub fn rests(state: &str) -> bool {
+    matches!(state, "stopped" | "idle")
 }
 
 #[derive(Clone, Deserialize)]
@@ -34,79 +79,179 @@ pub struct DevicePane {
     pub label: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct DeviceTasks {
     pub tasks: Vec<DeviceTask>,
     #[serde(default, rename = "nativeProjectTasks")]
     pub project_tasks: bool,
     #[serde(default, rename = "nativeProjectInbox")]
     pub project_inbox: bool,
+    #[serde(default, rename = "nativeOpenInbox")]
+    pub open_inbox: Option<usize>,
     #[serde(default, rename = "nativeProjectCalendar")]
     pub project_calendar: bool,
     #[serde(default, rename = "nativeAgentSetup")]
     pub agent_setup: bool,
+    #[serde(default, rename = "nativeAgentUsage")]
+    pub agent_usage: Option<togle_session::AgentUsage>,
+    #[serde(default, rename = "nativeGeniQueries")]
+    geni_queries: bool,
 }
 
-#[derive(Deserialize)]
+/// Validate identity across the complete report before either client picks a
+/// session. A duplicate root or a shell shared by two items is ambiguous even
+/// when one of the rows would be hidden by a display filter.
+pub fn session_rows(report: &Value) -> Result<&[Value]> {
+    let rows = report["tasks"]
+        .as_array()
+        .filter(|rows| rows.len() <= 128)
+        .context("Invalid paired session list")?;
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let key = row["key"].as_str().context("Missing session key")?;
+        ensure!(
+            !key.trim().is_empty()
+                && key.len() <= 200
+                && !key.chars().any(char::is_control)
+                && seen.insert(key),
+            "Invalid or repeated session key"
+        );
+        if !row["nativeProfileLabel"].is_null() {
+            ensure!(
+                row["nativeProfileLabel"]
+                    .as_str()
+                    .is_some_and(togle_session::AgentProfile::valid_shared_name),
+                "Invalid account nickname"
+            );
+        }
+        if row["nativePanes"].is_null() {
+            continue;
+        }
+        let panes = row["nativePanes"]
+            .as_array()
+            .context("Invalid terminal list")?;
+        ensure!(
+            panes.len() < togle_session::MAX_TERMINAL_PANES
+                && (panes.is_empty() || row["remoteTerminal"] == true),
+            "Unexpected extra terminals"
+        );
+        for pane in panes {
+            let id = pane["id"].as_str().context("Missing terminal key")?;
+            let label = pane["label"].as_str().unwrap_or_default();
+            ensure!(
+                togle_session::SharedTerminalPane::valid_parts(id, label) && seen.insert(id),
+                "Invalid or repeated terminal key"
+            );
+        }
+    }
+    Ok(rows)
+}
+
+impl DeviceTasks {
+    fn from_reply(reply: Value) -> Result<Self> {
+        session_rows(&reply)?;
+        let can_act = reply["canAct"] != false;
+        let mut tasks: DeviceTasks =
+            serde_json::from_value(reply).context("The host sent an invalid session list")?;
+        tasks.tasks.retain(|task| !task.background);
+        if !tasks.project_inbox || tasks.open_inbox.is_some_and(|n| n > 40) {
+            tasks.open_inbox = None;
+        }
+        ensure!(
+            tasks
+                .agent_usage
+                .as_ref()
+                .is_none_or(togle_session::AgentUsage::valid),
+            "The host sent invalid agent usage"
+        );
+        for task in &mut tasks.tasks {
+            task.can_read |= task.mine;
+            if !can_act {
+                task.mine = false;
+                task.can_send = false;
+                task.can_stop = false;
+                task.pending.clear();
+            }
+            task.notice = task.notice.filter(|notice| {
+                tasks.geni_queries
+                    && task.mine
+                    && task.remote_terminal
+                    && task.state == "waiting"
+                    && task.key == notice.id.session.to_string()
+                    && !task.agent.eq_ignore_ascii_case("terminal")
+            });
+            task.linked_task &= tasks.project_tasks;
+            if !task.linked_task {
+                task.open_task = None;
+            }
+        }
+        ensure!(
+            tasks.tasks.iter().all(|task| task.title.len() <= 2000
+                && task.folder.len() <= 512
+                && task.agent.len() <= 256
+                && task.state.len() <= 64),
+            "The host sent an invalid session"
+        );
+        Ok(tasks)
+    }
+}
+
+#[derive(Clone, Deserialize)]
 pub struct ProjectTasks {
-    pub tasks: Vec<ProjectTask>,
+    pub tasks: Vec<togle_session::PairedProjectTask>,
     pub scheduled: Vec<ProjectSchedule>,
-}
-
-#[derive(Deserialize)]
-pub struct ProjectTask {
-    pub title: String,
-    pub done: bool,
-}
-
-#[derive(Deserialize)]
-pub struct ProjectSchedule {
-    pub title: String,
-    pub enabled: bool,
-    pub next: Option<i64>,
-    pub state: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct ProjectInboxItem {
-    pub title: String,
-    pub source: String,
-    pub next: String,
-    pub urgent: bool,
-}
-
-#[derive(Deserialize)]
-pub struct ProjectEvent {
-    pub title: String,
-    pub source: String,
-    pub when: String,
     #[serde(default)]
-    pub preparation: Option<String>,
+    pub schedule_setup: Option<togle_session::schedules::Setup>,
     #[serde(default)]
-    pub prepare: Option<ProjectPrepare>,
+    pub task_start: Option<togle_session::task_launch::Offer>,
 }
 
-#[derive(Deserialize)]
-pub struct ProjectPrepare {
-    pub meeting: u64,
-    pub working: bool,
-    #[serde(default)]
-    pub ready_for_review: bool,
-    #[serde(default)]
-    pub failed: bool,
-}
+pub use togle_session::schedules::remote::ProjectSchedule;
 
-#[derive(Deserialize)]
-struct Items<T> {
-    items: Vec<T>,
+pub use togle_session::group_reports::{
+    ProjectCalendar, ProjectEvent, ProjectInbox, ProjectInboxAgent, ProjectInboxItem,
+    ProjectPrepare,
+};
+/// Local dismissal stores an opaque key, never the shared Inbox text.
+pub fn inbox_suggestion_key(item: &ProjectInboxItem, device: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut key = Sha256::new();
+    for part in [device, &item.source, &item.title, &item.next] {
+        key.update((part.len() as u64).to_be_bytes());
+        key.update(part.as_bytes());
+    }
+    format!("{:x}", key.finalize())
 }
 
 #[derive(Deserialize)]
 pub struct DeviceChat {
+    #[serde(default)]
+    pub native_terminal: Option<bool>,
+    #[serde(default, rename = "native_continue")]
+    pub continuation: Option<togle_session::CliContinuation>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub working: Option<bool>,
+    #[serde(default)]
+    pub progress: Option<String>,
     pub task: String,
     pub activity: Vec<ChatLine>,
     #[serde(default, rename = "canSend")]
     pub can_send: Option<bool>,
+    #[serde(default, rename = "canStop")]
+    can_stop: Option<bool>,
+    /// Stop was pressed and the turn has not ended yet.
+    #[serde(default, rename = "native_stopping")]
+    pub stopping: bool,
+    /// A new message would wait until the agent can take it.
+    #[serde(default, rename = "native_holds")]
+    pub holds: bool,
+    #[serde(default, rename = "waitingFor")]
+    waiting_for: Option<String>,
+    /// The messages that the host holds for its agent.
+    #[serde(default, deserialize_with = "readable_queue")]
+    pub queue: Option<PairedQueue>,
     #[serde(default)]
     pub pending: Option<Vec<DeviceRequest>>,
     #[serde(default)]
@@ -119,6 +264,97 @@ pub struct DeviceChat {
     pub receipts: Option<Vec<DeviceReplyReceipt>>,
     #[serde(default)]
     pub native_image_upload: bool,
+    #[serde(default)]
+    pub native_quotes: bool,
+    #[serde(default)]
+    pub conversation: Option<String>,
+}
+
+/// A queue that this version cannot show must not hide the conversation.
+fn readable_queue<'de, D: Deserializer<'de>>(input: D) -> Result<Option<PairedQueue>, D::Error> {
+    let queue = serde_json::from_value(Value::deserialize(input)?);
+    Ok(queue.ok().filter(PairedQueue::valid))
+}
+
+impl DeviceChat {
+    /// Apply the current Chat report to this one session. Remote actions
+    /// still need a current grant and the owning host's confirmation.
+    pub fn update_session(&self, tasks: &mut [DeviceTask]) {
+        let Some(row) = tasks
+            .iter_mut()
+            .find(|row| row.key == self.task && row.can_read)
+        else {
+            return;
+        };
+        if let Some(available) = self.native_terminal {
+            row.remote_terminal = available;
+            if !available {
+                row.native_panes = None;
+            }
+        }
+        if let Some(state @ ("stopped" | "working" | "waiting" | "idle")) = self.state.as_deref() {
+            row.state = state.to_owned();
+            if state == "stopped" {
+                row.mine = false;
+            } else if self.can_send == Some(true) {
+                row.mine = true;
+            }
+        }
+        if let Some(send) = self.can_send {
+            row.can_send = send;
+        }
+        if let Some(stop) = self.can_stop {
+            row.can_stop = stop;
+            row.waiting_for.clone_from(&self.waiting_for);
+        }
+        if let Some(pending) = &self.pending {
+            row.pending.clone_from(pending);
+        }
+    }
+
+    /// The agent works on a turn that this phone may end.
+    pub fn can_stop(&self, row: Option<&DeviceTask>) -> bool {
+        self.can_send != Some(false)
+            && self
+                .can_stop
+                .unwrap_or_else(|| row.is_some_and(|row| row.can_stop && row.can_send))
+    }
+
+    /// What the agent asks for on its own screen, when no card here can
+    /// answer it.
+    pub fn asks(&self, row: Option<&DeviceTask>) -> Option<TerminalNeed> {
+        let state = self.state.as_deref();
+        let waits = state.or(row.map(|row| row.state.as_str())) == Some("waiting");
+        let requests = self.pending.as_deref();
+        let requests = requests.or(row.map(|row| row.pending.as_slice()));
+        let reason = self.waiting_for.as_deref();
+        let reason = reason.or(row.and_then(|row| row.waiting_for.as_deref()));
+        (waits && requests.is_none_or(<[_]>::is_empty)).then(|| TerminalNeed::reported(reason))
+    }
+
+    pub fn continue_offer(&self) -> Option<&togle_session::CliContinuation> {
+        self.continuation.as_ref().filter(|offer| {
+            self.state.as_deref().is_some_and(rests)
+                && self.working == Some(false)
+                && self.can_send == Some(false)
+                && self.pending.as_ref().is_some_and(Vec::is_empty)
+                && offer.valid_for(self.conversation.as_deref())
+        })
+    }
+
+    /// Use the long-lived conversation identity for device-local state.
+    /// Older hosts only provide the task key.
+    pub fn draft_key(&self) -> String {
+        Self::draft_key_for(&self.task, self.conversation.as_deref())
+    }
+    pub fn draft_key_for(task: &str, conversation: Option<&str>) -> String {
+        conversation.map_or_else(|| task.to_owned(), |tag| format!("thread/{tag}"))
+    }
+    pub fn supports_quotes(&self) -> bool {
+        // The original Electron protocol supports the separate quote field.
+        // Only early native hosts with receipts predate it.
+        self.native_quotes || self.receipts.is_none()
+    }
 }
 
 #[derive(Deserialize)]
@@ -137,37 +373,25 @@ pub enum DeviceReplyState {
     Delivered,
 }
 
-#[derive(Clone, Deserialize)]
-pub struct DeviceRequest {
-    pub id: String,
-    #[serde(flatten)]
-    pub prompt: DevicePrompt,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DevicePrompt {
-    Question {
-        #[serde(default)]
-        question: String,
-        #[serde(default)]
-        choices: Vec<String>,
-    },
-    Command {
-        #[serde(default)]
-        command: String,
-        #[serde(default)]
-        folder: String,
-        approval: Option<String>,
-    },
-    #[serde(other)]
-    Other,
-}
-
+#[derive(Clone)]
 pub enum DeviceAction {
+    Continue(togle_session::CliContinuation),
     Send {
         id: String,
+        /// When someone first sent it. The host refuses an old message, and
+        /// it takes a repeated one only once.
+        at: u64,
         text: String,
+        quote: Option<togle_session::Quote>,
+    },
+    /// Ends the turn that the agent works on.
+    Stop,
+    SendQueued {
+        revision: String,
+    },
+    RemoveQueued {
+        revision: String,
+        index: usize,
     },
     Choice {
         request: String,
@@ -182,16 +406,100 @@ pub enum DeviceAction {
 
 impl DeviceAction {
     pub fn reply(text: String) -> Result<Self> {
+        Self::reply_with_quote(text, None)
+    }
+
+    pub fn reply_with_quote(text: String, quote: Option<togle_session::Quote>) -> Result<Self> {
         let id = random_id::<12>()?
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        Ok(Self::Send { id, text })
+        let at = now()?;
+        Ok(Self::Send {
+            id,
+            at,
+            text,
+            quote,
+        })
+    }
+
+    /// What the host reads. It checks every action again before it acts.
+    fn request(self, task: &str, conversation: Option<&str>) -> Result<Value> {
+        ensure!((1..=200).contains(&task.len()), "Invalid conversation ID");
+        let queued = |revision: &str| {
+            ensure!(
+                PairedQueue::valid_revision(revision),
+                "The queue changed. Check it and try again."
+            );
+            Ok(())
+        };
+        let mut act = match self {
+            Self::Continue(offer) => {
+                ensure!(
+                    offer.valid_for(conversation),
+                    "Refresh the saved session before continuing"
+                );
+                offer.action(task)
+            }
+            Self::Send {
+                id,
+                at,
+                text,
+                quote,
+            } => {
+                ensure!(
+                    !text.trim().is_empty() && togle_session::quote::fits_reply(&text),
+                    "Enter a message up to 4,000 characters"
+                );
+                togle_session::quote::send_message(task, &id, at, &text, quote.as_ref())
+            }
+            Self::Stop => json!({"what": "stop", "task": task}),
+            Self::SendQueued { revision } => {
+                queued(&revision)?;
+                json!({"what": "manage-queue", "task": task, "revision": revision, "action": "send"})
+            }
+            Self::RemoveQueued { revision, index } => {
+                queued(&revision)?;
+                ensure!(
+                    index < PairedQueue::MOST,
+                    "That message is no longer queued."
+                );
+                json!({"what": "manage-queue", "task": task, "revision": revision,
+                    "action": "remove", "index": index})
+            }
+            Self::Choice { request, index } => {
+                ensure!(
+                    (1..=200).contains(&request.len()) && index < 10,
+                    "Invalid answer"
+                );
+                json!({"what": "reply-choice", "task": task, "request": request, "choice": index})
+            }
+            Self::Decide {
+                request,
+                approval,
+                allow,
+            } => {
+                ensure!(
+                    (1..=200).contains(&request.len()) && approval.len() == 43,
+                    "Refresh the command before deciding"
+                );
+                json!({"what": if allow { "allow-once" } else { "refuse-approval" },
+                    "task": task, "request": request, "token": approval})
+            }
+        };
+        if let Some(tag) = conversation {
+            act["conversation"] = json!(tag);
+        }
+        Ok(act)
     }
 }
 
 #[derive(Clone, Deserialize)]
 pub struct ChatLine {
+    #[serde(default)]
+    pub queued: bool,
+    #[serde(flatten)]
+    pub meta: togle_session::ChatMeta,
     pub kind: String,
     pub text: String,
     #[serde(default)]
@@ -232,6 +540,8 @@ pub struct PictureReply<'a> {
     pub task: &'a str,
     pub id: &'a str,
     pub text: &'a str,
+    pub quote: Option<&'a togle_session::Quote>,
+    pub conversation: Option<&'a str>,
     pub name: &'a str,
     pub bytes: &'a [u8],
 }
@@ -251,8 +561,18 @@ pub struct DeviceReader {
     remote: String,
     relay: Courier,
     peer: PeerExchange,
+    idle_peers: BTreeMap<String, (Instant, PeerExchange)>,
     membership_changed: Changed,
     initial_report: Option<DeviceTasks>,
+    geni_queries: bool,
+}
+
+/// What came in from the relay for this device.
+enum Arrived {
+    Nothing,
+    Note(Value),
+    /// The managing computer changed the group. This connection has the new book.
+    Membership,
 }
 
 impl DeviceReader {
@@ -262,6 +582,26 @@ impl DeviceReader {
         joined: JoinedDevice,
         remote: String,
         account_access: &str,
+        membership_changed: impl FnMut(&Identity, &JoinedDevice, u64) -> Result<()> + Send + 'static,
+    ) -> Result<Self> {
+        Self::connect_by(
+            endpoint,
+            local,
+            joined,
+            remote,
+            account_access,
+            None,
+            membership_changed,
+        )
+    }
+
+    pub fn connect_by(
+        endpoint: &RelayEndpoint,
+        local: Identity,
+        joined: JoinedDevice,
+        remote: String,
+        account_access: &str,
+        deadline: Option<Instant>,
         membership_changed: impl FnMut(&Identity, &JoinedDevice, u64) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
         let at = now()?;
@@ -280,86 +620,248 @@ impl DeviceReader {
         );
         let (peer, hello) = PeerExchange::begin(&local, &joined.roster, &remote, at)?;
         relay.send(hello)?;
-        let mut connected = Self {
+        Self {
             local,
             joined,
             remote,
             relay,
             peer,
+            idle_peers: BTreeMap::new(),
             membership_changed: Box::new(membership_changed),
             initial_report: None,
+            geni_queries: false,
+        }
+        .establish(deadline)
+    }
+
+    /// Switch the foreground peer on a single authenticated relay connection.
+    /// Only live peer channels are kept. Every switch obtains a new capability
+    /// report from that host, even when its existing channel is still ready.
+    pub fn select_device(self, remote: String) -> Result<Self> {
+        self.select_device_by(remote, None)
+    }
+
+    pub fn select_device_by(mut self, remote: String, deadline: Option<Instant>) -> Result<Self> {
+        let devices = self.relay.roster()?;
+        let at = now()?;
+        let available = |id: &str| {
+            devices.iter().any(|device| {
+                device.online
+                    && device.device == id
+                    && self
+                        .joined
+                        .roster
+                        .trusted(id, at)
+                        .is_some_and(|pass| pass.role == device.kind)
+            })
         };
-        let deadline = Instant::now() + Duration::from_secs(22);
+        ensure!(available(&remote), "This host is offline");
+        self.idle_peers.retain(|id, (used, peer)| {
+            used.elapsed() < Duration::from_secs(60) && peer.ready() && available(id)
+        });
+        let next = if let Some((_, peer)) = self.idle_peers.remove(&remote) {
+            peer
+        } else {
+            let (peer, hello) = PeerExchange::begin(&self.local, &self.joined.roster, &remote, at)?;
+            self.relay.send(hello)?;
+            peer
+        };
+        let old = std::mem::replace(&mut self.peer, next);
+        if old.ready() && available(&self.remote) {
+            self.idle_peers
+                .insert(self.remote.clone(), (Instant::now(), old));
+        }
+        self.remote = remote;
+        self.initial_report = None;
+        self.geni_queries = false;
+        self.establish(deadline)
+    }
+
+    fn establish(mut self, limit: Option<Instant>) -> Result<Self> {
+        let deadline = limit.unwrap_or_else(|| Instant::now() + Duration::from_secs(22));
         let mut sent = Instant::now();
-        while !connected.peer.ready() {
-            connected.receive(deadline)?;
-            if !connected.peer.ready() && sent.elapsed() >= Duration::from_secs(2) {
-                let hello = connected.peer.greet(&connected.joined.roster, now()?)?;
-                connected.relay.send(hello)?;
+        while !self.peer.ready() {
+            self.receive(deadline)?;
+            if !self.peer.ready() && sent.elapsed() >= Duration::from_secs(2) {
+                let hello = self.peer.greet(&self.joined.roster, now()?)?;
+                self.relay.send(hello)?;
                 sent = Instant::now();
             }
         }
         // A read-only request establishes the wire version before sending any action.
-        connected.initial_report = Some(connected.session_report()?);
-        Ok(connected)
+        let report = self.session_report(limit)?;
+        self.initial_report = Some(report);
+        Ok(self)
     }
 
     pub fn tasks(&mut self) -> Result<DeviceTasks> {
         match self.initial_report.take() {
             Some(report) => Ok(report),
-            None => self.session_report(),
+            None => self.session_report(None),
         }
     }
 
-    fn session_report(&mut self) -> Result<DeviceTasks> {
-        let request = json!({"kind": "want", "at": now()?, "greeting": true});
-        let reply = self.query(&request, |note| note["kind"] == "tasks")?;
-        let mut tasks: DeviceTasks =
-            serde_json::from_value(reply).context("The host sent an invalid session list")?;
-        tasks.tasks.truncate(128);
-        for task in &mut tasks.tasks {
-            task.can_read |= task.mine;
+    pub fn poll_tasks(&mut self, deadline: Instant) -> Result<DeviceTasks> {
+        match self.initial_report.take() {
+            Some(report) => Ok(report),
+            None => self.session_report(Some(deadline)),
         }
-        ensure!(
-            tasks
-                .tasks
-                .iter()
-                .all(|task| (1..=200).contains(&task.key.len())
-                    && task.title.len() <= 2000
-                    && task.folder.len() <= 512),
-            "The host sent an invalid session"
-        );
+    }
+
+    fn session_report(&mut self, limit: Option<Instant>) -> Result<DeviceTasks> {
+        let request = json!({"kind": "want", "at": now()?, "greeting": true, "nativeAgentUsage": true, "nativeBadges": true});
+        let reply = self.query_by(&request, limit, |note| note["kind"] == "tasks")?;
+        let tasks = DeviceTasks::from_reply(reply)?;
+        self.geni_queries = tasks.geni_queries;
         Ok(tasks)
     }
 
     pub fn project_tasks(&mut self) -> Result<ProjectTasks> {
-        let report: ProjectTasks = self.project_report("project-tasks")?;
+        self.project_tasks_for_review(None)
+    }
+    pub fn project_tasks_for_review(&mut self, grant: Option<&str>) -> Result<ProjectTasks> {
+        let report: ProjectTasks = self.project_report("project-tasks", grant)?;
         ensure!(
-            report.tasks.len() <= 32 && report.scheduled.len() <= 24,
+            report.tasks.len() <= 32
+                && report.scheduled.len() <= togle_session::schedules::JOB_LIMIT,
             "The project task list is too large"
+        );
+        let mut ids = std::collections::BTreeSet::new();
+        ensure!(
+            report
+                .tasks
+                .iter()
+                .all(|task| task.valid() && ids.insert(task.id)),
+            "Invalid shared project task"
+        );
+        ensure!(
+            report.task_start.as_ref().is_none_or(|offer| offer.valid()),
+            "Invalid project agent offer"
+        );
+        ensure!(
+            togle_session::schedules::remote::valid(
+                &report.scheduled,
+                report.schedule_setup.as_ref()
+            ),
+            "Invalid project schedule"
         );
         Ok(report)
     }
 
+    pub fn manage_schedule(
+        &mut self,
+        change: &togle_session::schedules::Manage,
+    ) -> Result<Option<Box<togle_session::schedules::Create>>> {
+        use togle_session::schedules::{ManagedReply, Management, Outcome};
+        let inspect = matches!(&change.action, Management::Inspect);
+        ensure!(change.job.target.valid(), "Invalid project schedule");
+        let value = self.native_request("native-manage-schedule", serde_json::to_value(change)?)?;
+        match serde_json::from_value::<ManagedReply>(value)? {
+            ManagedReply::Draft(task)
+                if inspect && task.grant == change.job.grant && task.validate().is_ok() =>
+            {
+                Ok(Some(task))
+            }
+            ManagedReply::Done(Outcome::Saved) if !inspect => Ok(None),
+            ManagedReply::Done(outcome) => {
+                outcome.check().map_err(anyhow::Error::msg)?;
+                anyhow::bail!("The computer did not confirm that schedule.")
+            }
+            _ => anyhow::bail!("Could not load this schedule. Check the latest list."),
+        }
+    }
+
+    pub fn create_schedule(&mut self, create: &togle_session::schedules::Create) -> Result<()> {
+        ensure!(create.validate().is_ok(), "Invalid schedule");
+        let reply = self.native_request("native-create-schedule", serde_json::to_value(create)?)?;
+        serde_json::from_value::<togle_session::schedules::Outcome>(reply)?
+            .check()
+            .map_err(anyhow::Error::msg)
+    }
+
+    pub fn change_schedule(&mut self, change: &togle_session::schedules::Change) -> Result<()> {
+        ensure!(change.target.valid(), "Invalid project schedule");
+        let response =
+            self.native_request("native-schedule-change", serde_json::to_value(change)?)?;
+        serde_json::from_value::<togle_session::schedules::Outcome>(response)?
+            .check()
+            .map_err(anyhow::Error::msg)
+    }
+
+    pub fn change_project_task(&mut self, change: &togle_session::ProjectTaskChange) -> Result<()> {
+        ensure!(change.valid(), "Invalid task change");
+        let response = self.native_request("native-task-change", serde_json::to_value(change)?)?;
+        serde_json::from_value::<togle_session::ProjectTaskResult>(response)?
+            .check()
+            .map_err(anyhow::Error::msg)
+    }
+
     pub fn project_inbox(&mut self) -> Result<Vec<ProjectInboxItem>> {
-        self.project_items("project-inbox")
+        Ok(self.inbox()?.items)
     }
 
-    pub fn project_calendar(&mut self) -> Result<Vec<ProjectEvent>> {
-        self.project_items("project-calendar")
+    pub fn inbox(&mut self) -> Result<ProjectInbox> {
+        let report: ProjectInbox = self.project_report("project-inbox", None)?;
+        ensure!(report.valid(), "Invalid Inbox report");
+        Ok(report)
     }
 
-    fn project_items<T: serde::de::DeserializeOwned>(&mut self, kind: &str) -> Result<Vec<T>> {
-        let report: Items<T> = self.project_report(kind)?;
-        ensure!(report.items.len() <= 40, "The project list is too large");
-        Ok(report.items)
+    pub fn service_agent(
+        &mut self,
+        request: &togle_session::service_agents::Request,
+    ) -> Result<togle_session::service_agents::Response> {
+        ensure!(request.valid(), "Refresh the service review.");
+        ensure!(
+            self.joined
+                .roster
+                .trusted(&self.remote, now()?)
+                .is_some_and(|pass| pass.role.can_host()),
+            "Choose a computer or VPS."
+        );
+        let response = serde_json::from_value(
+            self.native_request("native-service-agent", serde_json::to_value(request)?)?,
+        )?;
+        ensure!(request.accepts(&response), "Invalid service agent response");
+        Ok(response)
     }
 
-    fn project_report<T: serde::de::DeserializeOwned>(&mut self, kind: &str) -> Result<T> {
+    pub fn inbox_chat(
+        &mut self,
+        request: &togle_session::DeviceInboxRequest,
+    ) -> Result<togle_session::DeviceInboxResult> {
+        let response = self.native_request("native-inbox", serde_json::to_value(request)?)?;
+        Ok(serde_json::from_value(response)?)
+    }
+
+    pub fn project_calendar(&mut self) -> Result<ProjectCalendar> {
+        let report: ProjectCalendar = self.project_report("project-calendar", None)?;
+        ensure!(report.valid(), "Invalid shared calendar report");
+        Ok(report)
+    }
+
+    fn project_report<T: serde::de::DeserializeOwned>(
+        &mut self,
+        kind: &str,
+        review: Option<&str>,
+    ) -> Result<T> {
         let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
         let response = format!("{kind}-report");
-        let request = json!({"kind": kind, "n": id, "at": now()?});
-        let reply = self.query(&request, |note| note["kind"] == response && note["n"] == id)?;
+        let mut request = json!({"kind": kind, "n": id, "at": now()?});
+        if let Some(grant) = review {
+            ensure!(
+                kind == "project-tasks"
+                    && grant.len() == 32
+                    && grant.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Reopen Scheduled to review the worker."
+            );
+            request["nativeScheduleReview"] = json!(grant);
+        }
+        // A missing source should not stall every other Inbox or agenda.
+        let limit = matches!(kind, "project-inbox" | "project-calendar")
+            .then(|| Instant::now() + Duration::from_secs(5));
+        let reply = self.query_by(&request, limit, |note| {
+            note["kind"] == response && note["n"] == id
+        })?;
         ensure!(
             reply["allowed"] == true,
             "This phone cannot view this part of the project"
@@ -371,11 +873,27 @@ impl DeviceReader {
         self.native_request("native-agent-setup", request)
     }
 
-    pub fn prepare_meeting(&mut self, meeting: u64) -> Result<Value> {
-        self.native_request(
-            "native-meeting-chat",
-            serde_json::json!({"operation": "prepare", "meeting": meeting}),
-        )
+    pub fn prepare_meeting(
+        &mut self,
+        target: togle_session::group_reports::Preparation,
+    ) -> Result<Value> {
+        ensure!(target.valid(), "Refresh this meeting before preparing it.");
+        self.native_request("native-meeting-chat", target.request())
+    }
+
+    pub fn geni(&mut self, request: Value) -> Result<Value> {
+        ensure!(
+            self.joined
+                .roster
+                .trusted(&self.remote, now()?)
+                .is_some_and(|pass| pass.role.can_host()),
+            "Choose a paired computer or VPS for Geni."
+        );
+        ensure!(
+            self.geni_queries,
+            "This host does not support Ask Geni on a phone"
+        );
+        self.native_request("native-geni", request)
     }
 
     fn native_request(&mut self, kind: &str, request: Value) -> Result<Value> {
@@ -385,7 +903,18 @@ impl DeviceReader {
             .collect::<String>();
         let report = format!("{kind}-report");
         let note = json!({"kind": kind, "n": nonce, "at": now()?, "request": request});
-        let reply = self.query(&note, |note| note["kind"] == report && note["n"] == nonce)?;
+        let limit = match kind {
+            "native-service-agent" if note["request"]["confirm"].is_null() => {
+                Some(Instant::now() + Duration::from_secs(8))
+            }
+            "native-geni" if note["request"]["operation"] == "status" => {
+                Some(Instant::now() + Duration::from_secs(5))
+            }
+            _ => None,
+        };
+        let reply = self.query_by(&note, limit, |note| {
+            note["kind"] == report && note["n"] == nonce
+        })?;
         reply
             .get("response")
             .cloned()
@@ -403,26 +932,43 @@ impl DeviceReader {
     fn chat_page(&mut self, task: &str, before: Option<&str>) -> Result<DeviceChat> {
         ensure!((1..=200).contains(&task.len()), "Invalid conversation ID");
         let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
-        let mut query =
-            json!({"kind": "session", "task": task, "view": "chat", "native_history": true});
+        let mut query = json!({"kind": "session", "task": task, "view": "chat", "longReplies":true,"native_history": true, "native_drafts": true});
         if let Some(before) = before {
             query["before"] = json!(before);
         } else {
             query["native_receipts"] = json!(true);
+            query["native_continue"] = json!(true);
         }
         let request = json!({"kind": "phone-read", "n": id, "at": now()?, "query": query});
         let reply = self.query(&request, |note| {
             note["kind"] == "phone-report" && note["n"] == id
         })?;
-        let mut report: DeviceChat = serde_json::from_value(reply["report"].clone())
-            .context("The host did not share this conversation")?;
+        let report = &reply["report"];
+        if report["kind"] == "unavailable" {
+            return Err(NotShared.into());
+        }
+        let mut report: DeviceChat = serde_json::from_value(report.clone())
+            .context("The host sent an invalid conversation")?;
         ensure!(
             report.task == task,
             "The host returned a different conversation"
         );
+        ensure!(
+            report
+                .conversation
+                .as_ref()
+                .is_none_or(|tag| tag.len() == 64 && tag.bytes().all(|b| b.is_ascii_hexdigit())),
+            "The host returned an invalid conversation ID"
+        );
+        report.progress = report.progress.filter(|s| {
+            !s.trim().is_empty()
+                && s.encode_utf16().count() <= 600
+                && !s.chars().any(char::is_control)
+        });
         report.activity.truncate(32);
         for item in &mut report.activity {
-            item.text.truncate(item.text.floor_char_boundary(18_000));
+            item.text
+                .truncate(togle_session::paired_text(&item.text).len());
             if item.kind == "you" {
                 item.attachments.truncate(8);
                 item.attachments.retain_mut(|attachment| {
@@ -496,6 +1042,8 @@ impl DeviceReader {
             task,
             id,
             text,
+            quote,
+            conversation,
             name,
             bytes,
         } = reply;
@@ -505,7 +1053,8 @@ impl DeviceReader {
                 (1..=200).contains(&task.len())
                     && id.len() == 24
                     && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    && text.len() <= 4000
+                    && togle_session::quote::fits_reply(text)
+                    && (quote.is_none() || !text.trim().is_empty())
                     && (1..=80).contains(&name.len())
                     && (1..=MAX_PICTURE_BYTES).contains(&bytes.len()),
                 "The image draft is invalid"
@@ -517,21 +1066,24 @@ impl DeviceReader {
             let offers = json!([{"name": name, "size": bytes.len(), "digest": URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))}]);
             let begin = json!({"what": "attachment-begin", "task": task, "id": id,
                 "transfer": transfer, "files": offers});
-            action_accepted(&self.act_until(begin, limit, &canceled)?)?;
+            accepted(&self.act_until(begin, limit, &canceled)?)?;
             for (index, data) in bytes.chunks(PICTURE_CHUNK).enumerate() {
                 let chunk = json!({"what": "attachment-chunk", "task": task, "id": id,
                     "transfer": transfer, "file": 0, "offset": index * PICTURE_CHUNK,
                     "data": URL_SAFE_NO_PAD.encode(data)});
-                action_accepted(&self.act_until(chunk, limit, &canceled)?)?;
+                accepted(&self.act_until(chunk, limit, &canceled)?)?;
             }
             ensure!(
                 !canceled() && Instant::now() < limit,
                 "The image was not sent"
             );
-            Ok(
-                json!({"what": "send-message", "task": task, "id": id, "createdAt": now()?,
-                "text": text, "transfer": transfer, "attachments": offers}),
-            )
+            let mut act = togle_session::quote::send_message(task, id, now()?, text, quote);
+            if let Some(tag) = conversation {
+                act["conversation"] = json!(tag);
+            }
+            act["transfer"] = json!(transfer);
+            act["attachments"] = offers;
+            Ok(act)
         })();
         let act = match prepared {
             Ok(act) => act,
@@ -541,7 +1093,7 @@ impl DeviceReader {
         match self.act_until(act, limit, &canceled) {
             Ok(reply) if reply["ok"] == true => PictureSubmission::Queued,
             Ok(reply) if reply["image_rejected"] == true => {
-                PictureSubmission::Rejected(action_message(&reply).into())
+                PictureSubmission::Rejected(message(&reply).into())
             }
             _ => PictureSubmission::Unconfirmed,
         }
@@ -566,49 +1118,51 @@ impl DeviceReader {
     }
 
     pub fn act(&mut self, task: &str, action: DeviceAction) -> Result<()> {
-        ensure!((1..=200).contains(&task.len()), "Invalid conversation ID");
+        self.act_in(task, None, action)
+    }
+
+    pub fn act_in(
+        &mut self,
+        task: &str,
+        conversation: Option<&str>,
+        action: DeviceAction,
+    ) -> Result<()> {
+        // What this device finds wrong itself never leaves it.
+        let act = action
+            .request(task, conversation)
+            .map_err(|error| Refused(error.to_string()))?;
         let at = now()?;
         let n = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
-        let act = match action {
-            DeviceAction::Send { id, text } => {
-                ensure!(
-                    !text.trim().is_empty() && text.len() <= 4000,
-                    "Enter a message up to 4 KB"
-                );
-                json!({"what": "send-message", "task": task, "createdAt": at, "id": id, "text": text})
-            }
-            DeviceAction::Choice { request, index } => {
-                ensure!(
-                    (1..=200).contains(&request.len()) && index < 10,
-                    "Invalid answer"
-                );
-                json!({"what": "reply-choice", "task": task, "request": request, "choice": index})
-            }
-            DeviceAction::Decide {
-                request,
-                approval,
-                allow,
-            } => {
-                ensure!(
-                    (1..=200).contains(&request.len()) && approval.len() == 43,
-                    "Refresh the command before deciding"
-                );
-                json!({"what": if allow { "allow-once" } else { "refuse-approval" },
-                    "task": task, "request": request, "token": approval})
-            }
-        };
         let reply = self
             .query(
                 &json!({"kind": "act", "at": at, "n": n, "act": act}),
                 |value| value["kind"] == "acted" && value["n"] == n,
             )
-            .context("The host did not confirm this action. Refresh Chat before trying again.")?;
-        action_accepted(&reply)
+            .context("The computer did not confirm this action. Check the conversation before trying again.")?;
+        accepted(&reply)
     }
 
     fn query(&mut self, request: &Value, matches: impl Fn(&Value) -> bool) -> Result<Value> {
-        self.send(request)?;
-        self.wait_for_response(matches, Instant::now() + Duration::from_secs(15), &|| false)
+        self.query_by(request, None, matches)
+    }
+
+    fn query_by(
+        &mut self,
+        request: &Value,
+        limit: Option<Instant>,
+        matches: impl Fn(&Value) -> bool,
+    ) -> Result<Value> {
+        if let Some(deadline) = limit {
+            let packet = self.seal_request(request)?;
+            self.relay.send_until(packet, deadline, &|| false)?;
+        } else {
+            self.send(request)?;
+        }
+        self.wait_for_response(
+            matches,
+            limit.unwrap_or_else(|| Instant::now() + Duration::from_secs(15)),
+            &|| false,
+        )
     }
 
     fn wait_for_response(
@@ -641,54 +1195,63 @@ impl DeviceReader {
     }
 
     pub(crate) fn receive(&mut self, deadline: Instant) -> Result<Option<Value>> {
+        match self.arrive(deadline)? {
+            Arrived::Nothing => Ok(None),
+            Arrived::Note(note) => Ok(Some(note)),
+            Arrived::Membership => {
+                bail!("The group membership changed. Refresh your devices.")
+            }
+        }
+    }
+
+    fn arrive(&mut self, deadline: Instant) -> Result<Arrived> {
         ensure!(Instant::now() < deadline, "The host did not reply");
         let Some(packet) = self.relay.next_packet()? else {
-            return Ok(None);
+            return Ok(Arrived::Nothing);
         };
-        if packet.from != self.remote {
-            return Ok(None);
-        }
-        match self
-            .peer
-            .receive(&self.local, &self.joined.roster, now()?, packet)?
-        {
+        let source = packet.from.clone();
+        let selected = source == self.remote;
+        let message = if selected {
+            self.peer
+                .receive(&self.local, &self.joined.roster, now()?, packet)?
+        } else if let Some((_, peer)) = self.idle_peers.get_mut(&source) {
+            match peer.receive(&self.local, &self.joined.roster, now()?, packet) {
+                Ok(message) => message,
+                Err(_) => {
+                    self.idle_peers.remove(&source);
+                    return Ok(Arrived::Nothing);
+                }
+            }
+        } else {
+            return Ok(Arrived::Nothing);
+        };
+        match message {
             PeerMessage::Send(output) => {
                 for packet in output {
                     self.relay.send(packet)?;
                 }
-                Ok(None)
+                Ok(Arrived::Nothing)
             }
+            // A late reply from an idle device must never satisfy a foreground request.
+            PeerMessage::Application(_) if !selected => Ok(Arrived::Nothing),
             PeerMessage::Application(note) => {
                 crate::check_device_protocol(&note)?;
-                Ok(Some(note))
+                Ok(Arrived::Note(note))
             }
-            PeerMessage::Ignore => Ok(None),
+            PeerMessage::Ignore => Ok(Arrived::Nothing),
             PeerMessage::Roster(book) => {
                 let at = now()?;
-                let change = self
-                    .joined
-                    .update_roster(&self.local, &self.remote, *book, at);
+                let change = self.joined.update_roster(&self.local, &source, *book, at);
                 if !matches!(change, Ok(false)) {
+                    self.idle_peers.clear();
                     (self.membership_changed)(&self.local, &self.joined, at)?;
                     change?;
-                    bail!("The group membership changed. Refresh your devices.");
+                    return Ok(Arrived::Membership);
                 }
-                Ok(None)
+                Ok(Arrived::Nothing)
             }
         }
     }
-}
-
-fn action_accepted(reply: &Value) -> Result<()> {
-    ensure!(reply["ok"] == true, "{}", action_message(reply));
-    Ok(())
-}
-
-fn action_message(reply: &Value) -> &str {
-    reply["message"]
-        .as_str()
-        .filter(|message| message.len() <= 1000)
-        .unwrap_or("The host declined this action")
 }
 
 fn picture_chunk(value: &Value, offset: usize) -> Result<(PictureFormat, usize, Vec<u8>)> {
@@ -729,6 +1292,244 @@ pub(crate) fn now() -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continue_requires_the_current_idle_saved_thread_and_updates_its_terminal() {
+        let tag = "e".repeat(64);
+        let mut report = json!({"task":"7","activity":[],"conversation":tag,
+            "canSend":false,"state":"stopped","working":false,"pending":[],"native_terminal":false,
+            "native_continue":{"token":"a".repeat(43),"conversation":tag}});
+        let read = |json: Value| serde_json::from_value::<DeviceChat>(json).unwrap();
+        let chat = read(report.clone());
+        assert!(chat.continue_offer().is_some());
+        let row = json!({"key":"7", "title":"CLI", "folder":"project","state":"idle",
+            "remoteTerminal":true,"mine":true,"canSend":true,"canRead":true});
+        let mut rows: Vec<DeviceTask> = serde_json::from_value(json!([row, {
+            "key":"8","folder":"project","title":"CLI","state":"idle","canRead":true
+        }]))
+        .unwrap();
+        chat.update_session(&mut rows);
+        assert!(!rows[0].remote_terminal && !rows[0].mine && !rows[0].can_send);
+        assert_eq!(rows[0].state, "stopped");
+        assert_eq!(rows[1].state, "idle");
+        // A conversation from outside Togle never ran here, so it did not stop.
+        let mut found = report.clone();
+        found["state"] = json!("idle");
+        assert!(read(found).continue_offer().is_some());
+        assert!(rows.iter().all(DeviceTask::is_saved));
+        rows[1].elsewhere = true;
+        assert!(!rows[1].is_saved());
+        for (field, value) in [
+            ("state", json!("waiting")),
+            ("working", json!(true)),
+            ("pending", Value::Null),
+            ("canSend", json!(true)),
+            ("conversation", json!("b".repeat(64))),
+        ] {
+            let mut stale = report.clone();
+            stale[field] = value;
+            assert!(read(stale).continue_offer().is_none());
+        }
+        report["state"] = json!("idle");
+        report["canSend"] = json!(true);
+        report["native_terminal"] = json!(true);
+        let resumed = read(report);
+        assert!(resumed.continue_offer().is_none());
+        resumed.update_session(&mut rows);
+        assert!(rows[0].remote_terminal && rows[0].mine && rows[0].can_send);
+        assert!(!rows[1].remote_terminal && !rows[1].mine);
+    }
+
+    #[test]
+    fn stop_and_queue_actions_name_the_exact_turn_and_list() {
+        let revision = "r".repeat(43);
+        let act = |action: DeviceAction| action.request("17", Some("thread"));
+        assert_eq!(
+            act(DeviceAction::Stop).unwrap(),
+            json!({"what":"stop","task":"17","conversation":"thread"})
+        );
+        let send = DeviceAction::SendQueued {
+            revision: revision.clone(),
+        };
+        assert_eq!(
+            act(send).unwrap(),
+            json!({"what":"manage-queue","task":"17","revision":revision,"action":"send",
+                "conversation":"thread"})
+        );
+        let remove = |revision: &str, index| DeviceAction::RemoveQueued {
+            revision: revision.into(),
+            index,
+        };
+        assert_eq!(
+            act(remove(&revision, 2)).unwrap(),
+            json!({"what":"manage-queue","task":"17","revision":revision,"action":"remove",
+                "index":2,"conversation":"thread"})
+        );
+        assert!(act(remove("an old list", 0)).is_err());
+        assert!(act(remove(&revision, PairedQueue::MOST)).is_err());
+        // A repeated message keeps its name and its first time, so the host
+        // takes it only once.
+        let first = DeviceAction::reply("Run the tests".into()).unwrap();
+        let again = first.clone();
+        assert_eq!(act(first).unwrap(), act(again).unwrap());
+    }
+
+    #[test]
+    fn a_report_offers_stop_and_its_queue_only_while_the_host_does() {
+        let read = |json: Value| serde_json::from_value::<DeviceChat>(json).unwrap();
+        let queue = json!({"revision":"q".repeat(43),"messages":["Run the tests"],"canSend":true});
+        let mut report = json!({"task":"7","activity":[],"canSend":true,"canStop":true,
+            "native_stopping":true,"native_holds":true,"queue":queue,
+            "state":"working","pending":[]});
+        let chat = read(report.clone());
+        assert!(chat.can_stop(None) && chat.stopping && chat.holds);
+        assert!(chat.queue.as_ref().is_some_and(|queue| queue.can_send));
+        assert!(chat.asks(None).is_none());
+        let mut rows: Vec<DeviceTask> = serde_json::from_value(json!([{
+            "key":"7","title":"CLI","folder":"project","state":"idle","mine":true,"canRead":true
+        }]))
+        .unwrap();
+        chat.update_session(&mut rows);
+        assert!(rows[0].can_stop);
+        // The newest report decides, whatever the list said before.
+        report["canStop"] = json!(false);
+        report["queue"]["revision"] = json!("not a revision");
+        report["state"] = json!("waiting");
+        report["waitingFor"] = json!("approval");
+        let chat = read(report.clone());
+        assert!(!chat.can_stop(Some(&rows[0])) && chat.queue.is_none());
+        assert_eq!(chat.asks(None), Some(TerminalNeed::Approval));
+        report["canStop"] = json!(true);
+        report["canSend"] = json!(false);
+        assert!(!read(report.clone()).can_stop(None));
+        // A card in the conversation answers it, so nobody needs the terminal.
+        report["pending"] = json!([{"id":"ask","kind":"question","choices":["Yes"]}]);
+        assert!(read(report).asks(None).is_none());
+        // An older host reports the turn only in its list of sessions.
+        let older = read(json!({"task":"7","activity":[]}));
+        let row = json!({"key":"7","title":"CLI","folder":"project","state":"waiting",
+            "mine":true,"canSend":true,"canStop":true,"waitingFor":"sign-in"});
+        let row: DeviceTask = serde_json::from_value(row).unwrap();
+        assert!(older.can_stop(Some(&row)) && !older.can_stop(None));
+        assert_eq!(older.asks(Some(&row)), Some(TerminalNeed::SignIn));
+    }
+
+    #[test]
+    fn reply_drafts_are_separated_if_a_host_reuses_a_task_number() {
+        let mut chat: DeviceChat =
+            serde_json::from_value(json!({"task":"7","activity":[]})).unwrap();
+        assert!(chat.supports_quotes());
+        assert_eq!(chat.draft_key(), "7");
+        chat.receipts = Some(vec![]);
+        assert!(!chat.supports_quotes());
+        chat.native_quotes = true;
+        assert!(chat.supports_quotes());
+        chat.conversation = Some("a".repeat(64));
+        let first = chat.draft_key();
+        chat.conversation = Some("b".repeat(64));
+        assert_ne!(chat.draft_key(), first);
+    }
+
+    #[test]
+    fn paired_roots_and_extra_terminals_must_have_distinct_host_keys() {
+        let shell = "pane/0123456789abcdefghijXY";
+        let root = json!({"key":"15","title":"Same","agent":"codex","state":"waiting",
+            "folder":"Same","mine":true,"remoteTerminal":true,
+            "nativePanes":[{"id":shell,"label":"Terminal 2"}]});
+        let other = json!({"key":"16","title":"Same","agent":"codex","state":"idle",
+            "folder":"Same","mine":true,"remoteTerminal":true});
+        let mut report = json!({"tasks":[root,other]});
+        let valid = DeviceTasks::from_reply(report.clone()).unwrap();
+        assert_eq!(valid.tasks.len(), 2);
+        assert!(valid.tasks[0].can_read);
+        for key in ["15", shell, "", " ", "16\n"] {
+            report["tasks"][1]["key"] = json!(key);
+            assert!(DeviceTasks::from_reply(report.clone()).is_err());
+        }
+        report["tasks"][1] = other;
+        report["tasks"][1]["nativePanes"] = json!([{"id":shell}]);
+        assert!(DeviceTasks::from_reply(report.clone()).is_err());
+        report["tasks"][1]["nativePanes"] = json!([{"id":"not-a-pane"}]);
+        assert!(DeviceTasks::from_reply(report).is_err());
+    }
+
+    #[test]
+    fn a_review_link_requires_the_exact_waiting_master_and_both_controls() {
+        let report = json!({
+            "nativeGeniQueries": true, "canAct": true, "tasks": [{
+                "key":"7", "title":"Agent", "agent":"claude", "folder":"Project",
+                "state":"waiting", "mine":true, "canSend":false, "remoteTerminal":true,
+                "nativeNotice":{"id":{"session":7,"request":3},"question":false,"unread":true}
+            }]
+        });
+        let read = |report| DeviceTasks::from_reply(report).unwrap().tasks[0].notice;
+        let link = read(report.clone()).unwrap();
+        assert_eq!(link.id.session, 7);
+        assert!(link.unread && !link.question);
+        for field in ["nativeGeniQueries", "canAct"] {
+            let mut denied = report.clone();
+            denied[field] = json!(false);
+            assert!(read(denied).is_none());
+        }
+        for (field, value) in [
+            ("key", json!("8")),
+            ("remoteTerminal", json!(false)),
+            ("mine", json!(false)),
+            ("state", json!("stopped")),
+            ("agent", json!("terminal")),
+        ] {
+            let mut denied = report.clone();
+            denied["tasks"][0][field] = value;
+            assert!(read(denied).is_none());
+        }
+    }
+
+    #[test]
+    fn nicknames_are_optional_and_never_select_a_session() {
+        let base = json!({"key":"2","title":"Export","state":"idle","agent":"codex","folder":"Shared","canRead":true});
+        let mut reply = json!({"tasks":[base.clone(),base]});
+        reply["tasks"][0]["key"] = json!("1");
+        let legacy = DeviceTasks::from_reply(reply.clone()).unwrap();
+        assert!(legacy.tasks.iter().all(|row| row.profile_label.is_none()));
+        for row in reply["tasks"].as_array_mut().unwrap() {
+            row["nativeProfileLabel"] = json!("Design · Team");
+        }
+        let list = DeviceTasks::from_reply(reply.clone()).unwrap();
+        assert_eq!(
+            list.tasks[1].profile_label.as_deref(),
+            Some("Design · Team")
+        );
+        assert_ne!(list.tasks[0].key, list.tasks[1].key);
+        for name in [
+            json!(99),
+            json!("account@example.com"),
+            json!("Ac\nme"),
+            json!("spoo\u{202e}f"),
+            json!("😄".repeat(26)),
+        ] {
+            reply["tasks"][0]["nativeProfileLabel"] = name;
+            assert!(DeviceTasks::from_reply(reply.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn background_work_and_ungranted_counts_stay_out_of_agents() {
+        let mut report = json!({"tasks":[
+            {"key":"7","title":"Session","agent":"codex","state":"waiting","folder":"Same",
+             "canSend":true, "mine":true,"nativeLinkedTask":true,"nativeOpenTask":true},
+            {"key":"8","title":"Job","agent":"codex","state":"waiting","folder":"Same","background":true}
+        ], "nativeOpenInbox":7, "canAct":false});
+        let denied = DeviceTasks::from_reply(report.clone()).unwrap();
+        assert_eq!(denied.tasks.len(), 1);
+        let task = &denied.tasks[0];
+        assert!(!task.can_send && !task.mine && !task.linked_task && task.open_task.is_none());
+        assert_eq!(denied.open_inbox, None);
+        report["nativeProjectTasks"] = json!(true);
+        report["nativeProjectInbox"] = json!(true);
+        let allowed = DeviceTasks::from_reply(report).unwrap();
+        assert_eq!(allowed.open_inbox, Some(7));
+        assert_eq!(allowed.tasks[0].open_task, Some(true));
+    }
 
     #[test]
     fn photo_chunks_validate_format_size_and_payload_before_decoding() {

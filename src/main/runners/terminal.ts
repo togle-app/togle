@@ -14,6 +14,7 @@ import { endTree } from './process-tree'
 import { TaskBase } from './task-base'
 import { safeCut, TerminalModes, unfinishedTerminalSequence } from './terminal-modes'
 import { TerminalScreen } from './terminal-screen'
+import { PhoneDisplay } from './phone-display'
 import type { Backend, Detected, StartOptions, TaskHandle, TerminalSide, TerminalSnapshot } from './types'
 
 /** Part of what a terminal printed, as the window is sent it: `at` is where it starts among all the terminal printed. */
@@ -297,6 +298,10 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     return this
   }
 
+  protected get bracketedPaste(): boolean {
+    return this.modesNow.has(BRACKETED_PASTE)
+  }
+
   /** Names this terminal among those a task opens one after the other, so that the window takes only the one it shows. */
   protected get tag(): string | undefined {
     return undefined
@@ -393,13 +398,22 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     if (!this.ended) this.term.write(data)
   }
 
+  viewerKeys(data: string): string {
+    return this.tag && !this.ended ? this.screenBuffer.viewerKeys(this.runner, data) : data
+  }
+
+  phoneDisplay(size: TerminalSize): Promise<PhoneDisplay> {
+    return new PhoneDisplay(this.screenBuffer, this.modesNow, size, this.runner === 'codex').open(change => this.onOutput(change))
+  }
+
   resize(cols: number, rows: number): void {
-    if (this.ended) return
+    // Even a same-size resize can make a ConPTY application clear and redraw
+    // the whole UI when a viewer returns or a second viewer reconnects.
+    if (this.ended || (cols === this.term.cols && rows === this.term.rows)) return
     try {
-      const changed = cols !== this.term.cols || rows !== this.term.rows
       this.term.resize(cols, rows)
       this.screenBuffer.resize(cols, rows)
-      if (changed) for (const listener of this.outputListeners) listener()
+      for (const listener of this.outputListeners) listener()
     } catch {
       // It ended as it was resized.
     }
@@ -450,7 +464,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     const line = oneLine(text)
     if (!line) return
     refuseCommand(line)
-    const { keys, pasted } = replyKeys(text, this.pastesLongReplies && this.modesNow.has(BRACKETED_PASTE))
+    const { keys, pasted } = replyKeys(text, this.pastesLongReplies && this.bracketedPaste)
     const printed = this.printed
     this.write(keys + (spaceBeforeEnter ? ' ' : ''))
     // Enter a moment after the words: a program that takes a burst of keys as pasted text would hold the Enter in it.

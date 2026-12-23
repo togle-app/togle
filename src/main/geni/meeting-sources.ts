@@ -1,4 +1,4 @@
-import type { GeniCalendar, GeniEvent, GeniSnapshot, GeniTarget, GeniWorker, GeniWrite } from '@shared/geni'
+import { isAgentCalendar, type CalendarSource, type GeniEvent, type GeniSnapshot, type GeniTarget, type GeniWorker, type GeniWrite } from '@shared/geni'
 import { asTargets, authorizedSources, meetingSources, sameTargets, sourceLimit, type MeetingSource } from '@shared/meeting-sources'
 import type { CalendarService } from './planner'
 import type { GeniData } from './store'
@@ -16,7 +16,7 @@ type MeetingRecord = {
 }
 export interface MeetingData {
   hidden?: GeniEvent['calendar'][]
-  grants?: Partial<Record<GeniCalendar, { binding: string; profiles: string[] }>>
+  grants?: Partial<Record<CalendarSource, { binding: string; profiles: string[] }>>
   events: Record<string, MeetingRecord>
 }
 export function meetingData(data: GeniData, owner: string): MeetingData {
@@ -28,8 +28,14 @@ export function meetingProfile(owner: string, worker: GeniWorker) {
   return digest('meeting-profile', owner, worker.id, worker.device, worker.runner, worker.login.tag, worker.scope)
 }
 
-function calendarGrant(data: GeniData, owner: string, service: CalendarService, calendar: GeniCalendar) {
-  const binding = service.binding?.(calendar)
+// A fresh opaque ID is issued per agent connection. Its MCP account is pinned
+// on the first check and cannot change without disconnecting and reauthorizing.
+function bindingOf(service: CalendarService, id: CalendarSource) {
+  return isAgentCalendar(id) ? id : service.binding?.(id)
+}
+
+function calendarGrant(data: GeniData, owner: string, service: CalendarService, calendar: CalendarSource) {
+  const binding = bindingOf(service, calendar)
   if (!binding) return
   const grant = data.meetings?.[owner]?.grants?.[calendar]
   const profiles = grant?.binding === binding ? grant.profiles : []
@@ -47,7 +53,11 @@ export function calendarAccess(data: GeniData, owner: string, service: CalendarS
     return { message: change.hidden ? 'Hidden from the agenda. This calendar still counts toward availability.' : 'Shown on the agenda.' }
   }
   const { calendar, profiles, revision } = change
-  const binding = service.binding?.(calendar)
+  if (isAgentCalendar(calendar)) {
+    const source = view.calendars.find(c => c.id === calendar)
+    requireThat(source?.connected && source.agent?.profileVerified, 'Verify the calendar profile first.')
+  }
+  const binding = bindingOf(service, calendar)
   requireThat(binding && calendarGrant(data, owner, service, calendar)?.revision === revision,
     'Calendar access changed. Review the current account.')
   requireThat(profiles.every(id => view.workers.some(w => w.meetingKey === id)), 'Choose the verified profiles again.')
@@ -60,7 +70,7 @@ export function evidenceScope(event: GeniEvent | undefined, grant: EvidenceGrant
 }
 
 function bindingFor(service: CalendarService, event?: GeniEvent): string {
-  return event && event.calendar !== 'local' ? service.binding?.(event.calendar) || '' : 'local'
+  return event && event.calendar !== 'local' ? bindingOf(service,event.calendar) || '' : 'local'
 }
 
 export function selectionFor(service: CalendarService, event: GeniEvent | undefined, rows: MeetingSource[]): EvidenceGrant {
@@ -85,7 +95,7 @@ export function prepareMeetings(view: GeniSnapshot, data: GeniData, owner: strin
   view.localHidden = state?.hidden?.includes('local')
   view.workers = view.workers.map(w => ({...w, meetingKey:meetingProfile(owner,w)}))
   view.calendars = view.calendars.map(c => ({...c, hidden:state?.hidden?.includes(c.id),
-    access:calendarGrant(data, owner, service, c.id)}))
+    access:c.agent && (!c.connected || !c.agent.profileVerified) ? undefined : calendarGrant(data, owner, service, c.id)}))
   const catalogs = new Map<GeniEvent['calendar'], MeetingSource[]>()
   for (const event of view.events) {
     const record = state?.events[event.id]

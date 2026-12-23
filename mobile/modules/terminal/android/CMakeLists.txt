@@ -6,8 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # The engine for this processor. build.gradle fetches it and passes its folder as ENGINE.
 add_library(ghostty-vt STATIC IMPORTED)
-set_target_properties(ghostty-vt PROPERTIES
-  IMPORTED_LOCATION ${ENGINE}/${ANDROID_ABI}/libghostty-vt.a)
+if(ANDROID_ABI STREQUAL "x86_64" AND DEV_X86_ENGINE)
+  set_target_properties(ghostty-vt PROPERTIES IMPORTED_LOCATION "${DEV_X86_ENGINE}")
+else()
+  set_target_properties(ghostty-vt PROPERTIES IMPORTED_LOCATION "${ENGINE}/${ANDROID_ABI}/libghostty-vt.a")
+endif()
 
 add_library(togleterminal SHARED src/main/cpp/ghostty_jni.cpp)
 
@@ -21,7 +24,7 @@ target_compile_options(togleterminal PRIVATE -Wall -fvisibility=hidden)
 # Android 15+ devices require 16 KB page alignment.
 target_link_options(togleterminal PRIVATE -Wl,-z,max-page-size=16384)
 
-if(ANDROID_ABI STREQUAL "x86_64")
+if(ANDROID_ABI STREQUAL "x86_64" AND NOT DEV_X86_ENGINE)
   # Zig emits general-dynamic TLS on x86_64, which needs __tls_get_addr;
   # bionic only exports it from API 29. Let it stay undefined at link time
   # (overrides AGP's --no-undefined): x86_64 is an emulator-only ABI and

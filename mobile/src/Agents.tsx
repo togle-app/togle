@@ -10,12 +10,14 @@ import {
   View,
 } from 'react-native';
 import { deviceUpdateInstructions } from '../../src/shared/reach';
+import { accountLabel } from '../../src/shared/agent-account';
 import { mobileProduct } from './brand';
 import { CHAT_PREVIEW_WAIT_MS } from '../../src/shared/reach-time';
 import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '../../src/shared/session-filters';
+import { combinedUsage, usageByAgent, usageMeter, usageSummary, type DeviceUsage as Reading } from '../../src/shared/usage-display';
 import { sessionStatus } from '../../src/shared/session-status';
 import type { Device, Task } from './device-client';
-import { AgentMark, agentName, Icon } from './icons';
+import { AgentMark, agentIconName, agentName, Icon } from './icons';
 import { Appear, Turn } from './motion';
 import {
   AccountLimits,
@@ -77,23 +79,36 @@ export function Agents({
   }, [active]);
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   const [usageOpen, setUsageOpen] = useState(false);
+  const [readings, setReadings] = useState(new Map<string, Reading[]>());
+  const collect = useCallback((id:string, values?:Reading[]) => {
+    setReadings(previous => {
+      if (previous.get(id) === values) return previous;
+      const next = new Map(previous);
+      if (values) next.set(id,values);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   const usage = devices
     .map(device => ({
       device,
       providers: [...new Set(device.tasks.map(task => agentName(task.agent)))],
     }))
     .filter(row => row.device.role === 'computer' || row.providers.length || row.device.agentUsage !== undefined);
-  const count = usage.reduce(
-    (total, group) => total + group.providers.length,
-    0,
-  );
+  const [byAgent, showByAgent] = useState(false);
+  const current = usage.flatMap(({device}) =>
+    active && device.online && device.phoneReports && device.agentUsage !== false && !device.tasksPending
+      ? readings.get(device.device) ?? [] : []);
+  const totals = combinedUsage(current);
+  const programs = usageByAgent(current);
+  const counts = sessionFilterCounts(devices, now);
+  const sessions = devices.some(device => device.moreSessions) ? counts.all + '+ sessions' : many(counts.all, 'session');
   const online = devices.filter(device => device.online).length;
   const summary = online === devices.length
-    ? many(count, 'agent') + ' across ' + many(online, 'device')
+    ? sessions + ' · ' + many(online, 'device') + ' online'
     : online
     ? online + ' of ' + devices.length + ' devices online'
     : many(devices.length, 'paired device');
-  const counts = sessionFilterCounts(devices, now);
   const ordered = [...devices].sort(
     (a, b) =>
       Number(b.tasks.length > 0) - Number(a.tasks.length > 0) ||
@@ -168,12 +183,41 @@ export function Agents({
               <Icon name="right" color={colors.muted} size={14} />
             </Turn>
           </Pressable>
-          {usageOpen &&
-            usage.map(({ device, providers }) => (
+          {usageOpen && <>
+            {!!totals.length && <View style={[styles.totals, {backgroundColor:colors.tint}]} testID="combined-usage">
+              <Text style={s.title}>All devices</Text>
+              {totals.map(({label,value,partial},index) => (
+                <View key={label+index} style={styles.total}>
+                  <Text style={s.small}>{label}{partial ? ' · Partial' : ''}</Text>
+                  <Text style={[s.small,s.strong]}>{value}</Text>
+                </View>
+              ))}
+              <Text style={s.meta}>Recorded usage from connected devices. Account limits are shown separately.</Text>
+            </View>}
+            {!!programs.length && <View>
+              <Pressable accessibilityRole="button" accessibilityLabel="By agent" accessibilityState={{expanded:byAgent}}
+                onPress={()=>showByAgent(open=>!open)} style={styles.usageHeading}>
+                <Text style={[s.title,s.grow]}>By agent</Text>
+                <Turn open={byAgent}><Icon name="right" color={colors.muted} size={14}/></Turn>
+              </Pressable>
+              {byAgent && programs.map(program=><View key={program.runner} style={styles.program}>
+                <View style={styles.usageHost}>
+                  <AgentMark agent={program.name} size={18}/>
+                  <Text style={[s.title,s.grow]}>{program.name}</Text>
+                  <Text style={s.meta}>{many(program.devices,'device')}</Text>
+                </View>
+                {program.totals.map(({label,value,partial},index)=><View key={label+index} style={styles.total}>
+                  <Text style={s.small}>{label}{partial?' · Partial':''}</Text>
+                  <Text style={[s.small,s.strong]}>{value}</Text>
+                </View>)}
+              </View>)}
+            </View>}
+            {usage.map(({ device, providers }) => (
               <DeviceUsage
                 key={device.device}
                 device={device}
                 providers={providers}
+                collect={collect}
                 active={active}
                 loadReport={loadReport}
                 kept={kept}
@@ -181,6 +225,7 @@ export function Agents({
                 toggle={toggle}
               />
             ))}
+          </>}
         </View>
       )}
       {(counts.all > 0 || !!search) && (
@@ -288,6 +333,7 @@ export function Agents({
 function DeviceUsage({
   device,
   providers,
+  collect,
   active,
   loadReport,
   kept,
@@ -296,6 +342,7 @@ function DeviceUsage({
 }: {
   device: Device;
   providers: string[];
+  collect(id:string, values?:Reading[]):void;
   active: boolean;
   loadReport: LoadReport;
   kept?: KeptReports;
@@ -303,6 +350,13 @@ function DeviceUsage({
   toggle(key: string): void;
 }) {
   const { s, colors } = useTheme();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [active]);
   const { report, status, clockProblem, retry } = usePhoneReportState(
     device,
     active,
@@ -311,15 +365,26 @@ function DeviceUsage({
     undefined,
     kept,
   );
+  useEffect(() => {
+    if (!active || status !== 'ready' || report?.kind !== 'usage' || !device.online || device.agentUsage === false) return;
+    collect(device.device, report.agents.map(({runner,name,usage}) => ({
+      device:device.device, runner, name, measured:usage.measured, readings:usage.readings,
+    })));
+    return () => collect(device.device);
+  }, [active, collect, device.device, device.online, device.agentUsage, status, report]);
   const agents = report?.kind === 'usage' ? report.agents : [];
   const rows = report?.kind === 'usage'
     ? agents.map(entry => ({ name: agentName(entry.name), key: entry.runner, entry }))
     : providers.map(name => ({ name, key: name, entry: undefined }));
   return (
     <Appear rise={4} style={[s.divider, styles.usageGroup]}>
-      <Text style={[s.label, styles.usageHost, { color: colors.muted }]}>
-        {device.name}
-      </Text>
+      <View style={styles.usageHost}>
+        <Icon name={device.role === 'server' ? 'server' : 'laptop'} color={colors.muted} size={14} />
+        <Text style={[s.small, s.grow]} numberOfLines={1}>{device.name}</Text>
+        {status === 'ready' && agents.some(item => item.usage.limits.length > 0) && (
+          <Text style={[s.meta, styles.meterHeading]}>Limit used</Text>
+        )}
+      </View>
       {status === 'failed' || clockProblem ? (
         <View style={styles.usageProblem}>
           <Text style={s.meta} accessibilityLiveRegion="polite">
@@ -344,53 +409,65 @@ function DeviceUsage({
         </Text>
       ) : (
         rows.map(({ name, key: runner, entry }, index) => {
-          const limits = entry?.usage.limits;
-          const key = JSON.stringify([
-            'limits',
-            device.device,
-            runner,
-          ]);
-          const open = !!folded[key];
+          const { limits = [], readings = [] } = entry?.usage ?? {};
+          const summary = usageSummary(readings);
+          const breakdown = readings.length > 1 || (readings.length === 1 && summary !== readings[0]);
+          const expandable = limits.length > 0 || breakdown;
+          const key = JSON.stringify(['limits', device.device, runner]);
+          const open = expandable && !!folded[key];
+          const meter = usageMeter(limits, now);
+          const secondary = !readings.length && meter ? meter.reset ?? 'Account limit' : summary;
+          const description = limits.length ? ' account limits on ' : ' usage on ';
           return (
-            <View
-              key={runner}
-              style={[styles.usageAgent, index > 0 && s.divider]}
-            >
-              <AgentMark agent={name} size={25} />
-              <View style={s.grow}>
-                <View style={styles.usageLine}>
+            <View key={runner} style={index > 0 && s.divider}>
+              <Pressable
+                accessibilityRole={expandable ? 'button' : 'text'}
+                accessibilityLabel={name + description + device.name}
+                accessibilityValue={{ text: [secondary, ...limits.map(item =>
+                  item.label + ' ' + item.usedPercent + '% used')].join(', ') }}
+                accessibilityState={expandable ? { expanded: open } : undefined}
+                disabled={!expandable}
+                onPress={() => toggle(key)}
+                android_ripple={expandable ? { color: colors.line } : undefined}
+                style={styles.usageAgent}
+              >
+                <AgentMark agent={name} runner={entry?.runner} size={29} />
+                <View style={[s.grow, styles.usageLabel]}>
                   <Text style={[styles.usageTitle, s.strong]}>{name}</Text>
                   {status === 'ready' && (
-                    <View style={styles.usageValue}>
-                      <UsageReadings readings={entry?.usage.readings} end />
-                    </View>
+                    <Text style={s.meta}>{secondary}</Text>
                   )}
                 </View>
-                {!!limits?.length && (
-                  <>
-                    <Rounded radius={8} style={styles.limitsFrame}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`${name} account limits on ${device.name}`}
-                        accessibilityState={{ expanded: open }}
-                        onPress={() => toggle(key)}
-                        android_ripple={{ color: colors.line }}
-                        style={styles.limits}
-                      >
-                        <Text style={s.small}>Account limits</Text>
-                        <Turn open={open}>
-                          <Icon name="right" color={colors.muted} size={12} />
-                        </Turn>
-                      </Pressable>
-                    </Rounded>
-                    {open && (
-                      <Appear rise={4} style={styles.limitRows}>
-                        <AccountLimits limits={limits} />
-                      </Appear>
-                    )}
-                  </>
+                {meter && (
+                  <View style={styles.usageMeter}>
+                    <View style={styles.meterLabel}>
+                      {!!meter.window && (
+                        <Text style={[s.meta, styles.meterWindow]} numberOfLines={1}>
+                          {meter.window}
+                        </Text>
+                      )}
+                      <Text style={[s.small, { color: colors.ink }]}>{meter.percent + '%'}</Text>
+                    </View>
+                    <View style={[styles.usageTrack, { backgroundColor: colors.raised }]}>
+                      <View style={[styles.usageFill, { backgroundColor: colors[meter.tone], width: `${meter.percent}%` }]} />
+                    </View>
+                  </View>
                 )}
-              </View>
+                <View style={styles.usageToggle}>
+                  {expandable && (
+                    <Turn open={open}>
+                      <Icon name="right" color={colors.muted} size={13} />
+                    </Turn>
+                  )}
+                </View>
+              </Pressable>
+              {open && (
+                <Appear rise={4} style={styles.limitRows}>
+                  {breakdown && <UsageReadings readings={readings} />}
+                  {meter?.remaining ? <Text style={s.meta}>{meter.remaining}</Text> :
+                    !!limits.length && <AccountLimits limits={limits} />}
+                </Appear>
+              )}
             </View>
           );
         })
@@ -501,6 +578,9 @@ function DeviceCard({
   const side = compact && styles.sideCompact;
   const sessionRow = (item: Task) => {
     const stacked = stackStatus || !!item.waitingOn;
+    const name = agentName(item.agent);
+    const account = accountLabel(name);
+    const context = [account ? agentIconName(name) : name, byPriority && device.name, item.folder].filter(Boolean).join(' · ');
     const status = <StatusPill task={item} online={device.online} active={active} />;
     return (
       <Pressable
@@ -527,9 +607,9 @@ function DeviceCard({
           <Text style={[s.title, compact && styles.titleCompact]}>
             {item.title}
           </Text>
-          <Text style={[s.meta, styles.sub]}>
-            {[agentName(item.agent), byPriority && device.name, item.folder].filter(Boolean).join(' · ')}
-          </Text>
+          <Text style={[s.meta, styles.sub]}>{account
+            ? <><Text style={[styles.account, {color:colors.accent}]}>{account}</Text>{' · ' + context}</>
+            : context}</Text>
           <SessionUpdated at={item.updatedAt} />
           {stacked && <View style={styles.stackedStatus}>{status}</View>}
         </View>
@@ -641,6 +721,9 @@ const styles = StyleSheet.create({
   order: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1 },
   find: { flexDirection: 'row', minHeight: 46, alignItems: 'center', gap: 6, paddingHorizontal: 13, borderWidth: 1, borderRadius: 12 },
   search: { minHeight: 44, padding: 0 },
+  program: {gap:6,paddingHorizontal:14,paddingBottom:12},
+  totals: {padding:14, gap:9, borderRadius:12},
+  total: {flexDirection:'row', alignItems:'center', justifyContent:'space-between', gap:5, flexWrap:'wrap'},
   usage: { borderRadius: 12 },
   usageHeading: {
     minHeight: 48,
@@ -651,36 +734,25 @@ const styles = StyleSheet.create({
   },
   usageTitle: { fontSize: 14 },
   usageGroup: { paddingHorizontal: 13, paddingBottom: 4 },
-  usageHost: { paddingTop: 11, paddingBottom: 5 },
+  usageHost: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 11, paddingBottom: 6 },
   usageNote: { paddingBottom: 8 },
   usageProblem: { alignItems: 'flex-start', gap: 6, paddingBottom: 8 },
   usageAgent: {
+    minHeight: 58,
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
+    alignItems: 'center',
+    gap: 9,
     paddingVertical: 9,
   },
-  usageLine: {
-    minHeight: 25,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    columnGap: 9,
-    rowGap: 3,
-  },
-  usageValue: { flexShrink: 1, marginLeft: 'auto' },
-  limits: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    // Room around the words for the touch ripple.
-    paddingHorizontal: 8,
-  },
-  // The room is taken back outside, so the words stay where they were.
-  limitsFrame: { alignSelf: 'flex-start', marginHorizontal: -8 },
-  limitRows: { paddingBottom: 5 },
+  usageLabel: { gap: 2 },
+  usageMeter: { width: '26%', maxWidth: 108, gap: 6, alignItems: 'flex-end' },
+  meterLabel: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
+  meterWindow: { flexShrink: 1 },
+  meterHeading: { marginRight: 22 },
+  usageTrack: { width: '100%', height: 4, borderRadius: 2, overflow: 'hidden' },
+  usageFill: { height: 4, borderRadius: 2 },
+  usageToggle: { width: 13 },
+  limitRows: { paddingLeft: 38, gap: 6, paddingBottom: 12 },
   filters: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -740,6 +812,7 @@ const styles = StyleSheet.create({
   sideCompact: { paddingHorizontal: 11 },
   rowCompact: { gap: 8 },
   titleCompact: { fontSize: 14 },
+  account: { fontWeight: '600' },
   sub: { marginTop: 3 },
   stackedStatus: { alignSelf: 'flex-start', marginTop: 5 },
   none: { padding: 15 },

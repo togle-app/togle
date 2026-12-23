@@ -1,7 +1,7 @@
 import { meetingData, type EvidenceGrant } from './meeting-sources'
 import { learnMeeting } from './learning'
-import type { GeniCalendar, GeniCalendarInfo, GeniCommand, GeniEvent, GeniEventDraft, GeniOwnerCommand, GeniResult } from '@shared/geni'
-import { GENI_CALENDARS } from '@shared/geni'
+import type { CalendarSource, GeniCalendar, GeniCalendarInfo, GeniCommand, GeniEvent, GeniEventDraft, GeniOwnerCommand, GeniResult } from '@shared/geni'
+import { GENI_CALENDARS, isAgentCalendar } from '@shared/geni'
 import type { CalendarLink, GeniData, GeniStore } from './store'
 import { recordActivity } from './store'
 import { newId, type Check } from './workspace'
@@ -32,13 +32,16 @@ function detached(event: GeniEvent): void {
   ++event.version
 }
 
-function detachOrDrop(data: GeniData, event: GeniEvent): void {
+export function detachOrDrop(data: GeniData, event: GeniEvent): void {
   delete data.links[event.id]
-  if (event.prepared || event.sources.length || Object.values(data.meetings ?? {}).some(state => state.events[event.id]) || Object.keys(data.chats).some(k => k === event.id || k.endsWith('/' + event.id)) || event.call) detached(event)
-  else data.events.splice(data.events.indexOf(event), 1)
+  const account = data.agentCalendars?.find(c => c.id === event.calendar)?.account
+  if (event.prepared || event.sources.length || Object.values(data.meetings ?? {}).some(state => state.events[event.id]) || Object.keys(data.chats).some(k => k === event.id || k.endsWith('/' + event.id)) || event.call) {
+    if (account) (data.detachedOwners ??= {})[event.id] = account
+    detached(event)
+  } else data.events.splice(data.events.indexOf(event), 1)
 }
 
-export function importEvents(data: GeniData, calendar: GeniCalendar, page: CalendarPage): void {
+export function importEvents(data: GeniData, calendar: CalendarSource, page: CalendarPage): void {
   const existing = new Map(Object.entries(data.links).filter(([, link]) => link.calendar === calendar).map(([id, link]) => [link.remote, id]))
   const occurrences = new Map(Object.entries(data.links).filter(([, link]) =>
     link.calendar === calendar && link.occurrence).map(([id, link]) => [link.occurrence, id]))
@@ -66,7 +69,7 @@ export function importEvents(data: GeniData, calendar: GeniCalendar, page: Calen
     const event = data.events.find(row => row.id === id)
     if (!event?.start) continue
     const expired = event.start + event.minutes * 60_000 < page.from
-    if (expired || page.complete && event.start >= page.from && event.start < page.to) detachOrDrop(data, event)
+    if (expired && !isAgentCalendar(calendar) || page.complete && (expired || event.start >= page.from && event.start < page.to)) detachOrDrop(data, event)
   }
 }
 
@@ -95,7 +98,10 @@ export class Planner {
     this.busy = true
     try {
       check()
-      if (c.op === 'sync') return await this.sync(c.calendar, check)
+      if (c.op === 'sync') {
+        requireThat(!isAgentCalendar(c.calendar), 'Refresh this calendar through its agent.')
+        return await this.sync(c.calendar, check)
+      }
       if (c.op === 'calendar') {
         if (c.action === 'connect') {
           await this.service.connect(c, check)
@@ -126,7 +132,7 @@ export class Planner {
         return { message: 'Meeting sources updated.', id }
       })
       const link = this.store.data.links[id]
-      requireThat(!existing || !existing.readOnly, 'Change this event in its original calendar.')
+      requireThat((!existing || !existing.readOnly && !isAgentCalendar(existing.calendar)) && !isAgentCalendar(link?.calendar), 'Change this event in its original calendar.')
       if (existing && existing.calendar !== 'local') requireThat(link, 'Refresh the calendar before making changes.')
       const guests = existing && existing.guests.length || c.op === 'save-event' && c.draft.guests.length
       requireThat(!guests || c.notifyGuests === true, 'Confirm the calendar guest notifications first.')
@@ -145,6 +151,7 @@ export class Planner {
         })
       }
       const { calendar, title, minutes, start, guests: addresses } = c.draft
+      requireThat(!isAgentCalendar(calendar), 'Agent calendars are read only.')
       requireThat(!link || calendar === link.calendar, 'Cancel the existing calendar event before moving it.')
       requireThat(!start || start + minutes * 60_000 > this.now(), 'Choose a future time.')
       requireThat(existing || this.store.data.events.filter(e => e.calendar === 'local' && !e.start).length < 100,

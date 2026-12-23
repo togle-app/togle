@@ -1,5 +1,5 @@
 /** How a task stands, as its mark shows it. */
-export type MarkKind = 'working' | 'waiting' | 'watching' | 'done' | 'failed' | 'stopped' | 'resting'
+export type MarkKind = 'working' | 'waiting' | 'watching' | 'review' | 'done' | 'failed' | 'stopped' | 'resting'
 
 /**
  * How a task stands, in a small mark whose shape says it without its color: a ring that turns while it works, a dot that calls
@@ -11,6 +11,17 @@ export type MarkKind = 'working' | 'waiting' | 'watching' | 'done' | 'failed' | 
 export function StateMark({ kind, still = false }: { kind: MarkKind; still?: boolean }) {
   return (
     <span className={`state-mark${still ? ' still' : ''}`} data-mark={kind} aria-hidden="true">
+      {kind === 'working' && (
+        <svg viewBox="0 0 16 16" className="working-track">
+          <circle cx="8" cy="8" r="7" strokeDasharray=".1 3.565" />
+        </svg>
+      )}
+      {kind === 'review' && (
+        <svg viewBox="0 0 16 16" className="review-track">
+          <circle cx="8" cy="8" r="7" opacity=".22" />
+          <circle cx="8" cy="8" r="7" strokeDasharray="37 7" transform="rotate(-90 8 8)" />
+        </svg>
+      )}
       {kind === 'done' && (
         <svg viewBox="0 0 14 14">
           <path d="M4.3 7.3l1.9 1.9 3.6-3.9" />

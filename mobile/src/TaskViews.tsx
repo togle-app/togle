@@ -6,9 +6,6 @@ import type {TodoItem} from '../../src/shared/todo';
 import type {TaskFeed, TaskRow} from '../../src/shared/task-list';
 import {suggestedCall} from '../../src/shared/geni-logic';
 import {scheduleInfo} from '../../src/shared/schedules';
-import {remoteTaskKey} from '../../src/shared/reach';
-import type {Device,Task} from './device-client';
-import {TaskEntry, waitingHint, type WaitingItem, type Review} from './TaskList';
 import {Button, Sheet, useTheme} from './ui';
 import {Card, Chip, Glyph, Item, g} from './geni/Common';
 import {ConnectDesktop, LinkTask, useOpenSource, useWork, WorkNotice} from './Work';
@@ -42,20 +39,19 @@ function History({job,view,close}:{job:GeniJob;view:GeniSnapshot;close():void}) 
   </Sheet>;
 }
 
-function SharedTask({item,selected,start,review}:{item:TodoItem;selected:boolean;start?(text:string):void;review?:Review}) {
+export function RelatedWork({item}:{item:TodoItem}) {
   const {s} = useTheme();
-  const [expanded,setExpanded] = useState(selected);
+  const [expanded,setExpanded] = useState(false);
   const open = useOpenSource();
-  const work = useWork()!;
-  const view = work.state!.view!;
+  const work = useWork();
+  const view = work?.state?.view;
+  if (!work?.link || !view || !item.workId || item.workId.startsWith('phone/')) return null;
   const links = taskLinks(view,item);
-  useEffect(() => { if (selected) setExpanded(true); },[selected,work.destination]);
+  if (!links.length) return null;
   const disabled = !!work.state?.busy || view.paused;
   return <View style={g.tight}>
-    <TaskEntry title={item.text} done={item.done} expanded={expanded} start={item.task?undefined:start} review={review}
-      detail={view.host+' · '+(item.done ? 'Resolved' : 'Open')+(links.length ? ' · '+links.length+(links.length === 1 ? ' source' : ' sources') : '')}
-      press={() => setExpanded(!expanded)}/>
-    {expanded && <Card tint={selected}>
+    <Chip label={links.length+(links.length===1?' source':' sources')} icon="link" onPress={()=>setExpanded(!expanded)}/>
+    {expanded && <Card>
       {links.map(ref => {
         const record = linkSource(view,ref);
         if (!record) return null;
@@ -66,14 +62,11 @@ function SharedTask({item,selected,start,review}:{item:TodoItem;selected:boolean
               source:{id:ref.id,kind:ref.kind},workId:item.workId!},view.epoch)}/>}
         </View>;
       })}
-      <Button title={item.done ? 'Reopen in Togle' : 'Mark done in Togle'} disabled={disabled}
-        onPress={() => void work.link!.client.change({op:'todo',change:{action:'done',ref:{line:item.line,text:item.text},done:!item.done}},view.epoch)}/>
     </Card>}
   </View>;
 }
 
-export function useTaskFeed(waiting:WaitingItem[],onOpen:(host:Device,task:Task)=>void):
-  TaskFeed<React.ReactNode> & {remaining:WaitingItem[]} {
+export function useTaskFeed():TaskFeed<React.ReactNode> {
   const work = useWork();
   const {s} = useTheme();
   const destination = work?.destination;
@@ -90,7 +83,7 @@ export function useTaskFeed(waiting:WaitingItem[],onOpen:(host:Device,task:Task)
   const route = {destination:calls ?? destination,tab:calls?'Scheduled' as const:
     destination?.page==='tasks'?destination.filter:undefined,context:view?.context};
   if (!view || !work?.link || work.state?.offline) return {
-    ...route,rows,remaining:waiting,schedule:()=>work?.ask(),empty:{
+    ...route,rows,schedule:()=>work?.ask(),empty:{
       Scheduled:<ConnectDesktop feature="Scheduled"/>,Suggested:<ConnectDesktop feature="Suggested tasks"/>,
     },
   };
@@ -128,33 +121,13 @@ export function useTaskFeed(waiting:WaitingItem[],onOpen:(host:Device,task:Task)
         </View>
       </View>});
   }
-  // A task key is local to its device. Only combine a decision with
-  // the saved item on the matching host.
-  const hostId = work.link.device;
-  const pending = new Map(waiting.map(item => [
-    item.host.device===hostId ? item.task.key : remoteTaskKey(item.host.device,item.task.key), item,
-  ]));
-  if (view.work) {
-    const id = destination?.page==='tasks' ? destination.workId : undefined;
-    const focused = (item:TodoItem) => !!id && (item.workId===id || item.task===id);
-    const ordered = [...view.todos].sort((a,b)=>Number(focused(b))-Number(focused(a)));
-    for (const item of ordered) {
-      const sources = taskLinks(view,item).map(source=>linkSource(view,source)?.title).join(' ');
-      const decision = item.task && !item.done ? pending.get(item.task) : undefined;
-      if (decision && item.task) pending.delete(item.task);
-      const review = decision && {hint:waitingHint(decision),reply:decision.reply,open:()=>onOpen(decision.host,decision.task)};
-      const text = [item.text,view.host,sources,decision?.task.title,review && 'Needs input',review?.hint].join(' ');
-      rows.push({id:'shared/'+(item.workId || item.line),text,kind:review?'waiting':item.done?'resolved':'open',
-        content:<SharedTask item={item} selected={focused(item)} start={start} review={review}/>});
-    }
-  }
   for (const run of view.runs) {
     if (run.teamId || run.discussion || jobs.some(job=>job.id===run.job)) continue;
     const detail = [run.agent,run.host,run.status,geniDate(run.at,view.zone)].join(' · ');
     rows.push({id:'recent/'+run.id,kind:'recent',text:run.title+' '+detail,content:
       <Item title={run.title} agent={run.agent} detail={detail} onPress={()=>client.push({page:'report',id:run.id})}/>});
   }
-  return {...route,rows,remaining:[...pending.values()],start,schedule,overlays:<>
+  return {...route,rows,start,schedule,overlays:<>
     {view.paused && !!jobs.length && <Text style={s.secondary}>Schedules are on hold while Geni is paused.</Text>}
     {current && <Sheet onClose={() => setMenu(undefined)}>
       <Text style={s.title}>{current.title}</Text>

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; font-src 'self' file: data:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>Togle · Geni prototype</title>
+  <link rel="icon" href="../../build/icon.svg">
+  <link rel="stylesheet" href="../../src/renderer/src/styles.css">
+  <link rel="stylesheet" href="../../src/renderer/src/design.css">
+  <link rel="stylesheet" href="../../src/renderer/src/geni/geni.css">
+  <link rel="stylesheet" href="prototype.css">
+  <script defer src="prototype.js"></script>
+</head>
+<body>
+  <header id="preview" aria-label="Prototype controls">
+    <div class="preview-name">Prototype</div>
+    <div class="switcher" role="group" aria-label="Device preview">
+      <button data-view="desktop">Desktop</button>
+      <button data-view="both">Both</button>
+      <button data-view="phone">Phone</button>
+    </div>
+    <div class="preview-actions">
+      <button id="terminal" disabled title="Open Storefront in Agents">Terminal</button>
+      <select aria-label="Preview starting point" id="scenario">
+        <option value="missing">First use</option>
+        <option value="chatgpt">ChatGPT connected</option>
+        <option value="two-devices">Two computers</option>
+        <option value="api">API key connected</option>
+        <option value="expired">Sign-in expired</option>
+        <option value="fail">Fail next attempt</option>
+        <option value="offline">Desktop offline</option>
+        <optgroup label="Agent profiles · AI connected" id="account-examples">
+          <option value="no-accounts">No profiles</option>
+          <option value="one-account">One profile</option>
+          <option value="multiple-accounts">Multiple profiles</option>
+          <option value="unknown-accounts">Check failed</option>
+        </optgroup>
+      </select>
+      <button id="reset" aria-label="Reset prototype" title="Reset prototype">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></svg>
+      </button>
+      <button id="guide" aria-label="Preview guide and screenshots" title="Preview guide and screenshots" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 3v.1"/></svg><span>Guide</span>
+      </button>
+    </div>
+  </header>
+  <main id="devices">
+    <iframe id="desktop" title="Work laptop"></iframe>
+    <iframe id="phone" title="Paired phone"></iframe>
+  </main>
+  <footer id="demo-note">Local preview · Sample accounts only · No jobs run or messages are sent</footer>
+  <dialog id="guide-dialog" aria-labelledby="guide-title">
+    <header><h2 id="guide-title">Preview guide</h2>
+      <button class="small" id="done">Done</button></header>
+    <select id="example" aria-label="Walkthrough">
+      <option value="">Try the prototype</option>
+      <optgroup label="Windows build screenshots">
+        <option value="team-chat">Choose a profile for Jira</option>
+        <option value="team-auto">Set up Slack automatically</option>
+        <option value="guide">Open Agent accounts from chat</option>
+      </optgroup>
+      <optgroup label="Tasks and Agents">
+        <option value="agent-chat-phone">Phone · Task conversation</option>
+        <option value="agent-terminal-phone">Phone · Terminal</option>
+        <option value="agent-terminals-both">Desktop splits and phone tabs</option>
+        <option value="question-both">A question in Tasks</option>
+        <option value="waiting-both">A task that needs its terminal</option>
+        <option value="signin-both">A sign-in request in Tasks</option>
+      </optgroup>
+      <optgroup label="Calendar and meetings">
+        <option value="calendar-chat">Ask Geni about today</option>
+        <option value="calendar-settings">Manage connected calendars</option>
+        <option value="calendar-conflict">Find a time that works</option>
+        <option value="meeting-brief">Prepare for the export review</option>
+        <option value="meeting-sources">Choose meeting sources</option>
+        <option value="meeting-sources-email">Add several email agents</option>
+        <option value="meeting-live">Get private answers during a call</option>
+        <option value="meeting-recap">Review the decision and follow-up</option>
+        <option value="calendar-phone">Phone · Agenda</option>
+        <option value="meeting-phone">Phone · Meeting brief</option>
+        <option value="meeting-sources-phone">Phone · Choose agents</option>
+        <option value="meeting-selected-phone">Phone · Review selected sources</option>
+      </optgroup>
+      <optgroup label="Inbox and tasks">
+        <option value="inbox-guide">Inbox · Chat with your email agent</option>
+        <option value="inbox-phone">Inbox · Phone</option>
+        <option value="tasks-list">Tasks on desktop</option>
+        <option value="tasks-phone">Tasks on phone</option>
+        <option value="two-computers">Tasks across two computers</option>
+        <option value="project-and-device">Filtering by project and device</option>
+        <option value="combined-usage">Usage by agent and device</option>
+        <option value="scheduled-jobs">Scheduled in Tasks</option>
+      </optgroup>
+    </select>
+    <div id="capture" hidden>
+      <button id="zoom" aria-label="Zoom screenshot" aria-pressed="false"></button>
+    </div>
+    <div id="instructions">
+      <p>Open <b>Ask Geni</b> on Work laptop. Choose <b>Set up AI</b> and connect a sample account in Settings → Accounts. In <b>Both</b>, open Ask Geni on the phone to see the connection update.</p>
+      <p>Use the menu above the app to try a different starting point. Reset clears both devices.</p>
+      <h3>Calendar and meetings</h3>
+      <p>Open the <a href="#calendar">sample calendar</a>. Try “Schedule a release review with Maya tomorrow at 2 PM” in <b>Ask Geni</b>. Review the time and guests before confirming. The preview sends no invitations.</p>
+      <p>In <a href="#meeting-prep">Export design review</a>, select <b>2 sources</b> or ask Geni “Add email agents”.</p>
+      <p>In <a href="#meeting-sources">Meeting sources</a>, choose <b>Email → Add all</b> to include Work, Support and Releases. Switch to <b>Coding</b> and add “Export API”. Check the summaries and choose <b>Update brief</b>. Ask “What do my email agents say?”</p>
+      <p>Choose <b>Start notes</b>. Review the sources or turn off live answers. After confirming permission, try <b>What should I say?</b> or “What did I ask before the call?” The microphone stays off.</p>
+      <p>To check with one agent, open <b>Geni live</b> above the input and choose <b>Storefront</b>. Only your next question goes to that agent. <b>Use with Geni</b> includes the answer in this call.</p>
+      <p>Choose <b>Stop</b>. Ask “What did Geni suggest during the call?” or use <b>Add to Tasks</b> to keep the follow-up. Next week’s export review has its own conversation.</p>
+      <h3>Background agents in Inbox</h3>
+      <p>Open <a href="#inbox">Inbox</a> and choose <b>Email · Work</b>. Ask “Did Leo reply?” or choose <a href="#email">Maya’s email</a> to discuss that message. Try <b>Draft reply</b> and “Make it shorter”. The draft stays private.</p>
+      <p>Choose <b>Schedule</b> to see the check that raised the alert. Close its history and choose <b>… → Run now</b> on Work email. Maya’s follow-up moves the deadline to 4 PM. Return to the conversation from Inbox or the new run.</p>
+      <p>Select <b>EXP-42</b> in Inbox. Choose <b>Open Storefront session</b> to see the coding work in Tasks.</p>
+      <h3>Tasks</h3>
+      <p>In <a href="#tasks">Tasks</a>, select <b>Plan the team dinner</b>. Review the answer, reply or choose <b>Mark as done</b>. Find it again under <b>Resolved</b>. Select <b>Write the release notes</b> to see a progress update turn into a final reply.</p>
+      <p>Try <a href="#two-devices">Two computers</a>. In <b>Filter tasks</b>, choose the <b>storefront</b> project, then <b>Office Mac</b>. Open the translation task to read its latest update. A change in status moves a task up the list without changing your selection.</p>
+      <p>Choose <a href="#agents">Agents</a> for sessions grouped by device. Open <b>Agent usage</b> to see the combined total and each computer’s contribution.</p>
+      <p>Type a task and press Enter to save it. Open the saved task and choose <b>Start with an agent</b> to review its assignment. Use <b>+</b> to start or schedule a draft.</p>
+      <h3>One place for all profiles</h3>
+      <p>In <a href="#tasks">Tasks</a>, select <b>Fix time zones in CSV exports</b> and expand <b>Related messages and meetings</b>. Follow Maya’s Slack question or the export meeting. In <a href="#inbox">Inbox</a>, open Sam’s email and choose <b>Make task</b>.</p>
+      <h3>Agent profiles</h3>
+      <p>Try <a href="#no-accounts">no profiles</a>, <a href="#one-account">one profile</a>, <a href="#multiple-accounts">multiple profiles</a> or <a href="#unknown-accounts">a failed check</a>. Choose <b>Check my email</b> in each chat. Sign-ins, connections and replies are simulated.</p>
+      <p>With multiple profiles, ask “Show my profiles”, “Check both inboxes” or “Do my Work Codex profiles share a subscription?” You can leave the limit unknown.</p>
+      <h3>Scheduled</h3>
+      <p>Open <a href="#scheduled" id="try-scheduled">Tasks → Scheduled</a>. Choose a task for its history, or use <b>…</b> to run or pause it. Choose <b>Schedule a task</b> or tell Geni “Review storefront changes every weekday at 9 AM.”</p>
+      <h3>Task conversations and agent terminals</h3>
+      <p>In <a href="#tasks">Tasks</a>, choose <b>Open agent</b> to see the linked session in <a href="#terminal">Agents</a>. <b>Open task</b> returns to your draft. Sessions without a task are available in Agents.</p>
+      <p>Try <a href="#agent-question">a question</a>, <a href="#agent-wait">a terminal prompt</a> or <a href="#agent-connect">a sign-in request</a>. The browser step is simulated. A reply on one device clears the question on both.</p>
+      <p>Desktop shows the panes together. On the phone, switch between them using the tabs at the bottom. New panes start in the agent’s folder. Only extra panes can close. The preview shows sample output. It never runs commands.</p>
+      <h3>After connecting</h3>
+      <p>Try “What’s waiting for me?” or “Help me set up a Jira agent”.</p>
+      <details>
+        <summary>Tools in these examples</summary>
+        <p>The setup message works locally before Geni has a model. Once connected, these examples simulate Togle actions.</p>
+        <dl>
+          <dt>togle_ui</dt><dd>Open a tab or prefill a form for review.</dd>
+          <dt>todo.list</dt><dd>Read the current task list.</dd>
+          <dt>sessions.list</dt><dd>Find agent sessions.</dd>
+          <dt>ai.addAccount</dt><dd>Open ChatGPT sign-in in Accounts.</dd>
+          <dt>ai.addConnection</dt><dd>Open API key setup in Accounts.</dd>
+        </dl>
+        <a target="_blank" rel="noopener" href="../../src/shared/geni-operations.ts">Full operation catalog in the source</a>
+      </details>
+    </div>
+  </dialog>
+</body>
+</html>

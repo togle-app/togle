@@ -22,6 +22,10 @@ let checkpoint = 'startup'
 let scenario = 'startup'
 const timeout = setTimeout(() => { console.error('Tasks UI checks timed out in ' + scenario + ' at ' + checkpoint); app.exit(1) }, 240000)
 
+function openLinked(T, agent, width, surface, extra) {
+  return open(T, agent, width, surface, { ...extra, linkSessions: true })
+}
+
 async function open(T, agent, width, surface, extra = {}) {
   checkpoint = 'opening at ' + width + 'px'
   const settings = structuredClone(T.getSettings())
@@ -74,7 +78,10 @@ async function open(T, agent, width, surface, extra = {}) {
     fs.writeFileSync(path.join(artifacts, name + '.png'), (await window.webContents.capturePage(region)).toPNG())
   }
   const task = async title => {
-    await evaluate("(()=>{const row=[...document.querySelectorAll('.task-row')].find(e=>e.querySelector('strong').textContent===" + JSON.stringify(title) + ");if(!row)throw new Error('Missing task: '+" + JSON.stringify(title) + ");row.click()})()")
+    const selector = '[data-section=todo] .tw-row, [data-section=agents] .task-row'
+    const find = "[...document.querySelectorAll(" + JSON.stringify(selector) + ")].find(e=>e.querySelector('strong')?.textContent===" + JSON.stringify(title) + ")"
+    await wait('!!' + find)
+    await evaluate(find + '.click()')
     await paint()
   }
   const calls = name => evaluate("window.togleUITest.calls().filter(call=>call.name===" + JSON.stringify(name) + ")")
@@ -154,9 +161,9 @@ const pickChoice = async (ui, label, words) => {
 
 
 async function checkTasks(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.workspace-nav button')].map(button=>button.getAttribute('aria-label'))"), ['Tasks', 'Agents', 'Inbox', 'Meetings', 'Settings'])
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   // By project, A to Z by the folder's name, with what waits and works in each. No AI plan has given subjects here, so there
   // are no subject headings: a project's tasks are in the order of where they stand.
@@ -183,38 +190,38 @@ async function checkTasks(T, agent) {
   await ui.capture('tasks-list')
 
   // A command waits: shown in full, allowed once. The task starts with where it stands; its steps fold under one line.
+  await openTaskList(ui)
   await ui.task('Add the status column')
   await ui.wait("!!document.querySelector('.task-request')")
   assert.equal(await ui.evaluate("document.querySelector('.task-request .task-command').textContent"), 'npm run migrate')
-  assert.deepEqual(await texts(ui, '.task-request button'), ['Allow once', 'Refuse', 'Always allow commands that start with npm run'])
+  assert.deepEqual(await texts(ui, '.task-request button'), ['Approve once', 'Deny', 'Always allow commands that start with npm run'])
   assert.equal(await ui.evaluate("!!document.querySelector('.task-request .task-danger')"), false)
   // What was said is in the open, in order, and what it did between is one quiet line (folded while the task waits for you).
-  assert.deepEqual(await texts(ui, '.task-log .task-you, .simple-answer > .task-agent'), ['Add a status column to the orders table.', 'I will add the column and a migration.'])
-  assert.deepEqual(await texts(ui, '.simple-activity summary'), ['Activity'])
+  assert.deepEqual(await texts(ui, '.tw-brief, .simple-answer > .task-agent'), ['Add a status column to the orders table.', 'I will add the column and a migration.'])
+  assert.deepEqual(await texts(ui, '.simple-activity summary'), ['2 earlier steps'])
   assert.equal(await ui.evaluate("document.querySelector('.simple-activity').open"), false)
-  assert.equal(await ui.evaluate("getComputedStyle(document.querySelector('.you-row')).position"), 'relative')
-  assert.ok(await ui.evaluate("(()=>{const log=document.querySelector('.task-log'),bubble=document.querySelector('.you-row');return bubble.offsetWidth<log.clientWidth*.9 && bubble.offsetLeft>log.clientWidth*.1})()"), 'the prompt stays on the right')
-  assert.deepEqual(await texts(ui, '.you-row .you-label, .turn .reply-author'), [])
+  assert.equal(await ui.evaluate("!!document.querySelector('.you-row, .turn .reply-author')"),false,'a short opening request is in the brief only')
   assert.equal(await ui.evaluate("document.querySelector('.task-log').getAttribute('aria-label')"), 'The conversation')
-  assert.equal(await ui.evaluate("document.querySelector('.state-chip').textContent"), 'Waiting for you')
+  assert.equal(await ui.evaluate("document.querySelector('.tw-status b').textContent"), 'Needs input')
+  await taskView(ui, 'Terminal')
   assert.ok((await ui.evaluate("document.querySelector('.task-status .files-hint').textContent")).startsWith('2 files changed'))
   assert.deepEqual(await texts(ui, '.task-title .crumb-words, .task-title h2'), ['api-server', 'Add the status column'], 'its box, then its name')
   assert.equal(await ui.evaluate("document.querySelector('.task-agent-name').textContent"), 'Codex', 'the agent after how it stands')
+  await taskView(ui, 'Chat')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-request .hint')"), false, 'no folder line under the command')
-  assert.ok((await ui.evaluate("document.querySelector('.task-reply textarea').placeholder")) === 'Reply, or hold F9 and talk')
-  assert.ok(await ui.evaluate("(()=>{const pane=document.querySelector('.tasks-detail').getBoundingClientRect(),box=document.querySelector('.task-reply-place').getBoundingClientRect();return Math.abs(pane.bottom-14-12-box.bottom)<=2})()"), 'the reply box is at the foot of the conversation, over it, however short the conversation is')
+  assert.ok((await ui.evaluate("document.querySelector('.task-reply textarea').placeholder")) === 'Reply to task')
+  assert.ok(await ui.evaluate("(()=>{const pane=document.querySelector('.task-panel').getBoundingClientRect(),box=document.querySelector('.task-reply-place').getBoundingClientRect();return Math.abs(pane.bottom-16-box.bottom)<=2})()"), 'the reply box is at the foot of the conversation, over it, however short the conversation is')
   assert.ok(await ui.evaluate("!!document.querySelector('.thread-place .task-dock .task-reply-place')"), 'the reply box is in the conversation, not a block under it')
-  assert.ok(await ui.evaluate("!!document.querySelector('.you-row').title && !document.querySelector('.you-row .said-at')"), 'the prompt time is available on hover')
-  assert.deepEqual(await texts(ui, '.task-log .task-you'), ['Add a status column to the orders table.'])
+  assert.deepEqual(await texts(ui, '.tw-brief'), ['Add a status column to the orders table.'])
   await ui.capture('tasks-request')
-  await ui.click('.task-request button', 'Allow once')
+  await ui.click('.task-request button', 'Approve once')
   await ui.wait("!document.querySelector('.task-request')")
   assert.deepEqual((await ui.calls('answerRunnerTask')).map(call => call.args), [['codex:t1', 'r1', 'allow-once']])
   await ui.evaluate("document.querySelector('.simple-activity summary').click()")
   await ui.wait("!!document.querySelector('.activity-rows')")
   assert.ok((await texts(ui, '.task-note')).includes('You allowed it.'), 'the answer is written down, with the steps')
-  assert.equal(await ui.evaluate("document.querySelector('.state-chip').textContent"), 'Working')
-  await ui.wait("[...document.querySelectorAll('.task-row')].find(r=>r.textContent.includes('Add the status column'))?.dataset.state==='working'")
+  assert.equal(await ui.evaluate("document.querySelector('.tw-status b').textContent"), 'Working')
+  await ui.wait("[...document.querySelectorAll('.tw-row')].find(r=>r.textContent.includes('Add the status column'))?.dataset.kind==='working'")
 
   // Always, where the agent offers it: what it reaches is on the button.
   await ui.evaluate("window.togleUITest.askOutside('codex:t1', { id: 'r9', kind: 'command', command: 'npm run seed', raw: 'npm run seed', folder: 'C:\\\\work\\\\api-server', offersAlways: true, always: 'Always allow commands that start with npm run' })")
@@ -234,7 +241,7 @@ async function checkTasks(T, agent) {
   assert.ok((await ui.evaluate("document.querySelector('.task-request .task-danger').title")).startsWith('It deletes files or folders for good.'), 'why, on the mark')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-always')"), false)
   await ui.capture('tasks-danger')
-  await ui.click('.task-request button', 'Refuse')
+  await ui.click('.task-request button', 'Deny')
   await ui.wait("!document.querySelector('.task-request')")
   assert.deepEqual((await ui.calls('answerRunnerTask')).map(call => call.args[2]), ['allow-once', 'allow-always', 'refuse'])
 
@@ -256,7 +263,7 @@ async function checkTasks(T, agent) {
   assert.equal(await ui.evaluate("document.querySelector('.task-reply .reply-send.stop')?.getAttribute('aria-label')"), 'Stop', 'while it works and nothing is typed, Send is Stop')
   await ui.capture('tasks-working')
   await ui.click('.task-reply .reply-send', 'Stop')
-  await ui.wait("document.querySelector('.state-chip')?.textContent==='Stopped'")
+  await ui.wait("document.querySelector('.tw-status b')?.textContent==='Stopped'")
   assert.deepEqual((await ui.calls('stopRunnerTask')).map(call => call.args), [['claude:s2']])
   assert.deepEqual(await texts(ui, headerActions), [], 'a stopped Claude Code task has no second press')
   assert.equal(await ui.evaluate("!!document.querySelector('.reply-send.stop')"), false, 'a task that stopped has no Stop: its round button is Send again')
@@ -269,11 +276,11 @@ async function checkTasks(T, agent) {
   // A reply goes to the task.
   // The box grows with the lines typed, and stays at the foot of the pane.
   const replyHeight = () => ui.evaluate("document.querySelector('.task-reply').getBoundingClientRect().height")
-  const replyFoot = () => ui.evaluate("(()=>{const pane=document.querySelector('.tasks-detail').getBoundingClientRect(),box=document.querySelector('.task-reply-place').getBoundingClientRect();return Math.round(pane.bottom-box.bottom)})()")
+  const replyFoot = () => ui.evaluate("(()=>{const pane=document.querySelector('.task-panel').getBoundingClientRect(),box=document.querySelector('.task-reply-place').getBoundingClientRect();return Math.round(pane.bottom-box.bottom)})()")
   const oneLine = await replyHeight()
   await ui.fill('.task-reply textarea', 'one\ntwo\nthree')
   assert.ok((await replyHeight()) > oneLine + 20, 'three lines are taller than one')
-  assert.equal(await replyFoot(), 14 + 1 + 12, 'and the box is still at the foot of the conversation (the pane\'s room, the band\'s line, the dock\'s space)')
+  assert.ok(Math.abs(await replyFoot() - 16) <= 2, 'the growing reply stays at the foot of the conversation')
   await ui.fill('.task-reply textarea', 'Use three plans instead')
   assert.equal(await replyHeight(), oneLine)
   // Shift+Enter is a new line in the box, and Enter sends.
@@ -357,25 +364,25 @@ async function checkTasks(T, agent) {
   assert.deepEqual((await sent()).slice(1), ['/context', '/model haiku', '/compact', '/compact keep the pricing decisions'])
   // An agent that tells no commands lists none: the slash is a word like any other.
   await ui.task('Add the status column')
-  await ui.wait("document.querySelector('.task-agent-name')?.textContent==='Codex'")
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Add the status column'")
   await ui.fill('.task-reply textarea', '/')
   await ui.paint()
   assert.equal(await ui.evaluate("!!document.querySelector('.slash-list')"), false)
   await ui.fill('.task-reply textarea', '')
   await ui.task('Rebuild the pricing page')
-  await ui.wait("document.querySelector('.task-agent-name')?.textContent==='Claude Code'")
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Rebuild the pricing page'")
 
   // A task Togle does not run shows its conversation as its agent keeps it, in the open, with the steps between folded: the last turns
   // first, and "Show earlier" brings the ones before. Nothing can be replied to: it is not Togle's to answer.
   await ui.task('Fix the login redirect')
   await ui.wait("document.querySelectorAll('.task-log .task-you').length===1")
   assert.deepEqual(await texts(ui, '.task-log .task-you'), ['Fix it, and keep the tests green.'])
-  // All replies stay in the conversation. A single summary gives access to the failed step.
+  assert.ok(await ui.evaluate("!!document.querySelector('.you-row .said-at') && !!document.querySelector('.you-row .ticks[data-state=taken]')"), 'completed messages keep their timestamp and receipt')
+  // A failed command that was retried stays available in the answer menu.
   assert.deepEqual(await texts(ui, '.simple-answer > .task-agent'), ['I will change redirect.ts.', 'Fixed: the redirect keeps next. Tests pass.'])
-  assert.deepEqual(await texts(ui, '.simple-activity summary'), ['Check failed step'])
-  assert.equal(await ui.evaluate("document.querySelector('.simple-activity').open"), false)
+  assert.equal(await ui.evaluate("document.querySelector('.task-log').innerText.includes('Check failed step')"), false)
+  assert.deepEqual(await texts(ui, '.simple-activity summary'), ['3 earlier steps'])
   assert.equal(await ui.evaluate("document.querySelectorAll('.simple-activity .step-row').length"), 0)
-  // The line opens: in it, in order, what the agent said along the way and each step, named by what it touched, with how it ended.
   await ui.evaluate("document.querySelector('.simple-activity summary').click()")
   await ui.wait("document.querySelectorAll('.activity-rows .step-row').length===3")
   assert.equal(await ui.evaluate("document.querySelector('.simple-activity').open"), true)
@@ -415,27 +422,28 @@ async function checkTasks(T, agent) {
   assert.equal(await ui.evaluate("(()=>{const box=document.querySelector('.task-log');return box.scrollWidth-box.clientWidth})()"), 0, 'the conversation does not scroll sideways')
   await ui.capture('tasks-conversation')
   await ui.click('.task-earlier-turns', 'Show earlier')
-  await ui.wait("document.querySelectorAll('.task-log .task-you').length===2")
-  assert.deepEqual(await texts(ui, '.task-log .task-you'), ['Where does the login redirect go wrong?', 'Fix it, and keep the tests green.'], 'the older turns come first')
-  assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.you-row')].map(card=>getComputedStyle(card).position)"), ['relative','relative'])
-  assert.equal(await ui.evaluate("!!document.querySelector('.you-fade')"), false)
+  await ui.wait("document.querySelectorAll('.tw-brief, .task-log .task-you').length===2")
+  assert.deepEqual(await texts(ui, '.tw-brief, .task-log .task-you'), ['Where does the login redirect go wrong?', 'Fix it, and keep the tests green.'], 'the older turns come first')
+  assert.equal(await ui.evaluate("document.querySelectorAll('.you-row').length"),1,'the brief and the follow-up each appear once')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-earlier-turns')"), false)
-  assert.ok((await ui.evaluate("document.querySelector('.task-status .hint').textContent")).startsWith('1 file changed'), 'with all the turns shown, the count is of the whole')
+  await taskView(ui,'Terminal')
+  assert.ok((await ui.evaluate("document.querySelector('.task-status .files-hint').textContent")).startsWith('1 file changed'), 'with all the turns shown, the count is of the whole')
+  await taskView(ui,'Chat')
   assert.deepEqual((await ui.calls('runnerHistory')).map(call => call.args).filter(args => args[0] === 'claude:s3').at(-1), ['claude:s3', true])
   // When a reply starts another turn the earlier activity stays folded.
   await ui.evaluate("window.togleUITest.terminalTask({ key: 'claude:w1', runner: 'claude', title: 'Tidy the footer', folder: 'C:\\work\\website', terminal: false, state: 'idle', line: '', history: { entries: [{ id: 901, at: Date.now() - 600000, kind: 'you', text: 'Tidy the footer.' }, { id: 902, at: Date.now() - 590000, kind: 'command', text: 'npm run lint', status: 'finished' }, { id: 903, at: Date.now() - 560000, kind: 'agent', text: 'The footer is tidy.' }, { id: 906, at: Date.now() - 540000, kind: 'agent', text: 'An unused style is gone too.' }] } }, '')")
   await ui.task('Tidy the footer')
-  await ui.wait("document.querySelectorAll('.task-log .task-you').length===1&&!!document.querySelector('.simple-more')")
-  assert.deepEqual(await texts(ui, '.simple-activity summary'), ['Activity'])
+  await ui.wait("document.querySelectorAll('.tw-brief, .task-log .task-you').length===1&&!!document.querySelector('.simple-more')")
+  assert.deepEqual(await texts(ui, '.simple-activity summary'), ['1 earlier step'])
   assert.deepEqual(await texts(ui, '.simple-answer > .task-agent'), ['The footer is tidy.', 'An unused style is gone too.'], 'all that was said after the last step is the answer')
   await ui.fill('.task-reply textarea', 'And the header')
   await ui.click('.task-reply button', 'Send')
-  await ui.wait("document.querySelector('.state-chip')?.textContent==='Working'&&!document.querySelector('.task-now')")
+  await ui.wait("document.querySelector('.tw-status b')?.textContent==='Working'&&!document.querySelector('.task-now')")
   assert.deepEqual(await texts(ui, '.simple-answer > .task-agent'), ['The footer is tidy.', 'An unused style is gone too.'], 'the turn that was over stays as it was drawn')
   assert.equal(await ui.evaluate("document.querySelectorAll('.simple-more').length"), 2)
   assert.equal(await ui.evaluate("!!document.querySelector('.simple-more[open]')"),false)
   await ui.evaluate("window.togleUITest.recorded('claude:w1', [{ id: 904, at: Date.now() - 2000, kind: 'you', text: 'And the header' }, { id: 905, at: Date.now() - 1000, kind: 'command', text: 'npm run lint', status: 'running' }])")
-  await ui.wait("document.querySelectorAll('.task-log .task-you').length===2&&document.querySelectorAll('.simple-activity').length===2")
+  await ui.wait("document.querySelectorAll('.tw-brief, .task-log .task-you').length===2&&document.querySelectorAll('.simple-activity').length===2")
   await ui.evaluate("[...document.querySelectorAll('.simple-activity summary')].at(-1).click()")
   await ui.wait("!!document.querySelector('.task-cmd[data-status=running]')")
   assert.match(await ui.evaluate("[...document.querySelectorAll('.turn')].at(-1).querySelector('.task-cmd .row-time').textContent"), /^\d+:\d\d$/, 'the new turn is the one going on: the step it runs counts its time')
@@ -449,15 +457,22 @@ async function checkTasks(T, agent) {
   await ui.task('Six steps')
   await ui.wait("document.querySelectorAll('.simple-answer > .task-agent').length===6")
   assert.deepEqual(await texts(ui, '.simple-answer > .task-agent'), longTurn.filter(item=>item.kind==='agent').map(item=>item.text))
-  assert.deepEqual(await texts(ui, '.simple-activity summary'), ['Activity'])
+  assert.deepEqual(await texts(ui, '.simple-activity summary'), ['6 earlier steps'])
   assert.equal(await ui.evaluate("document.querySelectorAll('.task-cmd').length"),0)
   await ui.evaluate("document.querySelector('.simple-activity summary').click()")
   await ui.wait("document.querySelectorAll('.activity-rows .task-cmd').length===6")
   assert.deepEqual(await texts(ui, '.task-cmd[data-status=running] .row-words'), ['Running npm run step6'])
+  assert.equal(await ui.evaluate("document.querySelector('.task-plan .plan-head').ariaExpanded"),'false')
+  await ui.evaluate("document.querySelector('.task-plan .plan-head').click()")
   assert.deepEqual(await texts(ui, '.task-plan .plan-head'), ['Checklist1 of 3 done'])
   assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.task-plan li')].map(item=>item.dataset.state+' '+item.querySelector('.plan-text').textContent)"), ['done Plan it', 'doing Do it', 'todo Check it'])
   assert.equal(await ui.evaluate("!!document.querySelector('.task-log [data-kind=plan]')"), false, 'the checklist is not a step in the thread')
   assert.ok(await ui.evaluate("(()=>{const plan=document.querySelector('.task-plan').getBoundingClientRect(),reply=document.querySelector('.task-reply').getBoundingClientRect();return Math.abs(plan.bottom-reply.top)<=1})()"), 'the checklist sits on the reply box')
+  ui.window.setContentSize(460,800)
+  await ui.paint()
+  assert.ok(await ui.evaluate("(()=>{const plan=document.querySelector('.task-plan').getBoundingClientRect(),reply=document.querySelector('.task-reply').getBoundingClientRect();return Math.abs(plan.bottom-reply.top)<=1})()"), 'the expanded checklist meets the reply box on a narrow screen')
+  ui.window.setContentSize(1024,850)
+  await ui.paint()
   // A command opens to what it printed so far, asked of its agent only then.
   assert.equal((await ui.calls('runnerStep')).filter(call => call.args[0] === 'claude:w2').length, 0, 'nothing is asked before a step is opened')
   await ui.evaluate("document.querySelector('.task-cmd[data-status=running] > .row-line').click()")
@@ -469,9 +484,10 @@ async function checkTasks(T, agent) {
   await ui.wait("!document.querySelector('.activity-rows')")
   // A task that keeps no conversation to read shows what happened while Togle watched.
   await ui.task('Rebuild the pricing page')
-  await ui.wait("document.querySelector('.task-agent-name')?.textContent==='Claude Code'")
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Rebuild the pricing page'")
 
   // A task in a terminal can be seen and, after a warning, taken over: from the task, or from its row.
+  await openDeviceTasks(ui)
   await ui.task('Write the release notes')
   await ui.wait("!!document.querySelector('.task-banner')")
   assert.equal(await ui.evaluate("!!document.querySelector('.task-reply')"), false, 'what Togle does not run cannot be replied to')
@@ -486,12 +502,12 @@ async function checkTasks(T, agent) {
   await ui.wait("!document.querySelector('.task-banner')")
   assert.deepEqual((await ui.calls('takeOverRunnerTask')).map(call => call.args), [['claude:s4']])
 
-  // Taken over, it is the agent's own screen, in the view Settings say tasks open in (Terminal): no words about itself, no card and no
-  // reply box (what it asks is answered on the screen), a Hand back, and Stop while it works or waits. The window says a screen is shown.
+  // A takeover in Agents opens the agent's own terminal. Its prompt is
+  // answered there and the task can be handed back from the header.
   await ui.wait("!!document.querySelector('.task-terminal .term-view, .task-terminal .xterm, .task-terminal [data-terminal]') || !!document.querySelector('.task-terminal')")
   assert.equal(await ui.evaluate("!!document.querySelector('.task-terminal .task-banner')"), false, 'the screen the person knows needs no words about itself')
-  assert.deepEqual(await texts(ui, '.view-switch button'), ['Chat', 'Terminal'], 'two views of the task, picked with a switch')
-  assert.equal(await ui.evaluate("document.querySelector('.view-switch [aria-pressed=\"true\"]').textContent"), 'Terminal', 'Terminal is the view tasks open in')
+  assert.deepEqual(await texts(ui, '.task-destination'), ['Open task'])
+  assert.equal(await ui.evaluate(activeTab), 'Agents')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-view:not(.away) .task-reply')"), false, 'the terminal has no reply box: it is answered on the screen')
   assert.deepEqual(await texts(ui, headerActions), ['Hand back'], 'nothing to stop: it is idle')
   assert.equal(await ui.evaluate("document.querySelector('.state-chip').textContent"), 'Idle')
@@ -503,13 +519,13 @@ async function checkTasks(T, agent) {
   await ui.capture('tasks-screen')
   // Chat: the card for what it asks, in the same task, and a reply box that takes words all the while: what is sent while it
   // asks or works waits, as a card of its own, and goes in when its turn ends.
-  await ui.click('.view-switch button', 'Chat')
+  await taskView(ui, 'Chat')
   await ui.wait("!!document.querySelector('.task-request')")
   assert.equal(await ui.evaluate("!!document.querySelector('.task-view:not(.away) .task-terminal')"), false, 'Web does not show the screen')
-  assert.deepEqual(await texts(ui, '.task-request button'), ['Allow once', 'Refuse'], 'the same card as anywhere')
+  assert.deepEqual(await texts(ui, '.task-request button'), ['Approve once', 'Deny'], 'the same card as anywhere')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-request .hint')"), false, 'it says nothing of a screen to answer on')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').disabled"), false, 'it takes words while the agent asks')
-  assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').placeholder"), 'Reply: it goes in when Claude Code finishes')
+  assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').placeholder"), 'Reply to task')
   await ui.fill('.task-reply textarea', 'Also the header')
   await ui.click('.task-reply button', 'Send when it finishes')
   await ui.wait("!!document.querySelector('.held-reply')")
@@ -522,7 +538,7 @@ async function checkTasks(T, agent) {
   await ui.wait("!document.querySelector('.held-reply')")
   assert.deepEqual((await ui.calls('heldRunnerReply')).map(call => call.args).at(-1), ['claude:s4', 'drop', 0], 'the one message is taken back')
   await ui.capture('tasks-screen-cards')
-  await ui.click('.task-request button', 'Allow once')
+  await ui.click('.task-request button', 'Approve once')
   await ui.wait("!document.querySelector('.task-request')")
   assert.deepEqual((await ui.calls('answerRunnerTask')).map(call => call.args).at(-1), ['claude:s4', 'r7', 'allow-once'])
   await ui.evaluate("window.togleUITest.stopTask('claude:s4', 'idle', 'Done')")
@@ -531,14 +547,14 @@ async function checkTasks(T, agent) {
   await ui.click('.task-reply button', 'Send')
   assert.deepEqual((await ui.calls('sendToRunnerTask')).map(call => call.args).at(-1), ['claude:s4', 'Now the footer'], 'a reply goes to the task, whichever view it is in')
   // Sent while it works, then the task is stopped: what waits does not go in by itself, and Send now sends it.
-  await ui.wait("document.querySelector('.state-chip')?.textContent==='Working'")
+  await ui.wait("document.querySelector('.tw-status b')?.textContent==='Working'")
   // While it only works the words are typed at once (Claude Code's own queue takes them); a command that waits on its screen holds them.
   await ui.evaluate("window.togleUITest.askOutside('claude:s4', { id: 'r8', kind: 'command', command: 'npm run lint', raw: 'npm run lint', folder: 'C:\\\\work\\\\notes', offersAlways: false })")
-  await ui.wait("document.querySelector('.state-chip')?.textContent==='Waiting for you'")
+  await ui.wait("document.querySelector('.tw-status b')?.textContent==='Needs input'")
   await ui.fill('.task-reply textarea', 'And the links')
   await ui.click('.task-reply button', 'Send when it finishes')
   await ui.wait("!!document.querySelector('.held-reply')")
-  assert.deepEqual(await texts(ui, headerActions), ['Hand back'], 'in Chat the header has no Stop: it is the reply box\'s round button')
+  assert.deepEqual(await texts(ui, headerActions), [], 'session controls stay in Agents and Stop stays beside the reply')
   await ui.click('.task-reply .reply-send', 'Stop')
   await ui.wait("document.querySelector('.held-line')?.textContent==='Not sent: the task stopped. Hit ↑ to edit.'")
   assert.deepEqual(await texts(ui, '.held-actions button'), ['Send now'], 'stopped: the person sends it')
@@ -546,7 +562,7 @@ async function checkTasks(T, agent) {
   await ui.wait("!document.querySelector('.held-reply')")
   assert.deepEqual((await ui.calls('heldRunnerReply')).map(call => call.args).at(-1), ['claude:s4', 'send'])
   // The view is picked for the task: back to Terminal, and the screen is there.
-  await ui.click('.view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("!!document.querySelector('.task-terminal')")
   assert.equal(await ui.evaluate("!!document.querySelector('.task-view:not(.away) .task-request')"), false)
   // Hand back closes the screen here and gives the line that opens it in the person's own terminal. The task goes on.
@@ -691,12 +707,12 @@ async function checkTasks(T, agent) {
   await ui.evaluate("window.togleUITest.terminalTask({ key: 'hermes:w2', runner: 'hermes', title: 'Waits too', folder: 'C:\\\\work\\\\notes', state: 'waiting', waitingFor: 'approval or an answer', screen: true, terminal: false, line: 'Waits too' }, '')")
   await ui.wait("[...document.querySelectorAll('.task-row strong')].some(e=>e.textContent==='Waits too')")
   await ui.task('Waits too')
-  await ui.click('.view-switch button', 'Chat')
+  await taskView(ui, 'Chat')
   await ui.wait("!!document.querySelector('.task-panel .task-banner')")
   assert.equal(await ui.evaluate("document.querySelector('.task-panel .task-banner span').textContent"), 'Hermes needs your input in Terminal.')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-view:not(.away) .task-request')"), false, 'Togle has no card for what Hermes asks')
-  assert.equal(await ui.evaluate("document.querySelector('.view-switch [aria-pressed=\"true\"]').textContent"), 'Chat')
-  await ui.click('.task-panel .task-banner button', 'Open Terminal')
+  assert.equal(await ui.evaluate(activeTab), 'Tasks')
+  await ui.click('.task-panel .task-banner button', 'Open agent')
   await ui.wait("!!document.querySelector('.task-terminal')")
   assert.deepEqual((await ui.calls('openRunnerTask')).map(call => call.args).at(-1), ['hermes:w2'], 'the screen was closed: it is opened')
   // Hermes has no key that leaves its screen: the Left arrow at an empty prompt goes through there, but its /exit is kept off like the others.
@@ -712,23 +728,25 @@ async function checkTasks(T, agent) {
     assert.deepEqual((await ui.calls('terminalWrite')).map(call => call.args).slice(before).filter(args => args[0] === key).map(args => args[1]), ['\x1b[D'])
     assert.equal(await ui.evaluate("!!document.querySelector('.terminal-note')"), false)
   }
-  assert.equal(await ui.evaluate("document.querySelector('.view-switch [aria-pressed=\"true\"]').textContent"), 'Terminal')
+  assert.equal(await ui.evaluate(activeTab), 'Agents')
   await ui.evaluate("window.togleUITest.emit('onShowTask', 'hermes:w1')")
   await ui.wait("document.querySelector('.task-title h2')?.firstChild?.textContent==='Waits on its screen' && !!document.querySelector('.task-terminal')")
   assert.deepEqual((await ui.calls('openRunnerTask')).map(call => call.args).at(-1), ['hermes:w1'], 'a notice that opens the task takes it to its screen')
-  assert.equal(await ui.evaluate("document.querySelector('.view-switch [aria-pressed=\"true\"]').textContent"), 'Terminal')
+  assert.equal(await ui.evaluate(activeTab), 'Agents')
 
   // Codex: Stop ends the turn and leaves the command, and the second press ends it.
+  await openTaskList(ui)
   await ui.task('Add the status column')
   await ui.wait("!!document.querySelector('.task-reply .reply-send.stop')")
   await ui.click('.task-reply .reply-send', 'Stop')
+  await taskView(ui,'Terminal')
   await ui.wait("[...document.querySelectorAll('.task-actions button')].some(b=>b.textContent==='End the running command')")
   await ui.click('.task-actions button', 'End the running command')
   await ui.wait("![...document.querySelectorAll('.task-actions button')].some(b=>b.textContent==='End the running command')")
   assert.deepEqual((await ui.calls('endRunnerCommands')).map(call => call.args), [['codex:t1']])
 
   // A new task: the task box, as every way of giving work to an agent opens it.
-  await ui.click('.tasks-head-actions button', 'New task')
+  await ui.click('.task-head-tools button, .tasks-head-actions button', 'New task')
   await ui.wait("window.togleUITest.calls().some(call=>call.name==='openTaskBox')")
   assert.deepEqual((await ui.calls('openTaskBox')).map(call => call.args), [[{}]])
   assert.equal((await ui.calls('startRunnerTask')).length, 0, 'the box starts it, not this screen')
@@ -740,119 +758,72 @@ async function checkTasks(T, agent) {
 async function checkTodo(T, agent) {
   const ui = await open(T, agent, 1024)
   await ui.click('.workspace-nav button', 'Tasks')
-  await ui.wait("document.querySelectorAll('.todo-item').length===4")
-  const todo = () => texts(ui, '.todo-item .todo-text')
-  assert.equal(await ui.evaluate("document.querySelector('.todo-head h2').textContent"), 'Tasks')
-  assert.equal(await ui.evaluate("document.querySelector('.todo-add input').placeholder"), 'Add a task')
+  await ui.wait("document.querySelectorAll('.tw-row').length===4")
+  const todo = () => texts(ui, '.tw-row strong')
+  const groups = () => texts(ui, '.tw-heading')
+  const filter = async label=>{
+    await ui.click('.jobs-bar button','Filter tasks')
+    await ui.click('[role^=menuitem]',label)
+  }
+  const current = "document.querySelector('.tw-intro h2')?.textContent"
+  const options = async label=>{
+    await ui.click('.task-add-options','Task options')
+    await ui.click('[role=menuitem]',label)
+  }
+  assert.equal(await ui.evaluate("document.querySelector('.tw-list h1').textContent"),'Tasks')
+  assert.equal(await ui.evaluate("document.querySelector('.todo-add input').placeholder"),'Add a task')
   assert.match(await ui.evaluate("document.querySelector('.todo-add input').title"),/F9/)
-
-  // What waits for the person is on top, a command in full before it can be allowed, and one that looks dangerous only in the window.
-  const groups = () => texts(ui,'.task-section h3')
-  assert.deepEqual(await groups(), ['Important · 6', 'Suggested · 2', 'Resolved · 1'])
-  assert.deepEqual(await texts(ui, '.todo-row.need b'), ['Add the status column', 'Clean the build folder'])
-  assert.equal((await texts(ui, '.todo-row.need small'))[0], 'Needs input · Codex · api-server · wants to run npm run migrate', 'the command in the row\'s one line, as the design has it')
-  assert.deepEqual(await texts(ui, '.todo-row.need .todo-line code'), ['npm run migrate', 'rm -rf build'])
-  assert.deepEqual(await texts(ui, '.todo-row.need:nth-child(1) button'), ['Allow once', 'Refuse'])
-  assert.deepEqual(await texts(ui, '.todo-row.need:nth-child(2) button'), ['Open'], 'a command that looks dangerous opens in Agents, where all of it shows')
-  assert.equal(await ui.evaluate("document.querySelector('.todo-row.need:nth-child(2) .todo-line code').className"), 'danger', 'the command that looks dangerous is marked red')
-  assert.ok((await ui.evaluate("document.querySelector('.todo-row.need:nth-child(2) .todo-line code').title")).startsWith('It deletes files or folders for good.'), 'and why is on it')
+  assert.deepEqual(await groups(),['Important · 3','Resolved · 1'])
+  assert.deepEqual((await todo()).sort(),['Fix the login redirect','Review the onboarding copy','Send the invoice to Marta','Write the release notes'])
+  assert.equal(await ui.evaluate("document.querySelector('[data-group=Resolved] [role=list]').hidden"),true)
+  assert.equal(await ui.evaluate("!!document.querySelector('.tw-list .task-request,.tw-list .task-agent-usage')"),false)
   await ui.capture('todo-list')
-  const suggested = '[data-group="Suggested"] h3 button'
-  assert.equal(await ui.evaluate("document.querySelector('[data-group=Suggested] [role=list]').hidden"),true)
-  await ui.click(suggested,'Suggested · 2')
-  await ui.wait("!document.querySelector('[data-group=Suggested] [role=list]').hidden")
+  await ui.click('[data-group=Resolved] h3 button','Resolved · 1')
   await ui.capture('todo-expanded')
-  await ui.click('[data-group=Important] h3 button','Important · 6')
-  assert.equal(await ui.evaluate("document.querySelector('[data-group=Important] [role=list]').hidden"),true)
-  await ui.fill('.todo-add input','Preserved task draft')
+  await ui.click('[data-group=Important] h3 button','Important · 3')
+  await ui.fill('.todo-add input','Keep the draft')
   await ui.click('.jobs-bar button','Search tasks')
-  await ui.fill('input.jobs-search','TIMELINE')
-  await ui.wait("document.querySelector('[data-group=Suggested] .todo-offer')?.getClientRects().length===1")
-  assert.deepEqual(await groups(),['Suggested · 1'])
+  await ui.fill('input.jobs-search','ONBOARDING')
+  assert.deepEqual(await todo(),['Review the onboarding copy'])
   await ui.fill('input.jobs-search','nothing matches anything')
-  assert.deepEqual(await texts(ui,'.todo .jobs-empty'),['No matching tasks.'])
+  await ui.wait("document.querySelector('.jobs-empty')?.textContent==='No matching tasks.'")
   await ui.click('.jobs-bar button','Close search')
-  assert.equal(await ui.evaluate("document.querySelector('.todo-add input').value"),'Preserved task draft')
-  await ui.fill('.todo-add input','')
-  await ui.click('.jobs-bar button','Filter tasks')
-  await ui.click('.menu-overlay button','Needs input')
-  await ui.wait("!!document.querySelector('.task-filter-active')")
-  assert.deepEqual(await groups(),['Important · 3'])
+  assert.equal(await ui.evaluate("document.querySelector('.todo-add input').value"),'Keep the draft')
+  await filter('Working')
+  assert.deepEqual(await todo(),['Fix the login redirect'])
   await ui.capture('todo-filter')
-  await ui.click('.task-filter-active','Clear filter · Needs input')
-  assert.equal(await ui.evaluate("document.querySelector('[data-group=Important] [role=list]').hidden"),true,'search restores a folded group')
-  assert.equal(await ui.evaluate("document.querySelector('[data-group=Suggested] [role=list]').hidden"),false,'and a group opened by the user')
-  await ui.click('[data-group=Important] h3 button','Important · 6')
-  await ui.click(suggested,'Suggested · 2')
-  assert.deepEqual(await groups(),['Important · 6','Suggested · 2','Resolved · 1'])
+  await ui.click('.task-filter-active','Clear filter · Working')
+  assert.equal(await ui.evaluate("document.querySelector('[data-group=Important] [role=list]').hidden"),true)
+  await ui.click('[data-group=Important] h3 button','Important · 3')
   assert.deepEqual(await ui.calls('answerRunnerTask'),[])
-  // In the smallest window the command still shows whole beside Allow once: its line breaks, and the two buttons go under it together.
-  ui.window.setContentSize(400, 600)
-  await ui.wait('innerWidth===400')
-  assert.equal(await ui.evaluate("(()=>{const row=document.querySelector('.todo-row.need'),line=row.querySelector('.todo-line'),box=row.getBoundingClientRect(),buttons=[...row.querySelectorAll('button')].map(b=>b.getBoundingClientRect());return line.scrollWidth<=line.clientWidth+1&&buttons.every(r=>r.left>=box.left&&r.right<=box.right&&r.bottom<=box.bottom)&&Math.abs(buttons[0].top-buttons[1].top)<2})()"), true, 'in a narrow window the command is not cut off, and Allow once and Refuse stay together inside the row')
-  assert.ok(await ui.evaluate('document.documentElement.scrollWidth<=innerWidth'), 'and nothing pushes the page sideways')
-  assert.ok(await ui.evaluate(`(() => {
-    const line = document.querySelector('.todo-row.need:not(.allows) .todo-line')
-    const box = line.getBoundingClientRect()
-    const command = line.querySelector('code.danger')
-    return command && [...command.getClientRects()].every(rect =>
-      rect.left >= box.left-1 && rect.right <= box.right+1 && rect.bottom <= box.bottom+1)
-  })()`), 'the short command requiring review stays visible before opening the agent')
+  ui.window.setContentSize(400,600)
+  await ui.paint()
+  await ui.click('.tw-back','Back to Tasks')
+  assert.ok(await ui.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.tw-row')].every(row=>row.scrollWidth<=row.clientWidth+1)"))
   await ui.capture('todo-narrow')
-  ui.window.setContentSize(1024, 850)
-  await ui.wait('innerWidth===1024')
-
-  // Saved tasks move between Important and Resolved. Assignment still opens the original session.
-  assert.deepEqual(await todo(), ['Review the onboarding copy', 'Fix the login redirect', 'Write the release notes', 'Send the invoice to Marta'])
-  assert.deepEqual(await texts(ui, '.todo-chip'), ['Claude Code · working', 'Claude Code · idle'])
-  assert.equal(await ui.evaluate("document.querySelector('.todo-item.done .todo-text').textContent"), 'Send the invoice to Marta')
-  assert.deepEqual(await texts(ui,'[data-group=Resolved] .todo-grow small'),['Resolved'])
-  assert.deepEqual(await texts(ui, '.todo-item .todo-row > button.small'), ['Start'], 'only an item with no agent can be given, and an item whose agent is done has the chip only')
-  assert.equal(await ui.evaluate("document.querySelectorAll('.todo-item .todo-remove').length"), 4, 'open, completed, and assigned items can all be removed')
-
-  // Allow once and Refuse go to the task.
-  await ui.click('.todo-row.need button', 'Allow once')
-  assert.deepEqual((await ui.calls('answerRunnerTask')).map(call => call.args), [['codex:t1', 'r1', 'allow-once']])
-  await ui.wait("document.querySelectorAll('.todo-row.need').length===1")
-  // The dangerous one opens in Agents, and is refused there.
-  await ui.click('.todo-row.need button', 'Open')
-  await ui.wait("!!document.querySelector('.task-request.danger')")
-  await ui.click('.task-request button', 'Refuse')
-  assert.deepEqual((await ui.calls('answerRunnerTask')).map(call => call.args[2]), ['allow-once', 'refuse'])
-  await ui.click('.workspace-nav button', 'Tasks')
-  await ui.wait("!!document.querySelector('.todo') && !document.querySelector('.todo-row.need')")
-  assert.equal((await texts(ui,'.todo-row.need')).length,0)
-  assert.deepEqual(await groups(),['Important · 4','Suggested · 2','Resolved · 1'])
-
-  // Add, tick, change, delete.
-  await ui.fill('.todo-add input', '  Call the bank  ')
-  await ui.evaluate("document.querySelector('.todo-add').requestSubmit()")
-  await ui.wait("document.querySelectorAll('.todo-item').length===5")
-  assert.deepEqual((await ui.calls('addTodo')).map(call => call.args), [['Call the bank']])
-  assert.equal(await ui.evaluate("document.querySelector('.todo-add input').value"), '', 'the box is empty after adding')
-  await ui.click('.todo-box', 'Tick: Review the onboarding copy')
-  await ui.wait("document.querySelectorAll('.todo-item.done').length===2")
-  assert.deepEqual((await ui.calls('setTodoDone')).map(call => call.args), [[{ line: 0, text: 'Review the onboarding copy' }, true]])
-  assert.deepEqual(await todo(), ['Fix the login redirect', 'Write the release notes', 'Call the bank', 'Review the onboarding copy', 'Send the invoice to Marta'], 'a ticked item moves below the open ones')
-  await ui.click('.todo-box', 'Untick: Review the onboarding copy')
-  await ui.wait("document.querySelectorAll('.todo-item.done').length===1")
-  await ui.click('.todo-text', 'Call the bank')
-  await ui.wait("!!document.querySelector('.todo-edit')")
-  await ui.fill('.todo-edit', 'Call the bank about the card')
-  await ui.evaluate("document.querySelector('.todo-edit').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
-  await ui.wait("!!document.querySelector('.todo-text') && [...document.querySelectorAll('.todo-text')].some(e=>e.textContent==='Call the bank about the card')")
-  assert.deepEqual((await ui.calls('editTodo')).map(call => call.args), [[{ line: 4, text: 'Call the bank' }, 'Call the bank about the card']])
-  // Its words cleared, an item goes: a row has no delete button.
-  await ui.click('.todo-text', 'Call the bank about the card')
-  await ui.wait("!!document.querySelector('.todo-edit')")
-  await ui.fill('.todo-edit', '')
-  await ui.evaluate("document.querySelector('.todo-edit').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
-  await ui.wait("document.querySelectorAll('.todo-item').length===4")
-  assert.deepEqual((await ui.calls('removeTodo')).map(call => call.args), [[{ line: 4, text: 'Call the bank about the card' }]])
-
-  // Give an item to an agent: the task box opens with its words and the item, which the task that starts is given to.
-  assert.deepEqual(await todo(), ['Review the onboarding copy', 'Fix the login redirect', 'Write the release notes', 'Send the invoice to Marta'], 'unticked, it is back where it was in the file')
-  await ui.click('.todo-item .todo-row > button.small', 'Start')
+  ui.window.setContentSize(1024,850)
+  await ui.paint()
+  await ui.task('Review the onboarding copy')
+  await ui.click('.tw-actions button','Mark as done')
+  await ui.wait("document.querySelector('[data-group=Resolved] .tw-heading').textContent.includes('2')")
+  assert.deepEqual((await ui.calls('setTodoDone')).map(c=>c.args),[[{line:0,text:'Review the onboarding copy'},true]])
+  await ui.click('.tw-toast button','Undo')
+  await ui.fill('.todo-add input','  Call the bank  ')
+  await ui.click('.todo-add button','Add task')
+  await ui.wait(current+"==='Call the bank'")
+  assert.deepEqual((await ui.calls('addTodo')).map(call=>call.args),[['Call the bank']])
+  await ui.click('.tw-intro button','Edit task')
+  await ui.fill('.tw-intro input','Call the bank on Friday')
+  await ui.click('.tw-intro button','Save')
+  assert.deepEqual((await ui.calls('editTodo')).at(-1).args,[{line:4,text:'Call the bank'},'Call the bank on Friday'])
+  await ui.click('.tw-actions button','Remove Call the bank on Friday')
+  await ui.click('.tw-actions button','Cancel')
+  assert.deepEqual(await ui.calls('removeTodo'),[])
+  await ui.click('.tw-actions button','Remove Call the bank on Friday')
+  await ui.click('.tw-actions button','Remove task')
+  assert.deepEqual((await ui.calls('removeTodo')).at(-1).args,[{line:4,text:'Call the bank on Friday'}])
+  await ui.task('Review the onboarding copy')
+  await ui.click('.tw-actions button','Start with an agent')
   await ui.wait("window.togleUITest.calls().some(call=>call.name==='openTaskBox')")
   const item = { line: 0, text: 'Review the onboarding copy' }
   assert.deepEqual((await ui.calls('openTaskBox')).map(call => call.args[0]), [{ newTask: true, prompt: 'Review the onboarding copy', todo: item }], 'the item as it was when the person looked')
@@ -864,64 +835,58 @@ async function checkTodo(T, agent) {
   await ui.fill('.todo-add input','')
   // The box starts it for that item (checkTaskBox has the box itself), and the item has the task.
   await ui.evaluate(`window.togle.startRunnerTask({ runner: 'claude', folder: 'C:\\\\work\\\\website', prompt: 'Review the onboarding copy', todo: ${JSON.stringify(item)} })`)
-  await ui.wait("document.querySelectorAll('.todo-chip').length===3")
-  assert.equal(await ui.evaluate("document.querySelectorAll('.todo-item').length"), 4, 'given from the list, the task is that item, not a new one')
-  assert.equal(await ui.evaluate(`document.querySelector('.todo-item:has([aria-label^="Tick: Review"]) .todo-chip').textContent`), 'Claude Code · working')
-  assert.deepEqual(await texts(ui, '.todo-item .todo-row > button.small'), [], 'an item with an agent cannot be given again')
-
-  const countImportant = () => ui.evaluate("document.querySelectorAll('[data-group=Important] .todo-row').length")
+  await ui.task(item.text)
+  await ui.wait("document.querySelector('.tw-status b')?.textContent==='Working'")
+  assert.equal((await todo()).length,4)
+  assert.equal(await ui.evaluate("!!document.querySelector('.tw-start')"),false, 'an assignment is not offered twice')
+  const countImportant = () => ui.evaluate("document.querySelectorAll('[data-group=Important] .tw-row').length")
   const beforeDecision = await countImportant()
   const linkedKey = await ui.evaluate("window.togle.todoList().then(list=>list.items[0].task)")
   await ui.evaluate(`window.togleUITest.setTask(${JSON.stringify(linkedKey)}, {state:'waiting',pending:[
     {id:'gate',kind:'command',command:'npm test',raw:'npm test',folder:'C:\\\\work\\\\website'}]})`)
-  await ui.wait("!!document.querySelector('.todo-item .todo-row.need .todo-actions')")
-  assert.equal(await countImportant(),beforeDecision,
-    'a task awaiting approval keeps its saved row and is counted once')
-  assert.equal(await ui.evaluate("document.querySelector('.todo-row.need .todo-text').textContent"),item.text)
-  assert.deepEqual(await texts(ui,'.todo-row.need .todo-line code'),['npm test'])
-  await ui.evaluate(`window.togleUITest.setTask(${JSON.stringify(linkedKey)}, {state:'working',pending:[]})`)
-  await ui.wait("!document.querySelector('.todo-row.need') && document.querySelectorAll('.todo-chip').length===3")
-  // A chip opens the task.
-  await ui.click('.todo-item:has([aria-label^="Tick: Fix"]) .todo-chip', 'Claude Code · working')
-  await ui.wait("!!document.querySelector('.tasks')")
-  assert.equal(await ui.evaluate("document.querySelector('.task-title h2')?.firstChild?.textContent"), 'Rebuild the pricing page', 'the Tasks screen opens on that task')
-  await ui.click('.workspace-nav button', 'Tasks')
-  await ui.wait("!!document.querySelector('.todo')")
-
-  // An item that was changed under the person's hands says so, and the list is shown again as it is.
+  await ui.wait("document.querySelector('.tw-status b')?.textContent==='Needs input'")
+  assert.equal(await countImportant(),beforeDecision,'a pending approval keeps a single saved row')
+  assert.equal(await ui.evaluate(current),item.text)
+  assert.deepEqual(await texts(ui,'.task-request .task-command'),['npm test'])
+  await ui.click('.task-request button','Approve once')
+  await ui.wait("!document.querySelector('.task-request')")
+  assert.deepEqual((await ui.calls('answerRunnerTask')).at(-1).args,[linkedKey,'gate','allow-once'])
+  await ui.task('Fix the login redirect')
+  await taskView(ui,'Terminal')
+  await ui.wait("document.querySelector('.task-title h2')?.firstChild?.textContent==='Rebuild the pricing page'")
+  await taskView(ui,'Chat')
   await ui.evaluate("window.togle.removeTodo({line:3,text:'Send the invoice to Marta'}).then(()=>window.togleUITest.emit('onTodoChanged'))")
-  await ui.wait("document.querySelectorAll('.todo-item').length===3")
-  await ui.click('.todo-text', 'Fix the login redirect')
+  await ui.wait("document.querySelectorAll('.tw-row').length===3")
   await ui.evaluate("window.togle.removeTodo({line:1,text:'Fix the login redirect'})")
-  await ui.fill('.todo-edit', 'Fix the login redirect and the logout')
-  await ui.evaluate("document.querySelector('.todo-edit').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
-  await ui.wait("!!document.querySelector('.todo .error')")
-  assert.ok((await texts(ui, '.todo .error'))[0].startsWith('The list changed while you were looking at it'))
-  await ui.wait("document.querySelectorAll('.todo-item').length===2")
+  await ui.click('.tw-toolbar button','Mark as done')
+  await ui.wait("document.querySelector('.tw-toast')?.textContent.startsWith('The list changed while you were looking at it')")
+  await ui.wait("document.querySelectorAll('.tw-row').length===2")
+  await ui.click('.tw-toast button','Dismiss')
 
-  // What calls left for today: names to confirm, notes that are ready, and the to-dos in them that are the person's.
-  const offered = '[data-group=Suggested] .todo-row'
-  const confirm = '[data-group=Important] .todo-row:not(.need)'
-  await ui.click(suggested,'Suggested · 2')
+  // Meeting suggestions remain separate from saved tasks.
+  const offered = '[data-group=Suggested] .todo-row:has(.todo-offer)'
+  const confirm = '[data-group=Suggested] .todo-row:has(.todo-grow b)'
+  await ui.click('.jobs-bar button','Suggested')
   assert.ok((await texts(ui,confirm+' b')).includes('Sprint review'))
   assert.deepEqual(await texts(ui, offered + ' .todo-offer'), ['Send the API timeline to Dario', 'Book the staging review'], 'what a call left is one plain line')
   assert.ok((await texts(ui,confirm+' small')).includes('Notes are ready · 2 names to confirm'))
   assert.deepEqual(await texts(ui,offered+' button'),['Add','Dismiss','Add','Dismiss'])
   await ui.capture('todo-from-calls')
   await ui.click(offered + ' button', 'Add')
-  await ui.wait("document.querySelectorAll('[data-group=Suggested] .todo-row').length===1")
+  await ui.wait("document.querySelectorAll('[data-group=Suggested] .todo-offer').length===1")
   assert.deepEqual((await ui.calls('reviewMeetingTodo')).at(-1).args, ['planning', 'Send the API timeline to Dario.', 'add'])
-  assert.ok((await texts(ui, '.todo-item .todo-text')).includes('Send the API timeline to Dario'), 'it is on the list now')
-  await ui.click(offered + ' button', 'Dismiss')
+  await ui.click(offered+' button','Dismiss')
   await ui.wait("!document.querySelector('.todo-offer')")
-  await ui.click('.todo-remove', 'Remove Send the API timeline to Dario')
-  await ui.click('.todo-list-head button', 'Clear list')
-  await ui.click('[aria-label="Clear to-do list"] button', 'Cancel')
+  await ui.click('.jobs-bar button','All')
+  assert.ok((await todo()).includes('Send the API timeline to Dario'))
+  await options('Clear list')
+  await ui.click('[aria-label="Clear to-do list"] button','Cancel')
   assert.ok((await todo()).length)
-  await ui.click('.todo-list-head button', 'Clear list')
-  await ui.click('[aria-label="Clear to-do list"] button', 'Remove all')
-  await ui.wait("!document.querySelector('.todo-item, .todo-offer')")
-  assert.deepEqual(await texts(ui, offered + ' .todo-offer'), [], 'accepted and dismissed suggestions stay reviewed after clearing the list')
+  await options('Clear list')
+  await ui.click('[aria-label="Clear to-do list"] button','Remove all')
+  await ui.wait("!document.querySelector('.tw-row')")
+  await ui.click('.jobs-bar button','Suggested')
+  assert.deepEqual(await texts(ui,'.todo-offer'),[])
   await ui.click(confirm+' button','Confirm names')
   await ui.wait("!!document.querySelector('.meetings')")
   assert.equal(await ui.evaluate("document.querySelector('.workspace-nav button[aria-current=page]')?.getAttribute('aria-label')"), 'Meetings', 'Confirm names opens the call in Meetings')
@@ -933,14 +898,14 @@ async function checkTodo(T, agent) {
 async function checkNoChanges(T, agent) {
   const ui = await open(T, agent, 1024)
   const offered = "[...document.querySelectorAll('button')].some(button=>/see changes/i.test(button.textContent))"
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   await ui.task('Rebuild the pricing page')
   await ui.wait("!!document.querySelector('.task-panel')")
   assert.equal(await ui.evaluate(offered), false, 'no See changes beside a task')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-status .link')"), false)
   await ui.click('.workspace-nav button', 'Tasks')
-  await ui.wait("document.querySelectorAll('.todo-item').length===4")
+  await ui.wait("document.querySelectorAll('.tw-row').length===4")
   assert.equal(await ui.evaluate(offered), false, 'no See changes on the to-do list, finished or not')
   assert.deepEqual(ui.errors, [], 'no errors in the console')
   ui.window.destroy()
@@ -1109,7 +1074,7 @@ async function checkRemoteFolderSetup(T, agent) {
 
 async function checkAccountTaskActions(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, remoteAssignment: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("!!document.querySelector('#device-tasks-srv')")
   assert.deepEqual(await texts(ui, '.tasks-head-actions button'), ['New group', 'New task'])
   assert.ok(await ui.evaluate(`(() => {
@@ -1141,7 +1106,7 @@ async function checkAccountTaskActions(T, agent) {
     await ui.wait("matchMedia('(prefers-color-scheme: dark)').matches")
     await ui.capture('account-task-actions-dark')
   } finally { nativeTheme.themeSource = previousTheme }
-  await ui.click('.tasks-head-actions button', 'New task')
+  await ui.click('.task-head-tools button, .tasks-head-actions button', 'New task')
   assert.deepEqual((await ui.calls('openTaskBox')).map(call => call.args), [[{}]])
   ui.window.destroy()
 }
@@ -1154,9 +1119,12 @@ async function checkTaskBoxAccounts(T, agent) {
     await ui.fill('.taskbox textarea', 'Run the unit tests')
     await ui.evaluate("window.togleUITest.slow('signInAgent', 650)")
     await pickFrom(ui, 'Agent', '+ Add Codex account')
-    await ui.evaluate(enter)
-    await ui.wait("document.querySelector('.pick-chip').textContent.includes('Account 2')")
-    assert.deepEqual((await ui.calls('signInAgent')).map(c => c.args), [['codex',{profile:'add'}]])
+    await ui.wait("!!document.querySelector('#profile-name')")
+    assert.equal((await ui.calls('signInAgent')).length, 0)
+    await ui.fill('#profile-name', 'Company')
+    await ui.click('.taskbox-folder-field button', 'Continue to sign in')
+    await ui.wait("document.querySelector('.pick-chip')?.textContent.includes('Company')")
+    assert.deepEqual((await ui.calls('signInAgent')).map(c => c.args), [['codex',{profile:'add',name:'Company'}]])
     assert.equal((await ui.calls('startRunnerTask')).length, 0, 'signing in preserves the draft without sending it')
     await ui.click('.pick-chip', 'Agent')
     await ui.wait("document.querySelectorAll('.menu [role^=menuitem]').length===6")
@@ -1172,14 +1140,14 @@ async function checkTaskBoxAccounts(T, agent) {
     await pickFrom(ui, 'Folder', 'api-server')
     await ui.wait("!document.querySelector('.taskbox-field button.primary').disabled")
     assert.deepEqual({held, agent:(await texts(ui, '.pick-chip'))[0]},
-      {held:true, agent:'Codex · Account 2'}, 'a temporary folder switch keeps the draft bound to its chosen account')
+      {held:true, agent:'Codex · Company'}, 'a temporary folder switch keeps the draft bound to its chosen account')
     await ui.evaluate("window.togleUITest.failNext('runnerStatus')")
     await pickFrom(ui, 'Folder', 'notes')
     await ui.wait("document.querySelector('.pick-chip').textContent==='Choose account'")
     await ui.evaluate(enter)
     assert.equal((await ui.calls('startRunnerTask')).length, 0, 'a failed lookup must not fall back to a different folder’s account')
     await pickFrom(ui, 'Folder', 'api-server')
-    await ui.wait("document.querySelector('.pick-chip').textContent==='Codex · Account 2'")
+    await ui.wait("document.querySelector('.pick-chip').textContent==='Codex · Company'")
     await pickFrom(ui, 'Agent', 'Rename account…')
     await ui.fill('#profile-name', 'Work')
     await ui.click('.taskbox-folder-field button', 'Save')
@@ -1371,13 +1339,58 @@ async function checkTaskBox(T, agent) {
   ui.window.destroy()
 }
 
+async function checkAccountNames(T, agent) {
+  const ui = await open(T, agent, 1024)
+  try {
+    await ui.click('.shell-settings', 'Settings')
+    await ui.wait("document.querySelectorAll('#settings-agents .agent-row').length === 3")
+    const names = () => texts(ui, '#settings-agents .agent-label')
+    await ui.click('#settings-agents button', 'Rename Codex account')
+    await ui.fill('#agent-account-name', '  Personal  ')
+    await ui.click('.account-name-form button', 'Save')
+    await ui.wait("!document.querySelector('#agent-account-name')")
+    assert.ok((await names()).includes('Codex · Personal'))
+    assert.equal((await ui.calls('signInAgent')).length, 0)
+    await ui.click('#settings-agents button', 'Add Codex account')
+    assert.equal(await ui.evaluate("document.querySelector('.account-name-form .primary').disabled"), true)
+    await ui.fill('#agent-account-name', 'Company')
+    await ui.capture('account-name-form')
+    await ui.click('.account-name-form button', 'Continue to sign in')
+    await ui.wait("document.querySelectorAll('#settings-agents .agent-row').length === 4")
+    assert.ok((await names()).includes('Codex · Company'))
+    await ui.click('#settings-agents button', 'Rename Codex · Company account')
+    assert.equal(await ui.evaluate("document.querySelector('#agent-account-name').value"), 'Company')
+    await ui.fill('#agent-account-name', 'Work')
+    await ui.click('.account-name-form button', 'Save')
+    await ui.wait("!document.querySelector('#agent-account-name')")
+    assert.ok((await names()).includes('Codex · Work'))
+    assert.deepEqual((await ui.calls('signInAgent')).map(c => c.args), [['codex',{profile:'add',name:'Company'}]])
+    assert.deepEqual((await ui.calls('renameAgentProfile')).map(c => c.args), [['codex','Personal'],['codex-p-'+'a'.repeat(20),'Work']])
+    await openDeviceTasks(ui)
+    await ui.wait("document.querySelectorAll('.task-row').length >= 5")
+    for (const [runner, name] of [['codex', 'Personal'], ['codex-p-'+'a'.repeat(20), 'Company']]) {
+      const task = { runner, key:runner+':account', agent:'Codex · '+name, title:'Check this folder', folder:'C:\\work\\togle', state:'idle' }
+      await ui.evaluate("window.togleUITest.terminalTask("+JSON.stringify(task)+", '')")
+    }
+    await ui.wait("document.querySelectorAll('.task-account').length === 2")
+    assert.deepEqual((await texts(ui, '.task-account')).sort(), ['Company','Personal'])
+    assert.equal(await ui.evaluate(`[...document.querySelectorAll('.task-account')].every(label => {
+      const row = label.closest('.task-row')
+      return label.clientWidth >= label.scrollWidth && !!row.querySelector('[data-agent="codex"]') &&
+        !row.querySelector('.task-copy > span').innerText.includes(label.textContent + 'togle')
+    })`), true)
+    await ui.capture('account-names')
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.window.destroy() }
+}
+
 async function checkAgentSettings(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { update: { channel: 'beta', current: '0.1.0-beta.15' } })
   await ui.evaluate("localStorage.removeItem('togle.ui.fold:settings.names'); localStorage.removeItem('togle.ui.fold:settings.voices')")
   await ui.click('.shell-settings', 'Settings')
   // The agents Togle found, as the design's Settings lists them.
   await ui.wait("document.querySelectorAll('#settings-agents .agent-row').length===3")
-  assert.equal(await ui.evaluate("document.querySelectorAll('#settings-agents button[aria-label$=\" account\"]').length"), 2)
+  assert.equal(await ui.evaluate("document.querySelectorAll('#settings-agents button[aria-label^=\"Add \"][aria-label$=\" account\"]').length"), 2)
   assert.deepEqual(await texts(ui, '#settings-agents .agent-label'), ['Claude Code', 'Codex', 'Hermes'])
   assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('#settings-agents .agent-name .av')].map(av=>av.dataset.agent+':'+(av.querySelector('svg')?'mark':av.textContent))"), ['claude:mark', 'codex:mark', 'hermes:mark'], 'each agent with the mark its maker made, not a letter')
   assert.deepEqual(await texts(ui, '#settings-agents .add-row button'), ['Add another agent'])
@@ -1419,10 +1432,10 @@ async function checkAgentSettings(T, agent) {
   assert.equal((await ui.calls('installUpdate')).length, 0, 'a check can stage an update while Togle stays open')
   await ui.click('#settings-updates button', 'Restart to update')
   assert.equal((await ui.calls('installUpdate')).length, 1)
-  // Which view a task opens in: a switch of two, the same as a task has on its own line, Terminal until it is changed.
-  const viewSwitch = '#settings-agents [role=radiogroup][aria-label="Tasks open in"]'
+  // The shortcut destination is independent of direct navigation in Tasks or Agents.
+  const viewSwitch = '#settings-agents [role=radiogroup][aria-label="Task shortcuts open in"]'
   const pickedView = "document.querySelector(" + JSON.stringify(viewSwitch + ' [aria-checked=true]') + ")?.textContent"
-  assert.deepEqual(await texts(ui, viewSwitch + ' [role=radio]'), ['Chat', 'Terminal'], 'in the order of the switch on a task')
+  assert.deepEqual(await texts(ui, viewSwitch + ' [role=radio]'), ['Chat', 'Terminal'], 'the two shortcut destinations')
   assert.equal(await ui.evaluate(pickedView), 'Terminal')
   assert.equal(await ui.evaluate("(()=>{const on=document.querySelector(" + JSON.stringify(viewSwitch + ' [aria-checked=true]') + "),off=document.querySelector(" + JSON.stringify(viewSwitch + ' [aria-checked=false]') + ");return getComputedStyle(on).backgroundColor!==getComputedStyle(off).backgroundColor})()"), true, 'the one in use is the light one')
   assert.equal(await ui.evaluate("!!document.querySelector('#settings-agents select, #settings-agents [data-choice]')"), false, 'not a list: two buttons, both in view')
@@ -1452,7 +1465,9 @@ async function checkAgentSettings(T, agent) {
   assert.deepEqual((await ui.calls('updateSettings')).map(call => call.args).at(-1), { tasks: { sortBySubject: false } })
   await ui.evaluate(sortSwitch + '.click()')
   await ui.wait(sortSwitch + '.checked')
-  assert.equal(await ui.evaluate("!!document.querySelector('.settings .card-note, .settings .setting > .note')"), false, 'no notes under the rows: everything fits on one screen')
+  assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.settings .card-note, .settings .setting > .note')].map(n=>[n.closest('section')?.id,n.textContent])"),
+    (await ui.calls('devAgentHomes')).length ? [['settings-agents','Dev uses separate sign-ins. Switch to see the sessions you already use in your terminal.']] : [],
+    'only the Dev-specific sign-in disclosure belongs under the rows')
   assert.deepEqual(await texts(ui, '#settings-agents .setting-value'), ['Found', 'Found', 'Not found'])
   // Remove takes an agent Togle finds off its lists, after asking: it stays installed, its tasks go on in it, and it can be added back.
   assert.deepEqual(await texts(ui, '#settings-agents button[aria-label^="Remove "]'), ['Remove', 'Remove', 'Remove'], 'every agent can be removed')
@@ -1585,13 +1600,13 @@ async function checkAgentSettings(T, agent) {
   assert.deepEqual(await texts(ui, '.settings-one section h3'), ['Keys', 'Meetings', 'Accounts', 'Voice', 'Agents', 'Appearance', 'Updates'], 'and it is the order they are in the page')
   // Removing an agent is quiet words on its row, not a button: the row reads as a name and how it stands.
   assert.equal(await ui.evaluate("[...document.querySelectorAll('#settings-agents button[aria-label^=\"Remove \"]')].every(b=>getComputedStyle(b).borderTopWidth==='0px'&&getComputedStyle(b).fontWeight==='400')"), true)
-  // No place has a widest it can be: on a wide window To-do and a task are as wide as the room they have, from its left edge.
+  // On wide screens Tasks fills its sidebar and the selected task fills the adjacent pane.
   ui.window.setContentSize(1600, 900)
   await ui.wait('innerWidth===1600')
   await ui.click('.workspace-nav button', 'Tasks')
   await ui.wait("!!document.querySelector('.todo')")
-  assert.ok(await ui.evaluate("(()=>{const place=document.querySelector('.shell-content'),pad=getComputedStyle(place);return Math.abs(document.querySelector('.todo').getBoundingClientRect().width-(place.clientWidth-parseFloat(pad.paddingLeft)-parseFloat(pad.paddingRight)))<=1})()"), 'To-do is as wide as its place on a wide window')
-  await ui.click('.workspace-nav button', 'Agents')
+  assert.ok(await ui.evaluate("(()=>{const place=document.querySelector('.tasks-list'),pad=getComputedStyle(place);return place.clientWidth<innerWidth/2 && Math.abs(document.querySelector('.todo').getBoundingClientRect().width-(place.clientWidth-parseFloat(pad.paddingLeft)-parseFloat(pad.paddingRight)))<=1})()"), 'Tasks fills the sidebar on a wide window')
+  await openDeviceTasks(ui)
   await ui.wait("!!document.querySelector('.task-row')")
   await ui.evaluate("document.querySelector('.task-row').click()")
   await ui.wait("!!document.querySelector('.task-panel > .task-header')")
@@ -1613,7 +1628,7 @@ async function checkAgentsSearch(T, agent) {
     await ui.click('.tasks-filters button', label)
   }
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(ui)
     await ui.wait(`!!document.querySelector('${server} .task-row')`)
     const extra = Array.from({ length: 22 }, (_, index) => ({
       key: 'codex:search-' + index, runner: 'codex', agent: 'Codex', title: 'Search fixture ' + index, folder: 'C:\\work\\agents',
@@ -1679,7 +1694,7 @@ async function checkAgentsSearch(T, agent) {
       await chooseFilter(name)
       await ui.click('.workspace-nav button', 'Tasks')
       await ui.wait("!document.querySelector('.tasks-toolbar')")
-      await ui.click('.workspace-nav button', 'Agents')
+      await openDeviceTasks(ui)
       await ui.wait(`document.querySelector('.tasks-filters button[aria-pressed="true"]')?.textContent?.split(' ')[0] === ${JSON.stringify(name)}`)
     }
     await chooseFilter('Recent')
@@ -1705,8 +1720,8 @@ async function checkAgentsSearch(T, agent) {
 
 /** Reach: another device's tasks under its name, Refuse and Stop from here, and the devices in Settings. */
 async function checkReach(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true, hostUpdate: true, terminalGrant: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true, hostUpdate: true, terminalGrant: true })
+  await openDeviceTasks(ui)
   await ui.wait("[...document.querySelectorAll('.task-device .tasks-label')].some(e=>e.textContent==='build-server · server')")
   assert.deepEqual(await texts(ui, '.task-local-device .tasks-head .tasks-label'), ['This computer'])
   assert.deepEqual(await texts(ui, '.tasks-head-actions button'), ['New group', 'New task'])
@@ -1727,28 +1742,33 @@ async function checkReach(T, agent) {
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-local').hidden"), true)
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-srv').hidden"), false)
   await ui.click('.workspace-nav button', 'Tasks')
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelector('#device-tasks-mac')?.hidden === true")
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-local').hidden"), true)
   await ui.click('.device-fold', 'This computer')
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-mac').hidden"), true)
   await ui.click('.device-fold', 'MacBookOnline')
   assert.equal(await ui.evaluate("document.querySelector('.tasks-list').getAttribute('aria-label')"), 'Agent tasks on your devices')
+  await openTaskList(ui)
   await ui.task('Apply the staging plan')
   await ui.wait("document.querySelector('.task-command')?.textContent==='terraform apply -var-file=staging.tfvars'")
   const panel = await ui.evaluate("document.querySelector('.task-panel').innerText")
   assert.match(panel, /build-server/)
+  assert.deepEqual(await texts(ui, '.tw-intro .tw-who bdi'), ['build-server', 'Codex'])
+  assert.equal(await ui.evaluate("!!document.querySelector('.task-status, .task-agent-usage')"),false)
+  assert.match(panel, /Allow it on build-server/, 'Allow stays on its own computer until the proof that you are there is built')
+  assert.equal(await ui.evaluate("[...document.querySelectorAll('.task-request button')].some(b=>b.textContent.trim()==='Approve once')"), false)
+  await ui.capture('reach-agents')
+  await ui.click('.task-request button', 'Deny')
+  await taskView(ui,'Terminal')
   assert.deepEqual(await texts(ui, '.task-title .crumb-words, .task-title h2'), ['build-server', 'infra', 'Apply the staging plan'], 'from the device to it')
   assert.equal(await ui.evaluate("document.querySelector('.task-agent-name').textContent"), 'Codex', 'the agent after how it stands')
   assert.equal(await ui.evaluate("document.querySelector('.task-agent-name [data-agent]')?.dataset.agent"), 'codex', 'a task from another device has a logo from its name')
   await checkIconCenter(ui, '.task-title .device-mark')
-  assert.match(panel, /Allow it on build-server/, 'Allow stays on its own computer until the proof that you are there is built')
-  assert.equal(await ui.evaluate("[...document.querySelectorAll('.task-request button')].some(b=>b.textContent.trim()==='Allow once')"), false)
-  await ui.capture('reach-agents')
-  await ui.click('.task-request button', 'Refuse')
   await ui.click('.task-actions button', 'Stop')
   assert.deepEqual((await ui.calls('reachAct')).map(call => call.args), [['srv', { what: 'refuse', task: 'codex:apply', request: 'r1' }], ['srv', { what: 'stop', task: 'codex:apply' }]])
   await ui.wait("!document.querySelector('.task-command')")
+  await taskView(ui,'Chat')
   await ui.task('Write the nightly report')
   await ui.wait("!!document.querySelector('.task-reply textarea')")
   await ui.fill('.task-reply textarea', 'Which checks passed?')
@@ -1760,13 +1780,13 @@ async function checkReach(T, agent) {
   assert.deepEqual([message.what, message.task, message.text], ['send-message', 'hermes:report', 'Which checks passed?'])
   assert.match(message.id, /^[a-f0-9]{24}$/)
   await ui.fill('.task-reply textarea', 'Keep this draft')
+  await taskView(ui, 'Terminal')
   await ui.wait("!!document.querySelector('.task-status .task-agent-usage')")
   assert.ok(await ui.evaluate(`(() => {
     const status = document.querySelector('.task-status .state-chip').getBoundingClientRect()
-    const toggle = document.querySelector('.task-status .view-switch').getBoundingClientRect()
+    const toggle = document.querySelector('.task-status .task-destination').getBoundingClientRect()
     return Math.abs((status.top + status.height / 2) - (toggle.top + toggle.height / 2)) < 2
   })()`), 'the switch stays on the status line when agent usage appears')
-  await ui.click('.task-status .view-switch button', 'Terminal')
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('Hermes remote ready>')")
   await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].op === 'read')")
   await ui.evaluate("(() => { const area = document.querySelector('.terminal-view .xterm-helper-textarea'); area.focus(); area.dispatchEvent(new InputEvent('input', { data: 'hello', inputType: 'insertText', bubbles: true })) })()")
@@ -1781,7 +1801,7 @@ async function checkReach(T, agent) {
   assert.ok(terminalCalls.some(([, req]) => req.input === 'hello'), 'typing reached the host while the read was waiting')
   assert.ok(terminalCalls.some(([, req]) => req.input === 'next'), 'typing continued during an unacknowledged key batch')
   assert.deepEqual(await ui.calls('terminalWrite'), [], 'keys went to the remote host')
-  await ui.click('.task-status .view-switch button', 'Chat')
+  await taskView(ui, 'Chat')
   await ui.wait("document.querySelector('.terminal-view')?.closest('.task-view').inert && window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].op === 'close')")
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), 'Keep this draft')
   await ui.task('Set the chart color')
@@ -1790,12 +1810,14 @@ async function checkReach(T, agent) {
   assert.equal(await ui.evaluate("document.querySelector('.task-log').textContent.includes('Which color should I use?')"), false, 'the current question is shown once')
   assert.deepEqual((await ui.calls('reachSession')).find(call => call.args[0] === 'mac').args, ['mac', 'codex:color'])
   assert.equal(await ui.evaluate("!!document.querySelector('.task-reply textarea')"), false)
+  await taskView(ui,'Terminal')
   assert.match(await ui.evaluate("document.querySelector('.task-agent-usage').textContent"), /This session480 tokens/)
   assert.match(await ui.evaluate("document.querySelector('[aria-label=\"Account limits\"]').textContent"), /weekly\s*32% usedresets in 4d 5h/)
   assert.equal(await ui.evaluate("document.querySelector('.task-status .status-model').textContent"), 'GPT 6.2 Sol · high · Fast')
-  assert.match(await ui.evaluate("document.querySelector('.task-log .you-row')?.title"), /Delivered to agent/)
-  assert.equal(await ui.evaluate("!!document.querySelector('.task-log .ticks')"),false,'no persistent delivered badge on a settled message')
-  assert.equal(await ui.evaluate("(() => { const log = document.querySelector('.task-log').getBoundingClientRect(); const pane = document.querySelector('.tasks-detail').getBoundingClientRect(); return log.height > 60 && log.top < pane.bottom - 60 })()"), true)
+  await taskView(ui,'Chat')
+  assert.match(await ui.evaluate("document.querySelector('.task-log .you-row .ticks[data-state=taken]')?.title"), /Delivered to agent/)
+  assert.equal(await ui.evaluate("document.querySelector('.task-log .you-row .ticks')?.getAttribute('aria-label')"), 'Delivered to agent', 'remote receipts remain visible and accessible')
+  assert.equal(await ui.evaluate("(() => { const log = document.querySelector('.task-log').getBoundingClientRect(); const pane = document.querySelector('.task-panel').getBoundingClientRect(); return log.height > 60 && log.top < pane.bottom - 60 })()"), true)
   assert.deepEqual(await texts(ui, '.remote-choices button'), ['Blue', 'Green'])
   await ui.capture('reach-desktop-conversation')
   await ui.click('.remote-choices button', 'Green')
@@ -1805,11 +1827,11 @@ async function checkReach(T, agent) {
   await ui.task('Write the nightly report')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea')?.value"), 'Keep this draft')
   assert.ok(await ui.evaluate(`document.querySelector('[aria-label="Conversation"]')?.textContent.includes('Reading the logs')`))
-  await ui.click('.task-status .view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('heard: hello')")
   assert.ok((await ui.calls('reachTerminal')).some(call => call.args[1].op === 'open' && call.args[1].cursor?.stream === 's'.repeat(22)))
   await ui.capture('reach-desktop-terminal')
-  await ui.click('.task-status .view-switch button', 'Chat')
+  await taskView(ui, 'Chat')
 
   await ui.click('.shell-settings', 'Settings')
   await ui.wait("!!document.querySelector('#settings-devices .reach-device')")
@@ -1954,6 +1976,7 @@ async function checkHostPhoneAccess(T, agent) {
       await ui.click('.menu [role=menuitemradio] .label', to)
     }
     await selectHost('This computer', 'build-serverServer')
+    assert.equal(await ui.evaluate("!!document.querySelector('#settings-devices .reach-geni-access')"), false, 'no local Geni grant on a different host')
     const serverSwitch = '#settings-devices input[aria-label="Allow control for Travel phone on build-server"]'
     await ui.wait(`document.querySelector('${serverSwitch}')?.checked === false`)
     assert.equal(await ui.evaluate(`!!document.querySelector('${control}')`), false, 'one switch per phone')
@@ -2208,24 +2231,27 @@ async function checkCallStrip(T, agent) {
 }
 
 async function checkStoppedTasks(T, agent) {
-  const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024)
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   await ui.evaluate("window.togleUITest.stopTask('claude:s2','stopped','')")
   await ui.wait("[...document.querySelectorAll('.task-row[data-state=stopped]')].some(row => row.textContent.includes('Rebuild the pricing page'))")
   await ui.click('.workspace-nav button', 'Tasks')
-  await ui.wait("!!document.querySelector('.todo-row.need')")
-  assert.ok(!(await texts(ui, '.todo-row.need b')).includes('Rebuild the pricing page'))
+  await ui.wait("document.querySelector('.tw-row[title=\"Rebuild the pricing page\"] .tw-caption b')?.textContent==='Stopped'")
+  assert.ok(!(await texts(ui,'.tw-row[data-kind=waiting] strong')).includes('Rebuild the pricing page'))
   await ui.evaluate("window.togleUITest.setTask('claude:s3', {state:'idle', fresh:true})")
-  await ui.wait("[...document.querySelectorAll('.todo-chip')].some(chip => chip.textContent.includes('idle · new'))")
+  const ready = key => "document.querySelector('[data-feed-key=\"assigned/"+key+"\"] .tw-row[data-kind=result]')"
+  await ui.wait(ready('claude:s3')+"?.textContent.includes('Ready for review')")
   await ui.evaluate("window.togleUITest.setTask('codex:t9', {state:'idle', fresh:true})")
-  await ui.wait("document.querySelector('.todo-new-result')?.textContent.includes('idle · new')")
-  await ui.click('.todo-new-result button', 'Open')
-  await ui.wait("document.querySelector('.task-title h2')?.textContent.includes('Port the settings screen')")
-  await ui.click('.workspace-nav button', 'Tasks')
-  await ui.wait("!!document.querySelector('.todo-row.need') && !document.querySelector('.todo-new-result')")
+  await ui.wait(ready('codex:t9')+"?.textContent.includes('Ready for review')")
+  await ui.task('Port the settings screen')
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent.includes('Port the settings screen')")
+  assert.ok(await ui.evaluate("!!"+ready('codex:t9')),'reading does not complete a saved task')
+  await ui.click('.tw-toolbar button','Mark as done')
+  await ui.wait("!"+ready('codex:t9'))
+  assert.ok(await ui.evaluate("!!"+ready('claude:s3')),'only the selected result was resolved')
   await ui.evaluate("window.togleUITest.stopTask('claude:s2','failed','The plan limit is reached until 14:00.')")
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("[...document.querySelectorAll('.task-row[data-state=failed]')].some(row => row.textContent.includes('The plan limit is reached until 14:00.'))")
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
@@ -2241,7 +2267,7 @@ async function checkMarks(T, agent, theme = 'dark') {
   const before = nativeTheme.themeSource
   nativeTheme.themeSource = theme
   const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   await ui.evaluate("window.togleUITest.stopTask('claude:s4','stopped','')")
   await ui.wait("!!document.querySelector('.state-mark[data-mark=\"stopped\"]')")
@@ -2304,8 +2330,8 @@ async function checkMarks(T, agent, theme = 'dark') {
 // and for an agent the person added its first letter in a box, then its name (two can share a letter). A mark never takes focus,
 // never makes a row taller, and sits in the middle of the line's words. The task's header and To-do show it too.
 async function checkAgentMarks(T, agent) {
-  const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await open(T, agent, 1280)
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   await ui.evaluate("window.togleUITest.terminalTask({ key: 'term-atelier:m1', runner: 'term-atelier', agent: 'Atelier', title: 'Rename the module', folder: 'C:\\\\work\\\\api-server', state: 'working', words: 'Rename the module' }, '')")
   await ui.wait("[...document.querySelectorAll('.task-row strong')].some(e=>e.textContent==='Rename the module')")
@@ -2354,10 +2380,13 @@ async function checkAgentMarks(T, agent) {
   assert.ok(header.box <= 1, 'the letter box is in the middle of its name in the header: ' + header.box)
   assert.ok(header.name <= 1, 'and the name is level with the state chip: ' + header.name)
   assert.ok(header.height <= 17.5, 'the box does not make the line taller: ' + header.height)
-  // To-do: the chip of an item given to a task.
-  await ui.click('.workspace-nav button', 'Tasks')
-  await ui.wait("document.querySelectorAll('.todo-chip').length>=1")
-  assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.todo-chip')].map(chip=>[chip.textContent,!!chip.querySelector('.agent-mark.quiet svg')])"), [['Claude Code · working', true], ['Claude Code · idle', true]], 'a chip names the agent by its mark')
+  await ui.evaluate("window.togleUITest.terminalTask({ key:'codex-account2:second', runner:'codex-account2', agent:'codex-account2', title:'Second profile', terminal:false }, '')")
+  await ui.task('Second profile')
+  await ui.wait("document.querySelector('.task-agent-name [data-agent=codex]')?.textContent === 'codex-account2'")
+  // Product marks and account usage stay in Agents. The task list uses status icons.
+  await openTaskList(ui)
+  await ui.wait("document.querySelectorAll('.tw-row .tw-ring').length===4")
+  assert.equal(await ui.evaluate("!!document.querySelector('.tw-list .agent-mark,.tw-list .usage-session')"),false)
   assert.deepEqual(ui.errors, [], 'no errors in the console')
   ui.window.destroy()
 }
@@ -2411,13 +2440,13 @@ async function checkProviderLogos(T, agent) {
   const section = await ui.evaluate("(()=>{const {x,y,width,height}=document.querySelector('#settings-agents').getBoundingClientRect();return {x:Math.floor(x),y:Math.floor(y),width:Math.ceil(width),height:Math.ceil(height)}})()")
   fs.writeFileSync(path.join(artifacts, 'settings-agents-simple.png'), (await ui.window.webContents.capturePage(section)).toPNG())
   await ui.evaluate("window.togleUITest.setReportedCost('acp-cline',0.35)")
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.click('.shell-settings', 'Settings')
   await ui.wait("document.querySelector(" + JSON.stringify(simple('cline')) + ").textContent.includes('$0.35Reported cost')")
   await ui.click(simple('github-copilot') + ' button', 'Edit GitHub Copilot')
-  await ui.wait("document.querySelector('form.edit-agent .hint')?.textContent.includes('Tasks open in Chat')")
+  await ui.wait("document.querySelector('form.edit-agent .hint')?.textContent.includes('This agent replies in Chat under Tasks')")
   await ui.click('form.edit-agent button', 'Cancel')
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.click('.agent-usage-list > summary', 'Agent usage')
   await ui.wait("!!document.querySelector('.agent-usage-list[open] [data-agent=github-copilot] .agent-glyph') && !!document.querySelector('.agent-usage-list [data-agent=cline] .agent-glyph')")
   for (const [runner, name, id] of [['acp-github-copilot-cli', 'GitHub Copilot', 'github-copilot'], ['acp-cline-2', 'Cline', 'cline'], ['term-aider', 'Aider', 'aider']]) {
@@ -2448,10 +2477,10 @@ async function checkProviderLogos(T, agent) {
 // or hidden behind "Show all". The card has a height of its own (about twelve rows); a longer list scrolls in it, the item being done
 // is brought into view when it changes, and where the person scrolled to stays while items are added. Folded, it names the item being done.
 async function checkPlanList(T, agent) {
-  const ui = await open(T, agent, 1180)
-  await ui.evaluate("localStorage.setItem('togle.taskviews', JSON.stringify({ 'claude:s2': 'cards' }))")
-  await ui.click('.workspace-nav button', 'Agents')
-  await ui.wait("document.querySelectorAll('.task-row').length===5")
+  const ui = await openLinked(T, agent, 1180)
+
+  await openTaskList(ui)
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(row=>row.textContent==='Rebuild the pricing page')")
   // `count` items, the one at `doingAt` being done, those before it done and those after it to do.
   const items = (count, doingAt = count - 3) => Array.from({ length: count }, (_, n) => ({ text: 'Step ' + (n + 1) + ' of the plan', state: n < doingAt ? 'done' : n === doingAt ? 'doing' : 'todo' }))
   const log = (list) => [{ id: 1, at: Date.now() - 60000, kind: 'you', text: 'Do the whole plan.' }, { id: 2, at: Date.now() - 50000, kind: 'step', step: 'plan', text: 'plan', plan: list }]
@@ -2465,6 +2494,8 @@ async function checkPlanList(T, agent) {
   await set(items(12, 8))
   await ui.task('Rebuild the pricing page')
   await counted(8, 12)
+  assert.equal(await ui.evaluate("document.querySelector('.plan-head').ariaExpanded"), 'false')
+  await ui.evaluate("document.querySelector('.plan-head').click()")
   assert.deepEqual(await rows(), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'], 'all twelve things, in the agent\'s order')
   assert.equal(await ui.evaluate("document.querySelectorAll('.task-plan .plan-gap, .task-plan .plan-more').length"), 0, 'no "… 7 done", no "Show all"')
   const twelve = await height()
@@ -2543,7 +2574,7 @@ async function checkTheme(T, agent) {
     // The agent's own screen is in the window's theme: light in a light window, dark in a dark one, and painted again the moment the theme
     // changes, with the same screen (nothing opened again, nothing typed). What the agent drew in the terminal's own colors follows; what it drew
     // in colors of its own stays readable (a letter close to the background is moved away from it).
-    await main.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(main)
     await main.wait("document.querySelectorAll('.task-row').length===5")
     await main.evaluate("window.togleUITest.terminalTask({ key: 'term-aider:th1', runner: 'term-aider', agent: 'Aider', title: 'Rename the module', folder: 'C:\\\\work\\\\api-server', words: 'x' }, 'Aider v0.99\\r\\n\\x1b[38;2;255;255;255mwhite on whatever the screen is\\x1b[0m\\r\\n\\x1b[33mnamed yellow\\x1b[0m \\x1b[37mnamed white\\x1b[0m\\r\\nready> ')")
     await main.task('Rename the module')
@@ -2590,8 +2621,8 @@ async function checkMarksLight(T, agent) {
 // puts them, the last thing before the switch of views, whether a shell runs or not. One that waits on a monitor is Working, and says so ("waiting on
 // 1 monitor"), before its shells.
 async function checkShells(T, agent) {
-  const ui = await open(T, agent, 1180)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1180)
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   const set = (props) => ui.evaluate('window.togleUITest.setTask("claude:s2",' + JSON.stringify(props) + ')')
   const row = "[...document.querySelectorAll('.task-row')].find(r=>r.querySelector('strong').textContent==='Rebuild the pricing page')"
@@ -2654,8 +2685,10 @@ async function checkShells(T, agent) {
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'claude:sh1', runner: 'claude', title: 'Many files', folder: 'C:\\work\\notes', state: 'working', screen: true, terminal: false, mine: true, line: 'Many files', model: { model: 'claude-opus-5-5', effort: 'max' }, shells: [{ id: 'b0000009', label: command }], log: [{ id: 1, at: Date.now() - 60_000, kind: 'you', text: 'Fix it' }, { id: 2, at: Date.now() - 50_000, kind: 'files', text: 'Changed 134 files', paths: files }] }) + ', "")')
   await ui.task('Many files')
   await ui.wait("document.querySelector('.task-title h2')?.textContent==='Many files'")
-  // (The count is of the conversation, which Chat reads: Terminal, the view a screen opens in, does not say it.)
-  await ui.click('.view-switch button', 'Chat')
+  // The screen can show the change count after the conversation has loaded.
+  await taskView(ui, 'Chat')
+  await ui.wait("!!document.querySelector('.task-log .turn')")
+  await taskView(ui,'Terminal')
   await ui.wait("!!document.querySelector('.task-status .files-hint')")
   const line = () => ui.evaluate(`(() => {
     const at = (selector) => { const el = document.querySelector('.task-status ' + selector); if (!el) return null; const b = el.getBoundingClientRect(); return { left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), height: Math.round(b.height) } }
@@ -2743,21 +2776,20 @@ async function checkShells(T, agent) {
   ui.window.destroy()
 }
 
-// A page that loads again (it crashed, or a key reloaded it) comes back to the place it was in, Agents with its task, and not to To-do; a
-// new window starts at To-do.
+// Reloading keeps the selected agent. A new window starts in Tasks.
 async function checkPlaceKept(T, agent) {
   const place = (page) => page.evaluate("document.querySelector('.workspace-nav [aria-current=page]')?.getAttribute('aria-label')")
   const ui = await open(T, agent, 1180)
-  assert.equal(await place(ui), 'Tasks', 'a new window starts at To-do')
-  await ui.click('.workspace-nav button', 'Agents')
+  assert.equal(await place(ui), 'Tasks', 'a new window starts in Tasks')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   await ui.task('Rebuild the pricing page')
   await ui.wait("document.querySelector('.tasks-detail')?.textContent.includes('Rebuild the pricing page')", 'the task shown')
   ui.window.webContents.reload()
-  await ui.wait("document.querySelector('.workspace-nav [aria-current=page]')?.getAttribute('aria-label')==='Agents'", 'Agents again after the page loaded again')
+  await ui.wait("document.querySelector('.workspace-nav [aria-current=page]')?.getAttribute('aria-label')==='Agents'", 'Agents after reloading the page')
   await ui.wait("document.querySelector('.tasks-detail')?.textContent.includes('Rebuild the pricing page')", 'its task again')
   const fresh = await open(T, agent, 1180)
-  assert.equal(await place(fresh), 'Tasks', 'another window is at To-do again')
+  assert.equal(await place(fresh), 'Tasks', 'another window starts in Tasks')
   assert.deepEqual(ui.errors, [], 'no errors in the console')
   fresh.window.destroy()
   ui.window.destroy()
@@ -2769,7 +2801,7 @@ async function checkPanes(T, agent) {
   await ui.evaluate("localStorage.removeItem('togle.panes')")
   const debug = debuggerOf(ui)
   await debug.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   await ui.task('Rebuild the pricing page')
   const widths = () => ui.evaluate("(()=>{const w=s=>{const e=document.querySelector(s);return e&&e.getClientRects().length?Math.round(e.getBoundingClientRect().width):0};return {nav:w('.shell-nav'),list:w('.tasks-list'),detail:w('.tasks-detail'),tasks:w('.tasks')}})()")
@@ -2905,7 +2937,7 @@ async function checkPanes(T, agent) {
 
   // What was set is kept: another window opens with it, and a word of storage that is not a width is the default.
   const next = await open(T, agent, 1180)
-  await next.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(next)
   await next.wait("document.querySelectorAll('.task-row').length===5")
   const again = await next.evaluate("(()=>{const w=s=>Math.round(document.querySelector(s).getBoundingClientRect().width);return {nav:w('.shell-nav'),list:w('.tasks-list')}})()")
   near(again.nav, 176, 'the next window has the navigation as it was set')
@@ -2914,7 +2946,7 @@ async function checkPanes(T, agent) {
   await next.evaluate("localStorage.setItem('togle.panes', JSON.stringify({ nav: 96, list: 240 }))")
   next.window.destroy()
   const old = await open(T, agent, 1180)
-  await old.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(old)
   await old.wait("document.querySelectorAll('.task-row').length===5")
   const oldWidths = await old.evaluate("(()=>{const w=s=>Math.round(document.querySelector(s).getBoundingClientRect().width);return {nav:w('.shell-nav'),list:w('.tasks-list')}})()")
   assert.deepEqual(oldWidths, { nav: 132, list: 256 }, 'widths kept by an earlier Togle: the narrowest the words need, and the list at its narrowest')
@@ -2922,7 +2954,7 @@ async function checkPanes(T, agent) {
   await old.evaluate("localStorage.setItem('togle.panes', JSON.stringify({ nav: 'wide', list: -5, listHidden: 'yes' }))")
   old.window.destroy()
   const bad = await open(T, agent, 1180)
-  await bad.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(bad)
   await bad.wait("document.querySelectorAll('.task-row').length===5")
   near(await bad.evaluate("Math.round(document.querySelector('.shell-nav').getBoundingClientRect().width)"), 136, 'a stored word that is not a width is the default width')
   assert.equal(await bad.evaluate("!!document.querySelector('.tasks-list')&&document.querySelector('.tasks-list').getClientRects().length>0"), true, 'and a list that was not said to be hidden is shown')
@@ -2938,7 +2970,7 @@ async function checkPanes(T, agent) {
   await ui.evaluate("localStorage.setItem('togle.panes', JSON.stringify({ listHidden: true }))")
   ui.window.webContents.reload()
   await ui.wait("document.querySelectorAll('.workspace-nav button').length>0&&innerWidth===700", 'the narrow window again')
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("!!document.querySelector('.tasks')", 'Agents')
   if (await ui.evaluate("!!document.querySelector('.tasks.has-detail')")) await ui.evaluate("[...document.querySelectorAll('.tasks-back')].find(e=>e.getClientRects().length).click()")
   await ui.wait("!document.querySelector('.tasks.has-detail')", 'the list')
@@ -2955,7 +2987,7 @@ async function checkPanes(T, agent) {
 // An agent signed out: its task's row is amber and says what signs it in again, here, in the task and on To-do.
 async function checkSignedOut(T, agent) {
   const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   await ui.evaluate("window.togleUITest.stopTask('claude:s2','failed','Claude Code is signed out.',{signedOut:true,fix:'claude auth login'})")
   const taskRow = "[...document.querySelectorAll('.task-row')].find(r=>r.textContent.includes('Rebuild the pricing page'))"
@@ -2974,9 +3006,8 @@ async function checkSignedOut(T, agent) {
   assert.equal(await ui.evaluate('window.__copied'), 'claude auth login')
   await ui.capture('tasks-signed-out')
   await ui.click('.workspace-nav button', 'Tasks')
-  await ui.wait("!!document.querySelector('.todo-chip')")
-  assert.ok(!(await texts(ui, '.todo-row.need b')).includes('Rebuild the pricing page'))
-  assert.ok((await texts(ui, '.todo-chip')).includes('Claude Code · signed out'))
+  await ui.wait("document.querySelector('.tw-row[title=\"Fix the login redirect\"]')?.textContent.includes('Signed out')")
+  assert.ok(!(await texts(ui, '.tw-row[data-kind=waiting] strong')).includes('Fix the login redirect'))
   assert.deepEqual(ui.errors, [], 'no errors in the console')
   ui.window.destroy()
 }
@@ -2985,7 +3016,7 @@ async function checkSignedOut(T, agent) {
 // words to type in and a way to end it.
 async function checkTerminalTask(T, agent) {
   const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   // What it printed so far holds a question to the terminal (where is the cursor?), as agents ask when they start.
   await ui.evaluate("window.togleUITest.terminalTask({ key: 'term-aider:t1', runner: 'term-aider', agent: 'Aider', title: 'Rename the module', folder: 'C:\\\\work\\\\api-server', words: 'Rename the module and fix the imports' }, 'Aider v0.99\\x1b[6n\\r\\n> ')")
@@ -3030,18 +3061,19 @@ async function checkTerminalTask(T, agent) {
 }
 
 async function checkNarrow(T, agent) {
-  const ui = await open(T, agent, 600)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 600)
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   const fits = () => ui.evaluate("document.documentElement.scrollWidth<=innerWidth&&document.querySelector('.tasks').scrollWidth<=document.querySelector('.tasks').clientWidth+1")
   assert.ok(await fits(), 'the list fits a narrow window')
   assert.equal(await ui.evaluate("getComputedStyle(document.querySelector('.tasks-detail')).display"), 'none', 'a narrow window shows the list first')
+  await openTaskList(ui)
   await ui.task('Add the status column')
   await ui.wait("!!document.querySelector('.task-request')")
   assert.equal(await ui.evaluate("getComputedStyle(document.querySelector('.tasks-list')).display"), 'none', 'then the task alone')
   assert.ok(await fits(), 'a task fits a narrow window')
   await ui.capture('tasks-narrow')
-  await ui.click('.tasks-back', 'Back to the list')
+  await ui.click('.tw-back', 'Back to Tasks')
   await ui.wait("getComputedStyle(document.querySelector('.tasks-list')).display!=='none'")
   // A choice the agent wrote long goes on more lines in its button, and the task still fits.
   await ui.task('Rebuild the pricing page')
@@ -3057,13 +3089,13 @@ async function checkNarrow(T, agent) {
 // list; a conversation read before shows at once with no sign, one not read yet with a quiet sign; the Agents screen opened
 // again shows what it had; a switch in Settings moves when pressed, and a change main refuses goes back, with why.
 async function checkSlowMain(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { slow: { runnerDetail: 900, runnerHistory: 1500, runnerTasks: 900, runnerStatus: 900, updateSettings: 400 } })
+  const ui = await openLinked(T, agent, 1024, undefined, { slow: { runnerDetail: 900, runnerHistory: 1500, runnerTasks: 900, runnerStatus: 900, updateSettings: 400 } })
   const pause = (ms) => ui.evaluate('new Promise(r=>setTimeout(r,' + ms + '))')
-  const press = (title) => ui.evaluate("[...document.querySelectorAll('.task-row')].find(e=>e.querySelector('strong').textContent===" + JSON.stringify(title) + ").click()")
-  const shown = "document.querySelector('.tasks-detail .task-title h2')?.textContent ?? ''"
+  const press = (title) => ui.evaluate("[...document.querySelectorAll('.tw-row')].find(e=>e.querySelector('strong').textContent===" + JSON.stringify(title) + ").click()")
+  const shown = "document.querySelector('.tasks-detail .tw-intro h2')?.textContent ?? ''"
   const said = "document.querySelectorAll('.tasks-detail .task-log .task-you').length"
-  await ui.click('.workspace-nav button', 'Agents')
-  await ui.wait("document.querySelectorAll('.task-row').length===5")
+  await openTaskList(ui)
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(row=>row.textContent==='Rebuild the pricing page')")
   await press('Fix the login redirect')
   await pause(60)
   assert.ok((await ui.evaluate(shown)).startsWith('Fix the login redirect'), 'a task picked shows at once, from its row')
@@ -3089,9 +3121,9 @@ async function checkSlowMain(T, agent) {
   await ui.evaluate("window.togleUITest.slow('answerRunnerTask', 600)")
   await press('Add the status column')
   await ui.wait("!!document.querySelector('.task-request')")
-  await ui.evaluate("[...document.querySelectorAll('.task-request button')].find(b=>b.textContent.trim()==='Allow once').click()")
+  await ui.evaluate("[...document.querySelectorAll('.task-request button')].find(b=>b.textContent.trim()==='Approve once').click()")
   await pause(40)
-  assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.task-request .row button')].map(b=>[b.textContent.trim(),b.disabled])"), [['Allowing…', true], ['Refuse', true]], 'Allow says it is on its way, and nothing else on the card can be pressed')
+  assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.task-request .row button')].map(b=>[b.textContent.trim(),b.disabled])"), [['Approving…', true], ['Deny', true]], 'Allow says it is on its way, and nothing else on the card can be pressed')
   await ui.wait("!document.querySelector('.task-request')")
   assert.equal((await ui.calls('answerRunnerTask')).length, 1, 'one answer sent')
   await ui.evaluate("window.togleUITest.slow('answerRunnerTask', 0)")
@@ -3099,9 +3131,9 @@ async function checkSlowMain(T, agent) {
   await ui.wait(said + '===1')
   // Away and back: what the screen had, at once, while it is read again.
   await ui.click('.workspace-nav button', 'Meetings')
-  await ui.evaluate("document.querySelector('.workspace-nav button[aria-label=Agents]').click()")
+  await openTaskList(ui)
   await pause(60)
-  assert.deepEqual([await ui.evaluate("document.querySelectorAll('.task-row').length"), (await ui.evaluate(shown)).startsWith('Fix the login redirect'), await ui.evaluate(said)], [5, true, 1], 'the list, the task and its conversation at once')
+  assert.deepEqual([await ui.evaluate("!!document.querySelector('.tw-row[aria-current=true]')"), (await ui.evaluate(shown)).startsWith('Fix the login redirect'), await ui.evaluate(said)], [true, true, 1], 'the list, the task and its conversation at once')
   // Settings: the agents found show at once, and a switch moves when it is pressed.
   await ui.evaluate("document.querySelector('.workspace-nav button[aria-label=Settings]').click()")
   await pause(60)
@@ -3132,7 +3164,7 @@ async function checkSlowMain(T, agent) {
 // its project, until it is opened. A heading folds and opens like a group's head.
 async function checkGroups(T, agent) {
   const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   const set = (key, props) => ui.evaluate('window.togleUITest.setTask(' + JSON.stringify(key) + ',' + JSON.stringify(props) + ')')
   const website = "[...document.querySelectorAll('.task-groups .task-project')].find(p=>p.querySelector('.task-project-name').textContent==='website')"
@@ -3197,7 +3229,7 @@ async function checkGroups(T, agent) {
   await ui.evaluate(fold('Pricing page') + '.click()')
   await ui.wait(subject('Pricing page') + ".querySelectorAll('.task-row').length===0")
   await ui.click('.workspace-nav button', 'Meetings')
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait('!!' + subject('Pricing page'))
   assert.equal(await ui.evaluate(fold('Pricing page') + ".getAttribute('aria-expanded')"), 'false', 'opened again, it is still folded')
   await ui.evaluate(fold('Pricing page') + '.click()')
@@ -3236,8 +3268,8 @@ async function checkGroups(T, agent) {
 // its own size, with the words that stood in for it left out; pressed, it opens whole over the window, and Escape closes it.
 // One that is no longer kept says so.
 async function checkPictures(T, agent) {
-  const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024)
+  await openTaskList(ui)
   const picture = nativeImage.createFromBuffer(Buffer.alloc(40 * 30 * 4, 0x9a), { width: 40, height: 30 }).toDataURL()
   const at = Date.now() - 60_000
   // A wide strip (a status bar, 16 to 1) and a tall one (a phone screen, 1 to 3): pictures of any shape.
@@ -3250,7 +3282,7 @@ async function checkPictures(T, agent) {
     { id: 5, at: at + 15_000, kind: 'you', text: '[Image #1] [Image #2] The bar, and the phone.', images: ['image:wide#1', 'image:tall#1'] }
   ]
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'claude:p9', runner: 'claude', title: 'Why is the button cut', folder: 'C:\\work\\website', terminal: false, mine: true, state: 'idle', line: '', history: { entries, pictures: { 'image:0#1': picture, 'image:wide#1': svg(1600, 100, '#3a4a7a'), 'image:tall#1': svg(300, 900, '#7a4a3a') } } }) + ', "")')
-  await ui.wait("[...document.querySelectorAll('.task-row strong')].some(e=>e.textContent==='Why is the button cut')")
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(e=>e.textContent==='Why is the button cut')")
   await ui.task('Why is the button cut')
   await ui.wait("document.querySelector('.you-picture img')?.naturalWidth===40")
   assert.deepEqual(await texts(ui, '.task-you'), ['Why is this button cut?', 'And this one?', 'The bar, and the phone.'], 'the words that stood in for a picture are not said again')
@@ -3263,7 +3295,7 @@ async function checkPictures(T, agent) {
   const ratio = (shape) => shape.shown[0] / shape.shown[1]
   assert.ok(shapes[1].shown[0] > 400 && Math.abs(ratio(shapes[1]) - 16) < 0.6, 'a wide strip is shown whole, 16 to 1, much wider than the old box of 168: ' + JSON.stringify(shapes[1]))
   assert.ok(shapes[2].shown[1] <= 112 && shapes[2].shown[1] >= 100 && Math.abs(ratio(shapes[2]) - 1 / 3) < 0.03, 'a tall one is shown whole, 1 to 3, at most 112 high: ' + JSON.stringify(shapes[2]))
-  assert.equal(await ui.evaluate("(()=>{const card=document.querySelector('.you-row').getBoundingClientRect();return [...document.querySelectorAll('.you-picture')].every(p=>{const r=p.getBoundingClientRect();return r.right<=card.right+1&&r.height<=114})})()"), true, 'inside its card, and low')
+  assert.equal(await ui.evaluate("[...document.querySelectorAll('.you-picture')].every(p=>{const card=p.closest('.you-row').getBoundingClientRect(),r=p.getBoundingClientRect();return r.left>=card.left-1&&r.right<=card.right+1&&r.height<=114})"), true, 'inside its card, and low')
   assert.equal(await ui.evaluate("[...document.querySelectorAll('.you-picture img')].every(i=>getComputedStyle(i).objectFit!=='cover')"), true, 'nothing is cut to fit')
   await ui.wait("!!document.querySelector('.you-picture.gone')")
   assert.equal(await ui.evaluate("document.querySelector('.you-picture.gone').textContent"), 'The picture is no longer kept')
@@ -3290,7 +3322,7 @@ async function checkPictures(T, agent) {
   const key = 'codex:terminal-picture'
   const history = { entries: [sample.entry], pictures: { [sample.entry.images[0]]: sample.picture } }
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key, runner: 'codex', title: 'Terminal screenshot', terminal: false, mine: true, state: 'idle', history }) + ', "")')
-  await ui.wait("[...document.querySelectorAll('.task-row strong')].some(e=>e.textContent==='Terminal screenshot')")
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(e=>e.textContent==='Terminal screenshot')")
   await ui.task('Terminal screenshot')
   await ui.wait("document.querySelector('.you-picture img')?.naturalWidth > 0")
   assert.deepEqual(await texts(ui, '.task-you'), [caption])
@@ -3306,12 +3338,58 @@ async function checkPictures(T, agent) {
 // The rail of questions beside a long conversation: a tick for each question from the third on, the one being read lit, its words in
 // a tip, a press taking the conversation there and keeping it there while the task goes on, the keys, and a tick for the turns
 // not read in yet. (A real mouse and wheel are tried in the layout harness.)
+async function checkPinnedPrompt(T, agent) {
+  const ui = await openLinked(T, agent, 1100)
+  await openTaskList(ui)
+  const entries = ['Check the **build**.', 'Why did the release fail?'].flatMap((text, n) => [
+    {id:n*4+1,at:Date.now(),kind:'you',text},
+    {id:n*4+2,at:Date.now(),kind:'command',text:'git diff --exit-code',status:'failed'},
+    {id:n*4+3,at:Date.now(),kind:'agent',text:Array.from({length:42},(_,i)=>'Result '+(i+1)+' for this project.').join('\n\n')}
+  ])
+  await ui.evaluate('window.togleUITest.setTask("claude:s2",' + JSON.stringify({log:entries,state:'working'}) + ')')
+  await ui.task('Rebuild the pricing page')
+  await ui.wait("document.querySelectorAll('.you-row').length===2")
+  const log = "document.querySelector('.task-log.thread')"
+  const first = "document.querySelectorAll('.you-row.pinned')[0]"
+  const pin = "document.querySelectorAll('.you-row.pinned')[1]"
+  assert.equal(await ui.evaluate("document.querySelectorAll('.you-row.pinned').length"),2)
+  await ui.evaluate(log + '.scrollTop=210')
+  await ui.paint()
+  assert.ok(await ui.evaluate("Math.abs(" + first + ".getBoundingClientRect().top - " + log + ".getBoundingClientRect().top)<2"))
+  assert.ok(await ui.evaluate(pin + ".getBoundingClientRect().top > " + log + ".getBoundingClientRect().bottom"))
+  await ui.capture('tasks-pinned-earlier')
+  await ui.evaluate(log + '.scrollTop=' + log + '.scrollHeight')
+  await ui.wait(pin + "?.innerText.includes('Why did the release fail?')")
+  assert.ok(await ui.evaluate("Math.abs(" + pin + ".getBoundingClientRect().top - " + log + ".getBoundingClientRect().top)<2"))
+  assert.equal(await ui.evaluate(log + ".innerText.includes('Activity') || " + log + ".innerText.includes('Check failed step')"),false)
+  assert.equal(await ui.evaluate(pin + ".querySelector('.ticks').dataset.state"),'taken')
+  assert.ok(await ui.evaluate(first + ".getBoundingClientRect().bottom <= " + log + ".getBoundingClientRect().top + 1"))
+  await ui.capture('tasks-pinned-prompt')
+  const short = entries.slice(0, 5).concat({id:7, at:Date.now(), kind:'agent', text:'The version was missing.'})
+  await ui.evaluate('window.togleUITest.setTask("claude:s2",' + JSON.stringify({log:short,state:'idle'}) + ')')
+  await ui.wait(log + ".innerText.includes('The version was missing.')")
+  await ui.paint()
+  const latestTop = await ui.evaluate(pin + ".getBoundingClientRect().top-" + log + ".getBoundingClientRect().top")
+  assert.ok(latestTop > 100, 'A short reply should leave room for context above the new prompt')
+  const gap = await ui.evaluate("document.querySelector('.task-dock').getBoundingClientRect().top - document.querySelector('.tw-actions').getBoundingClientRect().bottom")
+  assert.ok(gap >= -1 && gap < 48, 'The short reply and its completion action should end just above the composer, gap was ' + gap)
+  assert.ok(await ui.evaluate(log + '.scrollHeight - ' + log + '.clientHeight - ' + log + '.scrollTop < 2'))
+  assert.equal(await ui.evaluate("!!document.querySelector('.thread-jump')"),false)
+  await ui.capture('tasks-short-reply')
+  await ui.evaluate(log + '.scrollTop=0')
+  await ui.paint()
+  assert.ok(await ui.evaluate(pin + ".getBoundingClientRect().top > " + log + ".getBoundingClientRect().bottom"))
+  assert.ok(await ui.evaluate(log + ".scrollWidth <= " + log + ".clientWidth+1"))
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
+}
+
 async function checkRail(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   // A window that is not shown has no focus of its own, and a tick focused would not say so: the page is told it has it.
   ui.window.webContents.debugger.attach('1.3')
   await ui.window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   const asked = ['Rebuild the pricing page.', 'Add a yearly price.', 'Why is the table wide on a phone?', 'Make the second plan stand out.', 'Rename Pro to Team.', 'Check it with a screen reader.', 'Show me the diff.', 'Ship it.']
   const base = Date.now() - 3_600_000
   const turns = (count, from = 1) => asked.slice(0, count).flatMap((text, n) => [
@@ -3339,7 +3417,7 @@ async function checkRail(T, agent) {
   assert.equal(await ui.evaluate("document.querySelector('.thread-rail').getAttribute('aria-label')"), 'Your questions in this conversation')
   assert.equal(await ui.evaluate(lit), 7, 'at the end of the conversation the last question is the one read')
   assert.equal(await ui.evaluate("parseFloat(getComputedStyle(" + log + ").paddingRight)"), 29, 'the conversation keeps 7px and the rail 22px')
-  assert.ok(await ui.evaluate("(()=>{const l=" + log + ",card=document.querySelector('.you-row').getBoundingClientRect(),rail=document.querySelector('.thread-rail').getBoundingClientRect();return card.width<l.clientWidth*.9&&card.right<=rail.left&&l.scrollWidth<=l.clientWidth+1})()"), 'the cards end before the rail, and nothing scrolls sideways')
+  assert.ok(await ui.evaluate("(()=>{const l=" + log + ",card=document.querySelector('.you-row').getBoundingClientRect(),rail=document.querySelector('.thread-rail').getBoundingClientRect();return card.left>=l.getBoundingClientRect().left&&card.right<=rail.left&&l.scrollWidth<=l.clientWidth+1})()"), 'the cards end before the rail, and nothing scrolls sideways')
   assert.equal(await ui.evaluate("document.querySelectorAll('.rail-tick[tabindex=\"0\"]').length"), 1, 'one tick is in the order of the keys: the lit one')
   // Its question in a tip, by the keys or by the pointer.
   await ui.evaluate(list + "[2].focus()")
@@ -3402,12 +3480,12 @@ async function checkRail(T, agent) {
   assert.equal(await ui.evaluate(focused), 0)
   // Other tasks: the rail goes with the conversation that has it.
   await ui.task('Fix the login redirect')
-  await ui.wait("document.querySelector('.task-title h2')?.textContent==='Fix the login redirect'")
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Fix the login redirect'")
   assert.equal(await ui.evaluate("!!document.querySelector('.thread-rail')"), false, 'a conversation of few questions has none')
   // A conversation of which only the last turns are read in: a tick at the top brings the rest in, and the rail has them all.
   const older = turns(2, 100).map((entry) => ({ ...entry, at: entry.at - 7_200_000 }))
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'claude:r9', runner: 'claude', title: 'A long conversation', folder: 'C:\\work\\website', terminal: false, mine: true, state: 'idle', line: '', history: { older, entries: turns(3, 1) } }) + ', "")')
-  await ui.wait("[...document.querySelectorAll('.task-row strong')].some(e=>e.textContent==='A long conversation')")
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(e=>e.textContent==='A long conversation')")
   await ui.task('A long conversation')
   await ui.wait("document.querySelectorAll('.rail-tick').length===4")
   assert.equal(await ui.evaluate("document.querySelector('.rail-tick').classList.contains('rail-earlier')"), true, 'the first tick is for the turns not read in')
@@ -3426,11 +3504,11 @@ async function checkRail(T, agent) {
 // mouse is let go; pressed, the part is over the reply box, and the reply goes with it as one line that starts with a word, and
 // draws as a quote over the reply. Not over two messages, not with a question the agent asks, and never with a command.
 async function checkQuote(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   const cdp = ui.window.webContents.debugger
   cdp.attach('1.3')
   await cdp.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   const answer = 'Here is how I read it.\n\n- First, the table keeps two plans.\n- Second, the prices come from one place.\n- Third, the page reads the same on a phone and on a desk.\n\nThen I changed the markup and ran the checks.'
   const log = (count) => Array.from({ length: count }, (_, n) => [
     { id: 1 + n * 3, at: Date.now() - 3_600_000 + n * 60_000, kind: 'you', text: ['Rebuild the pricing page.', 'Add a yearly price.'][n % 2] },
@@ -3514,7 +3592,7 @@ async function checkQuote(T, agent) {
   await ui.window.webContents.insertText('Make the second plan cheaper.')
   await ui.wait("document.querySelector('.task-reply textarea').value==='Make the second plan cheaper.'")
   for (const type of ['keyDown', 'keyUp']) await cdp.sendCommand('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) })
-  await ui.wait("document.querySelectorAll('.you-row').length===3")
+  await ui.wait("document.querySelectorAll('.tw-brief,.you-row').length===3")
   assert.deepEqual(await sent(), [['claude:s2', 'Replying to “the prices come from one place”: Make the second plan cheaper.']])
   assert.equal(await ui.evaluate("!!document.querySelector('.quote-bar')"), false, 'a quote goes with one reply')
   assert.deepEqual(await ui.evaluate("(()=>{const row=[...document.querySelectorAll('.you-row')].at(-1);const q=row.querySelector('.you-quote');return [q?.textContent,row.querySelector('.task-you').lastChild.textContent,q?.scrollWidth<=q?.clientWidth+400]})()"), [words, 'Make the second plan cheaper.', true], 'the card draws the quote over the reply')
@@ -3523,12 +3601,12 @@ async function checkQuote(T, agent) {
   // The next reply has none.
   await ui.fill('.task-reply textarea', 'And the table?')
   await ui.evaluate("document.querySelector('.task-reply textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))")
-  await ui.wait("document.querySelectorAll('.you-row').length===4")
+  await ui.wait("document.querySelectorAll('.tw-brief,.you-row').length===4")
   assert.equal((await sent()).at(-1)[1], 'And the table?', 'a reply with no quote is sent as it is typed')
   // Not over two messages, not in the reply box.
   await ui.evaluate("document.querySelector('.task-log.thread').scrollTop=0")
   await ui.paint()
-  await ui.evaluate("(()=>{const a=document.querySelectorAll('.task-agent')[0].querySelector('p:last-child').firstChild,b=document.querySelectorAll('.task-you')[1].querySelector('p').firstChild;const r=document.createRange();r.setStart(a,5);r.setEnd(b,6);const s=getSelection();s.removeAllRanges();s.addRange(r)})()")
+  await ui.evaluate("(()=>{const a=document.querySelectorAll('.task-agent')[0].querySelector('p:last-child').firstChild,b=document.querySelectorAll('.tw-brief,.task-you')[1].querySelector('p').firstChild;const r=document.createRange();r.setStart(a,5);r.setEnd(b,6);const s=getSelection();s.removeAllRanges();s.addRange(r)})()")
   await ui.paint(); await ui.paint()
   assert.equal(await ui.evaluate("!!" + float), false, 'no button over a selection that runs over two messages')
   // A word is a quote too, and the button goes with the selection.
@@ -3548,7 +3626,7 @@ async function checkQuote(T, agent) {
   // A command goes alone and the quote waits; Esc lets go of it, and so does the cross.
   await ui.fill('.task-reply textarea', '/compact')
   await ui.evaluate("document.querySelector('.task-reply textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))")
-  await ui.wait("document.querySelectorAll('.you-row').length===5")
+  await ui.wait("document.querySelectorAll('.tw-brief,.you-row').length===5")
   assert.equal((await sent()).at(-1)[1], '/compact', 'a command is sent as it is typed, with no quote')
   assert.equal(await ui.evaluate("document.querySelector('.quote-bar-words span')?.textContent"), 'two plans', 'and the quote waits for a reply of words')
   await ui.evaluate("document.querySelector('.task-reply textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))")
@@ -3582,7 +3660,7 @@ async function checkQuote(T, agent) {
   await ui.evaluate("document.querySelector('.task-reply textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))")
   await ui.wait("!document.querySelector('.quote-bar')")
   // The person's own message is one too.
-  await rightClick(...(await middle('.task-you', 'Rebuild the pricing page.')))
+  await rightClick(...(await middle('.tw-brief', 'Rebuild the pricing page.')))
   await ui.wait("!!document.querySelector('" + menu + "')")
   await ui.click(menu + ' button', 'Reply')
   await ui.wait("document.querySelector('.quote-bar-words span')?.textContent==='Rebuild the pricing page.'")
@@ -3624,8 +3702,8 @@ async function checkQuote(T, agent) {
   await ui.evaluate("getSelection().removeAllRanges()")
   // While the agent waits on its own screen (Claude Code takes words while it only works), what is sent waits to go in, and the waiting card draws the quote as well.
   await set({ screen: true, state: 'waiting', waitingFor: 'permission prompt', held: [], log: log(2) })
-  await ui.wait("!!document.querySelector('.view-switch')")
-  await ui.click('.view-switch button', 'Chat')
+  await ui.wait("!!document.querySelector('.tw-open-agent')")
+  await taskView(ui, 'Chat')
   await ui.wait("!!document.querySelector('.terminal-decision')")
   await ui.click('.terminal-decision button', 'Queue for later')
   await ui.wait("!!document.querySelector('.task-reply textarea')")
@@ -3646,7 +3724,7 @@ async function checkQuote(T, agent) {
   // Another task has no quote of this one's.
   await set({ pending: [], state: 'idle' })
   await ui.task('Fix the login redirect')
-  await ui.wait("document.querySelector('.task-title h2')?.textContent==='Fix the login redirect'")
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Fix the login redirect'")
   assert.equal(await ui.evaluate("!!document.querySelector('.quote-bar')"), false)
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
@@ -3657,12 +3735,12 @@ async function checkQuote(T, agent) {
 // box, the cross takes it back); Interrupt, by its button or Ctrl+Enter, stops what the agent does and sends the words now, and
 // the queue can be sent with an interrupt too. Words that could not go in stay in the box.
 async function checkInterrupt(T, agent) {
-  const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024)
+  await openDeviceTasks(ui)
   await ui.evaluate('window.togleUITest.setTask("claude:s2",{screen:true,state:"waiting",waitingFor:"permission prompt",held:[]})')
   await ui.task('Rebuild the pricing page')
-  await ui.wait("!!document.querySelector('.view-switch')")
-  await ui.click('.view-switch button', 'Chat')
+  await ui.wait("!!document.querySelector('.task-destination')")
+  await taskView(ui, 'Chat')
   await ui.wait("!!document.querySelector('.terminal-decision')")
   assert.equal(await ui.evaluate("!!document.querySelector('.task-reply textarea')"), false, 'a queued reply needs an explicit choice')
   await ui.click('.terminal-decision button', 'Queue for later')
@@ -3739,8 +3817,8 @@ async function checkInterrupt(T, agent) {
 // and the part it quotes, how far each conversation was read, and the list's own scroll; a task asked for from outside is shown once,
 // not again each time Agents is drawn. In To-do: the new item that was being typed.
 async function checkKept(T, agent) {
-  const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024)
+  await openTaskList(ui)
   const answer = 'Here is how I read it.\n\n- First, the table keeps two plans.\n- Second, the prices come from one place.\n- Third, the page reads the same on a phone and on a desk.\n\nThen I changed the markup and ran the checks.'
   const log = (count) => Array.from({ length: count }, (_, n) => [
     { id: 1 + n * 3, at: Date.now() - 3_600_000 + n * 60_000, kind: 'you', text: ['Rebuild the pricing page.', 'Add a yearly price.'][n % 2] },
@@ -3753,10 +3831,10 @@ async function checkKept(T, agent) {
   await ui.task('Rebuild the pricing page')
   await ui.wait("document.querySelectorAll('.task-agent').length===8")
   const thread = "document.querySelector('.task-log.thread')"
-  const list = "document.querySelector('.tasks-list-scroll')"
+  const list = "document.querySelector('.task-feed-scroll')"
   const box = "document.querySelector('.task-reply textarea')"
-  const header = "document.querySelector('.task-title h2')?.textContent"
-  const away = async (place) => { await ui.click('.workspace-nav button', place); await ui.wait("!document.querySelector('.tasks')"); await ui.click('.workspace-nav button', 'Agents'); await ui.wait("!!document.querySelector('.tasks')") }
+  const header = "document.querySelector('.tw-intro h2')?.textContent"
+  const away = async (place) => { await ui.click('.workspace-nav button', place); await ui.wait("!document.querySelector('.tasks')"); await openTaskList(ui); await ui.wait("!!document.querySelector('.tasks')") }
   // A quote picked from an answer, words typed for the reply, the conversation read higher up, and the list scrolled.
   await ui.evaluate(thread + ".scrollTop=0")
   await ui.paint()
@@ -3778,7 +3856,7 @@ async function checkKept(T, agent) {
   assert.ok(Math.abs((await ui.evaluate(list + ".scrollTop")) - listTo) <= 2, 'the list is scrolled as it was')
   // Another task has a box of its own, and this one is as it was when it is shown again.
   await ui.task('Extra task 1')
-  await ui.wait("document.querySelector('.task-title h2')?.textContent==='Extra task 1'")
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Extra task 1'")
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea')?.value ?? ''"), '', 'its box is empty')
   assert.equal(await ui.evaluate("!!document.querySelector('.quote-bar')"), false, 'and has no quote')
   await ui.fill('.task-reply textarea', 'Words for the other one')
@@ -3792,10 +3870,11 @@ async function checkKept(T, agent) {
   assert.equal(await ui.evaluate(box + ".value"), 'Words for the other one')
   // Sent, what was typed is gone and does not come back.
   await ui.evaluate(box + ".dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))")
-  await ui.wait("!!document.querySelector('.you-row')")
+  await ui.wait("!!document.querySelector('.tw-brief, .you-row')")
   await away('Meetings')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea')?.value ?? ''"), '', 'a reply that was sent is not typed again')
-  // Asked for from outside (a notice, the to-do list), a task is shown once; Agents drawn again keeps the one the person picked since.
+  // A task notification follows the saved shortcut preference once.
+  await ui.evaluate("window.togle.updateSettings({tasks:{view:'cards'}})")
   await ui.evaluate("window.togleUITest.emit('onShowTask','claude:s2')")
   await ui.wait(header + "==='Rebuild the pricing page'")
   await ui.task('Extra task 2')
@@ -3808,7 +3887,7 @@ async function checkKept(T, agent) {
   await ui.click('.workspace-nav button', 'Tasks')
   await ui.wait("!!document.querySelector('.todo-add input')")
   await ui.fill('.todo-add input', 'Call the printer about the invoice')
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("!!document.querySelector('.tasks')")
   await ui.click('.workspace-nav button', 'Tasks')
   await ui.wait("!!document.querySelector('.todo-add input')")
@@ -3822,9 +3901,315 @@ async function checkKept(T, agent) {
 // What the person left in a task is there again after a look at the task's other view (Chat and the agent's screen), another task, or another
 // place: what is opened, where the conversation and the screen are scrolled to, what is typed. Nothing in it starts over. (A menu or a list of
 // choices that was open is shut: it is a pop-up, not a part of the page.)
-async function checkViewsKept(T, agent) {
-  const ui = await open(T, agent, 1180)
+async function checkTerminalErrorScope(T, agent) {
+  const ui = await openLinked(T, agent, 1180, undefined, { openError: 'Codex is finishing running work.' })
+  try {
+    await openDeviceTasks(ui)
+    await ui.wait("document.querySelectorAll('.task-row').length===5")
+    await ui.evaluate("window.togleUITest.terminalTask({ key: 'codex:draining', runner: 'codex', title: 'Previous session', folder: 'C:/work', state: 'working', screen: true, terminal: false, mine: true, line: 'Previous session' }, '')")
+    await ui.task('Previous session')
+    await taskView(ui, 'Chat')
+    await taskView(ui, 'Terminal')
+    await ui.wait("document.querySelector('.tasks .error')?.textContent.includes('Codex is finishing running work')")
+    await ui.task('Rebuild the pricing page')
+    await ui.wait("document.querySelector('.task-title h2')?.textContent==='Rebuild the pricing page'")
+    assert.equal(await ui.evaluate("!!document.querySelector('.tasks .error')"), false)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.window.destroy() }
+}
+
+async function checkDevCodexRestore(T, agent) {
+  const id = '01a1d400-0000-7000-8000-000000000001'
+  const tasks = ['codex', 'codex-p-' + 'c'.repeat(20)].map((runner, index) => ({
+    key: runner + ':' + id, title: 'Dev test ' + index, origin: String(index).repeat(32),
+    agent: index ? 'Codex · Company' : 'Codex · Personal', state: 'idle', screen: true, job: id
+  }))
+  const storage = 'togle.dev.openCodexSessions'
+  const expected = tasks.map(t => t.key).sort()
+  const first = await open(T, agent, 1180)
+  try {
+    for (const task of tasks) await first.evaluate('window.togleUITest.terminalTask(' + JSON.stringify(task) + ', "Codex")')
+    if (rendererProduct.name !== 'Togle Dev') {
+      await first.paint()
+      assert.equal(await first.evaluate('localStorage.getItem(' + JSON.stringify(storage) + ')'), null)
+      return
+    }
+    await first.wait('localStorage.getItem(' + JSON.stringify(storage) + ') === ' + JSON.stringify(JSON.stringify(expected)))
+  } finally { first.window.destroy() }
+  const second = await open(T, agent, 1180)
+  try {
+    for (const task of tasks) {
+      const saved = { ...task, mine: false, screen: false, terminal: false, job: undefined }
+      await second.evaluate('window.togleUITest.terminalTask(' + JSON.stringify(saved) + ', "")')
+    }
+    await second.wait("window.togleUITest.calls().filter(c => c.name === 'openRunnerTask').length === 2")
+    await second.evaluate("window.togleUITest.emit('onRunnersChanged')")
+    await second.paint()
+    assert.deepEqual((await second.calls('openRunnerTask')).map(call => call.args[0]).sort(), expected)
+    for (const action of ['terminalWrite', 'openSessionShell', 'startRunnerTask', 'sendRunnerTask']) {
+      assert.deepEqual(await second.calls(action), [])
+    }
+    assert.deepEqual(second.errors, [])
+  } finally {
+    await second.evaluate('localStorage.removeItem(' + JSON.stringify(storage) + ')')
+    second.window.destroy()
+  }
+}
+
+async function checkCodexPrimaryTerminal(T, agent) {
+  const warning = 'Codex did not confirm your message. Check Terminal before sending again.'
+  const ui = await openLinked(T, agent, 1180, undefined, { sendError: warning })
+  try {
+    await openDeviceTasks(ui)
+    await ui.wait("document.querySelectorAll('.task-row').length===5")
+    const id = '01a1d400-0000-7000-8000-000000000001'
+    const key = 'codex-p-' + 'd'.repeat(20) + ':' + id
+    const task = { key, agent: 'Codex · Company', title: 'Check Togle', folder: 'D:\\togle', state: 'idle',
+      screen: true, screenId: 'current', job: id, paneKeys: [], line: '' }
+    const printed = 'OpenAI Codex\r\nSession ' + id + '\r\n'
+    await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify(task) + ',' + JSON.stringify(printed) + ')')
+    await ui.task(task.title)
+    const view = name => taskView(ui, name)
+    await view('Chat')
+    await ui.wait("document.querySelector('.tw-row[aria-current=true] strong')?.textContent === 'Check Togle'")
+    await view('Terminal')
+    const primary = ".task-view:not(.away) .term-pane[data-primary=true]"
+    const content = "document.querySelector(" + JSON.stringify(primary + ' .xterm-rows') + ")?.textContent"
+    await ui.wait(content + "?.includes('" + id + "')")
+    assert.match(await ui.evaluate("document.querySelector(" + JSON.stringify(primary) + ").getAttribute('aria-label')"), /Codex/)
+    await ui.evaluate("window.__codexRows = document.querySelector('.task-terminal .xterm-rows')")
+    await view('Chat')
+    // Background output from another profile and a retired screen must be ignored.
+    for (const chunk of [
+      { key: 'codex:' + id, screen: 'current', data: 'Other account' },
+      { key, screen: 'old', data: 'Closed terminal' },
+      { key, screen: 'current', data: 'Active session reply' }
+    ]) await ui.evaluate("window.togleUITest.emit('onTerminalData'," + JSON.stringify({ at: printed.length, ...chunk }) + ')')
+    await view('Terminal')
+    await ui.wait(content + "?.includes('Active session reply')")
+    assert.doesNotMatch(await ui.evaluate(content), /Other account|Closed terminal/)
+    assert.equal(await ui.evaluate("window.__codexRows === document.querySelector('.task-terminal .xterm-rows')"), true)
+    const request = { id: 'review-1', kind: 'command', command: 'npm run lint', reason: 'Check the changes', folder: task.folder, offersAlways: false, terminalApproval: true }
+    const waiting = { state: 'waiting', pending: [request], yolo: { enabled: false, version: 'local-off' } }
+    await ui.evaluate('window.togleUITest.setTask(' + JSON.stringify(key) + ',' + JSON.stringify(waiting) + ')')
+    await ui.wait("document.querySelector('.terminal-requests .task-command')?.textContent==='npm run lint'")
+    assert.deepEqual(await texts(ui, '.task-request button'), ['Approve once', 'Deny'])
+    assert.equal(await ui.evaluate("document.querySelector('.task-view:not(.away)').textContent.includes('Open Chat')"), false)
+    assert.equal(await ui.evaluate("document.querySelector('.task-status-controls button').disabled"), false)
+    await ui.capture('direct-codex-approval-terminal')
+    await view('Chat')
+    await ui.wait("document.querySelector('.task-dock .task-command')?.textContent==='npm run lint'")
+    assert.deepEqual(await texts(ui, '.task-request button'), ['Approve once', 'Deny'])
+    await ui.capture('direct-codex-approval-chat')
+    await ui.click('.task-request button', 'Approve once')
+    await ui.wait("!document.querySelector('.task-request')")
+    await view('Terminal')
+    assert.deepEqual((await ui.calls('answerRunnerTask')).map(call => call.args), [[key, request.id, 'allow-once']])
+    assert.equal(await ui.evaluate("window.__codexRows === document.querySelector('.task-terminal .xterm-rows')"), true)
+    assert.deepEqual((await ui.calls('terminalRead')).map(call => call.args), [[key]])
+    assert.deepEqual(await ui.calls('openSessionShell'), [])
+    assert.deepEqual(await ui.calls('openTerminalPane'), [])
+    await ui.click('.term-tools button', 'Split vertically')
+    const extra = '.term-pane[data-primary=false]'
+    await ui.wait("!!document.querySelector('.term-pane[data-primary=false] .xterm-rows')")
+    await ui.click(extra + ' .term-tools button', 'Maximize pane')
+    await ui.wait("document.querySelector('.term-pane[data-primary=true]').hidden")
+    // This is the host update after typing exit, including when a viewer ran it.
+    await ui.evaluate('window.togleUITest.setTask(' + JSON.stringify(key) + ',{paneKeys:[]})')
+    await ui.wait("document.querySelectorAll('.term-pane').length===1&&!document.querySelector('.term-pane[data-primary=true]').hidden")
+    assert.equal(await ui.evaluate("window.__codexRows === document.querySelector('.task-terminal .xterm-rows')"), true)
+    assert.deepEqual(await ui.calls('closeTerminalPane'), [], 'a shell that exited does not need a second Close')
+    await ui.capture('codex-split-exited')
+    await view('Chat')
+    const followup = { id: 'question-1', kind: 'question', codexInputId: 'question-1', codexFollowup: true, offersAlways: false,
+      questions: [{ id: 'call-1', text: 'Which project should I check?', options: ['Personal', 'Company'], free: true, secret: false }] }
+    await ui.fill('.task-reply textarea', 'Keep this draft')
+    await ui.evaluate('window.togleUITest.setTask(' + JSON.stringify(key) + ',' + JSON.stringify({ state: 'waiting', pending: [followup] }) + ')')
+    await ui.wait("document.querySelector('.tw-status b')?.textContent==='Needs input' && document.querySelector('.codex-questions p')?.textContent==='Which project should I check?'")
+    assert.equal(await ui.evaluate("document.querySelectorAll('.task-dock .task-request').length"), 1)
+    assert.equal(await ui.evaluate("document.querySelector('.task-request').dataset.taskRequest"), followup.id)
+    await ui.click('.codex-questions button', 'Company')
+    await view('Terminal')
+    await ui.wait("document.querySelector('.state-chip')?.textContent==='Question for you'")
+    assert.equal(await ui.evaluate("window.__codexRows === document.querySelector('.task-terminal .xterm-rows')"), true)
+    await view('Chat')
+    await ui.wait("document.querySelector('.codex-questions input')?.value==='Company'")
+    await ui.capture('direct-codex-question')
+    await ui.click('.codex-questions button', 'Reply')
+    await ui.wait("!document.querySelector('.codex-questions') && document.querySelector('.tw-status b')?.textContent==='Working'")
+    assert.deepEqual((await ui.calls('replyRunnerTask')).map(call => call.args), [[key, followup.id, 'Company']])
+    assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), 'Keep this draft')
+    assert.deepEqual(await ui.calls('sendToRunnerTask'), [], 'an answer must not also go to regular Chat')
+    await ui.evaluate('window.togleUITest.setTask(' + JSON.stringify(key) + ',{state:"waiting",waitingFor:"an answer",pending:[]})')
+    await ui.wait("document.querySelector('.tw-status b')?.textContent==='Needs input' && document.querySelector('.terminal-decision')?.textContent.includes('an answer in Terminal')")
+    assert.equal(await ui.evaluate("!!document.querySelector('.codex-questions')"), false, 'a native picker owns its own answer')
+    await ui.evaluate('window.togleUITest.setTask(' + JSON.stringify(key) + ',{state:"working",waitingFor:""})')
+    await ui.wait("document.querySelector('.task-reply textarea')?.value==='Keep this draft'")
+    await ui.fill('.task-reply textarea', 'A single message')
+    await ui.evaluate("document.querySelector('.task-reply textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))")
+    await ui.wait("!!document.querySelector('.sent-failed')")
+    assert.match(await ui.evaluate("document.querySelector('.sent-failed').textContent"), /Delivery unconfirmed/)
+    assert.doesNotMatch(await ui.evaluate("document.querySelector('.sent-failed').textContent"), /Try again/)
+    assert.equal(await ui.evaluate("document.querySelector('.task-panel').innerText.includes(" + JSON.stringify(warning) + ")"), false)
+    await view('Terminal')
+    assert.equal(await ui.evaluate("document.body.innerText.includes(" + JSON.stringify(warning) + ")"), false)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.window.destroy() }
+}
+
+async function openDeviceTasks(ui) {
   await ui.click('.workspace-nav button', 'Agents')
+  await ui.wait("!!document.querySelector('.tasks-list[data-mode=devices]')")
+}
+
+async function openTaskList(ui) {
+  await ui.click('.workspace-nav button', 'Tasks')
+  await ui.wait("!!document.querySelector('.task-feed-scroll')")
+}
+
+const activeTab = "document.querySelector('.workspace-nav [aria-current=page]')?.ariaLabel"
+async function taskView(ui, name) {
+  const terminal = name === 'Terminal'
+  const tab = terminal ? 'Agents' : 'Tasks'
+  if (await ui.evaluate(activeTab) !== tab) await ui.click(terminal ? '.tw-open-agent' : '.task-destination', terminal ? 'Open agent' : 'Open task')
+  assert.equal(await ui.evaluate(activeTab), tab)
+  assert.equal(await ui.evaluate("!!document.querySelector('.task-view:not(.away) " + (terminal ? '.task-reply' : '.terminal-view') + "')"), false)
+}
+
+async function checkTaskReview(T, agent) {
+  await require('./task-review.cjs')({open,T,agent,openDeviceTasks,openTaskList})
+}
+
+async function checkTaskNavigation(T, agent) {
+  const ui = await openLinked(T, agent, 1180, undefined, { reach:true, remoteUsage:true })
+  try {
+    await ui.wait("document.querySelector('.task-feed-scroll')?.textContent.includes('Write the nightly report') && [...document.querySelectorAll('.tw-row strong')].some(s=>s.textContent==='Rebuild the pricing page')")
+    assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.workspace-nav button')].map(b=>b.ariaLabel)"),
+      ['Tasks', 'Agents', 'Inbox','Meetings','Settings'])
+    const first = "document.querySelector('[data-group=Important] [data-feed-key]')"
+    const update = (key, values) => ui.evaluate('window.togleUITest.setTask('+JSON.stringify(key)+','+JSON.stringify(values)+')')
+    await ui.task('Rebuild the pricing page')
+    await ui.wait("document.querySelector('.tw-row[aria-current=true]')?.textContent.includes('Rebuild the pricing page')")
+    await update('claude:s3',{state:'working',line:'Checking the login'})
+    await ui.wait(first+".dataset.feedKey==='assigned/claude:s3'")
+    assert.equal(await ui.evaluate(first+".querySelector('.tw-ring').dataset.kind"), 'working')
+    assert.ok(await ui.evaluate('!!'+first+".querySelector('.tw-ring circle:nth-child(2)')"))
+    await update('claude:s3',{state:'idle',fresh:true,line:'Login checked'})
+    await ui.wait(first+".textContent.includes('Ready for review')")
+    assert.equal(await ui.evaluate(first+".querySelector('.tw-ring').dataset.kind"), 'result')
+    assert.equal(await ui.evaluate("document.querySelector('.tw-row[aria-current=true] strong').textContent"),'Rebuild the pricing page')
+    await ui.evaluate("Promise.all([...document.querySelectorAll('[data-feed-key]')].flatMap(r=>r.getAnimations().map(a=>a.finished.catch(()=>{}))))")
+    assert.ok(await ui.evaluate("(()=>{const rows=[...document.querySelectorAll('[data-group=Important] .task-feed-row')];return rows.every((r,i)=>!i||r.getBoundingClientRect().top>=rows[i-1].getBoundingClientRect().bottom-1)})()"),'settled task rows must not overlap')
+    await ui.capture('tasks-chat')
+    await ui.click('.jobs-bar button','Filter tasks')
+    await ui.click('[role^=menuitem]','website')
+    const filtered = () => texts(ui,'.tw-row strong')
+    assert.deepEqual((await filtered()).sort(), ['Clean the build folder','Fix the login redirect','Rebuild the pricing page','Set the chart color'])
+    await ui.fill('.todo-add input','A draft for the project')
+    await openDeviceTasks(ui)
+    await ui.click('.task-scope-header button','Agent usage')
+    await ui.click('.task-scope-header button','Back to agents')
+    await openTaskList(ui)
+    assert.equal(await ui.evaluate("document.querySelector('.todo-add input')?.value"),'A draft for the project')
+    assert.ok(await ui.evaluate("document.querySelector('.task-facets')?.textContent.includes('website')"))
+    await ui.click('.task-facets button','Clear project · website')
+    await ui.click('.jobs-bar button','Filter tasks')
+    await ui.click('[role^=menuitem]','build-server')
+    assert.deepEqual((await filtered()).sort(),['Apply the staging plan','Write the nightly report'])
+    await ui.click('.task-facets button','Clear device · build-server')
+    await openDeviceTasks(ui)
+    await ui.click('.task-scope-header button','Agent usage')
+    await ui.wait("document.querySelector('.usage-totals')?.textContent.includes('89,000 tokens') && document.querySelector('.usage-totals')?.textContent.includes('145 tokens')")
+    await ui.capture('tasks-usage')
+    await ui.click('.task-scope-header button','Back to agents')
+    await openTaskList(ui)
+    ui.window.setContentSize(1180,600)
+    await ui.paint()
+    await ui.evaluate("document.querySelector('.task-feed-scroll').scrollTop=110")
+    await ui.paint()
+    const readTo = await ui.evaluate("document.querySelector('.task-feed-scroll').scrollTop")
+    assert.ok(readTo>0)
+    await openDeviceTasks(ui)
+    await ui.wait("!!document.querySelector('.task-local-device') && !!document.querySelector('.task-remote-device')")
+    await openTaskList(ui)
+    assert.equal(await ui.evaluate("document.querySelector('.task-feed-scroll').scrollTop"),readTo)
+    await ui.task('Write the nightly report')
+    await ui.wait("document.querySelector('.tw-row[aria-current=true] strong')?.textContent==='Write the nightly report'")
+    await ui.fill('.task-reply textarea','Keep this draft while checking access')
+    await openDeviceTasks(ui)
+    await ui.fill('.tasks-search input','Nonmatching project')
+    await openTaskList(ui)
+    await ui.evaluate("window.togleUITest.setRemoteTask('hermes:report',{remoteTerminal:false})")
+    await ui.click('.tw-open-agent','Open agent')
+    await ui.wait(activeTab + " === 'Agents' && document.querySelector('#device-tasks-srv .task-row.selected strong')?.textContent==='Write the nightly report'")
+    await ui.wait("document.querySelector('.task-panel .task-banner')?.innerText.includes('build-server')")
+    assert.equal(await ui.evaluate("!!document.querySelector('.terminal-view, .task-view:not(.away) .task-reply')"),false)
+    assert.equal(await ui.evaluate("document.querySelector('.tasks-search input').value"),'')
+    await ui.click('.task-destination','Open task')
+    await ui.wait(activeTab + " === 'Tasks' && document.querySelector('.task-view:not(.away) .task-reply textarea')?.value==='Keep this draft while checking access'")
+    await ui.click('.jobs-bar [role=tab]', 'Scheduled')
+    await ui.wait("!document.querySelector('.tw-row, .tw-open-agent')")
+    await openDeviceTasks(ui)
+    await ui.task('Write the nightly report')
+    await ui.click('.task-destination','Open task')
+    await ui.wait("document.querySelector('.tw-row[aria-current=true] strong')?.textContent==='Write the nightly report'")
+    await ui.click('.jobs-bar button','Filter tasks')
+    await ui.click('[role^=menuitem]','build-server')
+    await ui.click('.tw-open-agent','Open agent')
+    await ui.click('.task-destination','Open task')
+    await ui.wait("document.querySelector('.task-facets')?.innerText.includes('build-server') && !!document.querySelector('.tw-row[aria-current=true]')")
+    assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"),'Keep this draft while checking access')
+    assert.deepEqual(ui.errors,[])
+  } finally { ui.window.destroy() }
+}
+
+async function checkChatProgress(T, agent) {
+  const ui = await openLinked(T, agent, 1180)
+  try {
+    await openTaskList(ui)
+    await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(row=>row.textContent==='Rebuild the pricing page')")
+    const key = 'claude:s2'
+    const entries = [{ kind: 'you', text: 'Review the release notes', id: 200, at: Date.now() }]
+    let updatedAt = Date.now()
+    const set = props => ui.evaluate('window.togleUITest.setTask(' + JSON.stringify(key) + ',' +
+      JSON.stringify({ updatedAt: ++updatedAt, ...props }) + ')')
+    const status = "document.querySelector('.task-log .chat-progress[role=status]')"
+    const text = "document.querySelector('.task-log').textContent"
+    const answers = "document.querySelectorAll('.task-log .simple-answer').length"
+    await set({ state: 'working', pending: [], history: { entries, progress: 'Reading the notes' } })
+    await ui.task('Rebuild the pricing page')
+    await ui.wait(status + "?.textContent === 'Reading the notes'")
+    assert.equal(await ui.evaluate(answers), 0)
+    await ui.evaluate('window.__statusLine = ' + status)
+    await set({ history: { entries, progress: 'Checking the links' } })
+    await ui.wait(status + "?.textContent === 'Checking the links'")
+    assert.equal(await ui.evaluate('window.__statusLine === ' + status), true)
+    assert.equal(await ui.evaluate(text + ".includes('Reading the notes')"), false)
+    assert.equal(await ui.evaluate("document.querySelectorAll('.chat-progress').length"), 1)
+    await ui.capture('tasks-chat-progress')
+    await set({ state: 'waiting', history: { entries } })
+    await ui.wait(status + "?.textContent === 'Waiting for you'")
+    await set({ state: 'working', history: { entries } })
+    await ui.wait(status + "?.textContent === 'Working'")
+    const complete = [...entries, { kind: 'agent', id: 202, at: Date.now(), text: 'All links work.' }]
+    await set({ history: { entries: complete } })
+    await ui.wait('!' + status + ' && ' + answers + ' === 1')
+    await set({ state: 'idle' })
+    await ui.wait(text + ".includes('All links work.')")
+    assert.doesNotMatch(await ui.evaluate(text), /Checking the links|Reading the notes/)
+    await set({ state: 'working', history: null, log: entries, progress: 'Running the checks' })
+    await ui.wait(status + "?.textContent === 'Running the checks'")
+    await set({ state: 'stopped' })
+    await ui.wait('!' + status)
+    await set({ state: 'working', turnOver: true })
+    await ui.wait('!' + status)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.window.destroy() }
+}
+
+async function checkViewsKept(T, agent) {
+  const ui = await openLinked(T, agent, 1180)
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   const asked = 'This is a long request that goes over more than three lines so that the card clamps and offers Show all. '.repeat(6)
   const entries = []
@@ -3840,7 +4225,7 @@ async function checkViewsKept(T, agent) {
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'claude:v1', runner: 'claude', title: 'Views kept', folder: 'C:\\work\\notes', state: 'idle', screen: true, terminal: true, mine: true, line: 'Views kept', history: { entries } }) + ', ' + JSON.stringify(screen) + ')')
   await ui.task('Views kept')
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-  const view = async (name) => { await ui.click('.view-switch button', name); await ui.paint() }
+  const view = async (name) => { await taskView(ui, name); await ui.paint() }
   // What shows of the page, as a person would tell it.
   const measure = () => ui.evaluate(`(() => {
     const log = document.querySelector('.task-log')
@@ -3859,6 +4244,9 @@ async function checkViewsKept(T, agent) {
   await ui.wait("document.querySelectorAll('.turn').length>=8")
   await ui.evaluate("[...document.querySelectorAll('.simple-activity summary')].slice(0,2).forEach(f=>f.click())")
   await ui.evaluate("document.querySelector('.you-more').click()")
+  assert.equal(await ui.evaluate("document.querySelector('.plan-head').ariaExpanded"), 'false')
+  await ui.evaluate("document.querySelector('.plan-head').click()")
+  await ui.wait("document.querySelector('.plan-head')?.ariaExpanded==='true'")
   await ui.evaluate("document.querySelector('.plan-head').click()")
   await ui.fill('.task-reply textarea', 'A draft that should still be here')
   await ui.paint()
@@ -3871,6 +4259,9 @@ async function checkViewsKept(T, agent) {
   const over = await ui.evaluate("(()=>{const r=document.querySelector('.terminal-view').getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()")
   for (let n = 0; n < 6; n++) { ui.window.webContents.sendInputEvent({ type: 'mouseWheel', x: over.x, y: over.y, deltaX: 0, deltaY: 400, canScroll: true }); await sleep(80) }
   await sleep(300)
+  await ui.evaluate("window.__keptScreen = document.querySelector('.task-terminal .xterm-rows')")
+  const loads = async () => Promise.all(['terminalRead', 'terminalResize', 'runnerHistory'].map(async name => (await ui.calls(name)).length))
+  const beforeSwitch = await loads()
   await view('Chat')
   const left = await measure()
   assert.ok(left.scroll > 100, 'the conversation was read to ' + left.scroll)
@@ -3891,11 +4282,14 @@ async function checkViewsKept(T, agent) {
   assert.equal(await ui.evaluate("document.querySelectorAll('.task-terminal .xterm-rows').length"), 1, 'the screen was not drawn a second time')
   await view('Chat')
   await same('Chat is as it was after a look at the screen, and the screen is where it was', true)
+  await ui.paint()
+  assert.equal(await ui.evaluate("window.__keptScreen === document.querySelector('.task-terminal .xterm-rows')"), true)
+  assert.deepEqual(await loads(), beforeSwitch, 'switching back and forth does not reread or resize an unchanged session')
   // Another task and back: Chat opens at the latest message, and the folds, the request, the checklist and the words typed are as they were.
   await ui.task('Rebuild the pricing page')
-  await ui.wait("document.querySelector('.task-title h2')?.textContent==='Rebuild the pricing page'")
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Rebuild the pricing page'")
   await ui.task('Views kept')
-  await ui.wait("document.querySelector('.task-title h2')?.textContent==='Views kept'")
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Views kept'")
   await sleep(500)
   const back = await measure()
   assert.deepEqual({ ...back, scroll: null, screen: null }, { ...left, scroll: null, screen: null }, 'the task is as it was after another task was shown')
@@ -3908,7 +4302,7 @@ async function checkViewsKept(T, agent) {
   // Another place and back.
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait("!document.querySelector('.tasks')")
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.wait("document.querySelectorAll('.turn').length>=8")
   await sleep(800)
   await same('the task is as it was after another place was shown')
@@ -3956,11 +4350,11 @@ async function checkViewsKept(T, agent) {
 // being sent, one tick when the agent was told, two grey ticks when the agent has it in its queue, two in the accent when it took it in; a red mark
 // and a way to try again when it could not be sent. What Togle holds for an agent that cannot take it yet is in the Queued card with a clock.
 async function checkSentTicks(T, agent) {
-  const ui = await open(T, agent, 1180)
-  await ui.click('.workspace-nav button', 'Agents')
-  await ui.wait("document.querySelectorAll('.task-row').length===5")
+  const ui = await openLinked(T, agent, 1180)
+  await openTaskList(ui)
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(row=>row.textContent==='Rebuild the pricing page')")
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-  const before = [{ id: 1, at: Date.now() - 600_000, kind: 'you', text: 'Rebuild the pricing page.' }, { id: 2, at: Date.now() - 590_000, kind: 'agent', text: 'Done. The page has a yearly price now.' }]
+  const before = [{ id: 1, at: Date.now() - 600_000, kind: 'you', text: 'Rebuild the **pricing page**.' }, { id: 2, at: Date.now() - 590_000, kind: 'agent', text: 'Done. The page has a yearly price now.' }]
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'claude:t1', runner: 'claude', title: 'Ticks task', folder: 'C:\\work\\notes', state: 'idle', screen: false, terminal: false, mine: true, line: 'Ticks task', history: { entries: before } }) + ', "")')
   await ui.task('Ticks task')
   await ui.wait("document.querySelectorAll('.you-row').length===1")
@@ -3980,10 +4374,10 @@ async function checkSentTicks(T, agent) {
   await ui.wait("document.querySelector('.you-row[data-delivery=sent]')")
   assert.deepEqual(await stateOf('Add a dark mode'), ['sent/sent'], 'one tick when the agent was told')
   await ui.evaluate("window.togleUITest.slow('sendToRunnerTask', 0)")
-  // A delivered message keeps the receipt in its state without a permanent icon.
+  // A delivered message keeps its two ticks once the agent records it.
   await ui.evaluate('window.togleUITest.recorded("claude:t1", ' + JSON.stringify([{ id: 300, at: Date.now() + 1000, kind: 'you', text: 'Add a dark mode' }]) + ')')
   await ui.wait("document.querySelectorAll('.you-row[data-delivery=taken]').length===2")
-  assert.deepEqual(await stateOf('Add a dark mode'), ['taken/undefined'], 'one confirmed message with no extra receipt row')
+  assert.deepEqual(await stateOf('Add a dark mode'), ['taken/taken'], 'one confirmed message with a visible receipt')
   // It could not be sent: a red mark with why, and Try again.
   await ui.evaluate("window.togleUITest.failNext('sendToRunnerTask')")
   await press('Second try')
@@ -4023,8 +4417,8 @@ async function checkSentTicks(T, agent) {
   const queuing = [{ id: 1, at: Date.now() - 600_000, kind: 'you', text: 'Rebuild the pricing page.' }]
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'claude:t3', runner: 'claude', title: 'Queue task', folder: 'C:\\work\\notes', state: 'working', screen: true, terminal: false, mine: true, line: 'Queue task', history: { entries: queuing, queued: ['Also the footer', 'And a dark mode'] } }) + ', "")')
   await ui.task('Queue task')
-  await ui.wait("document.querySelector('.task-title h2')?.textContent==='Queue task'")
-  if (await ui.evaluate("!document.querySelector('.task-reply textarea')")) await ui.click('.view-switch button', 'Chat')
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Queue task'")
+  if (await ui.evaluate("!document.querySelector('.task-reply textarea')")) await taskView(ui, 'Chat')
   await ui.wait("document.querySelectorAll('.held-row').length===2")
   // No button: the Up arrow in the empty box does it, and the foot says so (only while the box is empty: the key moves the cursor in words).
   assert.deepEqual(await texts(ui, '.held-foot button'), [], 'no Take back button: the Up arrow does it')
@@ -4045,8 +4439,8 @@ async function checkSentTicks(T, agent) {
   const asked = [{ id: 1, at: Date.now() - 600_000, kind: 'you', text: 'Rebuild the pricing page.' }]
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'claude:t2', runner: 'claude', title: 'Held task', folder: 'C:\\work\\notes', state: 'waiting', screen: true, terminal: false, mine: true, waitingFor: 'an answer', line: 'Held task', history: { entries: asked } }) + ', "")')
   await ui.task('Held task')
-  await ui.wait("document.querySelector('.task-title h2')?.textContent==='Held task'")
-  if (await ui.evaluate("!document.querySelector('.task-reply textarea')")) await ui.click('.view-switch button', 'Chat')
+  await ui.wait("document.querySelector('.tw-intro h2')?.textContent==='Held task'")
+  if (await ui.evaluate("!document.querySelector('.task-reply textarea')")) await taskView(ui, 'Chat')
   await ui.wait("!!document.querySelector('.terminal-decision')")
   assert.equal(await ui.evaluate("!!document.querySelector('.task-reply textarea')"), false, 'a queued reply needs an explicit choice')
   await ui.click('.terminal-decision button', 'Queue for later')
@@ -4062,8 +4456,8 @@ async function checkSentTicks(T, agent) {
 // A secret an agent asks for (a password box) is never kept with the drafts: not when another place is shown and this one again, and
 // not in the box that comes after the question, which has what was typed before it.
 async function checkSecret(T, agent) {
-  const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024)
+  await openTaskList(ui)
   await ui.task('Rebuild the pricing page')
   await ui.wait("!!document.querySelector('.task-reply textarea')")
   await ui.fill('.task-reply textarea', 'Words typed before the question')
@@ -4073,7 +4467,7 @@ async function checkSecret(T, agent) {
   await ui.fill('.task-reply input[type=password]', 'hunter2-not-kept')
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait("!document.querySelector('.tasks')")
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.wait("!!document.querySelector('.task-reply input[type=password]')")
   assert.equal(await ui.evaluate("document.querySelector('.task-reply input[type=password]').value"), '', 'a secret is not kept when another place is shown')
   await ui.fill('.task-reply input[type=password]', 'hunter3-not-kept')
@@ -4120,7 +4514,7 @@ async function checkWindowBar(T, agent) {
 // line on one that did not. On Windows, Ctrl+V pastes as in the system's own terminal, instead of sending the key.
 async function checkPaste(T, agent) {
   const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   const add = (key, title, printed) => ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key, runner: 'term-aider', agent: 'Aider', title, folder: 'C:\\work\\api-server' }) + ',' + JSON.stringify(printed) + ')')
   await add('term-aider:p1', 'Takes pastes', '\x1b[?2004hprompt> ')
   await add('term-aider:p2', 'Takes keys only', 'prompt> ')
@@ -4175,10 +4569,10 @@ async function checkPaste(T, agent) {
 // its name and where it is kept, and a small button at its top right that takes it out) that opens whole with a zoom, and goes with the
 // words as its path.
 async function checkReplyDock(T, agent) {
-  const ui = await open(T, agent, 1180)
-  await ui.evaluate("localStorage.setItem('togle.taskviews', JSON.stringify({ 'claude:s2': 'cards' }))")
-  await ui.click('.workspace-nav button', 'Agents')
-  await ui.wait("document.querySelectorAll('.task-row').length===5")
+  const ui = await openLinked(T, agent, 1180)
+
+  await openTaskList(ui)
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(row=>row.textContent==='Rebuild the pricing page')")
   const at0 = Date.now() - 3_600_000
   const said = (n) => Array.from({ length: n }, (_, i) => 'Line ' + (i + 1) + ' of what the agent said about it.').join('\n\n')
   const log = []
@@ -4193,8 +4587,8 @@ async function checkReplyDock(T, agent) {
   // It is in the conversation, over its foot, as wide as the words are.
   assert.equal(await ui.evaluate("!!document.querySelector('.thread-place > .task-dock .task-reply')"), true, 'the reply box is in the conversation, not a block under it')
   const band = await box('.thread-place'), dock = await box('.task-dock'), card = await box('.you-row')
-  assert.ok(dock.left <= card.left && card.right <= dock.right + 1 && dock.left - band.left === 15, 'prompt fits inside the composer edges')
-  assert.ok(band.bottom - dock.bottom >= 12 && band.bottom - dock.bottom <= 14, 'over the foot of the conversation: ' + (band.bottom - dock.bottom))
+  assert.ok(dock.left <= card.left && card.right <= dock.right + 1 && dock.left - band.left >= 15 && Math.abs((dock.left - band.left) - (band.right - dock.right)) < 2, 'prompt fits inside the composer edges')
+  assert.ok(band.bottom - dock.bottom >= 12 && band.bottom - dock.bottom <= 24, 'over the foot of the conversation: ' + (band.bottom - dock.bottom))
   // The conversation scrolls under it, and keeps room for it at its end: the last words end above the box.
   await ui.paint()
   const lastWords = () => ui.evaluate("[...document.querySelectorAll('.task-log .turn')].at(-1).getBoundingClientRect().bottom")
@@ -4228,11 +4622,12 @@ async function checkReplyDock(T, agent) {
   // A task that reads Working only because it waits on a monitor (its turn is over) has no turn to stop: its round button is Send, there is no Interrupt
   // beside typed words, and no "Working…" line ticks under the conversation. It still reads Working above. With a turn running next to the monitor,
   // it is Stop again.
-  assert.deepEqual(await texts(ui,'.task-status .state-chip'), ['Working'])
+  assert.deepEqual(await texts(ui,'.tw-status b'), ['Working'])
   assert.equal(await ui.evaluate("!!document.querySelector('.task-now')"), false)
   await ui.evaluate('window.togleUITest.setTask("claude:s2", { monitors: [{ id: "bmon00001", label: "Watch the CI runs" }], turnOver: true })')
   await ui.wait("!!document.querySelector('.task-reply .reply-send') && !document.querySelector('.task-reply .reply-send').classList.contains('stop')", 'no Stop while only a monitor keeps it working')
-  assert.equal(await ui.evaluate("document.querySelector('.task-status .state-chip').textContent.trim()"), 'Background · 1 monitor', 'it does not read Working: it watches, and says what for')
+  assert.equal(await ui.evaluate("document.querySelector('.tw-status b').textContent.trim()"), 'Working')
+  assert.equal(await ui.evaluate("document.querySelector('.tw-row[aria-current=true] .tw-caption').textContent.includes('Waiting for an update')"),true)
   assert.equal(await ui.evaluate("!!document.querySelector('.task-status .monitors-hint')"), false, 'the chip says it')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-now')"), false, 'no "Working…" line: no turn runs')
   await ui.fill('.task-reply textarea', 'How are the CI runs?')
@@ -4242,7 +4637,7 @@ async function checkReplyDock(T, agent) {
   await ui.wait("document.querySelector('.task-reply .reply-send')?.classList.contains('stop')", 'Stop again once a turn runs next to the monitor')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-now')"), false,'background status stays in the header')
   await ui.evaluate('window.togleUITest.setTask("claude:s2", { monitors: [] })')
-  await ui.wait("!document.querySelector('.task-status .monitors-hint') && document.querySelector('.task-status .state-chip')?.textContent.trim()==='Working'", 'the monitor gone')
+  await ui.wait("!document.querySelector('.task-status .monitors-hint') && document.querySelector('.tw-status b')?.textContent.trim()==='Working'", 'the monitor gone')
 
   // A picture pasted into the box: a chip, kept as a file, and nothing else.
   const png = Array.from(nativeImage.createFromBuffer(Buffer.alloc(80 * 60 * 4, 0x9a), { width: 80, height: 60 }).toPNG())
@@ -4314,9 +4709,9 @@ async function checkReplyDock(T, agent) {
   // Sent while an agent that is written to on its screen asks something there (words would answer it): it is queued, the picture said as a count;
   // Edit brings the words and the chip back. (Hermes, like Claude Code, takes words while it only works: it steers its turn with them.)
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'hermes:h1', runner: 'hermes', title: 'Holds words', folder: 'C:\\work\\notes', state: 'waiting', waitingFor: 'approval or an answer', screen: true, terminal: false, mine: true, line: 'Holds words' }) + ', "")')
-  await ui.wait("[...document.querySelectorAll('.task-row strong')].some(e=>e.textContent==='Holds words')")
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(e=>e.textContent==='Holds words')")
   await ui.task('Holds words')
-  await ui.click('.view-switch button', 'Chat')
+  await taskView(ui, 'Chat')
   await ui.wait("!!document.querySelector('.terminal-decision')")
   assert.equal(await ui.evaluate("!!document.querySelector('.task-reply textarea')"), false, 'a queued reply needs an explicit choice')
   await ui.click('.terminal-decision button', 'Queue for later')
@@ -4334,9 +4729,9 @@ async function checkReplyDock(T, agent) {
   // The agent's own queue (typed on its screen, or sent from here: it is one queue, as the screen shows it) is the same Queued card, and it
   // is gone when the turn ends: what was not taken in starts the next turn and is in the conversation then.
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'claude:q1', runner: 'claude', title: 'Has a queue', folder: 'C:\\work\\notes', state: 'working', screen: true, terminal: false, mine: true, line: 'Has a queue', history: { entries: [{ id: 1, at: Date.now() - 60000, kind: 'you', text: 'Rebuild the table.' }], queued: ['Also the header, please.', 'And the footer.'] } }) + ', "")')
-  await ui.wait("[...document.querySelectorAll('.task-row strong')].some(e=>e.textContent==='Has a queue')")
+  await ui.wait("[...document.querySelectorAll('.tw-row strong')].some(e=>e.textContent==='Has a queue')")
   await ui.task('Has a queue')
-  await ui.click('.view-switch button', 'Chat')
+  await taskView(ui, 'Chat')
   await ui.wait("document.querySelectorAll('.held-reply .held-row').length===2")
   assert.deepEqual(await texts(ui, '.held-text'), ['Also the header, please.', 'And the footer.'], 'what the agent has queued, in the order typed')
   assert.equal(await ui.evaluate("document.querySelector('.held-reply .held-count').textContent"), '2')
@@ -4346,7 +4741,7 @@ async function checkReplyDock(T, agent) {
   assert.deepEqual(await texts(ui, '.held-reply button'), [], 'it is the agent\'s queue: no buttons')
   assert.equal(await ui.evaluate("!!document.querySelector('.you-row .task-you') && [...document.querySelectorAll('.task-you')].some(e=>e.textContent==='Also the header, please.')"), false, 'and it is not in the conversation until the agent takes it in')
   // Sent from here while it only works: typed at once (its own queue takes it, as on its screen), and Togle holds nothing of it.
-  assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').placeholder"), 'Reply, or hold F9 and talk', 'it takes words now: no "when it finishes"')
+  assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').placeholder"), 'Reply to task', 'it takes words now: no "when it finishes"')
   await ui.fill('.task-reply textarea', 'Also the footer')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply .reply-send').getAttribute('aria-label')"), 'Send')
   await ui.evaluate("document.querySelector('.task-reply textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))")
@@ -4383,7 +4778,7 @@ async function checkProjectSections(T, agent) {
       updatedAt: Date.now() - (i < 2 ? 0 : 4 * 86_400_000)
     }))
     await ui.evaluate('for (const task of ' + JSON.stringify(tasks) + ') window.togleUITest.terminalTask(task, "")')
-    await ui.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(ui)
     await ui.click('.task-earlier-toggle', 'Earlier · 3 tasks')
     const boxes = '.task-project[aria-label="togle"]'
     const state = (selector, expected) => ui.wait('JSON.stringify([...document.querySelectorAll(' + JSON.stringify(boxes + ' ' + selector) + ')].map(e=>e.getAttribute("aria-expanded")==="true"))===' + JSON.stringify(JSON.stringify(expected)))
@@ -4395,7 +4790,7 @@ async function checkProjectSections(T, agent) {
     await toggle('.group-fold', 1)
     await state('.group-fold', [true, false])
     await ui.click('.workspace-nav button', 'Meetings')
-    await ui.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(ui)
     await state('.group-fold', [true, false])
     await toggle('.group-fold', 0)
     await state('.group-fold', [false, false])
@@ -4411,7 +4806,7 @@ async function checkProjectSections(T, agent) {
     await toggle('.subject-fold', 0)
     await toggle('.subject-fold', 1)
     await ui.click('.workspace-nav button', 'Meetings')
-    await ui.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(ui)
     await state('.subject-fold', [false, true])
     assert.deepEqual(ui.errors, [])
   } finally {
@@ -4426,7 +4821,7 @@ async function checkProjectSections(T, agent) {
 // back, a task put back from its own menu, a made group deleted (its task goes back). Every change reaches main.
 async function checkArrange(T, agent) {
   const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("document.querySelectorAll('.task-row').length===5")
   const pause = (ms) => ui.evaluate('new Promise(r=>setTimeout(r,' + ms + '))')
   const box = (name) => "[...document.querySelectorAll('.task-groups .task-project')].find(p=>p.querySelector('.task-project-name')?.textContent===" + JSON.stringify(name) + ')'
@@ -4483,7 +4878,7 @@ async function checkArrange(T, agent) {
   await ui.evaluate(box('website') + ".querySelector('.group-fold').click()")
   await ui.wait(box('website') + ".querySelectorAll('.task-row').length===0")
   await ui.click('.workspace-nav button', 'Meetings')
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait('!!' + box('website'))
   assert.equal(await ui.evaluate(box('website') + ".querySelector('.group-fold').getAttribute('aria-expanded')"), 'false', 'opened again, it is still folded')
   await ui.evaluate(box('website') + ".querySelector('.group-fold').click()")
@@ -4535,7 +4930,7 @@ async function checkUsageAlignment(ui, sameRow) {
 }
 
 async function checkChatLinksAndAgentUsage(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   await ui.evaluate("localStorage.removeItem('togle.ui.fold:agents.usage')")
   const key = 'codex:installer-link'
   const folder = process.platform === 'win32' ? '/C:/Users/example/togle/dist' : '/home/user/togle'
@@ -4544,15 +4939,15 @@ async function checkChatLinksAndAgentUsage(T, agent) {
   const reply = '[Togle Free Windows installer](<' + target + '>)\n\n[Missing log](<' + folder + '/missing.log>) and [website](https://example.org).'
   const entry = { id: 2, kind: 'agent', at: Date.now(), text: reply }
   const session = { key, runner: 'codex', title: 'Find the installer', screen: true, terminal: true, state: 'idle', history: { entries: [entry] } }
-  await ui.evaluate("localStorage.setItem('togle.taskviews', JSON.stringify({ 'codex:installer-link': 'cards' }))")
   await ui.evaluate("(()=>{const original=window.setInterval; window.setInterval=function(fn,ms,...args){if(ms===60000)window.__usageTick=fn;return original.call(this,fn,ms,...args)}})()")
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify(session) + ', "")')
   await ui.task(session.title)
+  await ui.wait("!!document.querySelector('.task-destination')")
   await ui.wait("document.querySelector('.usage-session')?.textContent.includes('12.4K tokens') && document.querySelector('.task-agent-usage .usage-window')?.textContent.includes('weekly 17% used')")
   await checkUsageAlignment(ui, true)
   assert.match(await ui.evaluate("document.querySelector('.task-agent-usage').textContent"), /resets in 4d 5h/)
-  assert.equal(await ui.evaluate("document.querySelector('.agent-usage-list').open"), false)
+  assert.equal(await ui.evaluate("!!document.querySelector('.agent-usage-list')"), true, 'device usage belongs to Agents')
   const limitReads = (await ui.calls('runnerLimits')).length
   await ui.evaluate("window.togleUITest.slow('runnerUsage', 200); window.togleUITest.setExtraTokens(1000); window.__usageTick()")
   const during = await ui.evaluate("document.querySelector('.task-agent-usage').textContent")
@@ -4563,10 +4958,7 @@ async function checkChatLinksAndAgentUsage(T, agent) {
   assert.equal((await ui.calls('runnerLimits')).length, limitReads, 'a minute tick never fetches provider limits')
   await ui.evaluate("window.togleUITest.publishWeeklyLimit(23)")
   await ui.wait("document.querySelector('.task-agent-usage .usage-window')?.textContent.includes('23% used')")
-  await ui.wait("document.querySelector('.task-agent .md-file-link')?.textContent === 'Togle Free Windows installer'")
-  assert.equal(await ui.evaluate("document.querySelector('.md-file-path').textContent.trim()"), '(' + shownPath + ')')
-  assert.equal((await ui.calls('showChatFile')).length, 0)
-  await ui.capture('chat-local-installer-and-usage')
+  await ui.capture('agent-session-usage')
   const { nativeTheme } = require('electron')
   const themeBefore = nativeTheme.themeSource
   try {
@@ -4576,6 +4968,12 @@ async function checkChatLinksAndAgentUsage(T, agent) {
     await checkUsageAlignment(ui, false)
     await ui.capture('agent-usage-session-narrow-light')
   } finally { nativeTheme.themeSource = themeBefore; ui.window.setContentSize(1024, 850) }
+  await taskView(ui,'Chat')
+  assert.equal(await ui.evaluate("!!document.querySelector('.task-agent-usage,.agent-usage-list')"),false)
+  await ui.wait("document.querySelector('.task-agent .md-file-link')?.textContent === 'Togle Free Windows installer'")
+  assert.equal(await ui.evaluate("document.querySelector('.md-file-path').textContent.trim()"), '(' + shownPath + ')')
+  assert.equal((await ui.calls('showChatFile')).length, 0)
+  await ui.capture('task-local-installer')
   await ui.click('.md-file-link', 'Togle Free Windows installer')
   assert.deepEqual((await ui.calls('showChatFile')).map(call => call.args[0]), [target])
   assert.equal((await ui.calls('openExternal')).length, 0)
@@ -4583,7 +4981,7 @@ async function checkChatLinksAndAgentUsage(T, agent) {
   await ui.wait("document.querySelector('.md-file-status')?.textContent.includes('Couldn’t locate')")
   await ui.click('.task-agent .md a', 'website')
   assert.deepEqual((await ui.calls('openExternal')).map(call => call.args[0]), ['https://example.org/'])
-  await ui.click('.view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   assert.match(await ui.evaluate("document.querySelector('.task-agent-usage').textContent"), /weekly 23% used/)
   await ui.evaluate("window.togleUITest.changeNativeSession('codex:installer-link', 'after-clear')")
   await ui.wait("document.querySelector('.usage-session')?.textContent.includes('6.7K tokens')")
@@ -4604,9 +5002,11 @@ async function checkUsageNavigation(T, agent) {
   const fold = provider => outer + ' .agent-usage-row:has([data-agent=' + provider + ']) details'
   const shown = selector => 'document.querySelector(' + JSON.stringify(selector) + ')?.open'
   await ui.evaluate("for (const key of Object.keys(localStorage)) if (key.startsWith('togle.ui.fold:agents.')) localStorage.removeItem(key)")
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.click(outer + ' > summary', 'Agent usage')
-  await ui.wait("document.querySelector('.agent-usage-list .usage-sources')?.textContent.includes('Kimi API≈ $1.10')")
+  await ui.wait("document.querySelector('.agent-usage-list .agent-usage-row:has([data-agent=hermes]) .usage-summary')?.textContent === '2 readings'")
+  await ui.wait("document.querySelector('.agent-usage-list .agent-usage-row:has([data-agent=hermes]) .usage-meter')?.innerText.includes('17%')")
+  assert.equal(await ui.evaluate("!!document.querySelector('.agent-usage-list .usage-sources')"), false)
   const { nativeTheme } = require('electron'), beforeTheme = nativeTheme.themeSource
   try {
     nativeTheme.themeSource = 'light'
@@ -4649,8 +5049,11 @@ async function checkUsageNavigation(T, agent) {
     nativeTheme.themeSource = beforeTheme
     await ui.evaluate("document.querySelector('.agent-usage-list').style.maxWidth=''")
   }
-  await ui.click(fold('hermes') + ' > summary', 'Account limits')
+  await ui.click(fold('hermes') + ' > summary .agent-mark', 'Hermes')
   await ui.wait(shown(fold('hermes')))
+  await ui.wait("document.querySelector('.agent-usage-list .usage-sources')?.textContent.includes('Kimi API≈ $1.10')")
+  await ui.wait("document.querySelector('.agent-usage-list .usage-window')?.textContent.includes('ChatGPT weekly 17% used')")
+  await ui.capture('agent-usage-expanded')
   assert.equal(await ui.evaluate(shown(fold('codex'))), false, 'the connected account can be shared while the fold belongs to each agent')
   await ui.evaluate("window.togleUITest.terminalTask({ key:'hermes:mixed',runner:'hermes',title:'Two providers',state:'idle',terminal:false,history:{entries:[]} },'')")
   await ui.task('Two providers')
@@ -4661,14 +5064,14 @@ async function checkUsageNavigation(T, agent) {
   await ui.capture('hermes-provider-usage')
   await ui.click('.shell-settings', 'Settings')
   await ui.evaluate("window.togleUITest.slow('runnerUsage',1200);window.togleUITest.slow('runnerLimits',1200)")
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   assert.equal(await ui.evaluate(shown(fold('hermes'))), true)
   assert.equal(await ui.evaluate(shown(fold('codex'))), false)
   assert.match(await ui.evaluate("document.querySelector('.usage-session').textContent"), /Kimi API≈ \$0.20/, 'the previous session reading appears immediately while the new request is pending')
   await ui.click(outer + ' > summary', 'Agent usage')
   ui.window.destroy()
   ui = await screen()
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("!!document.querySelector('.agent-usage-list')")
   assert.equal(await ui.evaluate(shown(outer)), false, 'a closed disclosure is restored in a fresh renderer')
   await ui.click(outer + ' > summary', 'Agent usage')
@@ -4676,7 +5079,7 @@ async function checkUsageNavigation(T, agent) {
   assert.equal(await ui.evaluate(shown(fold('codex'))), false)
   ui.window.destroy()
   ui = await screen()
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait(shown(fold('hermes')))
   assert.equal(await ui.evaluate(shown(outer)), true, 'an open disclosure is also restored')
   assert.deepEqual(ui.errors, [])
@@ -4684,7 +5087,7 @@ async function checkUsageNavigation(T, agent) {
 }
 
 async function checkF8Attachment(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   const file = path.join(data, 'Test Profile', 'pictures', 'show-2026-11-20T13-46-03-372Z.png')
   const paste = (surface, selector, value, image) => {
     const dispatch = (selector, value, image) => {
@@ -4698,8 +5101,8 @@ async function checkF8Attachment(T, agent) {
     return surface.evaluate('(' + dispatch.toString() + ')(' + [selector, value, image].map(x => JSON.stringify(x)).join(',') + ')')
   }
   const pathText = '"' + file + '" '
-  await ui.evaluate("localStorage.setItem('togle.taskviews', JSON.stringify({ 'claude:s2': 'cards' }))")
-  await ui.click('.workspace-nav button', 'Agents')
+
+  await openTaskList(ui)
   await ui.task('Rebuild the pricing page')
   await ui.wait("!!document.querySelector('.task-reply textarea')")
   const input = '.task-reply textarea'
@@ -4724,7 +5127,7 @@ async function checkF8Attachment(T, agent) {
   await ui.click('.chip-remove', 'Remove ' + path.basename(file))
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
-  const box = await open(T, agent, 600, 'taskbox')
+  const box = await openLinked(T, agent, 600, 'taskbox')
   await box.wait("!!document.querySelector('.taskbox textarea')")
   assert.equal(await paste(box, '.taskbox textarea', pathText + 'Read this', true), true)
   await box.wait("!!document.querySelector('.reply-chip img')?.naturalWidth")
@@ -4744,24 +5147,26 @@ async function checkFilesAndUsage(T, agent) {
     assert.ok(nodeId, 'native file input is available')
     await debug.sendCommand('DOM.setFileInputFiles', { nodeId, files: chosen })
   }
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   await ui.evaluate("localStorage.removeItem('togle.ui.fold:agents.usage');localStorage.removeItem('togle.ui.fold:agents.limits:codex')")
-  await ui.evaluate("localStorage.setItem('togle.taskviews', JSON.stringify({ 'claude:s2': 'cards' }))")
-  await ui.click('.workspace-nav button', 'Agents')
+
+  await openDeviceTasks(ui)
   await ui.wait("!!document.querySelector('.agent-usage-list')")
   assert.equal(await ui.evaluate("document.querySelector('.agent-usage-list').open"), false)
   assert.equal((await ui.calls('runnerUsage')).filter(call => call.args[1] === null).length, 0)
   await ui.click('.agent-usage-list > summary', 'Agent usage')
   await ui.wait("document.querySelector('.agent-usage-list')?.textContent.includes('89K') && document.querySelector('.agent-usage-list')?.textContent.includes('1.25')")
-  await ui.click('.usage-account-fold > summary', 'Account limits')
-  await ui.wait("document.querySelector('.usage-account-fold[open]')?.textContent.includes('resets in 4d 5h')")
+  await ui.click('.usage-account-fold > summary .agent-mark', 'Codex')
+  await ui.wait("document.querySelector('.usage-account-fold[open]')?.textContent.includes('83% left')")
+  await ui.wait("document.querySelector('.usage-account-fold[open]')?.textContent.includes('89,000 tokens')")
   await ui.click('.workspace-nav button', 'Tasks')
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.wait("!!document.querySelector('.agent-usage-list[open] .usage-account-fold[open]')")
   await ui.click('.agent-usage-list > summary', 'Agent usage')
   await ui.click('.agent-usage-list > summary', 'Agent usage')
   await ui.wait("!!document.querySelector('.usage-account-fold[open]')")
   await ui.capture('agent-usage-sidebar')
+  await openTaskList(ui)
   await ui.task('Rebuild the pricing page')
   await ui.wait("!!document.querySelector('.task-reply input[type=file]')")
   await checkIconCenter(ui, '.task-reply .attach-files')
@@ -4812,7 +5217,7 @@ async function checkFilesAndUsage(T, agent) {
   assert.deepEqual(await ui.evaluate("Array.from(document.querySelectorAll('.you-row .sent-file'), file => file.title)"), [pub, pub])
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'codex:term-files', runner: 'codex', screen: true, title: 'Attach on terminal', folder: data }) + ',"prompt> ")')
   await ui.task('Attach on terminal')
-  await ui.click('.view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("!!document.querySelector('.terminal-view .xterm-helper-textarea')")
   for (const [width, height] of [[1440, 900], [400, 420]]) {
     ui.window.setContentSize(width, height)
@@ -4836,7 +5241,7 @@ async function checkFilesAndUsage(T, agent) {
   assert.doesNotMatch((await ui.calls('terminalWrite')).find(call => call.args[1].includes('a recording.m4a')).args[1], /[\r\n]/)
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
-  const box = await open(T, agent, 600, 'taskbox')
+  const box = await openLinked(T, agent, 600, 'taskbox')
   const previousChoice = await box.evaluate("localStorage.getItem('togle.taskbox')")
   await box.wait("!!document.querySelector('.taskbox input[type=file]') && document.querySelectorAll('.pick-chip').length===2")
   await checkIconCenter(box, '.taskbox-field .attach-files')
@@ -4899,12 +5304,12 @@ async function checkTaskBoxFolderTrust(T, agent) {
 }
 
 async function checkSelectedImageThumbnail(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   const file = path.join(data, 'other-profile', 'Screenshot of settings.png')
   const picture = nativeImage.createFromBuffer(Buffer.alloc(20 * 10 * 4, 0x9a), { width: 20, height: 10 }).toDataURL()
   const task = { key: 'codex:selected-image', runner: 'codex', title: 'Selected screenshot', state: 'idle', terminal: false,
     history: { entries: [{ kind: 'you', id: 1, at: Date.now(), text: T.withFilePaths('Look at this', [file]) }], pictures: { [file]: picture } } }
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify(task) + ", '')")
   await ui.task(task.title)
   await ui.wait("document.querySelector('.you-picture img')?.naturalWidth===20")
@@ -4914,7 +5319,7 @@ async function checkSelectedImageThumbnail(T, agent) {
 }
 
 async function checkUserMessageFormatting(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   const debuggerSession = ui.window.webContents.debugger
   debuggerSession.attach('1.3')
   await debuggerSession.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
@@ -4922,7 +5327,7 @@ async function checkUserMessageFormatting(T, agent) {
   const older = 'review this # Device plans Keep **one account**. | Name | Purpose | | --- | --- | | Free | Manage agents | | Studio | Clean audio | ### 1. Connect a device. ### 2. Read the [roadmap](https://example.com/roadmap).'
   const entries = [markdown, older].map((text, i) => ({ id: i + 1, kind: 'you', text, at: Date.now() - 60000 + i }))
   const task = { key: 'claude:formatted', runner: 'claude', title: 'Review the plans', terminal: false, state: 'idle', history: { entries } }
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify(task) + ", '')")
   await ui.task(task.title)
   await ui.wait("document.querySelectorAll('.you-more[aria-expanded=false]').length === 2")
@@ -4954,14 +5359,14 @@ async function checkUserMessageFormatting(T, agent) {
 }
 
 async function checkReplyHistory(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   const older = [{ id: 10, kind: 'you', text: 'Earlier prompt', at: Date.now() - 700_000 }]
   const entries = [
     { id: 1, kind: 'you', text: 'First prompt' },
     { id: 2, kind: 'agent', text: 'Agent reply' },
     { id: 3, kind: 'you', text: 'Second prompt\nwith two lines' }
   ].map(entry => ({ ...entry, at: Date.now() - 600_000 + entry.id * 1000 }))
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key: 'codex:recall', runner: 'codex', title: 'Recall replies', state: 'idle', terminal: false, history: { entries, older } }) + ", '')")
   await ui.task('Recall replies')
   await ui.wait("document.querySelectorAll('.you-row').length === 2")
@@ -4989,7 +5394,7 @@ async function checkReplyHistory(T, agent) {
 }
 
 async function checkLocalEarlierHistory(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { holdLocalHistory: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { holdLocalHistory: true })
   const thread = 'document.querySelector(".task-log")'
   const earlier = '.task-earlier-turns'
   const cursor = id => String(id).padStart(43, '0')
@@ -5004,7 +5409,7 @@ async function checkLocalEarlierHistory(T, agent) {
     [cursor(13)]: { entries: entries(1, 12), more: false, before: cursor(13) }
   } }
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     const task = { key, runner: 'claude', title: 'Saved local Chat', state: 'working', terminal: false, history }
     await ui.evaluate(`window.togleUITest.terminalTask(${JSON.stringify(task)}, '')`)
     await ui.task(task.title)
@@ -5028,16 +5433,16 @@ async function checkLocalEarlierHistory(T, agent) {
     await ui.wait(`document.querySelector('${earlier}')?.disabled`)
     await ui.evaluate('window.togleUITest.releaseEarlierHistory()')
     await ui.wait(`${thread}.textContent.includes('Saved prompt 1.') && !document.querySelector('${earlier}')`)
-    assert.equal(await ui.evaluate(`${thread}.querySelectorAll('.you-row').length`), 49)
+    assert.equal(await ui.evaluate(`${thread}.querySelectorAll('.tw-brief,.you-row').length`), 49)
     assert.deepEqual(ui.errors, [])
   } finally { ui.window.destroy() }
 }
 
 async function checkPushTerminal(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalWatchOnSync: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.task('Write the nightly report')
-  await ui.click('.view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('Output sent by the VPS')")
   await ui.evaluate("document.querySelector('.terminal-view .xterm-helper-textarea').dispatchEvent(new InputEvent('input', { data: 'push test', inputType: 'insertText', bubbles: true }))")
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('heard: push test')")
@@ -5056,14 +5461,14 @@ async function checkPushTerminal(T, agent) {
 }
 
 async function checkTerminalOutputReceipts(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalWatchOnSync: true, terminalOutputReceipts: true, terminalSized: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalWatchOnSync: true, terminalOutputReceipts: true, terminalSized: true })
   const calls = "window.togleUITest.calls().filter(call => call.name === 'reachTerminal').map(call => call.args[1])"
   const terminal = "document.querySelector('.terminal-view')"
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     await ui.task('Write the nightly report')
     await ui.evaluate("window.togleUITest.holdTerminalResponse('receipt')")
-    await ui.click('.view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
     await ui.wait(`${terminal}?.textContent.includes('Output sent by the VPS') && ${calls}.some(request => request.op === 'receipt')`)
     const requests = await ui.evaluate(calls)
     const receipt = requests.find(request => request.op === 'receipt')
@@ -5076,7 +5481,7 @@ async function checkTerminalOutputReceipts(T, agent) {
     const confirmed = (await ui.evaluate(calls)).filter(request => request.op === 'receipt')
     assert.equal(confirmed[1].from, receipt.from + '\r\nheard: typing with a held receipt'.length)
     await ui.evaluate('window.togleUITest.releaseTerminalResponse()')
-    await ui.click('.view-switch button', 'Chat')
+    await taskView(ui, 'Chat')
     await ui.wait(`${calls}.some(request => request.op === 'close')`)
     assert.deepEqual(ui.errors, [])
   } finally {
@@ -5085,25 +5490,25 @@ async function checkTerminalOutputReceipts(T, agent) {
 }
 
 async function checkRemoteViewSwitchKeepsTheScreen(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, liveTerminal: true })
   const requests = "window.togleUITest.calls().filter(call => call.name === 'reachTerminal').map(call => call.args[1])"
   const opens = `${requests}.filter(request => request.op === 'open')`
   const watches = `${requests}.filter(request => request.op === 'watch')`
   const closes = `${requests}.filter(request => request.op === 'close')`
   const screen = "document.querySelector('.terminal-view .xterm')"
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     await ui.task('Write the nightly report')
     await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachSession')")
-    await ui.click('.view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
     await ui.wait(`${screen}?.textContent.includes('Output sent by the VPS')`)
     await ui.evaluate(`window.__heldRemoteScreen = ${screen}`)
-    await ui.click('.view-switch button', 'Chat')
+    await taskView(ui, 'Chat')
     await ui.wait(`${requests}.some(request => request.op === 'close')`)
     assert.equal(await ui.evaluate(`${screen} === window.__heldRemoteScreen && ${screen}?.closest('.task-view').inert`), true)
 
     await ui.evaluate("window.togleUITest.holdTerminalResponse('open')")
-    await ui.click('.view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
     await ui.wait(`${opens}.length === 2`)
     assert.equal(await ui.evaluate(`${screen} === window.__heldRemoteScreen && ${screen}?.textContent.includes('Output sent by the VPS')`), true)
     const [, reopened] = await ui.evaluate(opens)
@@ -5117,14 +5522,14 @@ async function checkRemoteViewSwitchKeepsTheScreen(T, agent) {
     assert.equal((await ui.calls('reachSession')).length, readCount, 'a hidden conversation does not refresh')
     await ui.evaluate('window.togleUITest.releaseTerminalResponse()')
     await ui.wait(`${watches}.length === 2`)
-    await ui.click('.view-switch button', 'Chat')
+    await taskView(ui, 'Chat')
     await ui.wait(`window.togleUITest.calls().filter(call => call.name === 'reachSession').length > ${readCount}`)
 
     await ui.wait(`${closes}.length === 2`)
     await ui.evaluate("window.togleUITest.holdTerminalResponse('open')")
-    await ui.click('.view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
     await ui.wait(`${opens}.length === 3`)
-    await ui.click('.view-switch button', 'Chat')
+    await taskView(ui, 'Chat')
     await ui.evaluate('window.togleUITest.releaseTerminalResponse()')
     await ui.wait(`${closes}.length === 3`)
     assert.equal(await ui.evaluate(`${watches}.length`), 2, 'a late open releases the keyboard without starting a hidden stream')
@@ -5143,10 +5548,10 @@ async function checkTerminalRecoversFromDelayedReplies(T, agent) {
   const settle = (error) => ui.evaluate(`window.togleUITest.releaseTerminalResponse(${JSON.stringify(error)})`)
   const keeps = `${requests}.filter(request => request.op === 'keep')`
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(ui)
     await ui.task('Write the nightly report')
     await ui.evaluate("window.togleUITest.holdTerminalResponse('keep')")
-    await ui.click('.view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
     await ui.wait(`${keeps}.length === 1`)
     await settle('The terminal was disconnected.')
     await ui.wait(`${keeps}.length === 2`)
@@ -5178,10 +5583,10 @@ async function checkTerminalRecoversFromDelayedReplies(T, agent) {
 }
 
 async function checkRemoteEarlierHistory(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteHistory: true, reachTiming: true, liveChatPreview: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, remoteHistory: true, reachTiming: true, liveChatPreview: true })
   const earlier = '.task-earlier-turns'
   const thread = 'document.querySelector(".task-log")'
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.task('Write the nightly report')
   await ui.wait(`${thread}?.textContent.includes('Saved message 49') && !!document.querySelector('${earlier}')`)
   const initialReads = (await ui.calls('reachSession')).filter(call => call.args[1] === 'hermes:report')
@@ -5223,11 +5628,11 @@ async function checkRemoteEarlierHistory(T, agent) {
 }
 
 async function checkRemoteEarlierInLongTurn(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteHistory: true, liveRemoteChat: true, remoteSingleTurn: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, remoteHistory: true, liveRemoteChat: true, remoteSingleTurn: true })
   const thread = 'document.querySelector(".task-log")'
   const earlier = '.task-earlier-turns'
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     await ui.task('Write the nightly report')
     await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachFollowChat')")
     const [token, , task] = (await ui.calls('reachFollowChat'))[0].args
@@ -5280,10 +5685,10 @@ async function checkRemoteEarlierInLongTurn(T, agent) {
 }
 
 async function checkLiveRemoteChat(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, liveRemoteChat: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, liveRemoteChat: true })
   const thread = 'document.querySelector(".task-log")'
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     await ui.task('Write the nightly report')
     await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachFollowChat')")
     const [token, device, task] = (await ui.calls('reachFollowChat'))[0].args
@@ -5293,12 +5698,14 @@ async function checkLiveRemoteChat(T, agent) {
     await ui.evaluate(`window.togleUITest.pushRemoteChat(${JSON.stringify(token)}, ${JSON.stringify(report)})`)
     await ui.wait(`${thread}?.textContent.includes('Report delivered live')`)
     await ui.evaluate("window.togleUITest.setRemoteTask('hermes:report', { updatedAt: Date.now() + 10000, title: 'Updated nightly report' })")
-    await ui.wait("document.querySelector('.task-title h2')?.textContent === 'Updated nightly report'")
+    await ui.paint()
+    assert.equal(await ui.evaluate("document.querySelector('.tw-intro h2')?.textContent"), 'Write the nightly report', 'a remote rename does not rename a saved task')
     assert.deepEqual(await ui.calls('reachSession'), [])
-    await ui.click('.task-status .view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
+    await ui.wait("document.querySelector('.task-title h2')?.textContent === 'Updated nightly report'")
     await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachUnfollowChat')")
     assert.deepEqual((await ui.calls('reachUnfollowChat'))[0].args, [token])
-    await ui.click('.task-status .view-switch button', 'Chat')
+    await taskView(ui, 'Chat')
     await ui.wait("window.togleUITest.calls().filter(call => call.name === 'reachFollowChat').length === 2")
     assert.deepEqual((await ui.calls('reachFollowChat'))[1].args[3].history.cursor, report.history.cursor)
     assert.deepEqual(ui.errors, [])
@@ -5308,15 +5715,15 @@ async function checkLiveRemoteChat(T, agent) {
 }
 
 async function checkRemoteChatPreviewIntent(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, reachTiming: true })
-  const row = title => `([...document.querySelectorAll('.task-row')].find(row => row.querySelector('strong').textContent === ${JSON.stringify(title)}))`
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, reachTiming: true })
+  const row = title => `([...document.querySelectorAll('.tw-row')].find(row => row.querySelector('strong').textContent === ${JSON.stringify(title)}))`
   const nightly = row('Write the nightly report')
   const color = row('Set the chart color')
   const pointer = (target, event) => `${target}.dispatchEvent(new PointerEvent('${event}', { bubbles: true, pointerType: 'mouse' }))`
   const focus = (target, event) => `${target}.dispatchEvent(new FocusEvent('${event}', { bubbles: true }))`
   const reads = () => ui.calls('reachSession')
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     await ui.wait(`!!${nightly} && !!${color}`)
     const before = (await reads()).length
     await ui.evaluate(`${pointer(nightly, 'pointerover')}; ${pointer(nightly, 'pointerout')}; ${focus(color, 'focusin')}; ${focus(color, 'focusout')}`)
@@ -5337,13 +5744,13 @@ async function checkRemoteChatPreviewIntent(T, agent) {
 }
 
 async function checkRemoteChatBatchesUpdates(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, reachTiming: true, remoteLiveHistory: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, reachTiming: true, remoteLiveHistory: true })
   const thread = 'document.querySelector(".task-log")'
   let updatedAt = Date.now() + 1000
   const update = change => ui.evaluate(`window.togleUITest.setRemoteTask('hermes:report', ${JSON.stringify({ ...change, updatedAt: ++updatedAt })})`)
   const count = async () => (await ui.calls('reachSession')).length
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     await ui.task('Write the nightly report')
     await ui.wait(`${thread}?.textContent.includes('Reading the logs') && window.togleUITest.calls().some(call => call.name === 'reachConversationTiming')`)
     const opened = await count()
@@ -5368,7 +5775,8 @@ async function checkRemoteChatBatchesUpdates(T, agent) {
     await ui.wait(`${thread}?.textContent.includes('The report is finished')`)
 
     await update({ line: '' })
-    await ui.wait("document.querySelector('.status-model')?.textContent === 'Updated model'")
+    await ui.wait("window.togleUITest.calls().filter(call=>call.name==='reachSession').length>="+(opened+4))
+    assert.equal(await ui.evaluate("!!document.querySelector('.status-model')"), false, 'model details stay in Agents')
     assert.ok(await ui.evaluate(`${thread}?.textContent.includes('The report is finished')`), 'an empty live read keeps the conversation visible')
     const empty = (await ui.calls('reachSession')).at(-1)
     await update({ line: 'The new report is ready' })
@@ -5382,14 +5790,14 @@ async function checkRemoteChatBatchesUpdates(T, agent) {
 }
 
 async function checkRemoteBackgroundWork(T, agent) {
-  const ui = await open(T, agent, 1180, undefined, { reach: true, liveTerminal: true })
+  const ui = await openLinked(T, agent, 1180, undefined, { reach: true, liveTerminal: true })
   const setTask = change => ui.evaluate(`window.togleUITest.setRemoteTask('hermes:report', ${JSON.stringify(change)})`)
   const chip = "document.querySelector('.task-status .state-chip')"
   const row = "[...document.querySelectorAll('#device-tasks-srv .task-row')].find(row => row.querySelector('strong').textContent === 'Write the nightly report')"
   await setTask({ agent: 'Claude Code', monitors: [{ label: 'Watch the deploy' }, { label: 'Watch the checks' }] })
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.task('Write the nightly report')
-  await ui.wait(`${chip}?.textContent.trim() === 'Working' && !!document.querySelector('.task-reply button[aria-label=Stop]')`)
+  await ui.wait(`document.querySelector('.tw-status b')?.textContent.trim() === 'Working' && !!document.querySelector('.task-reply button[aria-label=Stop]')`)
   assert.ok(await ui.evaluate(`(() => {
     const stop = document.querySelector('.task-reply .reply-send.stop')
     const style = getComputedStyle(stop)
@@ -5402,31 +5810,33 @@ async function checkRemoteBackgroundWork(T, agent) {
     sample.remove()
     return matches
   })()`), 'Stop must be visibly distinct from Send, including when the composer is empty')
-  assert.equal(await ui.evaluate("document.querySelector('.task-status .monitors-hint').textContent"), '2 monitors active')
+  assert.equal(await ui.evaluate("!!document.querySelector('.task-status, .monitors-hint')"),false)
   assert.equal(await ui.evaluate("!!document.querySelector('.task-now')"),false, 'no second working status in the conversation')
   await ui.capture('remote-chat-working')
-  const header = await ui.evaluate(`(() => {
-    const mid = selector => { const r = document.querySelector(selector).getBoundingClientRect(); return r.top + r.height / 2 }
-    return [Math.abs(mid('.task-status .state-chip') - mid('.task-status .view-switch')) <= 2,
-      document.querySelector('.task-header .crumb-place')?.textContent.trim(),
-      getComputedStyle(document.querySelector('.task-title h2')).fontSize]
-  })()`)
-  assert.deepEqual(header, [true, 'build-server', '15px'], 'a timestamp cannot push primary view controls off the status line')
+  assert.equal(await ui.evaluate("document.querySelector('.tw-who bdi').textContent.trim()"),'build-server')
   assert.deepEqual(await texts(ui, '.turn .reply-author'), [])
   assert.equal(await ui.evaluate("!!document.querySelector('.simple-answer[aria-label=\"Claude Code\"]')"),true,'the agent is named for screen readers')
-  assert.equal(await ui.evaluate("getComputedStyle(document.querySelector('.turn .task-agent .md')).fontSize"), '14px')
-  assert.equal(await ui.evaluate("getComputedStyle(document.querySelector('.turn .task-agent p')).maxWidth === 'none'"), false)
+  assert.ok(parseFloat(await ui.evaluate("getComputedStyle(document.querySelector('.turn .task-agent .md')).fontSize")) >= 14)
+  assert.ok(await ui.evaluate("document.querySelector('.turn .task-agent p').getBoundingClientRect().width < 800"))
   ui.window.setContentSize(460, 800)
   await ui.paint()
   assert.ok(await ui.evaluate(`(() => {
-    const host = document.querySelector('.task-header .crumb-place .crumb-words')
-    const status = document.querySelector('.task-status .state-chip').getBoundingClientRect()
-    const switcher = document.querySelector('.task-status .view-switch').getBoundingClientRect()
-    return host.scrollWidth <= host.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth && switcher.top < status.bottom
+    const host = document.querySelector('.tw-intro .tw-who bdi')
+    const switcher = document.querySelector('.tw-open-agent').getBoundingClientRect()
+    return host.scrollWidth <= host.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth && switcher.right <= innerWidth
   })()`), 'short host names and view controls still fit on a narrow window')
   await ui.capture('remote-chat-narrow')
   ui.window.setContentSize(1180, 850)
   await ui.paint()
+  await taskView(ui, 'Terminal')
+  assert.equal(await ui.evaluate("document.querySelector('.task-status .monitors-hint').textContent"), '2 monitors active')
+  const header = await ui.evaluate(`(() => {
+    const mid = selector => { const r = document.querySelector(selector).getBoundingClientRect(); return r.top + r.height / 2 }
+    return [Math.abs(mid('.task-status .state-chip') - mid('.task-status .task-destination')) <= 2,
+      document.querySelector('.task-header .crumb-place')?.textContent.trim(),
+      getComputedStyle(document.querySelector('.task-title h2')).fontSize]
+  })()`)
+  assert.deepEqual(header, [true, 'build-server', '15px'], 'a timestamp cannot push primary view controls off the status line')
   const filters = "[...document.querySelectorAll('.tasks-filters button')].slice(1).map(button => Number(button.textContent.split(' ')[1]))"
   const [waiting, working, recent] = await ui.evaluate(filters)
   await ui.evaluate("window.togleUITest.setReachLink('connecting')")
@@ -5447,20 +5857,21 @@ async function checkRemoteBackgroundWork(T, agent) {
   await ui.wait(`${chip}?.textContent.trim() === 'Working' && !document.querySelector('.remote-connection')`)
   assert.deepEqual(await ui.evaluate(filters), [waiting, working, recent])
   assert.equal(await ui.evaluate(`${row}.querySelector('.state-mark').dataset.mark`), 'working')
-  await ui.click('.view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("!!document.querySelector('.terminal-view') && !document.querySelector('.task-now')")
-  await ui.click('.view-switch button', 'Chat')
-  await ui.wait(`${chip}?.textContent.trim() === 'Working' && !document.querySelector('.remote-connection')`)
+  await taskView(ui, 'Chat')
+  await ui.wait(`document.querySelector('.tw-status b')?.textContent.trim() === 'Working' && !document.querySelector('.remote-connection')`)
   await setTask({ state: 'waiting' })
-  await ui.wait(`${chip}?.textContent.trim() === 'Waiting for you' && !document.querySelector('.task-now')`)
+  await ui.wait(`document.querySelector('.tw-status b')?.textContent.trim() === 'Needs input' && !document.querySelector('.task-now')`)
   await setTask({ state: 'working' })
-  await ui.wait(`${chip}?.textContent.trim() === 'Working' && !document.querySelector('.task-now')`)
+  await ui.wait(`document.querySelector('.tw-status b')?.textContent.trim() === 'Working' && !document.querySelector('.task-now')`)
   await setTask({ turnOver: true })
-  await ui.wait(`${chip}?.textContent.trim() === 'Background · 2 monitors' && !document.querySelector('.task-now') && !document.querySelector('.task-reply button[aria-label=Stop]')`)
+  await ui.wait(`document.querySelector('.tw-status b')?.textContent.trim() === 'Working' && !document.querySelector('.task-now') && !document.querySelector('.task-reply button[aria-label=Stop]')`)
+  await taskView(ui, 'Terminal')
   assert.equal(await ui.evaluate(`${chip}.title`), 'Watch the deploy\nWatch the checks')
   assert.equal(await ui.evaluate(`${row}.querySelector('.state-mark').dataset.mark`), 'watching')
   assert.ok(await ui.evaluate(`${row}.textContent.includes('background · 2 monitors')`))
-  await ui.click('.view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("!!document.querySelector('.terminal-view')")
   assert.equal(await ui.evaluate(`${chip}.textContent.trim()`), 'Background · 2 monitors')
   await ui.capture('remote-task-watching')
@@ -5474,9 +5885,9 @@ async function checkRemoteBackgroundWork(T, agent) {
 
 async function checkRemoteTerminalAttachments(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalFiles: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.task('Write the nightly report')
-  await ui.click('.view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('Output sent by the VPS')")
   assert.deepEqual(await texts(ui, '.task-terminal button.attach-files'), [''])
   await ui.evaluate(`(() => {
@@ -5514,9 +5925,9 @@ async function checkTerminalReconnectLayout(T, agent) {
     return { top: terminal.top, height: terminal.height, bottom: terminal.bottom, rows: rows.length, promptTop: prompt?.top, promptBottom: prompt?.bottom }
   })()`)
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(ui)
     await ui.task('Write the nightly report')
-    await ui.click('.view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
     await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('Output sent by the VPS')")
     for (const [width, height, theme] of [[1024, 850, 'dark'], [430, 480, 'light']]) {
       nativeTheme.themeSource = theme
@@ -5559,14 +5970,14 @@ async function checkTerminalParity(T, agent) {
     const frame = getComputedStyle(terminal)
     const screen = getComputedStyle(terminal.querySelector('.xterm-scrollable-element'))
     const text = getComputedStyle(terminal.querySelector('.xterm-rows'))
-    const buttons = [...document.querySelectorAll('.view-switch button')].map(button => [button.textContent, button.title, button.getAttribute('aria-pressed')])
+    const buttons = [...document.querySelectorAll('.task-destination')].map(button => [button.textContent, button.title])
     return { buttons, frame: [frame.backgroundColor, frame.borderRadius, frame.padding], screen: screen.backgroundColor, font: [text.fontFamily, text.fontSize] }
   })()`
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(ui)
     await ui.evaluate("window.togleUITest.terminalTask({ key: 'claude:parity', runner: 'claude', title: 'Local terminal sample', screen: true, screenId: 'parity-1' }, 'Local terminal ready> ')")
     await ui.task('Local terminal sample')
-    await ui.click('.view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
     await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('Local terminal ready')")
     const localLight = await ui.evaluate(appearance)
     nativeTheme.themeSource = 'dark'
@@ -5574,7 +5985,7 @@ async function checkTerminalParity(T, agent) {
     const localDark = await ui.evaluate(appearance)
 
     await ui.task('Write the nightly report')
-    await ui.click('.view-switch button', 'Terminal')
+    await taskView(ui, 'Terminal')
     await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('Output sent by the VPS')")
     assert.deepEqual(await ui.evaluate(appearance), localDark)
     assert.equal(await ui.evaluate("document.activeElement.classList.contains('xterm-helper-textarea')"), true, 'Terminal is ready to type into')
@@ -5589,9 +6000,9 @@ async function checkTerminalParity(T, agent) {
 }
 
 async function checkWaitingActions(T,agent) {
-  const ui = await open(T,agent,1110,undefined,{reach:true,yolo:true})
+  const ui = await openLinked(T, agent,1110,undefined,{reach:true,yolo:true})
   try {
-    await ui.click('.workspace-nav button','Agents')
+    await openTaskList(ui)
     await ui.task('Write the nightly report')
     const change = props => ui.evaluate("window.togleUITest.setRemoteTask('hermes:report',"+JSON.stringify(props)+")")
     const input = "document.querySelector('.task-reply textarea')"
@@ -5599,12 +6010,13 @@ async function checkWaitingActions(T,agent) {
     await ui.fill('.task-reply textarea','Keep my next question')
     await change({state:'waiting',line:'Needs input',pending:[],yolo:{enabled:true,token:'y'.repeat(43)}})
     await ui.wait("!!document.querySelector('.terminal-decision') && !"+input)
-    assert.equal(await ui.evaluate("document.querySelector('.yolo-control').textContent"),'YOLO on')
-    assert.equal(await ui.evaluate("document.querySelector('.terminal-decision span').textContent"),'Hermes needs your input in Terminal. YOLO can’t answer this prompt.')
+    assert.equal(await ui.evaluate("!!document.querySelector('.yolo-control')"),false)
+    assert.equal(await ui.evaluate("document.querySelector('.terminal-decision span').textContent"),'Hermes needs your input in Terminal.')
     await ui.capture('waiting-action')
-    await ui.click('.terminal-decision button','Open Terminal')
+    await ui.click('.terminal-decision button','Open agent')
     await ui.wait("document.querySelector('.task-view:not(.away) .terminal-view')?.textContent.includes('Hermes remote ready')")
-    await ui.click('.view-switch button','Chat')
+    assert.equal(await ui.evaluate("document.querySelector('.yolo-control').textContent"),'YOLO on')
+    await taskView(ui, 'Chat')
     await change({state:'working',line:'Continuing'})
     await ui.wait(input+"?.value === 'Keep my next question'")
     const link = 'https://chatgpt.com/apps/github/asdk_app_'+'a'.repeat(32)
@@ -5616,7 +6028,7 @@ async function checkWaitingActions(T,agent) {
     assert.equal((await ui.calls('openExternal')).length,0)
     const buttons = '.connector-signin button'
     assert.deepEqual(await texts(ui,buttons),['Sign in to GitHub','Skip'])
-    assert.match(await ui.evaluate("document.querySelector('.connector-signin').textContent"), /YOLO can’t sign you in/)
+    assert.doesNotMatch(await ui.evaluate("document.querySelector('.connector-signin').textContent"), /YOLO/)
     await ui.capture('waiting-signin')
     await ui.click(buttons,'Sign in to GitHub')
     await ui.wait("document.querySelector('.connector-signin').textContent.includes('I’ve signed in')")
@@ -5654,8 +6066,8 @@ async function checkWaitingActions(T,agent) {
 }
 
 async function checkAgentUpgrade(T, agent) {
-  const ui = await open(T,agent,1027,undefined,{reach:true,agentSetup:'upgrade'})
-  await ui.click('.workspace-nav button','Agents')
+  const ui = await openLinked(T, agent,1027,undefined,{reach:true,agentSetup:'upgrade'})
+  await openTaskList(ui)
   await ui.task('Apply the staging plan')
   await ui.wait("document.body.innerText.includes('Codex needs an update to use gpt-6-astra.')")
   assert.equal(await ui.evaluate("document.body.innerText.includes('sample-request-id')"), false)
@@ -5680,7 +6092,7 @@ async function checkAgentUpgrade(T, agent) {
   ui.window.destroy()
 
   const plan = {agent:'codex',kind:'install',from:'0.178.0',to:'0.179.0',pin:true}
-  const box = await open(T,agent,620,'taskbox',{localUpgrade:plan,taskBoxOpening:{runner:'codex',folder:'C:\\work\\web',prompt:'Review this release'}})
+  const box = await openLinked(T, agent,620,'taskbox',{localUpgrade:plan,taskBoxOpening:{runner:'codex',folder:'C:\\work\\web',prompt:'Review this release'}})
   await box.wait("!!document.querySelector('.taskbox textarea')")
   await box.click('.taskbox button','Agent')
   await box.wait("document.body.innerText.includes('Update Codex…')")
@@ -5697,14 +6109,14 @@ async function checkAgentUpgrade(T, agent) {
 }
 
 async function checkFolderTerminal(T,agent) {
-  const ui = await open(T,agent,1180)
-  await ui.click('.workspace-nav button','Agents')
+  const ui = await openLinked(T, agent,1180)
+  await openTaskList(ui)
   const session = {key:'acp-code:1',runner:'acp-code',title:'Review images',state:'idle',terminal:false,
     folder:'C:\\work\\images',folderTerminal:true,paneKeys:[],line:'Ready',log:[{kind:'you',text:'Check rendering',id:151,at:Date.now()},
       {kind:'agent',text:'Ready',id:152,at:Date.now()}]}
   await ui.evaluate('window.togleUITest.terminalTask('+JSON.stringify(session)+',"")')
   await ui.task(session.title)
-  await ui.click('.view-switch button','Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("!!document.querySelector('.term-pane .xterm-rows')")
   assert.equal(await ui.evaluate("!!document.querySelector('.term-pane [aria-label=\"Close pane\"]')"),false)
   await ui.click('.term-tools button','Split vertically')
@@ -5720,24 +6132,111 @@ async function checkFolderTerminal(T,agent) {
   await ui.click('.term-tools button','Close pane')
   await ui.wait("document.querySelectorAll('.term-pane').length===2")
   assert.equal((await ui.calls('closeTerminalPane'))[0].args[0],session.key)
-  await ui.click('.view-switch button','Chat')
+  await taskView(ui, 'Chat')
   await ui.wait("!!document.querySelector('.simple-answer')")
   await ui.evaluate("document.querySelector('.simple-more summary').click()")
   await ui.click('.simple-more button','Quote')
   await ui.wait("!!document.querySelector('.quote-bar')")
   await ui.fill('.task-reply textarea','A draft')
-  await ui.click('.view-switch button','Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("document.querySelectorAll('.term-pane').length===2")
-  await ui.click('.view-switch button','Chat')
+  await taskView(ui, 'Chat')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"),'A draft')
   assert.equal((await ui.calls('openSessionShell')).length,1)
   assert.deepEqual(ui.errors,[])
   ui.window.destroy()
 }
 
+async function checkLocalCodexLogin(T, agent) {
+  for (const saved of [true, false]) {
+    const ui = await openLinked(T, agent, saved ? 1120 : 740, undefined, { emptyLocal: true, localCodex: true })
+    await openDeviceTasks(ui)
+    const session = { key:'codex:account', runner:'codex', title:'Check this folder', folder:'D:\\togle',
+      state:'idle', origin:'a'.repeat(32), mine:!saved, terminal:!saved, screen:!saved, line:'',
+      history:{entries:[{kind:'you',id:51,at:Date.now()-15000,text:'Check the folder.'},
+        {kind:'agent',id:52,at:Date.now()-5000,text:'The project is ready.'}]} }
+    await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify(session) + ', "Codex ready> ")')
+    await ui.task(session.title)
+    const banner = '.local-codex-login'
+    const buttons = banner + ' button'
+    const draft = 'Unsent local draft'
+    if (!saved) {
+      await taskView(ui, 'Chat')
+      await ui.fill('.task-reply textarea', draft)
+      await taskView(ui, 'Terminal')
+      await ui.wait("!!document.querySelector('.terminal-view')")
+    }
+    await ui.evaluate("window.togleUITest.setLocalCodex('signed-out')")
+    await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('Sign in with ChatGPT')")
+    assert.equal(await ui.evaluate("!!document.querySelector('.task-reply textarea')"), false)
+    assert.equal(await ui.evaluate("document.body.innerText.includes('Continue here')"), false)
+    if (saved) {
+      await ui.click(buttons, 'Check again')
+      await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('still signed out')")
+      await ui.click(buttons, 'Sign in with ChatGPT')
+      await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('your browser')")
+      await ui.click(buttons, 'Cancel')
+      await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('Sign in with ChatGPT')")
+      assert.deepEqual((await ui.calls('cancelCodexSignIn'))[0].args, ['codex'])
+      await ui.click(buttons, 'Sign in with ChatGPT')
+      await ui.evaluate("window.togleUITest.finishLocalSignIn('failed')")
+      await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('couldn’t confirm')")
+      await ui.click(buttons, 'Sign in with ChatGPT')
+      await ui.evaluate("window.togleUITest.finishLocalSignIn('a')")
+      await ui.wait("document.querySelector('.task-login-success')?.textContent.includes('Signed in to Codex')")
+      assert.ok(await ui.evaluate("document.body.innerText.includes('Continue here')"))
+      await ui.evaluate("window.togleUITest.setLocalCodex('signed-out')")
+      await ui.click(buttons, 'Sign in with ChatGPT')
+      await ui.evaluate("window.togleUITest.finishLocalSignIn('b')")
+    } else {
+      // A sign-in on Codex's own screen, without pressing the browser button.
+      await ui.evaluate("window.togleUITest.setTask('codex:account', {held:['Original account only'], heldPaused:true})")
+      await ui.evaluate("window.togleUITest.setLocalCodex('b')")
+      assert.equal((await ui.calls('signInAgent')).length, 0)
+      await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('Remove queued messages')")
+      await taskView(ui, 'Chat')
+      assert.deepEqual(await texts(ui, buttons), ['New Codex task'])
+      assert.equal(await ui.evaluate("!!document.querySelector('.held-actions button,.held-edit')"), false)
+      await ui.evaluate("document.querySelector('.held-remove').click()")
+      await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('Continue with this account')")
+      assert.deepEqual((await ui.calls('heldRunnerReply'))[0].args, [session.key,'drop',0])
+    }
+    await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('different ChatGPT account')")
+    if (saved) await taskView(ui, 'Chat')
+    await ui.wait("document.body.innerText.includes('The project is ready.')")
+    assert.equal(await ui.evaluate("document.body.innerText.includes('Continue here')"), false)
+    assert.equal(await ui.evaluate("document.querySelector('.tw-status b')?.textContent.trim()"), 'Needs attention')
+    assert.match(await ui.evaluate("document.querySelector('.tw-row[aria-current=true]')?.textContent"), /check sign-in/i)
+    assert.match(await ui.evaluate("document.querySelector('.local-codex-login')?.textContent"), /share this chat’s history/)
+    assert.equal(await ui.evaluate("!!document.querySelector('.task-reply textarea')"), false)
+    await ui.capture(saved ? 'codex-account-saved' : 'codex-account-terminal')
+    await ui.click(buttons, 'Continue with this account…')
+    await ui.wait("!!document.querySelector('.local-codex-login')")
+    assert.equal((await ui.calls('openRunnerTask')).length, 0)
+    await ui.click(buttons, 'New Codex task')
+    assert.deepEqual((await ui.calls('openTaskBox')).at(-1).args, [{ runner:'codex', folder:session.folder, newTask:true }])
+    await ui.evaluate('window.togleUITest.confirmLocalSwitch()')
+    await ui.click(buttons, 'Continue with this account…')
+    await ui.wait("!!document.querySelector('.task-reply textarea') && !document.querySelector('.local-codex-login')")
+    assert.deepEqual((await ui.calls('continueCodexSession')).map(call => call.args), Array(2).fill([session.key, 'b'.repeat(32)]))
+    assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), saved ? '' : draft)
+    assert.equal((await ui.calls('sendToRunnerTask')).length, 0)
+    assert.equal((await ui.calls('startRunnerTask')).length, 0)
+    assert.equal((await ui.calls('openRunnerTask')).length, 0)
+    await ui.capture(saved ? 'codex-account-continued' : 'codex-account-draft')
+    await ui.evaluate("window.togleUITest.setLocalCodex('unknown')")
+    await ui.wait("document.querySelector('.local-codex-login')?.textContent.includes('can’t confirm')")
+    assert.deepEqual(await texts(ui, buttons), ['Check again'])
+    await ui.evaluate("window.togleUITest.setLocalCodex('b')")
+    await ui.wait("!!document.querySelector('.task-reply textarea')")
+    assert.deepEqual(ui.errors, [])
+    ui.window.destroy()
+  }
+}
+
 async function checkRemoteCodexLogin(T, agent) {
-  const ui = await open(T, agent, 900, undefined, { reach: true, remoteCodexLogin: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 900, undefined, { reach: true, remoteCodexLogin: true })
+  await openTaskList(ui)
   await ui.task('Apply the staging plan')
   const buttons = '.codex-sign-in button'
   const code = "document.querySelector('.codex-sign-in code')?.textContent==='DEMO-1234'"
@@ -5774,20 +6273,20 @@ async function checkRemoteCodexLogin(T, agent) {
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
 
-  const browser = await open(T, agent, 900, undefined, { reach: true, liveTerminal: true, terminalLink: true, remoteCodexLogin: 'logged-out' })
-  await browser.click('.workspace-nav button', 'Agents')
+  const browser = await openLinked(T, agent, 900, undefined, { reach: true, liveTerminal: true, terminalLink: true, remoteCodexLogin: 'logged-out' })
+  await openDeviceTasks(browser)
   await browser.task('Apply the staging plan')
   await browser.wait("!!document.querySelector('.codex-sign-in')")
   assert.equal(await browser.evaluate("document.body.innerText.includes('Check the original sign-in')"), false)
   assert.equal(await browser.evaluate("!!document.querySelector('.task-reply textarea')"), false)
   await browser.capture('signed-out-idle-chat')
-  await browser.click('.view-switch button', 'Terminal')
+  await taskView(browser, 'Terminal')
   await browser.wait("!!document.querySelector('.task-login-screen .codex-sign-in')")
   assert.equal(await browser.evaluate("!!document.querySelector('.terminal-view')"), false)
   await browser.capture('signed-out-idle-terminal')
   assert.equal((await browser.calls('openExternal')).length, 0)
   await browser.click(buttons, 'Sign in with ChatGPT')
-  await browser.click('.view-switch button', 'Chat')
+  await taskView(browser, 'Chat')
   await browser.wait("document.querySelector('.codex-sign-in')?.textContent.includes('in your browser')")
   const [server, first] = (await browser.calls('reachCodexLogin'))[0].args
   assert.equal(server, 'srv')
@@ -5808,14 +6307,14 @@ async function checkRemoteCodexLogin(T, agent) {
   await browser.wait("!!document.querySelector('.task-reply textarea') && !document.querySelector('.codex-sign-in')")
   await browser.wait("document.querySelector('.task-login-success')?.textContent.includes('Signed in to Codex')")
   assert.equal(await browser.evaluate("document.body.innerText.includes('Review message')"), false)
-  await browser.click('.view-switch button', 'Terminal')
+  await taskView(browser, 'Terminal')
   await browser.wait("!!document.querySelector('.terminal-view')")
   assert.equal((await browser.calls('reachAct')).length, 0)
   assert.deepEqual(browser.errors, [])
   browser.window.destroy()
 
-  const changed = await open(T, agent, 900, undefined, { reach: true, remoteCodexLogin: 'switch' })
-  await changed.click('.workspace-nav button', 'Agents')
+  const changed = await openLinked(T, agent, 900, undefined, { reach: true, remoteCodexLogin: 'switch' })
+  await openDeviceTasks(changed)
   await changed.task('Apply the staging plan')
   await changed.click(buttons, 'Sign in with ChatGPT')
   await changed.wait(code)
@@ -5827,8 +6326,8 @@ async function checkRemoteCodexLogin(T, agent) {
   assert.deepEqual(changed.errors, [])
   changed.window.destroy()
 
-  const legacy = await open(T, agent, 900, undefined, { reach: true, remoteCodexLogin: 'legacy' })
-  await legacy.click('.workspace-nav button', 'Agents')
+  const legacy = await openLinked(T, agent, 900, undefined, { reach: true, remoteCodexLogin: 'legacy' })
+  await openDeviceTasks(legacy)
   await legacy.task('Apply the staging plan')
   await legacy.wait("document.querySelector('.task-banner.signed-out')?.textContent.includes('Sign in with Device Code')")
   assert.equal(await legacy.evaluate("!!document.querySelector('.codex-sign-in')"), false)
@@ -5838,16 +6337,16 @@ async function checkRemoteCodexLogin(T, agent) {
 }
 
 async function checkSavedCodexLogin(T, agent) {
-  for (const mode of ['history', 'history-unavailable']) {
+  for (const mode of ['history', 'history-busy', 'history-unavailable']) {
     // A server restart leaves only an unowned failed thread without an error
     // line, live terminal, sign-in flag, or readable message.
-    const ui = await open(T, agent, mode === 'history' ? 1150 : 720, undefined, { reach: true, remoteCodexLogin: mode })
-    await ui.click('.workspace-nav button', 'Agents')
+    const ui = await openLinked(T, agent, mode === 'history' ? 1150 : 720, undefined, { reach: true, remoteCodexLogin: mode })
+    await openTaskList(ui)
     await ui.task('Apply the staging plan')
     await ui.wait("!!document.querySelector('.codex-sign-in')")
     assert.equal(await ui.evaluate("document.body.innerText.includes('Read-only conversation')"), false)
     assert.equal(await ui.evaluate("!!document.querySelector('.task-reply textarea, .terminal-view')"), false)
-    assert.deepEqual(await texts(ui, '.view-switch button'), ['Chat','Terminal'])
+    assert.deepEqual(await texts(ui, '.tw-open-agent'), ['Open agent'])
     assert.equal((await ui.calls('reachCodexLogin')).length, 0)
     if (mode === 'history') await ui.capture('saved-codex-sign-in')
     await ui.click('.codex-sign-in button', 'Sign in with ChatGPT')
@@ -5860,16 +6359,23 @@ async function checkSavedCodexLogin(T, agent) {
     assert.equal((await ui.calls('reachAct')).length, 0)
     if (mode === 'history') await ui.capture('saved-codex-continue')
     await ui.click('.task-banner button', 'Continue')
+    if (mode === 'history-busy') {
+      await ui.wait("document.querySelector('.task-banner')?.textContent.includes('Another Codex session')")
+      assert.deepEqual(await texts(ui,'.task-banner button'),['Try again'])
+      assert.equal(await ui.evaluate("document.body.innerText.includes('New Codex task') || !!document.querySelector('.task-reply textarea')"),false)
+      await ui.capture('saved-codex-busy')
+      await ui.click('.task-banner button','Try again')
+    }
     if (mode === 'history-unavailable') {
       await ui.wait("document.body.innerText.includes('Codex could not find this saved conversation.')")
       await ui.click('.task-banner button', 'New Codex task')
       assert.deepEqual((await ui.calls('openTaskBox')).at(-1).args, [{ device: 'srv', runner: 'codex', newTask: true }])
     } else {
-      await ui.wait("!!document.querySelector('.task-reply textarea') && !!document.querySelector('.view-switch')")
+      await ui.wait("!!document.querySelector('.task-reply textarea') && !!document.querySelector('.tw-open-agent')")
       assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), '')
     }
     assert.deepEqual((await ui.calls('reachAct')).map(call => call.args),
-      [['srv', { what: 'take-over', task: 'codex:apply', token: 'c'.repeat(43) }]])
+      Array.from({length:mode === 'history-busy' ? 2 : 1}, () => ['srv', { what: 'take-over', task: 'codex:apply', token: 'c'.repeat(43) }]))
     assert.deepEqual(ui.errors, [])
     ui.window.destroy()
   }
@@ -5885,7 +6391,7 @@ async function checkDeviceSetupFlow(T, agent) {
     assert.equal((await ui.calls('startRunnerTask')).length, 0)
     assert.deepEqual(ui.errors, [])
   }
-  const local = await open(T, agent, 590, 'taskbox', { emptyLocal: true, taskBoxOpening: { prompt: draft } })
+  const local = await openLinked(T, agent, 590, 'taskbox', { emptyLocal: true, taskBoxOpening: { prompt: draft } })
   await local.wait("!!document.querySelector('.taskbox-installs')")
   await local.capture('new-task-empty-computer')
   await local.click('.taskbox-installs button', 'Install Codex')
@@ -5900,8 +6406,28 @@ async function checkDeviceSetupFlow(T, agent) {
   await checkDraft(local)
   local.window.destroy()
 
-  const conversation = await open(T, agent, 1024, undefined, { emptyLocal:true, localSignedOut:true })
-  await conversation.click('.workspace-nav button', 'Agents')
+  // An already open task box follows logout, browser cancel/failure and a
+  // subsequent login in Terminal. It must never submit the waiting draft.
+  const openBox = await openLinked(T, agent, 590, 'taskbox', { emptyLocal:true, localCodex:true,
+    taskBoxOpening:{ runner:'codex', folder:'D:\\togle', prompt:draft } })
+  await openBox.wait(enabled)
+  await openBox.evaluate("window.togleUITest.setLocalCodex('signed-out')")
+  await openBox.wait("document.querySelector('.taskbox-signin')?.textContent.includes('Sign in with ChatGPT')")
+  assert.equal(await openBox.evaluate(enabled), false)
+  await openBox.click('.taskbox-signin button', 'Sign in with ChatGPT')
+  await openBox.click('.taskbox-signin button', 'Cancel')
+  await openBox.wait("document.querySelector('.taskbox-signin')?.textContent.includes('Sign in with ChatGPT')")
+  await openBox.click('.taskbox-signin button', 'Sign in with ChatGPT')
+  await openBox.evaluate("window.togleUITest.finishLocalSignIn('failed')")
+  await openBox.wait("document.querySelector('.taskbox-signin')?.textContent.includes('couldn’t confirm')")
+  await openBox.evaluate("window.togleUITest.setLocalCodex('b')")
+  await openBox.wait("document.querySelector('.taskbox-connected')?.textContent.includes('Signed in to Codex')")
+  await openBox.wait(enabled)
+  await checkDraft(openBox)
+  openBox.window.destroy()
+
+  const conversation = await openLinked(T, agent, 1024, undefined, { emptyLocal:true, localSignedOut:true })
+  await openDeviceTasks(conversation)
   await conversation.wait("document.querySelectorAll('.task-row').length===5")
   await conversation.evaluate("window.togleUITest.stopTask('claude:s2','failed','Claude Code is signed out.',{signedOut:true,fix:'claude auth login'})")
   await conversation.task('Rebuild the pricing page')
@@ -5913,7 +6439,7 @@ async function checkDeviceSetupFlow(T, agent) {
   assert.deepEqual(conversation.errors, [])
   conversation.window.destroy()
 
-  const empty = await open(T, agent, 600, 'taskbox', { reach:true, agentSetup:'retry', taskBoxOpening:{prompt:draft} })
+  const empty = await openLinked(T, agent, 600, 'taskbox', { reach:true, agentSetup:'retry', taskBoxOpening:{prompt:draft} })
   await empty.wait("document.querySelector('.taskbox-device')?.textContent.includes('Choose a device')")
   assert.equal(await empty.evaluate(enabled), false)
   assert.equal(await empty.evaluate("!!document.querySelector('[aria-label=Agent]')"), false)
@@ -5949,7 +6475,7 @@ async function checkDeviceSetupFlow(T, agent) {
   assert.deepEqual([task.device,task.runner,task.expectedLogin,task.prompt], ['srv','claude','a'.repeat(32),draft])
   empty.window.destroy()
 
-  const many = await open(T, agent, 600, 'taskbox', { reach:true, agentSetup:'profiles', taskBoxOpening:{device:'srv',prompt:draft} })
+  const many = await openLinked(T, agent, 600, 'taskbox', { reach:true, agentSetup:'profiles', taskBoxOpening:{device:'srv',prompt:draft} })
   await many.wait("document.querySelector('.taskbox-pick button')?.textContent.includes('Work')")
   await many.click('.taskbox-pick button','Agent')
   await many.wait("document.querySelector('.menu')?.innerText.includes('Ready')")
@@ -5980,7 +6506,7 @@ async function checkDeviceSetupFlow(T, agent) {
   many.window.destroy()
 
   for (const remote of [false, true]) {
-    const picker = await open(T, agent, 600, 'taskbox', {
+    const picker = await openLinked(T, agent, 600, 'taskbox', {
       ...(remote ? { reach:true, liveTerminal:true, agentSetup:'hermes' } : { hermesMeters:true }),
       taskBoxOpening:{ ...(remote ? {device:'srv'} : {}), prompt:draft }
     })
@@ -6000,14 +6526,14 @@ async function checkDeviceSetupFlow(T, agent) {
     picker.window.destroy()
   }
 
-  const session = await open(T, agent, 1000, undefined, { reach:true, liveTerminal:true, agentSetup:'claude-session' })
-  await session.click('.workspace-nav button','Agents')
+  const session = await openLinked(T, agent, 1000, undefined, { reach:true, liveTerminal:true, agentSetup:'claude-session' })
+  await openDeviceTasks(session)
   await session.task('Apply the staging plan')
   await session.wait("!!document.querySelector('.claude-sign-in')")
-  await session.click('.view-switch button','Terminal')
+  await taskView(session, 'Terminal')
   await session.click('.claude-sign-in button','Sign in with Claude')
   await session.wait("!!document.querySelector('.task-login-screen input')")
-  await session.click('.view-switch button','Chat')
+  await taskView(session, 'Chat')
   await session.fill('.claude-sign-in input','temporary-code')
   await session.click('.claude-sign-in button','Confirm')
   await session.wait("!!document.querySelector('.task-reply textarea') && !document.querySelector('.claude-sign-in')")
@@ -6069,10 +6595,10 @@ async function checkTaskBoxCodexLogin(T, agent) {
 }
 
 async function checkAgentSetup(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, agentSetup: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, agentSetup: true })
+  await openTaskList(ui)
   await ui.task('Write the nightly report')
-  await ui.wait("document.querySelector('.state-chip')?.textContent.trim() === 'Setup needed'")
+  await ui.wait("document.querySelector('.tw-status b')?.textContent.trim() === 'Needs attention'")
   assert.match(await ui.evaluate("document.querySelector('.agent-setup').textContent"), /model provider on build-server.*\/model/)
   await ui.evaluate("Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async text=>{window.copiedRequest=text}})")
   await ui.wait("[...document.querySelectorAll('.agent-setup button')].some(button => button.textContent==='Copy request')")
@@ -6094,10 +6620,10 @@ async function checkAgentSetup(T, agent) {
 }
 
 async function checkRemoteApproval(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteApproval: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, remoteApproval: true })
+  await openTaskList(ui)
   await ui.task('Apply the staging plan')
-  assert.deepEqual(await texts(ui, '.task-request button'), ['Allow once', 'Refuse'])
+  assert.deepEqual(await texts(ui, '.task-request button'), ['Approve once', 'Deny'])
   assert.deepEqual(await texts(ui, '.task-request .hint'), ['/work/infra'])
   assert.deepEqual(await texts(ui, '.task-request .approval-host'), ['On build-server'])
   await ui.capture('remote-approval-host')
@@ -6108,10 +6634,10 @@ async function checkRemoteApproval(T, agent) {
   await ui.wait("!!document.querySelector('.task-request')")
   assert.deepEqual(await ui.calls('reachAct'), [])
   await ui.evaluate("window.togleUITest.failNext('reachAct')")
-  await ui.click('.task-request button', 'Allow once')
+  await ui.click('.task-request button', 'Approve once')
   await ui.wait("document.querySelector('.task-panel [role=alert]')?.textContent.includes('It did not answer')")
-  assert.deepEqual(await texts(ui, '.task-request button'), ['Allow once', 'Refuse'])
-  await ui.click('.task-request button', 'Allow once')
+  assert.deepEqual(await texts(ui, '.task-request button'), ['Approve once', 'Deny'])
+  await ui.click('.task-request button', 'Approve once')
   await ui.wait("!document.querySelector('.task-request') && document.querySelector('.remote-answer')?.textContent === 'Approval sent to build-server.'")
   assert.deepEqual((await ui.calls('reachAct')).map(call => call.args), [['srv', { what: 'allow-once', task: 'codex:apply', request: 'r1', token: 'a'.repeat(43) }]])
   assert.deepEqual(ui.errors, [])
@@ -6119,19 +6645,19 @@ async function checkRemoteApproval(T, agent) {
 }
 
 async function checkRemoteRefusal(T, agent) {
-  const ui = await open(T, agent, 460, undefined, { reach: true, remoteApproval: true })
+  const ui = await openLinked(T, agent, 460, undefined, { reach: true, remoteApproval: true })
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     await ui.task('Apply the staging plan')
     await ui.capture('remote-approval-narrow')
     assert.ok(await ui.evaluate(`(() => {
-      const host = document.querySelector('.task-header .crumb-place .crumb-words')
-      const actions = document.querySelector('.task-header .task-actions').getBoundingClientRect()
-      const title = document.querySelector('.task-title h2').getBoundingClientRect()
-      return host.scrollWidth <= host.clientWidth + 1 && title.width >= 80 &&
-        title.right <= actions.left && actions.right <= innerWidth
+      const host = document.querySelector('.tw-intro .tw-who')
+      const actions = document.querySelector('.tw-toolbar').getBoundingClientRect()
+      const title = document.querySelector('.tw-intro h2').getBoundingClientRect()
+      return host.innerText.includes('build-server') && host.scrollWidth <= host.clientWidth + 1 && title.width >= 80 &&
+        title.top >= actions.bottom && actions.right <= innerWidth && title.right <= innerWidth
     })()`), 'there is room for the host name, session title and controls on a narrow approval')
-    await ui.click('.task-request button', 'Refuse')
+    await ui.click('.task-request button', 'Deny')
     await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachAct')")
     assert.deepEqual((await ui.calls('reachAct'))[0].args, ['srv', {
       what: 'refuse-approval', task: 'codex:apply', request: 'r1', token: 'a'.repeat(43)
@@ -6144,16 +6670,16 @@ async function checkRemoteRefusal(T, agent) {
 }
 
 async function checkRemoteConnectorApproval(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteApproval: true, remoteConnector: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, remoteApproval: true, remoteConnector: true })
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openTaskList(ui)
     await ui.task('Post a test comment')
     assert.deepEqual(await texts(ui, '.task-request h3'), ['Atlassian · Add Comment To Jira Issue'])
     assert.deepEqual(await texts(ui, '.task-request .task-command'), [JSON.stringify({
       issueIdOrKey: 'DEMO-17', commentBody: 'The test build passed.\nPlease review the changes.'
     })])
-    assert.deepEqual(await texts(ui, '.task-request button'), ['Allow once', 'Refuse'])
-    await ui.click('.task-request button', 'Allow once')
+    assert.deepEqual(await texts(ui, '.task-request button'), ['Approve once', 'Deny'])
+    await ui.click('.task-request button', 'Approve once')
     await ui.wait("!document.querySelector('.task-request') && document.querySelector('.remote-answer')?.textContent === 'Approval sent to build-server.'")
     assert.deepEqual((await ui.calls('reachAct')).map(call => call.args), [['srv', { what: 'allow-once', task: 'claude:comment', request: 'r1', token: 'a'.repeat(43) }]])
     assert.deepEqual(ui.errors, [])
@@ -6163,10 +6689,10 @@ async function checkRemoteConnectorApproval(T, agent) {
 }
 
 async function checkRemoteYoloTerminal(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, remoteTerminalWait: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, liveTerminal: true, remoteTerminalWait: true })
+  await openDeviceTasks(ui)
   await ui.task('Write the nightly report')
-  await ui.click('.task-banner button', 'Open Terminal')
+  await taskView(ui,'Terminal')
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('Output sent by the VPS')")
   for (const zoom of [1, 1.25]) {
     ui.window.webContents.setZoomFactor(zoom)
@@ -6174,28 +6700,28 @@ async function checkRemoteYoloTerminal(T, agent) {
     const geometry = await ui.evaluate(`(() => {
       const pane = document.querySelector('.tasks-detail')
       const toggle = document.querySelector('.yolo-control').getBoundingClientRect()
-      const mode = document.querySelector('.view-switch').getBoundingClientRect()
+      const mode = document.querySelector('.task-destination').getBoundingClientRect()
       return { width: toggle.width, right: mode.right, paneRight: pane.getBoundingClientRect().right, overflow: pane.scrollWidth - pane.clientWidth }
     })()`)
     assert.ok(geometry.width < 110, 'YOLO on stays compact with Terminal open')
-    assert.ok(geometry.right <= geometry.paneRight, 'the view switch stays within the task panel')
+    assert.ok(geometry.right <= geometry.paneRight, 'the destination button stays within the task panel')
     assert.equal(geometry.overflow, 0, 'Terminal does not cause horizontal scrolling in the task panel')
   }
   ui.window.webContents.setZoomFactor(1)
   await ui.paint()
-  await ui.click('.view-switch button', 'Chat')
+  await taskView(ui, 'Chat')
   await ui.task('Choose a theme')
   assert.deepEqual(await texts(ui, '.task-request button'), ['Answer in Terminal'])
   await ui.click('.task-request button', 'Answer in Terminal')
-  await ui.wait("document.querySelector('.view-switch button:last-child')?.getAttribute('aria-pressed') === 'true'")
+  await ui.wait(activeTab + " === 'Agents'")
   assert.deepEqual(await ui.calls('reachAct'), [], 'opening the question does not send an answer or an approval')
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
 }
 
 async function checkRemoteAttachments(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteFiles: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, remoteFiles: true })
+  await openTaskList(ui)
   await ui.task('Write the nightly report')
   await ui.wait("document.querySelector('.you-picture img')?.naturalWidth > 0")
   assert.deepEqual((await ui.calls('reachPicture')).map(call => call.args), [['srv', 'hermes:report', 'p'.repeat(43)]])
@@ -6228,8 +6754,8 @@ async function checkRemoteAttachments(T, agent) {
 }
 
 async function checkPictureFromAnotherProfile(T, agent) {
-  const ui = await open(T, agent, 1024)
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024)
+  await openTaskList(ui)
   const file = 'C:\\Users\\Ana\\other-profile\\pasted\\paste-20261130.png'
   const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
   const task = { key: 'claude:other', runner: 'claude', title: 'Shared local history', mine: true, terminal: false, state: 'idle', line: '',
@@ -6242,12 +6768,14 @@ async function checkPictureFromAnotherProfile(T, agent) {
 }
 
 async function checkYoloAndReconnect(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, yolo: true, remoteUsage: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, yolo: true, remoteUsage: true })
   const toggle = 'button[aria-label="YOLO mode"]'
   const confirmation = '[role="dialog"][aria-label="Enable YOLO mode"]'
   const pressed = enabled => `document.querySelector('${toggle}')?.getAttribute('aria-pressed') === '${enabled}'`
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.task('Add the status column')
+  assert.equal(await ui.evaluate(`!!document.querySelector('${toggle}')`), false)
+  await taskView(ui,'Terminal')
   await ui.wait(pressed(false))
   const buttonGeometry = `(() => {
     const button = document.querySelector('${toggle}')
@@ -6271,32 +6799,39 @@ async function checkYoloAndReconnect(T, agent) {
   assert.equal(await ui.evaluate(`document.querySelector('${toggle}').title`), 'Continue this session in Togle to enable YOLO.')
   assert.deepEqual(await ui.evaluate(buttonGeometry), local, 'an unavailable local session keeps the YOLO control in the same place')
 
+  await openDeviceTasks(ui)
   await ui.task('Write the nightly report')
   const usage = '.task-device[aria-label="Agent tasks on build-server"] .agent-usage-list'
   await ui.click(usage + ' summary', 'Agent usage')
+  await ui.wait(`document.querySelector(${JSON.stringify(usage)})?.textContent.includes('35%')`)
+  await ui.click(usage + ' .usage-account-fold > summary .agent-mark', 'Hermes')
   await ui.wait(`document.querySelector(${JSON.stringify(usage)})?.textContent.includes('Kimi API')`)
-  await ui.wait("document.querySelector('.task-log')?.textContent.includes('I reviewed the chart colors')")
+  await ui.wait(`document.querySelector(${JSON.stringify(usage)})?.textContent.includes('OpenAI weekly 35% used')`)
   assert.deepEqual(await ui.evaluate(buttonGeometry), local, 'YOLO uses the same size and position on local and remote tasks')
   await ui.click(toggle, 'YOLO off')
   await ui.click(confirmation + ' button', 'Enable YOLO')
   await ui.wait(pressed(true))
   assert.deepEqual((await ui.calls('reachAct')).map(call => call.args[1]), [{ what: 'set-yolo', task: 'hermes:report', enabled: true, token: 'y'.repeat(43) }])
+  await taskView(ui, 'Chat')
+  await ui.wait("document.querySelector('.task-log')?.textContent.includes('I reviewed the chart colors')")
   await ui.fill('.task-reply textarea', 'Keep this draft during reconnect')
   await ui.evaluate("window.togleUITest.setReachLink('connecting')")
   await ui.wait("document.querySelector('.remote-connection')?.textContent==='Reconnecting'")
-  assert.match(await ui.evaluate("document.querySelector('.task-status').textContent"), /Offline.*Updated/)
-  assert.match(await ui.evaluate("document.querySelector('.task-status .state-chip').title"), /Last reported by the host · Working/)
   assert.equal(await ui.evaluate("!!document.querySelector('.task-now')"), false, 'cached work is not live progress')
-  assert.equal(await ui.evaluate(`document.querySelector('${toggle}').disabled`), true, 'mode changes wait for a live host')
-  await ui.evaluate("document.querySelector('.task-remote-device').scrollIntoView({block:'start', behavior:'instant'})")
-  await ui.paint()
   await ui.capture('remote-chat-reconnecting')
   assert.match(await ui.evaluate("document.querySelector('.task-log').textContent"), /I reviewed the chart colors/)
-  assert.match(await ui.evaluate(`document.querySelector(${JSON.stringify(usage)})?.textContent`), /Kimi API/, 'last usage is still visible offline')
+  await openDeviceTasks(ui)
+  assert.match(await ui.evaluate("document.querySelector('.task-status').textContent"), /Offline.*Updated/)
+  assert.match(await ui.evaluate("document.querySelector('.task-status .state-chip').title"), /Last reported by the host · Working/)
+  assert.equal(await ui.evaluate(`document.querySelector('${toggle}').disabled`), true, 'mode changes wait for a live host')
+  await ui.evaluate("document.querySelector('.task-remote-device').scrollIntoView({block:'start', behavior:'instant'})")
+  await ui.wait(`document.querySelector(${JSON.stringify(usage)})?.textContent.includes('Kimi API')`)
+  await openTaskList(ui)
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), 'Keep this draft during reconnect')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply button[aria-label=\"Queue reply\"]').disabled"), false)
   await ui.evaluate("window.togleUITest.setReachLink('member')")
   await ui.wait("document.querySelector('.task-reply button[aria-label=Send]')?.disabled === false")
+  await taskView(ui,'Terminal')
   await ui.click(toggle, 'YOLO on')
   await ui.wait(pressed(false))
   assert.deepEqual(ui.errors, [])
@@ -6304,12 +6839,12 @@ async function checkYoloAndReconnect(T, agent) {
 }
 
 async function checkRemoteReplies(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, holdRemoteReplies: true })
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, holdRemoteReplies: true })
   const reply = '.task-reply textarea'
   const sent = '[...document.querySelectorAll(".task-log .you-row")].filter(row => row.textContent.includes("Run the checks"))'
   const delivery = sent + '.map(row => row.dataset.delivery)'
   const calls = 'window.togleUITest.calls().filter(call => call.name === "reachAct")'
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.task('Write the nightly report')
   await ui.wait("document.querySelector('.task-log')?.textContent.includes('I reviewed the chart colors')")
 
@@ -6357,10 +6892,10 @@ async function checkRemoteReplies(T, agent) {
   assert.match(warning, /Open Terminal.*Dismiss/)
   await ui.capture('remote-delivery-unconfirmed')
   assert.ok(await ui.evaluate(`(() => {
-    const bar = document.querySelector('.task-status')
-    const controls = bar.querySelector('.task-status-controls').getBoundingClientRect()
-    return Math.abs(bar.getBoundingClientRect().right - controls.right) < 2
-  })()`), 'model and freshness text never separate view controls from the right edge')
+    const bar = document.querySelector('.tw-toolbar')
+    const controls = bar.querySelector('[aria-label="Mark as done"]').getBoundingClientRect()
+    return bar.scrollWidth <= bar.clientWidth+1 && controls.right <= bar.getBoundingClientRect().right
+  })()`), 'the task actions stay inside the header')
   await ui.evaluate('window.togleUITest.recordRemoteReply("Run the checks")')
   await ui.wait(delivery + '.join() === "taken,taken,taken"')
   assert.equal(await ui.evaluate("!!document.querySelector('.sent-failed')"), false)
@@ -6370,8 +6905,8 @@ async function checkRemoteReplies(T, agent) {
 }
 
 async function checkOfflineReplyQueue(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true })
+  await openTaskList(ui)
   await ui.task('Write the nightly report')
   await ui.wait("document.querySelector('.task-log')?.textContent.includes('I reviewed the chart colors')")
   await ui.evaluate("window.togleUITest.setReachLink('connecting')")
@@ -6395,8 +6930,8 @@ async function checkOfflineReplyQueue(T, agent) {
 }
 
 async function checkInterruptedReplyQueue(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, holdRemoteReplies: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, holdRemoteReplies: true })
+  await openTaskList(ui)
   await ui.task('Write the nightly report')
   await ui.wait("document.querySelector('.task-log')?.textContent.includes('I reviewed the chart colors')")
   await ui.fill('.task-reply textarea', 'Save this interrupted reply')
@@ -6425,7 +6960,7 @@ async function checkSessionArchive(T, agent) {
   const manage = () => ui.click('.task-actions button', 'Manage session')
   const menu = label => ui.click('[aria-label="Manage session"] [role=menuitem]', label)
   const active = title => `[...document.querySelectorAll('.tasks-list .task-row')].some(row => row.textContent.includes(${JSON.stringify(title)}))`
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.task(local)
   await manage()
   await menu('Archive session')
@@ -6485,9 +7020,9 @@ const terminalPoint = (ui, words, column) => ui.evaluate(`(() => {
 
 async function checkRemoteTerminalClipboardAndLinks(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalLink: true, clipboardText: 'one\ntwo', platform: 'win32' })
-  await ui.click('.workspace-nav button', 'Agents')
+  await openDeviceTasks(ui)
   await ui.task('Write the nightly report')
-  await ui.click('.view-switch button', 'Terminal')
+  await taskView(ui, 'Terminal')
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('https://example.test/checks')")
   const textarea = '.terminal-view .xterm-helper-textarea'
   const press = key => ui.evaluate(`document.querySelector('${textarea}').dispatchEvent(new KeyboardEvent('keydown', {key:${JSON.stringify(key)},ctrlKey:true,bubbles:true,cancelable:true}))`)
@@ -6534,7 +7069,7 @@ async function checkRemoteTerminalClipboardAndLinks(T, agent) {
 async function checkDesktopContinue(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, desktopContinue: true })
   try {
-    await ui.click('.workspace-nav button', 'Agents')
+    await openDeviceTasks(ui)
     for (const title of ['Active terminal', 'Needs Terminal', 'Question still open']) {
       await ui.task(title)
       assert.ok(!(await texts(ui, '.task-actions button')).some(text => text === 'Continue' || text === 'Take control'))
@@ -6551,10 +7086,11 @@ async function checkDesktopContinue(T, agent) {
 }
 
 async function checkWorkingHandoff(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, workingHandoff: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, workingHandoff: true })
+  await openTaskList(ui)
   await ui.task('Review the changelog')
   await ui.wait("document.querySelector('.thread-place .task-agent')?.textContent.includes('I reviewed the chart colors')")
+  await taskView(ui,'Terminal')
   await ui.click('.task-actions button', 'Take control')
   assert.deepEqual(await ui.calls('reachAct'), [], 'taking over a working session asks first')
   await ui.click('[aria-label="Confirm takeover"] button', 'Cancel')
@@ -6569,6 +7105,7 @@ async function checkWorkingHandoff(T, agent) {
   assert.deepEqual(await ui.calls('reachAct'), [])
   await ui.click('.task-actions button', 'Take control')
   await ui.click('[aria-label="Confirm takeover"] button', 'Stop turn and take control')
+  await taskView(ui,'Chat')
   await ui.wait("!!document.querySelector('.task-reply textarea')")
   assert.deepEqual((await ui.calls('reachAct')).at(-1).args, ['srv', {
     what: 'take-over', task: 'claude:working', token: 'h'.repeat(43), interrupt: true
@@ -6587,8 +7124,8 @@ async function checkWorkingHandoff(T, agent) {
 }
 
 async function checkSavedSessionFolderReview(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, savedFolderReview: true, liveTerminal: true })
-  await ui.click('.workspace-nav button', 'Agents')
+  const ui = await openLinked(T, agent, 1024, undefined, { reach: true, savedFolderReview: true, liveTerminal: true })
+  await openDeviceTasks(ui)
   await ui.task('Saved Claude conversation')
   const prompt = "document.querySelector('.folder-trust-review .xterm-rows')?.textContent.includes('Trust this folder?')"
   await ui.click('.task-actions button', 'Continue')
@@ -6606,6 +7143,7 @@ async function checkSavedSessionFolderReview(T, agent) {
   ui.window.webContents.sendInputEvent({ type: 'char', keyCode: 'y' })
   await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].input === 'y')")
   await ui.click('.folder-trust-review button', 'Continue session')
+  await taskView(ui, 'Chat')
   await ui.wait("!!document.querySelector('.task-reply textarea')")
   assert.deepEqual((await ui.calls('reachAct')).map(call => call.args),
     Array.from({ length: 3 }, () => ['srv', { what: 'take-over', task: 'claude:saved', token: 'r'.repeat(43) }]))
@@ -6615,20 +7153,20 @@ async function checkSavedSessionFolderReview(T, agent) {
 }
 
 async function checkCodexQuestions(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await openLinked(T, agent, 1024)
   const key = 'codex:async-questions'
   const questions = ['Which VPS?', 'Which phone?', 'Anything else?'].map((title, i) => ({
     id: JSON.stringify(['request_user_input_async', 'call', i]), title, options: i === 1 ? ['Android', 'iPhone'] : []
   }))
-  await ui.evaluate("localStorage.setItem('togle.taskviews', JSON.stringify({ 'codex:async-questions': 'cards' }))")
-  await ui.click('.workspace-nav button', 'Agents')
+
+  await openTaskList(ui)
   await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify({ key, runner: 'codex', title: 'Test the lab', state: 'working', terminal: false, history: { entries: [], questions } }) + ", '')")
   await ui.task('Test the lab')
   await ui.wait("document.querySelector('.codex-questions h3')?.textContent==='Codex has 3 questions'")
   await ui.fill('.task-reply textarea', 'my ordinary chat draft')
   await ui.fill('.codex-questions input', 'ssh TSO')
   await ui.click('.workspace-nav button', 'Tasks')
-  await ui.click('.workspace-nav button', 'Agents')
+  await openTaskList(ui)
   await ui.wait("document.querySelector('.codex-questions input')?.value==='ssh TSO'")
   await ui.click('.codex-questions button', 'Reply')
   await ui.wait("document.querySelector('.codex-questions p')?.textContent==='Which phone?'")
@@ -6669,10 +7207,17 @@ app.whenReady().then(async () => {
     await go(checkPictures)
     await go(checkPictureFromAnotherProfile)
     await go(checkReplyDock)
+    await go(checkPinnedPrompt)
     await go(checkRail)
     await go(checkQuote)
     await go(checkInterrupt)
     await go(checkKept)
+    await go(checkTerminalErrorScope)
+    await go(checkDevCodexRestore)
+    await go(checkCodexPrimaryTerminal)
+    await go(checkTaskReview)
+    await go(checkTaskNavigation)
+    await go(checkChatProgress)
     await go(checkViewsKept)
     await go(checkSentTicks)
     await go(checkSecret)
@@ -6688,9 +7233,11 @@ app.whenReady().then(async () => {
     await go(checkNoChanges)
     await go(checkTaskBoxWaits)
     await go(checkTaskBoxAccounts)
+    await go(checkAccountNames)
     await go(checkWaitingActions)
     await go(checkAgentUpgrade)
     await go(checkFolderTerminal)
+    await go(checkLocalCodexLogin)
     await go(checkRemoteCodexLogin)
     await go(checkSavedCodexLogin)
     await go(checkDeviceSetupFlow)
@@ -6754,7 +7301,7 @@ app.whenReady().then(async () => {
     await go(checkF8Attachment)
     await go(checkUsageNavigation)
     await go(checkChatLinksAndAgentUsage)
-    console.log('Agents screen: list, requests, danger mark, stop and second press, reply, continue, take over, new task, narrow layout, the question before quitting, the notice, the to-do list, no See changes anywhere, the task box, a signed-out agent, a task in a terminal of its own, the offer to change keys, the agents in Settings, other devices’ tasks with Settings → Devices, and the window with main slow to answer passed')
+    console.log('Tasks: sessions, device and project filters, combined usage, requests, danger mark, stop and second press, reply, continue, take over, new task, narrow layout, the question before quitting, the notice, the to-do list, no See changes anywhere, the task box, a signed-out agent, a task in a terminal of its own, the offer to change keys, the agents in Settings, other devices’ tasks with Settings → Devices, and the window with main slow to answer passed')
     clearTimeout(timeout)
     app.quit()
   } catch (error) {

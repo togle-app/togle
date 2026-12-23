@@ -787,6 +787,7 @@ test('Linux terminal history and agent usage are explicit read-only grants for p
   const report = await phone.readPhoneReport(hostId, { kind: 'usage' })
   assert.deepEqual(report.agents.map(agent => agent.runner), ['codex'], 'usage includes the installed agent without shared sessions')
   assert.equal(report.agents[0].usage.limits[0].usedPercent, 17)
+  assert.deepEqual(report.agents[0].usage.measured, {kind:'tokens',period:'7d',total:34}, 'an authorized phone can add the exact measurement')
   assert.equal(snapshot().canAct, false)
 
   hold = true

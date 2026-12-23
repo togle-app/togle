@@ -140,6 +140,7 @@ const api: TogleApi = {
 
 
   runnerStatus: (folder, preflight) => ipcRenderer.invoke('runners:status', folder, preflight),
+  devAgentHomes: terminal => ipcRenderer.invoke('dev:agent-homes', terminal),
   runnerUsage: (runner, sessionId) => ipcRenderer.invoke('runners:usage', runner, sessionId),
   runnerLimits: runner => ipcRenderer.invoke('runners:limits', runner),
   onRunnerLimitsChanged: cb => subscribe('runners:limits-changed', cb),
@@ -147,6 +148,8 @@ const api: TogleApi = {
   agentCatalog: () => ipcRenderer.invoke('runners:agent-catalog'),
   agentSignInChoices: (runner) => ipcRenderer.invoke('runners:sign-in-choices', runner),
   signInAgent: (runner, method) => ipcRenderer.invoke('runners:sign-in', runner, method),
+  cancelCodexSignIn: runner => ipcRenderer.invoke('runners:cancel-codex-sign-in', runner),
+  continueCodexSession: (key, expectedLogin) => ipcRenderer.invoke('runners:continue-codex', key, expectedLogin),
   editCodingAgent: (id, command) => ipcRenderer.invoke('runners:edit-agent', id, command),
   openSessionShell: key => ipcRenderer.invoke('runners:session-shell', key),
   terminalPanes: key => ipcRenderer.invoke('runners:terminal-panes', key),

@@ -11,37 +11,52 @@ import {
   View,
 } from 'react-native';
 import { deviceStore } from './account';
-import {taskAge, type TaskRow} from '../../src/shared/task-list';
+import {remoteTaskKey} from '../../src/shared/reach';
+import type {TodoItem} from '../../src/shared/todo';
+import type {TaskRecord, TaskRow} from '../../src/shared/task-list';
+import type {Device,Task} from './device-client';
+import {TaskRecordRow, taskTarget, useTaskClock} from './SessionRows';
 import {useTaskFeed} from './TaskViews';
-import {TaskEntry, TaskList, waitingHint, type WaitingItem} from './TaskList';
-import type { Device, Task } from './device-client';
-import { agentName, Icon } from './icons';
-import { Button, ErrorMessage, Sheet, useTheme } from './ui';
+import {ReviewActions, ReviewHeading, useCompletion} from './TaskReview';
+import {TaskList} from './TaskList';
+import {useWork} from './Work';
+import {Icon} from './icons';
+import {Button, ErrorMessage, Sheet, useTheme} from './ui';
 
-type Item = { id: string; title: string; done: boolean };
+type Item = { id:string; title:string; done:boolean; session?:string };
 const storageKey = 'personal-todos-v1';
 
 function isItem(value: unknown): value is Item {
   if (!value || typeof value !== 'object') return false;
   const item = value as Partial<Item>;
-  return typeof item.id === 'string' && typeof item.title === 'string' && typeof item.done === 'boolean';
+  return typeof item.id === 'string' && typeof item.title === 'string' && typeof item.done === 'boolean' &&
+    (item.session===undefined || typeof item.session==='string' && item.session.startsWith('remote:'));
 }
+export type TodoActions = {
+  add(title:string):boolean;
+  assign(host:Device,task:Task):boolean;
+  done(id:string,value:boolean):void;
+};
 
-export type TodoActions = { add(title: string): boolean };
-
-export function Todo({
-  actions,
-  userId,
-  waiting,
-  onOpen,
-}: {
-  userId: string;
-  actions?: React.Ref<TodoActions>;
-  waiting: WaitingItem[];
-  onOpen(host: Device, task: Task): void;
+export function Todo({actions,userId,onOpen,active=true,devices=[],connection,onPeek,records=[],onAssignments}:{
+  userId:string;
+  active?:boolean;
+  actions?:React.Ref<TodoActions>;
+  devices?:Device[];
+  connection?:React.ReactNode;
+  onOpen(host:Device,task:Task):void;
+  onPeek?(host:Device,task:Task):void;
+  records?:TaskRecord[];
+  onAssignments?(items:TodoItem[]):void;
 }) {
-  const { s, colors } = useTheme();
-  const feed = useTaskFeed(waiting,onOpen);
+  const {s,colors} = useTheme();
+  const feed=useTaskFeed();
+  const work=useWork();
+  const now=useTaskClock(active);
+  const [reading,read] = useState<string>();
+  useEffect(()=>{if (!active) read(undefined);},[active]);
+  const detail = records.find(row=>row.id===reading);
+  const completion=useCompletion(detail && {row:detail,markLocal:done});
   const [added,setAdded] = useState(0);
   const [options,showOptions] = useState(false);
   const { width, fontScale } = useWindowDimensions();
@@ -117,18 +132,30 @@ export function Todo({
     }
   }
 
-  function addTitle(value: string) {
+  useEffect(()=>{
+    onAssignments?.((items ?? []).flatMap((item,line)=>item.session ? [{
+      workId:'phone/'+item.id,line,text:item.title,done:item.done,task:item.session,
+    }] : []));
+  },[items,onAssignments]);
+
+  function addTitle(value: string, session?:string) {
     const title = value.trim();
     if (!latest.current || !title) return false;
     const id =
       Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-    change(list => [{ id, title, done: false }, ...list]);
+    change(list => [{ id, title, done: false, ...(session && {session}) }, ...list]);
     setAdded(n=>n+1);
     return true;
   }
-
-  // A reviewed Geni finding uses this same list and serialized phone writer.
-  useImperativeHandle(actions, () => ({ add: addTitle }));
+  function done(id:string,value:boolean) {
+    change(list=>list.map(item=>item.id===id ? {...item,done:value} : item));
+  }
+  // Linking on a phone is explicit, just like saving a new personal task.
+  useImperativeHandle(actions,()=>({add:addTitle,done,assign:(host,task)=>{
+    const key = remoteTaskKey(host.device,task.key);
+    if (latest.current?.some(item=>item.session===key)) return true;
+    return addTitle(task.title,key);
+  }}));
 
   function add() {
     if (!addTitle(draftText.current)) return;
@@ -149,43 +176,33 @@ export function Todo({
     closeMenu();
   }
 
-  const rows:TaskRow<React.ReactNode>[] = [];
-  for (const pending of feed.remaining) {
-    const {host,task,request,reply} = pending;
-    const name = agentName(task.agent);
-    const age = taskAge(task.updatedAt);
-    const hint = waitingHint(pending);
-    const action = reply ? 'Reply' : 'Open';
-    rows.push({id:JSON.stringify([host.device,task.key,request?.id]),kind:'waiting',
-      text:[task.title,name,host.name,'Needs input',hint].join(' '),content:
-      <View style={styles.waiting}>
-        <View style={[styles.circle,styles.mark,{borderColor:colors.wait,borderTopColor:colors.line}]}/>
-        <View style={s.grow}>
-          <View style={styles.row}>
-            <Text style={[s.text,s.grow]}>{task.title}</Text>
-            {!!age && <Text style={s.meta}>{age}</Text>}
-          </View>
-          <Text style={s.secondary} numberOfLines={3}>
-            <Text style={{color:colors.wait}}>Needs input</Text> · {hint}
-          </Text>
-          <Text style={s.meta}>{name} · {host.name}</Text>
-        </View>
-        <Pressable accessibilityRole="button" accessibilityLabel={(reply?'Reply to ':'Open ')+task.title} style={styles.action}
-          onPress={()=>onOpen(host,task)}>
-          <Text style={[styles.caption,s.label,{backgroundColor:colors.bg}]}>{action}</Text>
-        </Pressable>
-      </View>});
+  function open(row:TaskRecord) {
+    Keyboard.dismiss();
+    const target=taskTarget(row,devices);
+    if (target) onOpen(target.host,target.task);
+    else read(row.id);
   }
-  for (const item of items ?? []) {
-    rows.push({id:'local/'+item.id,text:item.title+' On this phone',kind:item.done?'resolved':'open',content:
-      <TaskEntry title={item.title} done={item.done} start={feed.start}
-        detail={item.done?'Resolved · On this phone':'On this phone'}
-        press={()=>change(list=>list.map(current=>current.id===item.id?{...current,done:!current.done}:current))}>
-        <Pressable accessibilityRole="button" accessibilityLabel={'Options for '+item.title}
-          android_ripple={{color:colors.line,borderless:true,radius:22}} style={styles.icon} onPress={()=>setMenu(item)}>
-          <Icon name="more" color={colors.ink} size={18}/>
-        </Pressable>
-      </TaskEntry>});
+  const destination=work?.destination;
+  const followed=useRef<typeof destination>(undefined);
+  useEffect(()=>{
+    if (!active || destination?.page!=='tasks' || !destination.workId || followed.current===destination) return;
+    const row=records.find(item=>item.item.workId===destination.workId || item.item.task===destination.workId);
+    if (row) {followed.current=destination;open(row);}
+  });
+  const rows:TaskRow<React.ReactNode>[] = records.map(row=>{
+    const target=taskTarget(row,devices);
+    const local=row.item.workId?.startsWith('phone/') && items?.find(item=>'phone/'+item.id===row.item.workId);
+    return {...row,content:<TaskRecordRow row={row} active={active} now={now} open={()=>open(row)}
+      options={local ? ()=>setMenu(local) : undefined}
+      preview={target && onPeek ? ()=>onPeek(target.host,target.task) : undefined}/>};
+  });
+  for (const [line,item] of (items ?? []).entries()) {
+    if (item.session) continue;
+    const row:TaskRecord = {id:'local/'+item.id,item:{line,text:item.title,done:item.done},
+      changed:0,kind:item.done?'resolved':'open',text:item.title+' On this phone',summary:'',label:item.done?'Done':'To do'};
+    rows.push({...row,content:<TaskRecordRow row={row} active={active} now={now}
+      open={()=>setMenu(item)} options={()=>setMenu(item)}
+      toggle={()=>change(list=>list.map(current=>current.id===item.id?{...current,done:!current.done}:current))}/>});
   }
   const composer = <View style={[styles.add,{borderColor:colors.line,backgroundColor:colors.surface}]}>
     <Pressable accessibilityRole="button" accessibilityLabel="Task options" accessibilityState={{expanded:options}}
@@ -205,6 +222,7 @@ export function Todo({
               title="Clear list"
               link
               onPress={() => {
+                showOptions(false);
                 Alert.alert(
                   'Clear local tasks?',
                   'This removes all local tasks saved on this phone.',
@@ -221,6 +239,7 @@ export function Todo({
             />
   );
   const notice = <>
+        {connection}
         <ErrorMessage message={error} />
         {!!failedWrite && (
           <Button
@@ -246,7 +265,16 @@ export function Todo({
         )}
   </>;
   return <>
-    <TaskList feed={feed} rows={rows} tools={tools} notice={notice} composer={composer} added={added}/>
+    <TaskList feed={feed} rows={rows} notice={notice} composer={composer} added={added} active={active}/>
+    {active && detail && <Sheet onClose={()=>read(undefined)}>
+      <ReviewHeading row={detail} active={active}/>
+      {!!detail.link && <Text style={s.secondary}>This session is unavailable. Your task is still here.</Text>}
+      <ReviewActions row={detail} completion={completion}/>
+      {!detail.link && !detail.item.done && feed.start && <Button title="Start with an agent" onPress={()=>{
+        read(undefined);feed.start?.(detail.item.text);
+      }}/>}
+      <Button link title="Close" onPress={()=>read(undefined)}/>
+    </Sheet>}
     <Sheet open={options} onClose={()=>showOptions(false)}>
       <Text style={s.h2}>Task options</Text>
       {!!feed.start && <Button title="Start with an agent" onPress={()=>{
@@ -257,6 +285,7 @@ export function Todo({
         showOptions(false);
         feed.schedule(draft.trim());
       }}/>
+      {tools}
       <Button title="Cancel" link onPress={()=>showOptions(false)}/>
     </Sheet>
       <Sheet open={!!menu} onClose={closeMenu}>
@@ -267,6 +296,12 @@ export function Todo({
             </Text>
             {edit === undefined ? (
               <>
+                <Button title={menu.done?'Reopen task':'Mark as done'} primary={!menu.done} onPress={()=>{
+                  done(menu.id,!menu.done);closeMenu();
+                }}/>
+                {!menu.done && !menu.session && feed.start && <Button title="Start with an agent" onPress={()=>{
+                  closeMenu();feed.start?.(menu.title);
+                }}/>}
                 <Button
                   title="Edit task"
                   onPress={() => setEdit(menu.title)}
@@ -319,15 +354,9 @@ export function Todo({
 }
 
 const styles = StyleSheet.create({
-  row:{flexDirection:'row',alignItems:'center',gap:6},
   add:{flexDirection:'row',alignItems:'center',borderRadius:9,borderWidth:1,marginBottom:6},
   field:{minHeight:44,paddingHorizontal:0,paddingVertical:9},
   narrow:{fontSize:14},
   icon:{height:44,width:40,alignItems:'center',justifyContent:'center'},
-  action:{minHeight:44,justifyContent:'center',alignItems:'center'},
-  caption:{borderRadius:7,paddingVertical:5,paddingHorizontal:9,overflow:'hidden'},
-  waiting:{flexDirection:'row',alignItems:'center',gap:10,paddingVertical:8},
-  mark:{alignSelf:'flex-start',marginTop:3},
   inlineAction:{alignSelf:'flex-start'},
-  circle:{width:16,height:16,borderRadius:8,borderWidth:1.5,alignItems:'center',justifyContent:'center'},
 });

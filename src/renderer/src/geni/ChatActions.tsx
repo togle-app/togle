@@ -80,7 +80,7 @@ export function Checks({ initial }: { initial?: CheckFrequency }) {
     </>}
     {problem && <p className="g-note">{problem}</p>}
     <div className="g-actions g-sticky">
-      <button className="link" onClick={() => client.show('todo')}>Open To-do</button>
+      <button className="link" onClick={() => client.show('todo')}>Open Tasks</button>
       <button className="primary" disabled={state.busy || !!problem} onClick={() => void save()}>{action}</button>
     </div>
   </>

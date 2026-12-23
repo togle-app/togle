@@ -1,3 +1,5 @@
+mod attach;
+mod dev_server;
 use anyhow::{Context, Result};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -7,23 +9,9 @@ use togle_session::{Action, Reply, SecretText};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let endpoint = args.next().map(PathBuf::from).context(
-        "Usage: togle-native-host <endpoint> <serve|list|start|shell|read|screen|input|stop|codex-start|codex-login|chat|update-work|shutdown>",
+        "Usage: togle-native-host <endpoint> <serve|list|start|shell|read|screen|attach|input|finish|stop|codex-start|codex-login|chat|update-work|shutdown>",
     )?;
     let action = args.next().context("Missing action")?;
-    if endpoint == std::path::Path::new("profile-adapter") && action == "serve" {
-        let provider = match argument(args.next(), "agent")?.as_str() {
-            "claude" => togle_session::Provider::Claude,
-            "hermes" => togle_session::Provider::Hermes,
-            _ => anyhow::bail!("Unknown ACP profile agent"),
-        };
-        let id = argument(args.next(), "profile ID")?;
-        let folder = args
-            .next()
-            .map(PathBuf::from)
-            .context("Pass the project folder")?;
-        anyhow::ensure!(args.next().is_none(), "Unexpected ACP profile arguments");
-        return togle_native_host::run_profile_adapter(provider, &id, &folder);
-    }
     if action == "serve" {
         return Ok(serve(&endpoint)?);
     }
@@ -75,6 +63,22 @@ fn main() -> Result<()> {
         };
         anyhow::ensure!(args.next().is_none(), "Unexpected workspace copy arguments");
         println!("{}", togle_native_host::copy_workspace(&path, restore)?);
+        return Ok(());
+    }
+    if action == "prepare-checklist-copy" {
+        let source = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the original checklist")?;
+        let output = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the path for the new checklist copy")?;
+        anyhow::ensure!(args.next().is_none(), "Unexpected checklist copy arguments");
+        println!(
+            "{}",
+            togle_native_host::prepare_checklist_copy(&source, &output)?
+        );
         return Ok(());
     }
     if action == "prepare-task-rollback" {
@@ -165,6 +169,19 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut client = Client::connect(&endpoint)?;
+    if action == "dev-vps-setup" {
+        anyhow::ensure!(
+            args.next().is_none(),
+            "Pass setup through private standard input"
+        );
+        return dev_server::handle(&mut client);
+    }
+    if action == "attach" {
+        let session = session_id(args.next())?;
+        let pid: u32 = argument(args.next(), "agent process ID")?.parse()?;
+        anyhow::ensure!(args.next().is_none(), "Expected attach <session> <pid>");
+        return attach::run(client, session, pid);
+    }
     let reply = match action.to_str() {
         Some("status") => client.call(Action::HostInfo)?,
         Some("update-work") => {
@@ -181,6 +198,11 @@ fn main() -> Result<()> {
             client.call(Action::ReviewHostUpdate)?
         }
         Some("geni-ai-status") => client.call(Action::GeniConnection)?,
+        Some("geni-use-profile") => {
+            let profile = argument(args.next(), "the local Codex profile ID")?;
+            anyhow::ensure!(args.next().is_none(), "Pass only the local profile ID");
+            client.call(Action::UseGeniProfile { profile })?
+        }
         Some("geni-ai-connect") => {
             let model = argument(args.next(), "OpenAI model ID")?;
             anyhow::ensure!(args.next().is_none(), "Pass the key through standard input");
@@ -207,22 +229,61 @@ fn main() -> Result<()> {
             invitation: read_secret("Invitation from your replacement computer")?,
             replace: true,
         })?,
-        Some("device-agent-access") => {
+        Some(
+            command @ ("device-agent-access"
+            | "device-chat-access"
+            | "device-terminal-access"
+            | "device-geni-access"
+            | "device-geni-history"
+            | "device-geni-checks"
+            | "device-task-access"
+            | "device-inbox-access"
+            | "device-inbox-chat"
+            | "device-inbox-agents"
+            | "device-github-agents"
+            | "device-calendar-agents"
+            | "device-calendar-access"
+            | "device-group-access"
+            | "device-schedule-access"
+            | "device-create-schedules"
+            | "device-task-creation-access"),
+        ) => {
             let device = argument(args.next(), "paired device ID")?;
             let enabled = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
                 Some("on") => true,
                 Some("off") => false,
-                _ => anyhow::bail!("Choose on or off for agent setup access"),
+                _ => anyhow::bail!("Choose on or off for access to the project"),
             };
             anyhow::ensure!(args.next().is_none(), "Pass only a device ID and on or off");
-            client.call(Action::SetDeviceWorkspace {
-                device,
-                view: togle_session::WorkspaceView::AgentSetup,
-                enabled,
+            client.call(match command {
+                "device-chat-access" => Action::SetDeviceChat { device, enabled },
+                "device-terminal-access" => Action::SetDeviceTerminal { device, enabled },
+                "device-geni-access" => Action::SetDeviceGeni { device, enabled },
+                "device-geni-history" => Action::SetDeviceGeniHistory { device, enabled },
+                "device-geni-checks" => Action::SetDeviceChecks { device, enabled },
+                _ => Action::SetDeviceWorkspace {
+                    device,
+                    view: match command {
+                        "device-task-access" => togle_session::WorkspaceView::Tasks,
+                        "device-inbox-access" => togle_session::WorkspaceView::Inbox,
+                        "device-inbox-chat" => togle_session::WorkspaceView::InboxChat,
+                        "device-inbox-agents" => togle_session::WorkspaceView::InboxAgents,
+                        "device-github-agents" => togle_session::WorkspaceView::GithubAgents,
+                        "device-calendar-agents" => togle_session::WorkspaceView::CalendarAgents,
+                        "device-calendar-access" => togle_session::WorkspaceView::Calendar,
+                        "device-group-access" => togle_session::WorkspaceView::GroupChanges,
+                        "device-schedule-access" => togle_session::WorkspaceView::ScheduleControl,
+                        "device-create-schedules" => togle_session::WorkspaceView::ScheduleCreation,
+                        "device-task-creation-access" => togle_session::WorkspaceView::TaskCreation,
+                        _ => togle_session::WorkspaceView::AgentSetup,
+                    },
+                    enabled,
+                },
             })?
         }
         Some("list") => client.call(Action::List)?,
-        Some("resume-acp") => client.call(Action::ResumeAcp {
+        Some("tasks") => client.call(Action::Tasks)?,
+        Some("resume-cli") => client.call(Action::ResumeCli {
             session: session_id(args.next())?,
         })?,
         Some("import-tasks") => {
@@ -301,7 +362,7 @@ fn main() -> Result<()> {
             revision: None,
             history_rows: 0,
         })?,
-        Some("input" | "stop") => {
+        Some("input" | "finish" | "stop") => {
             let session = session_id(args.next())?;
             let Reply::Acquired { next_input } =
                 checked(client.call(Action::Acquire { session })?)?
@@ -321,7 +382,16 @@ fn main() -> Result<()> {
                     bytes,
                 })?
             } else {
-                client.call(Action::Stop { session })?
+                if action == "finish" {
+                    let pid = argument(args.next(), "PID")?.parse()?;
+                    client.call(Action::FinishAgent {
+                        session,
+                        sequence: next_input,
+                        pid,
+                    })?
+                } else {
+                    client.call(Action::Stop { session })?
+                }
             }
         }
         Some("shutdown") => client.call(Action::Shutdown)?,
@@ -387,6 +457,7 @@ fn print_reply(reply: Reply, out: &mut impl Write) -> Result<()> {
         }
         Reply::Chat(chat) => writeln!(out, "{}", serde_json::to_string_pretty(&chat)?)?,
         Reply::EarlierChat(chat) => writeln!(out, "{}", serde_json::to_string_pretty(&chat)?)?,
+        Reply::Tasks(tasks) => writeln!(out, "{}", serde_json::to_string_pretty(&tasks)?)?,
         Reply::GeniConnection(connection) => {
             writeln!(out, "{}", serde_json::to_string(&connection)?)?
         }
@@ -398,7 +469,8 @@ fn print_reply(reply: Reply, out: &mut impl Write) -> Result<()> {
                 )
             {
                 manager.invite = None;
-                setup.notice = Some("Copy the active invitation in Settings → Devices.".into());
+                setup.notice =
+                    Some("Open Devices in Settings to copy the active invitation.".into());
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&setup)?)?;
         }
@@ -408,6 +480,7 @@ fn print_reply(reply: Reply, out: &mut impl Write) -> Result<()> {
         info @ (Reply::HostInfo { .. } | Reply::HostUpdateReview { .. }) => {
             writeln!(out, "{}", serde_json::to_string(&info)?)?;
         }
+        Reply::InputNotice(note) => writeln!(out, "{note}")?,
         Reply::Ok | Reply::Queued => {}
         _ => anyhow::bail!("Invalid host response"),
     }

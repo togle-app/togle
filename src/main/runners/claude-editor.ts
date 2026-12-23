@@ -15,7 +15,8 @@ export const pasteLabel = formatPattern(claudeFormat.editor.pasteLabel)
  * must never be taken as evidence that another Enter is safe. */
 export function claudeEditor(screen: Terminal): string | null | undefined {
   const buffer = screen.buffer.active
-  const row = (at: number) => buffer.getLine(at)?.translateToString(true) ?? ''
+  const line = (at: number) => buffer.getLine(buffer.baseY + at)
+  const row = (at: number) => line(at)?.translateToString(true, 0, screen.cols) ?? ''
   let last = screen.rows - 1
   while (last > 0 && !row(last).trim()) last--
   if (choice.test(row(last))) return null
@@ -28,19 +29,19 @@ export function claudeEditor(screen: Terminal): string | null | undefined {
   if (top < 0 || top + 1 >= bottom) return undefined
   if (row(top).trim() !== lower.trim()) {
     // A session title can contain wide characters. Check the divider's end in terminal columns.
-    const upper = buffer.getLine(top)
+    const upper = line(top)
     if (!titledDivider.test(row(top).trim()) || upper?.getCell(lower.length - 1)?.getChars() !== '─' ||
         upper.translateToString(true, lower.length).trim()) return undefined
   }
   const first = row(top + 1)
   const marker = prompt.exec(first)
   if (!marker) return undefined
-  const empty = promptIsEmpty([first], (_, col) => !!buffer.getLine(top + 1)?.getCell(col)?.isDim())
+  const empty = promptIsEmpty([first], (_, col) => !!line(top + 1)?.getCell(col)?.isDim())
   if (empty) return top + 2 === bottom ? '' : undefined
   let draft = first.slice(marker[0].length)
   for (let i = top + 2; i < bottom; i++) {
     const next = row(i)
-    if (buffer.getLine(i)?.isWrapped) draft += next
+    if (line(i)?.isWrapped) draft += next
     else if (!next || next.startsWith('  ')) draft += '\n' + next.slice(2)
     else return undefined
   }

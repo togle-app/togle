@@ -2,7 +2,8 @@ import { connectorSignIn, declineRequest, signInChoices } from '@shared/connecto
 import { accountOf } from './account'
 import { managedProgram } from './agent-programs'
 import { CodexAccountLogin } from './codex-login'
-// Codex on this computer. Togle runs each task as a thread on Codex's shared server (its "daemon", see codex-daemon.ts) and
+// Desktop runs the --no-daemon TUI as the sole writer. Its isolated stdio client handles discovery, saved history and sign-in.
+// The shared-server path below is used on hosts that run Codex as a daemon. It runs each task as a thread on the server and
 // opens the thread's screen when someone looks at it: Codex's own terminal program, `codex --remote unix:// resume <thread>`, in
 // a terminal of Togle's own. The person has the program they know, with its keys and commands, and the thread goes on when the
 // screen is closed and when Togle quits: the server, not Togle, runs it. Togle is a second client of the server beside the
@@ -24,8 +25,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import type { AgentQuestion, ModelInfo, StepDetail, TaskHistory, TaskInfo } from '@shared/runner'
+import { CODEX_THREAD_IN_USE, type AgentQuestion, type ModelInfo, type StepDetail, type TaskHistory, type TaskInfo } from '@shared/runner'
 import type { TerminalSize } from '@shared/remote-terminal'
+import { filePathsForTerminal } from '@shared/pasted-pictures'
 import type { SessionHandoff } from '@shared/reach'
 import { askedLine, compactLine } from './session-text'
 import type { RunnerUsage } from '@shared/runner-usage'
@@ -33,6 +35,7 @@ import { codexPlan, codexThreadCost, codexThreadTokens, SessionCosts } from './u
 import { codexUsageFiles, TranscriptUsage } from './transcript-usage'
 import { cliVersion, newerVersion, upgradeBusy, upgradeChanged, upgradeProblem, type AgentUpgrade } from '@shared/agent-upgrade'
 import { daemonPid, daemonState, restartDaemon, startDaemon } from './codex-daemon'
+import { answerCodexQuestion, type CodexQuestion } from '@shared/codex-questions'
 import { codexEntries, pendingCodexQuestions } from './codex-history'
 import { codexFormat, codexItemReply, codexNotification, codexPage, codexReply, codexState as stateOf, codexThreadReply, codexTurnReply, codexWaitingFor as waitingOf } from './session-formats/codex'
 import { codexPicturePosition, readCodexPicture } from './codex-pictures'
@@ -43,12 +46,17 @@ import { type Id, JsonRpcPeer, NO_ANSWER, type PeerHandlers, RpcError, type RpcP
 import { keepJson } from './keep'
 import { endCommandsMatching, unwrapShell } from './process-tree'
 import { type Answer, TaskBase } from './task-base'
-import { cleanWords, loadPty, openTerminal, TerminalTask, type TerminalChunk } from './terminal'
+import { cleanWords, loadPty, openTerminal, refuseCommand, TerminalTask, type TerminalChunk } from './terminal'
+import { codexEditor } from './codex-editor'
+import { CODEX_REPLY_UNCONFIRMED } from '@shared/chat-delivery'
+import { HookServer, type HookVerdict } from './claude-hooks'
+import { directPermission, directPermissionFlags } from './codex-permissions'
 import type { Backend, Detected, ResumeOptions, ScreenSide, StartOptions, TaskHandle, TerminalSide, WrapRunnerCommand } from './types'
 
 export interface CodexOptions {
   /** Additional profiles run on their own app server, never the default daemon. */
   isolated?: boolean
+  directTerminal?: boolean
   /** What starts Codex, before the word `app-server`. Found on this computer when left out. */
   command?: string[]
   wrapCommand?: WrapRunnerCommand
@@ -126,7 +134,7 @@ const titleOf = (thread: Record<string, unknown>): string => text(thread.name).t
 /** A thread's id is a UUID: anything else could be read as a flag by the program it is handed to. */
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
-const infoOf = (thread: Record<string, unknown>, live: CodexTask | undefined, shared: boolean): TaskInfo => {
+const infoOf = (thread: Record<string, unknown>, live: CodexTask | DirectCodex | undefined, shared: boolean): TaskInfo => {
   const loaded = codexFormat.read.threadStatus(thread.status).type !== 'notLoaded'
   const state = live ? live.state : stateOf(thread.status)
   const title = live?.title || titleOf(thread)
@@ -142,7 +150,7 @@ const infoOf = (thread: Record<string, unknown>, live: CodexTask | undefined, sh
     updatedAt: (typeof thread.updatedAt === 'number' ? thread.updatedAt : 0) * 1000,
     // On the shared server a thread that is loaded there goes on without any window, and its screen is opened.
     ...(shared && (loaded || live) ? { job: text(thread.id) } : {}),
-    ...(state === 'waiting' && !live?.pending.length && waitingOf(thread.status) ? { waitingFor: waitingOf(thread.status) } : {})
+    ...(state === 'waiting' && !live?.pending.length ? { waitingFor: live?.waitingFor ?? waitingOf(thread.status) } : {})
   }
 }
 
@@ -179,6 +187,21 @@ const screenEnv = (base: NodeJS.ProcessEnv): Record<string, string> => {
   return { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' }
 }
 
+// Only the attached TUI gets these key bindings. Avoid features.* overrides:
+// they can request a restart of the shared server while other clients are busy.
+// Togle owns session selection and split panes. Codex still owns editing, approvals and scrolling.
+const attachedView = [
+  '-c', 'tui.keymap.global.open_agents=[]',
+  '-c', 'tui.keymap.global.leader=[]',
+  '-c', 'tui.keymap.global.toggle_side_conversation=[]'
+]
+
+class CodexDraining extends Error {
+  constructor() {
+    super('Codex is finishing running work and cannot open a new connection yet. Your conversation is saved. Try again when the work finishes.')
+  }
+}
+
 /** One screen: Codex's own program on a thread, in a terminal of Togle's own. It is over with its program, and the thread goes on. */
 class CodexScreen extends TerminalTask {
   /** How its program ended: 0 or 130 (Ctrl+C) when the person left, anything else when Codex could not open it. */
@@ -195,6 +218,238 @@ class CodexScreen extends TerminalTask {
   protected override exited(code: number, signal?: number): void {
     this.code = code
     super.exited(code, signal)
+  }
+}
+
+// The --no-daemon TUI owns the live turn. A different app-server can read
+// its saved messages, but cannot tell when it is working or accept its input.
+export class DirectCodex extends CodexScreen implements ScreenSide {
+  protected override releases = true
+  readonly takesWordsWhileWorking = true
+  private activity?: 'working' | 'idle'
+  private workRevision = 0
+  private editing = false
+  private keys = 0
+  private inspecting = false
+  private leaving?: Promise<void>
+  private readonly readQuestions?: (count: number) => Promise<CodexQuestion[]>
+  private queued = 0
+  private retained = false
+  private queueRevision = 0
+  private retryRead?: ReturnType<typeof setTimeout>
+  private answering?: string
+
+  protected override readonly supportsYolo: boolean
+
+  constructor(...args: [...ConstructorParameters<typeof CodexScreen>, permissions?: boolean, readQuestions?: DirectCodex['readQuestions']]) {
+    const [id, title, folder, term, told, gone, screenId, permissions = false, readQuestions] = args
+    super(id, title, folder, term, told, gone, screenId)
+    this.supportsYolo = permissions
+    this.readQuestions = readQuestions
+    this.screenBuffer.onTitle(title => {
+      if (!this.open) return
+      if (title === 'Ready') {
+        this.activity = 'idle'
+        if (this.retained) this.queueChanged(0)
+      }
+      else if (title === 'Working' || title === 'Starting' || title === 'Compacting') {
+        this.activity = 'working'
+        if (title !== 'Starting') this.workRevision++
+      }
+      else return
+      if (!this.waitingFor) this.setBase(this.activity)
+    })
+    this.onOutput(() => { void this.observe() })
+  }
+
+  async permission(event: Record<string, unknown>, gone: AbortSignal): Promise<HookVerdict> {
+    if (!this.supportsYolo || !this.open || this.leaving || gone.aborted) return null
+    const request = directPermission(event, this.job, this.folder)
+    if (!request) return null
+    const cancel = () => this.dropRequest(request.id, 'cancelled')
+    gone.addEventListener('abort', cancel, { once: true })
+    try {
+      const answer = await this.ask(request, { autoApprove: true, reviewRemotely: true })
+      if (gone.aborted || !this.open || this.leaving || answer.kind !== 'decision') return null
+      return answer.decision === 'allow-once' ? { behavior: 'allow' } :
+        { behavior: 'deny', message: 'The user declined this request in Togle.' }
+    } finally { gone.removeEventListener('abort', cancel) }
+  }
+
+  protected override exited(code: number, signal?: number) {
+    this.queueChanged(0)
+    this.cancelRequests()
+    if (this.yolo?.enabled) this.setYolo()
+    super.exited(code, signal)
+  }
+
+  // Follow-ups are separate from approval hooks. Read structured IDs and choices
+  // only when the attached TUI advertises a live question. A late read cannot
+  // reopen a question after a native answer, another turn or a terminal exit.
+  private queueChanged(count: number, working = false) {
+    // Sending from the main prompt hides the entire native queue, even
+    // when just one question was answered. Keep verified siblings only for
+    // this working turn and recheck their IDs before accepting an answer.
+    if (!count && working && this.retained) {
+      this.queued = 0
+      return
+    }
+    if (count === this.queued && !(this.retained && !count)) return
+    this.retained = false
+    this.queued = count
+    const revision = ++this.queueRevision
+    clearTimeout(this.retryRead)
+    for (const request of this.pending) {
+      if (request.codexFollowup && request.id !== this.answering) this.dropRequest(request.id, 'cancelled')
+    }
+    if (count && this.readQuestions) void this.loadQuestions(count, revision, 0)
+  }
+
+  private async loadQuestions(count: number, revision: number, attempt: number) {
+    const questions = await this.readQuestions!(count).catch(() => [])
+    if (!this.open || this.leaving || revision !== this.queueRevision) return
+    if (questions.length !== count) {
+      // The PTY redraw can precede the saved turn. Leave the native prompt
+      // available during a bounded retry, without reading history each frame.
+      const delay = [200, 600, 1500, 4000][attempt]
+      if (delay) this.retryRead = setTimeout(() => void this.loadQuestions(count, revision, attempt + 1), delay)
+      return
+    }
+    this.waitingFor = undefined
+    for (const question of questions) {
+      const id = randomUUID()
+      void this.ask({
+        id, kind: 'question', offersAlways: false, codexInputId: id, codexFollowup: true,
+        questions: [{ id: question.id, text: question.title, options: question.options, free: true, secret: false }]
+      })
+    }
+    this.setBase(this.activity ?? 'working')
+  }
+
+  override async reply(requestId: string, text: string) {
+    const request = this.pending.find(item => item.id === requestId && item.codexFollowup)
+    const question = request?.questions?.[0]
+    if (!question || (!this.queued && !this.retained)) throw new Error('That Codex question is no longer available.')
+    if (!text.trim()) throw new Error('Enter an answer to Codex.')
+    if (this.answering) throw new Error('Codex is still receiving your answer.')
+    this.answering = requestId
+    const revision = this.queueRevision
+    try {
+      if (!this.queued) {
+        const count = this.pending.filter(item => item.codexFollowup).length
+        const saved = await this.readQuestions!(count)
+        if (!saved.some(item => item.id === question.id && item.title === question.text))
+          throw new Error('Codex has not confirmed this question. Check the session before replying.')
+      }
+      const message = answerCodexQuestion({ id: question.id, title: question.text, options: question.options }, text.trim())
+      await this.submitEditor(message, revision)
+      super.reply(requestId, text)
+    } finally {
+      this.answering = undefined
+      if (revision !== this.queueRevision) this.dropRequest(requestId, 'cancelled')
+    }
+  }
+
+  private async observe() {
+    if (this.inspecting) return
+    this.inspecting = true
+    try {
+      while (this.open) {
+        const at = this.printed
+        const view = await this.screenBuffer.inspect(codexEditor)
+        if (!view || !this.open) return
+        if (at !== this.printed) continue
+        if (view.locked || view.waiting) {
+          this.queueChanged(0)
+          this.waitingFor = view.locked ? CODEX_THREAD_IN_USE : view.waiting
+          this.setBase('waiting')
+        } else if (view.draft) {
+          this.queueChanged(view.queued ?? 0, this.activity === 'working' || !!view.working)
+          this.waitingFor = view.queued && !this.pending.some(request => request.codexFollowup) ? 'an answer' : undefined
+          this.setBase(this.waitingFor ? 'waiting' : this.activity ?? (view.working ? 'working' : 'idle'))
+        }
+        return
+      }
+    } finally { this.inspecting = false }
+  }
+
+  readonly stopsOnQuit = true
+  get screen(): ScreenSide { return this }
+  get pid() { return this.program }
+  get open() { return this.program !== null }
+  get closed() { return undefined }
+  get job() { return this.id! }
+  get line() { return `codex --no-daemon resume ${this.job}` }
+  session() { return this.job }
+  async show(check?: () => void) { check?.() }
+  hide() { return this.close() }
+  override close() {
+    return this.leaving ??= this.release()
+  }
+  private async release() {
+    await super.close()
+    // On Windows the PTY can report exit after the process tree has gone.
+    // Do not let an immediate Continue reuse the closing terminal.
+    const until = Date.now() + 5000
+    while (this.open && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25))
+    if (this.open) throw new Error('Codex is still closing. Try again in a moment.')
+  }
+  get closingScreen() { return this.leaving }
+  override write(data: string) {
+    this.keys++
+    super.write(data)
+  }
+
+  // A burst of raw characters followed by CR is interpreted as a multiline
+  // paste by Codex, including when the text is short or ends in a path.
+  // Wait for real editor transitions, and never retry Enter on a new screen.
+  override send(message: string) {
+    return this.submitEditor(filePathsForTerminal(message))
+  }
+
+  private async submitEditor(message: string, revision?: number) {
+    const input = cleanWords(message).trim().replace(/\r\n?|\n/g, '\r').replace(/\t/g, ' ')
+    if (!input) return
+    refuseCommand(input)
+    if (this.editing) throw new Error('Codex is still receiving your last message. Try again in a moment.')
+    this.editing = true
+    const keys = this.keys
+    try {
+      await this.waitForEditor('ready', keys, revision)
+      super.write('\x1b[200~' + input + '\x1b[201~')
+      await this.waitForEditor('pasted', keys, revision)
+      const idle = this.activity === 'idle' ? this.workRevision : undefined
+      this.retained = this.pending.some(request => request.codexFollowup && request.id !== this.answering)
+      super.write('\r')
+      await this.waitForEditor('submitted', keys, revision, idle)
+    } finally { this.editing = false }
+  }
+
+  private async waitForEditor(step: 'ready' | 'pasted' | 'submitted', keys: number, revision?: number, idle?: number) {
+    const until = Date.now() + 3000
+    do {
+      const view = await this.screenBuffer.inspect(codexEditor)
+      if (!this.open) throw new Error('The Codex terminal closed. Check the conversation before sending again.')
+      if (view?.locked || this.waitingFor === CODEX_THREAD_IN_USE) throw new Error(CODEX_THREAD_IN_USE)
+      if (keys !== this.keys) throw new Error('The Codex prompt changed. Check Terminal before sending again.')
+      if (revision !== undefined && step !== 'submitted' && (revision !== this.queueRevision || (view?.queued ?? 0) !== this.queued))
+        throw new Error('The Codex question changed. Check Terminal before replying again.')
+      if (this.pending.some(request => !request.codexFollowup)) {
+        if (step === 'submitted') return
+        throw new Error('Answer the pending request before sending another message.')
+      }
+      if (view?.waiting || this.waitingFor) {
+        if (step === 'submitted' && view?.waiting) return
+        throw new Error('Codex needs your answer in Terminal before it can take a message.')
+      }
+      if (step === 'ready' && view?.draft === 'filled')
+        throw new Error('There is already a draft in Terminal. Send or clear it before replying in Chat.')
+      if (this.bracketedPaste && view?.draft === (step === 'pasted' ? 'filled' : 'empty') &&
+          (idle === undefined || idle !== this.workRevision || view.working)) return
+      await new Promise(resolve => setTimeout(resolve, 40))
+    } while (Date.now() < until)
+    throw new Error(step === 'ready' ? 'Codex is not ready for a message. Check Terminal.'
+      : CODEX_REPLY_UNCONFIRMED)
   }
 }
 
@@ -229,6 +484,8 @@ class CodexTask extends TaskBase implements ScreenSide {
   /** The files each edit in progress changes: item id to paths. */
   private readonly edits = new Map<string, string[]>()
   private screenTask: CodexScreen | null = null
+  private readonly phoneScreens = new Set<CodexScreen>()
+  private screenGeneration = 0
   private screens = 0
   closed: string | undefined
   fast?: boolean
@@ -290,11 +547,29 @@ class CodexTask extends TaskBase implements ScreenSide {
 
   async show(checkAccess?: () => void, size?: TerminalSize): Promise<void> {
     if (this.screenTask || !this.server.shared) return
+    const task = await this.startScreen(false, checkAccess, size)
+    this.closed = undefined
+    this.screenTask = task
+    this.emit({ type: 'screen', shown: true })
+    this.server.context.look()
+  }
+
+  /** The same daemon thread, with a separate grid, draft and viewport for each phone. */
+  async phoneScreen(checkAccess: () => void, size: TerminalSize): Promise<CodexScreen> {
+    const task = await this.startScreen(true, checkAccess, size)
+    this.phoneScreens.add(task)
+    return task
+  }
+
+  private async startScreen(phone: boolean, checkAccess?: () => void, size?: TerminalSize): Promise<CodexScreen> {
+    const generation = this.screenGeneration
+    if (this.releasing || !this.server.shared) throw new Error('This session is closed.')
     if (!THREAD_ID.test(this.thread)) throw new Error('That is not a thread Codex knows.')
     const pty = await loadPty()
     if (!pty) {
-      this.closed = 'Togle cannot open a terminal on this computer.'
-      throw new Error(`${this.closed} The task goes on: ${this.line} opens it in your own terminal.`)
+      const reason = 'Togle cannot open a terminal on this computer.'
+      if (!phone) this.closed = reason
+      throw new Error(`${reason} The task goes on: ${this.line} opens it in your own terminal.`)
     }
     // A terminal opened just after /logout can beat the next task report.
     // Don't start the CLI's separate, unreachable localhost login on a VPS.
@@ -306,20 +581,19 @@ class CodexTask extends TaskBase implements ScreenSide {
       }
     }
     checkAccess?.()
-    this.closed = undefined
+    if (this.releasing || generation !== this.screenGeneration) throw new Error('This session is closed.')
     const { command, env, told } = this.server.context
     const task: CodexScreen = new CodexScreen(
       this.thread,
       this.title,
       this.folder,
-      openTerminal(pty, command[0], [...command.slice(1), '--remote', 'unix://', 'resume', this.thread], this.folder || process.cwd(), screenEnv(env), size),
-      told,
-      () => this.screenEnded(task),
+      openTerminal(pty, command[0], [...command.slice(1), '--remote', 'unix://', 'resume', this.thread, ...attachedView],
+        this.folder || process.cwd(), screenEnv(env), size),
+      phone ? () => {} : told,
+      () => phone ? this.phoneScreens.delete(task) : this.screenEnded(task),
       `${this.thread.slice(0, 8)}-${++this.screens}`
     )
-    this.screenTask = task
-    this.emit({ type: 'screen', shown: true })
-    this.server.context.look()
+    return task
   }
 
   /** The thread runs on Codex's own server, and any number of screens can show it. */
@@ -328,11 +602,15 @@ class CodexTask extends TaskBase implements ScreenSide {
   }
 
   async hide(): Promise<void> {
+    this.screenGeneration++
+    const phones = [...this.phoneScreens]
+    this.phoneScreens.clear()
     const task = this.screenTask
-    if (!task) return
-    this.screenTask = null
-    this.emit({ type: 'screen', shown: false })
-    await task.close()
+    if (task) {
+      this.screenTask = null
+      this.emit({ type: 'screen', shown: false })
+    }
+    await Promise.all([...phones, ...(task ? [task] : [])].map(view => view.close()))
   }
 
   /** The program of a screen ended: the person left it, or it could not open (the server is not there). */
@@ -504,7 +782,7 @@ class CodexTask extends TaskBase implements ScreenSide {
         if (this.replies.has(key)) return
         remember(this.replies, key)
       }
-      this.emit({ type: 'message', text: message })
+      this.emit({ type: item.phase === 'progress' && !list(item.questions).length ? 'progress' : 'message', text: message })
     } else if (item.type === 'fileChange') {
       this.edits.delete(id)
       const paths = list(item.changes).map(change => text(codexFormat.read.change(change).path)).filter(Boolean)
@@ -710,6 +988,22 @@ class CodexServer {
     this.peer.notify('initialized')
   }
 
+  async resumeThread(threadId: string, asks?: boolean, fallback?: string) {
+    // A saved thread can be idle in this daemon while a different daemon
+    // still owns the writer. Only resume can tell. Never fork or steal it.
+    try {
+      return codexThreadReply(await this.peer.request('thread/resume', {
+        threadId, excludeTurns: true, ...policy(asks)
+      }))
+    } catch (error) {
+      if (error instanceof RpcError && /\balready has an active writer\b/i.test(error.message))
+        throw new Error(CODEX_THREAD_IN_USE)
+      if (error instanceof RpcError && /\bserver is draining\b/i.test(error.message)) throw new CodexDraining()
+      if (fallback) throw new Error(fallback)
+      throw error
+    }
+  }
+
   async threads(timeout?: number): Promise<Record<string, unknown>[]> {
     const { items } = codexPage(await this.peer.request('thread/list',
       { limit: 100, sortKey: 'updated_at', sourceKinds: codexFormat.listing.sources }, timeout))
@@ -752,7 +1046,13 @@ class CodexServer {
   }
 
   private notified(method: string, params: Record<string, unknown>): void {
-    if (method === 'account/login/completed') return this.login.completed(params)
+    if (method === 'account/login/completed') {
+      this.login.completed(params)
+      // Another client (including the task's own Terminal) can finish a
+      // login without changing the auth mode. Refresh even without an update.
+      if (params.success === true) this.context.accountChanged?.()
+      return
+    }
     if (method === 'account/updated') return this.context.accountChanged?.()
     const event = codexNotification(method, params)
     if (!event) return
@@ -813,9 +1113,9 @@ export class CodexBackend implements Backend {
   get shellContext() { return { env: this.options.env, wrapCommand: this.options.wrapCommand } }
 
   readonly runner = 'codex' as const
-  // A profile has its own stdio app server. The terminal client only
-  // connects to the system-wide daemon and must not attach to a profile.
-  get screens(): boolean { return !this.options.isolated }
+  private readonly terminals = new Map<string, DirectCodex>()
+  private readonly directHooks = new HookServer()
+  get screens(): boolean { return !!this.options.directTerminal || !this.options.isolated }
   /** The connection to Codex's shared server, while there is one (or while one is being made: the server may be starting). */
   private shared: Promise<CodexServer> | null = null
   /** The same connection, once it is made. */
@@ -833,6 +1133,7 @@ export class CodexBackend implements Backend {
   private timer: NodeJS.Timeout | null = null
   private soon: NodeJS.Timeout | null = null
   private retries = 0
+  private retryAdoption = false
   private closing = false
   private resolved?: Promise<ServerContext>
 
@@ -852,6 +1153,18 @@ export class CodexBackend implements Backend {
     const response = rec(await server.peer.request('account/read', { refreshToken: false }, 5000))
     if (response.account === null && response.requiresOpenaiAuth === false) return { state: 'unknown' as const }
     return accountOf('codex', response.account)
+  }
+
+  /** Identify the destination only in the local consent dialog. Join the
+   * server that accepts turns before asking, even for a saved thread. */
+  async codexAccountLabel(expected: string) {
+    const { account } = rec(await this.join(true).then(server =>
+      server.peer.request('account/read', { refreshToken: false }, 5000)
+    ).catch(() => { throw new Error('Codex couldn’t confirm your ChatGPT account. Check your sign-in and try again.') }))
+    if (accountOf('codex', account).tag !== expected) throw new Error('The ChatGPT account changed. Check the sign-in again.')
+    const email = text(rec(account).email)
+    return email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email) && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(email)
+      ? email : undefined
   }
 
   private async billing(server: CodexServer): Promise<string> {
@@ -1045,9 +1358,9 @@ export class CodexBackend implements Backend {
     const server = await this.listing()
     // A server that does not answer soon is left to the next look: one slow agent must not hold up the whole list.
     const rows = (await server.threads(15_000))
-      .map((thread) => infoOf(thread, server.tasks.get(text(thread.id)), server.shared))
+      .map((thread) => infoOf(thread, this.terminals.get(text(thread.id)) ?? server.tasks.get(text(thread.id)), server.shared))
     // A thread the server lists only once its first message is saved: one Togle runs is shown from the start.
-    for (const task of server.tasks.values()) {
+    for (const task of [...server.tasks.values(), ...this.terminals.values()]) {
       if (!task.id || rows.some((row) => row.id === task.id)) continue
       rows.unshift({ id: task.id, runner: 'codex', title: task.title || 'Codex task', folder: task.folder, state: task.state, updatedAt: Date.now(), ...(server.shared ? { job: task.id } : {}) })
     }
@@ -1068,7 +1381,9 @@ export class CodexBackend implements Backend {
     }
     // What the steps of these turns hold to be opened, kept until the thread is read again (and for a few threads only).
     const details = new Map<string, string>()
-    let entries = codexEntries([...recent.items].reverse(), details)
+    const liveQuestions = new Set(this.terminals.get(id)?.pending.flatMap(request =>
+      request.codexFollowup ? request.questions?.map(question => question.id) ?? [] : []))
+    let entries = codexEntries([...recent.items].reverse(), details, liveQuestions)
     this.details.delete(id)
     this.details.set(id, details)
     while (this.details.size > DETAILS_KEPT) this.details.delete(this.details.keys().next().value as string)
@@ -1083,7 +1398,7 @@ export class CodexBackend implements Backend {
       }
       entries = [...codexEntries(older.flat()), ...entries]
     }
-    const questions = pendingCodexQuestions(recent.items)
+    const questions = this.options.directTerminal ? [] : pendingCodexQuestions(recent.items)
     return { entries, more: !!next, ...(questions.length ? { questions } : {}) }
   }
 
@@ -1153,27 +1468,34 @@ export class CodexBackend implements Backend {
 
   // ---- Starting and opening ----
 
-  /** Only the managing desktop can reopen a saved, inactive thread on a server.
-   * Bind its confirmation to the account the host actually observed. */
+  /** Bind a saved session to its observed account and the requested mode.
+   * The server checks the device's Chat and Terminal grants before offering it. */
   handoffOffer(info: TaskInfo, chatOnly: boolean, loginTag?: string): SessionHandoff | undefined {
-    if (chatOnly || !this.screens || !loginTag || !THREAD_ID.test(info.id) || !path.isAbsolute(info.folder) ||
+    if (!this.screens || !loginTag || !THREAD_ID.test(info.id) || !path.isAbsolute(info.folder) ||
         info.pid || info.waitingFor || info.shells?.length || info.monitors?.length ||
         !['idle', 'failed', 'stopped'].includes(info.state) || this.joined?.tasks.has(info.id)) return
     const token = createHash('sha256').update(JSON.stringify([
-      'togle.codex.continue.v1', info.runner, info.id, info.folder, info.updatedAt, info.state, loginTag
+      chatOnly ? 'togle.codex.continue.chat.v1' : 'togle.codex.continue.v1',
+      info.runner, info.id, info.folder, info.updatedAt, info.state, loginTag
     ])).digest('base64url')
-    return { kind: 'saved', needsTerminal: true, token }
+    return chatOnly ? { kind: 'saved', token } : { kind: 'saved', needsTerminal: true, token }
   }
 
   async takeOverSession(info: TaskInfo, token: string, allowed: () => boolean, chatOnly = false, loginTag?: string): Promise<TaskHandle> {
+    if (!loginTag || this.handoffOffer(info, chatOnly, loginTag)?.token !== token || !allowed())
+      throw new Error('This Codex session changed. Check its status and try again.')
+    return this.resumeInactive(info, loginTag, allowed)
+  }
+
+  private async resumeInactive(info: Pick<TaskInfo, 'id' | 'folder' | 'updatedAt'>, loginTag: string, allowed: () => boolean) {
     const changed = () => new Error('This Codex session changed. Check its status and try again.')
-    if (!loginTag || this.handoffOffer(info, chatOnly, loginTag)?.token !== token || !allowed()) throw changed()
+    if (!loginTag || !THREAD_ID.test(info.id) || !path.isAbsolute(info.folder) || !allowed()) throw changed()
     const server = await this.join(true)
     const matches = (thread: Record<string, unknown>) => {
       const state = codexFormat.read.threadStatus(thread.status).type
       return thread.id === info.id && folderOf(thread) === info.folder &&
         (state === 'notLoaded' || state === 'idle' || state === 'systemError') &&
-        !server.tasks.has(info.id) && this.joined === server && allowed()
+        !server.tasks.has(info.id) && (this.options.isolated || this.joined === server) && server.peer.running && allowed()
     }
     // A cached list can predate an active turn or a change of workspace. A
     // login can also have switched from the listing process to the daemon.
@@ -1185,18 +1507,93 @@ export class CodexBackend implements Backend {
     const { thread } = codexThreadReply(await server.peer.request('thread/read', {
       threadId: info.id, includeTurns: false
     }, 15_000).catch(() => { throw new Error('Codex could not find this saved conversation. Start a new task to continue.') }))
-    if (!matches(thread)) throw changed()
+    if (!matches(thread) || (await this.account()).tag !== loginTag || !allowed()) throw changed()
     // Resume only. No turn/start, interruption, terminal keystrokes or replay.
-    const resumed = codexThreadReply(await server.peer.request('thread/resume', {
-      threadId: info.id, ...policy(true)
-    }).catch(() => { throw new Error('Codex could not reopen this conversation. You can start a new task on the server.') }))
+    if (this.options.directTerminal) return this.direct(server.context, thread, true, () => { if (!allowed()) throw changed() })
+    const resumed = await server.resumeThread(info.id, true, 'Codex could not reopen this conversation. Try again.')
     if (!matches(resumed.thread)) throw changed()
     const task = server.adopt(resumed)
     await this.remember(task)
     return task
   }
 
+  private async direct(context: ServerContext, thread: Record<string, unknown>, asks?: boolean, check?: () => void) {
+    const id = text(thread.id)
+    if (!THREAD_ID.test(id)) throw new Error('Codex could not find this conversation.')
+    const pty = await loadPty()
+    if (!pty) throw new Error('Togle cannot open a terminal on this computer.')
+    const { command, env, told } = context
+    const folder = folderOf(thread) || process.cwd()
+    const flags = await directPermissionFlags(command, env, folder).catch(() => undefined)
+    if (this.closing) throw new Error('Codex is closing.')
+    let task: DirectCodex | undefined
+    const callback = flags && await this.directHooks.transient({
+      permission: async (event, gone) => task?.permission(event, gone) ?? null
+    }).catch(() => undefined)
+    try {
+      await this.terminals.get(id)?.closingScreen
+      check?.()
+      if (this.closing) throw new Error('Codex is closing.')
+      const existing = this.terminals.get(id)
+      if (existing) return existing
+      const args = [...command.slice(1), '--no-daemon', ...(asks ? ['-a', 'on-request', '-s', 'read-only'] : []),
+        'resume', id, ...attachedView, '-c', 'tui.terminal_title=["status"]',
+        ...(callback && flags ? flags : []),
+        ...(this.options.pilotInputTool ? ['-c', 'features.default_mode_request_user_input=true'] : [])]
+      const terminalEnv = screenEnv(env)
+      if (callback) terminalEnv.TOGLE_CODEX_CALLBACK = callback.url
+      const term = openTerminal(pty, command[0], args, folder, terminalEnv)
+      task = new DirectCodex(id, titleOf(thread), folder, term, told, () => {
+        callback?.detach()
+        if (this.terminals.get(id) === task) this.terminals.delete(id)
+      }, randomUUID(), !!callback, async count => {
+        const page = await (await this.listing()).turns(id, 1, 'full')
+        return pendingCodexQuestions(page.items, count)
+      })
+      this.terminals.set(id, task)
+      return task
+    } finally { if (!task) callback?.detach() }
+  }
+
+  private async startDirect(options: StartOptions): Promise<TaskHandle> {
+    // Acknowledging thread/unsubscribe does not release a new thread's
+    // writer synchronously. Create the empty thread in a short-lived client,
+    // and wait for it to exit before opening the TUI. Leave readers alone.
+    const context = await this.context()
+    let closed!: () => void
+    const exited = new Promise<void>(resolve => { closed = resolve })
+    const creator = new CodexServer(context, false, closed)
+    let thread: Record<string, unknown>
+    const name = options.title || compactLine(options.prompt).slice(0, 80) || 'Codex task'
+    try {
+      await creator.initialize(this.options.version ?? '0.0.0')
+      options.checkAccess?.()
+      thread = codexThreadReply(await creator.peer.request('thread/start', {
+        cwd: options.folder, ephemeral: false,
+        ...(options.asks ? { approvalPolicy: 'on-request', sandbox: 'read-only' } : {})
+      })).thread
+      await creator.peer.request('thread/name/set', { threadId: text(thread.id), name })
+    } finally {
+      creator.peer.close()
+      await exited
+    }
+    const task = await this.direct(context, thread, options.asks, options.checkAccess)
+    task.title = name
+    try {
+      if (options.prompt) {
+        await task.drawn()
+        options.checkAccess?.()
+        await task.send(options.prompt)
+      }
+      return task
+    } catch (error) {
+      await task.close()
+      throw error
+    }
+  }
+
   async start(options: StartOptions): Promise<TaskHandle> {
+    if (this.options.directTerminal) return this.startDirect(options)
     const server = await this.join(true)
     options.checkAccess?.()
     const started = codexThreadReply(await server.peer.request('thread/start', {
@@ -1221,14 +1618,26 @@ export class CodexBackend implements Backend {
   }
 
   async resume(id: string, options: ResumeOptions = {}): Promise<TaskHandle> {
+    if (options.codexSwitch) {
+      const { login, updatedAt } = options.codexSwitch
+      return this.resumeInactive({ id, folder: options.folder ?? '', updatedAt }, login, () => {
+        options.checkAccess?.()
+        return true
+      })
+    }
     const server = await this.join(true)
     // A thread Togle runs already is opened, not joined again.
+    if (this.options.directTerminal) {
+      const { thread } = codexThreadReply(await server.peer.request('thread/read', { threadId: id, includeTurns: false }))
+      if (thread.id !== id) throw new Error('Codex returned a different conversation.')
+      return this.direct(server.context, thread, options.asks, options.checkAccess)
+    }
     const running = server.tasks.get(id)
     if (running) {
       await running.show().catch(openFailed(running))
       return running
     }
-    const resumed = codexThreadReply(await server.peer.request('thread/resume', { threadId: id, ...policy(options.asks) }))
+    const resumed = await server.resumeThread(id, options.asks)
     const task = server.adopt(resumed)
     // The folder as the list told it, when the server does not say.
     if (!task.folder && options.folder) task.folder = options.folder
@@ -1271,6 +1680,7 @@ export class CodexBackend implements Backend {
     }
     try {
       const rows = await server.threads()
+      this.retryAdoption = false
       for (const known of [...this.known.values()]) {
         const row = rows.find((thread) => text(thread.id) === known.id)
         if (!row) continue
@@ -1285,13 +1695,16 @@ export class CodexBackend implements Backend {
         }
         if (server.tasks.has(known.id)) continue
         try {
-          const resumed = codexThreadReply(await server.peer.request('thread/resume', { threadId: known.id }))
+          const resumed = await server.resumeThread(known.id)
           const task = server.adopt(resumed)
           if (!task.folder) task.folder = known.folder
           if (known.title) task.title = known.title
           await task.learn()
           this.adopted(task)
-        } catch {
+        } catch (error) {
+          // The proxy can keep running while the daemon stops accepting new
+          // connections. Recheck saved active threads without restarting it.
+          if (error instanceof CodexDraining) this.retryAdoption = true
           // The thread could not be taken up now: the list still shows it, and opening it tries again.
         }
       }
@@ -1318,8 +1731,8 @@ export class CodexBackend implements Backend {
     if (this.closing) return
     this.retries++
     try {
-      if (!this.shared || !(await this.shared.then((server) => server.peer.running, () => false))) {
-        if (await this.catchUp()) this.retries = 0
+      if (this.retryAdoption || !this.shared || !(await this.shared.then((server) => server.peer.running, () => false))) {
+        if (await this.catchUp() && !this.retryAdoption) this.retries = 0
       }
     } catch {
       // Tried again at the next look.
@@ -1382,6 +1795,8 @@ export class CodexBackend implements Backend {
   /** Stops using Codex. The threads on the shared server go on: only the connection and the screens close here. */
   async close(): Promise<void> {
     this.closing = true
+    await Promise.all([...this.terminals.values()].map(task => task.close()))
+    await this.directHooks.close()
     for (const timer of [this.timer, this.soon]) if (timer) clearTimeout(timer)
     this.timer = null
     this.soon = null

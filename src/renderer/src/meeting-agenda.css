@@ -69,7 +69,7 @@
 .meeting-sheet .cal-when,.meeting-guests { font-size:12px; color:var(--muted); display:flex; gap:6px; align-items:center; margin-top:5px; }
 .meeting-sheet button.primary { padding:7px 13px; font-size:13px; }
 .meeting-return { display:none; }
-.meeting-scroll { flex:1; min-height:0; overflow-y:auto; padding:22px 28px; }
+.meeting-scroll { flex:1; min-height:0; overflow-y:auto; --thread-inset:22px; padding:var(--thread-inset) 28px; }
 .meeting-scroll > div,.meeting-sheet footer > * { max-width:660px; margin-inline:auto; }
 .meeting-guests { margin:0 0 25px; font-size:13px; gap:8px; overflow-wrap:anywhere; }
 .meeting-guests small { margin-left:auto; }
@@ -102,11 +102,14 @@
   height:33px; width:33px; border-radius:10px; padding:0; flex:none; }
 .meeting-composer button[type=submit]:disabled { background:var(--bg); color:var(--muted); opacity:.8; }
 
-.meeting-turn { display:grid; justify-items:start; margin-top:22px; gap:5px; font:14px/1.5 var(--font-body); }
+.meeting-turn,.meeting-answer { display:flex; flex-direction:column; align-items:flex-start; gap:5px; min-width:0; }
+.meeting-answer { width:100%; }
+.meeting-turn { margin-top:22px; gap:5px; font:14px/1.5 var(--font-body); }
 .meeting-turn strong { font-size:12px; color:var(--togle); font-weight:600; }
 .meeting-turn p,.meeting-prior > p,.meeting-turn small { margin:0; overflow-wrap:anywhere; white-space:pre-wrap; line-height:1.5; }
-.meeting-you { max-width:93%; justify-self:end; margin-bottom:11px; padding:9px 14px 10px; background:var(--bg);
-  border-radius:14px 14px 3px 14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.meeting-turn .meeting-you { position:sticky; top:calc(0px - var(--thread-inset,0px)); z-index:2; align-self:stretch; max-height:min(11rem,30vh); overflow-y:auto;
+  margin-bottom:8px; padding:9px 12px; background:var(--togle-soft); border-left:3px solid var(--togle);
+  border-radius:10px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .meeting-prior { margin:18px 0 0; padding:12px 0; border-top:1px solid var(--line); color:var(--ink); font:13px/1.5 var(--font-body); }
 .meeting-prior summary,.meeting-consent-sources summary,.meeting-context summary { cursor:pointer; color:var(--muted); }
 .meeting-prior > p,.meeting-prior > small { display:block; margin-top:12px; }
@@ -152,7 +155,7 @@
 .meeting-route .link { font-size:12px; }
 .meeting-route small { color:var(--muted); font:12px/1.4 var(--font-body); }
 @container calendar (max-width:795px) {
-  .meeting-sheet header,.meeting-scroll,.meeting-sheet footer { padding:14px 16px; }
+  .meeting-sheet header,.meeting-scroll,.meeting-sheet footer { --thread-inset:14px; padding:var(--thread-inset) 16px; }
   .meeting-sheet header h2 { font-size:16px; }
 }
 @container calendar (max-width:690px) {

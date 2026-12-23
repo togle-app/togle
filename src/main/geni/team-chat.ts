@@ -48,6 +48,7 @@ type Plan = {
   connecting?: boolean
   retry?: string
   recent?: TeamRole
+  meetingsNext?: boolean
 }
 type Actions = {
   check: Check
@@ -87,13 +88,18 @@ function namedWorker(words: string, choices: GeniWorker[]) {
   if (matches.length === 1 && (best > 0 || providers.size)) return matches[0].w
 }
 
-type Request = { roles: TeamRole[]; profiles?: boolean; action?: Operation }
+type Request = { roles: TeamRole[]; profiles?: boolean; action?: Operation; inboxSetup?: 'inbox' | 'both' }
 function request(words: string, view: GeniSnapshot): Request | undefined {
   const slash = words.startsWith('/') && skillByName(words.split(/\s+/)[0].slice(1))
   const roles = teamRoles.filter(r => patterns[r].test(words))
   const setup = /^(?:automatically |auto )?(?:set ?up|build|connect|configure|create|add|start|manage|walk me through setting up)\b/.test(words)
   const profiles = !!slash && slash.name === 'connect-profile' || setup && /\b(?:isolated |agent |cli |claude |codex )?(?:profiles?|sign-ins?)\b/.test(words)
   if (slash) return { roles, profiles }
+  // Setting up an Inbox tab is a profile choice, never a request to read mail.
+  const tabs = /^(?:set ?up|connect|configure|walk me through setting up) (.+)$/.exec(words)?.[1]
+    .split(/\s*(?:\band\b|&|\+)\s*/).map(tab => tab.replace(/^(?:my|the) /, '').replace(/ tabs?$/, ''))
+  if (tabs?.includes('inbox') && tabs.length <= 2 && tabs.every(tab => /^(?:inbox|meetings|calendars?)$/.test(tab)))
+    return { roles: ['email'], inboxSetup: tabs.length === 2 ? 'both' : 'inbox' }
   if (/\b(?:session|conversation|terminal)s?\b/.test(words)) return
   if (/^(?:show|open|list) (?:my |the )?(?:agent )?team$/.test(words)) return {roles:[],profiles:false}
   if (setup && (profiles || /\b(?:agent )?team(?: of agents)?(?: for (?:me|myself))?$/.test(words) ||
@@ -150,7 +156,7 @@ export class TeamChat {
     if (follow?.retry && /^(?:retry|try again|check again|refresh)$/.test(words))
       return this.reply(follow.retry,undefined,await actions.snapshot(),phone,actions)
     if (follow && /^(?:i )?(?:do not|don.t) have (?:one|an? (?:cli |agent )?(?:profile|account))$/.test(words))
-      return offer('On your preferred device, open Agents → New task to install a CLI. You can also reply “new Codex” or “new Claude” to connect a separate sign-in on '+view.host+'.',
+      return offer('On your preferred device, open Tasks → New task to install a CLI. You can also reply “new Codex” or “new Claude” to connect a separate sign-in on '+view.host+'.',
         {...follow,connecting:true,profile:undefined,choices:undefined},newProfiles)
     if (follow && /(?:already use|have) (?:several|multiple|different|two) (?:accounts|profiles|sign-ins)/.test(words))
       return say('Select the existing CLI configuration folder for each account in Agent accounts. Then tell me which profile to use.',
@@ -258,7 +264,7 @@ export class TeamChat {
     }
     if (!intent && follow?.recent) return
     if (!intent && /^(?:why|what|when|where|is|how|does|would|should|explain|tell me)\b/.test(words)) return
-    const plan: Plan = intent ? {roles:intent.roles, auto:false, existing:false,
+    const plan: Plan = intent ? {roles:intent.roles, auto:false, existing:false, meetingsNext:intent.inboxSetup === 'both',
       profile: follow && !follow.roles.length && !follow.connecting ? follow.profile : undefined} : {...follow!}
     const answers = teamRoles.filter(r => patterns[r].test(words))
     if (!intent && !plan.roles.length && answers.length) plan.roles = answers
@@ -276,7 +282,8 @@ export class TeamChat {
     const workers = eligible(view,plan.roles)
     const numeric = /^(?:use |option )?(\d+)$/.exec(words)
     const pick = numeric && plan.choices?.[+numeric[1]-1]
-    const chosen = suggested ?? (pick ? workers.find(w=>w.id===pick.id && w.scope===pick.scope) : namedWorker(words,workers))
+    const chosen = suggested ?? (pick ? workers.find(w=>w.id===pick.id && w.scope===pick.scope) :
+      intent?.inboxSetup ? undefined : namedWorker(words,workers))
     if (suggested) plan.existing = true
     if (!intent && !chosen && !numeric && !yes && !answers.length && !automatic && !/\b(?:claude|codex)\b/.test(words) &&
       !/^(?:new |create |guide|manual|existing|use |subscription|api|add |connect|sign|i.ve |i have )/.test(words)) return
@@ -306,8 +313,11 @@ export class TeamChat {
       if (plan.connecting && plan.profile) return say('Add the new profile to this workspace in Settings → Agents, then reply “done”.',plan,'accounts')
       plan.choices = workers.map(({id,scope}) => ({id,scope}))
       const list = workers.map((w,i) => (i+1)+'. '+geniWorkerName(w)+(w.account ? ' · '+w.account : '')).join('\n')
-      return offer('Which profile should handle ' + roleNames(plan.roles) + '?'+(list ? '\n\n'+list+'\n\nReply with a number or name. ' : ' ') +
-        'You can also say “new Codex” or “new Claude”.',plan,workers.length ? profileOptions(workers) : connectOptions)
+      const intro = intent?.inboxSetup ? 'Let’s start with email in Inbox.' +
+        (plan.meetingsNext ? ' We’ll connect your calendar for Meetings next.' : '') + '\n\n' : ''
+      return offer(intro + 'Which profile should handle ' + roleNames(plan.roles) + '?'+(list ? '\n\n'+list+'\n\nReply with a number or name. ' : ' ') +
+        'You can also say “new Codex” or “new Claude”.',plan,workers.length ? profileOptions(workers) : connectOptions,
+        intent?.inboxSetup ? 'inbox' : undefined)
     }
     const label = geniWorkerName(selected)
     const wasChosen = plan.profile?.id === selected.id && !!plan.profile.scope
@@ -360,6 +370,11 @@ export class TeamChat {
         actions.check()
         return say([...results, title + ' on ' + label + ' · ' + geniError(error),'Review the profile, then reply “done” to try again or “cancel” to stop.'].join('\n\n'),plan,'accounts')
       }
+    }
+    if (plan.meetingsNext) {
+      const connected = view.calendars.some(c => c.connected && !c.error)
+      return say(results.join('\n\n') + '\n\n' + (connected ? 'Your calendar is connected. Review your upcoming meetings.' :
+        'Next, choose the profile with calendar MCP access in Calendars and select Check calendar. This reads the next seven days without changing events.'), undefined, connected ? 'meetings' : 'calendars')
     }
     return say(results.join('\n\n') + '\n\n' + (billing === 'api' ? 'API checks can incur charges. ' : '') +
       'To test access, say “Check my ' + teamSkills[plan.roles[0]].name + '”. I’ll request a private summary and drafts only.')

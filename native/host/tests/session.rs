@@ -6,6 +6,11 @@ use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_session::{Action, Reply, Session, UpdateTerminal};
 
+#[path = "session/codex_terminal.rs"]
+mod codex_terminal;
+#[path = "session/hand_back.rs"]
+mod hand_back;
+
 struct Running(Child);
 
 impl Drop for Running {
@@ -15,6 +20,7 @@ impl Drop for Running {
     }
 }
 
+#[track_caller]
 fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
     let limit = Instant::now() + Duration::from_secs(15);
     loop {
@@ -53,103 +59,586 @@ fn list(client: &mut Client) -> Vec<Session> {
 }
 
 #[test]
-#[ignore = "requires Node.js for the disposable ACP fixture"]
-fn acp_usage_is_scoped_to_its_session_and_survives_host_restart() -> anyhow::Result<()> {
-    use togle_session::{ContextUsage, SessionCost};
+fn copied_one_shot_schedules_with_no_future_occurrence_need_review() -> anyhow::Result<()> {
+    use chrono::DateTime;
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     let dir = tempfile::tempdir()?;
     let endpoint = endpoint(dir.path());
-    let node = std::env::var_os("TOGLE_NATIVE_TEST_NODE")
-        .map(PathBuf::from)
-        .expect("Set TOGLE_NATIVE_TEST_NODE to the absolute Node.js executable");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/acp-fixture.cjs");
-    let start_host = || {
-        Ok::<_, io::Error>(Running(
-            Command::new(env!("CARGO_BIN_EXE_togle-native-host"))
-                .arg(&endpoint)
+    let binary = Path::new(env!("CARGO_BIN_EXE_togle-native-host"));
+    let profiles = dir.path().join("profiles.json");
+    fs::write(
+        &profiles,
+        serde_json::to_vec(&json!({
+            "profiles": [], "defaultNames": { "codex": "Copied profile" }
+        }))?,
+    )?;
+    let schedules = dir.path().join("schedules.json");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    let schedule = |id: &str, due: i64| {
+        let at = DateTime::from_timestamp(due, 0).unwrap();
+        json!({
+            "id": id, "due": due,
+            "schedule": {
+                "title": "Review the copied project", "instructions": "Read the fixture.",
+                "profile": "codex", "folder": dir.path(), "repeat": "once", "timezone": "UTC",
+                "first_day": at.format("%Y-%m-%d").to_string(), "time": at.format("%H:%M").to_string()
+            }
+        })
+    };
+    let future = now + 86_400;
+    fs::write(
+        &schedules,
+        serde_json::to_vec(&json!({
+            "format": "togle-legacy-schedules-1", "needs_review": 0,
+            "schedules": [schedule("111111111111111111111111", now - 86_400), schedule("222222222222222222222222", future)]
+        }))?,
+    )?;
+
+    let call = |action: &str, path: &Path, arg: Option<&str>| -> anyhow::Result<Value> {
+        let output = Command::new(binary)
+            .arg(&endpoint)
+            .arg(action)
+            .arg(path)
+            .args(arg)
+            .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("workspace"))
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    call("import-agent-profiles", &profiles, Some("--apply"))?;
+    assert_eq!(
+        call("import-legacy-schedules", &schedules, Some("--preview"))?,
+        json!({
+            "new": 1, "existing": 0, "needs_review": 1, "applied": false
+        })
+    );
+    assert_eq!(
+        call("import-legacy-schedules", &schedules, Some("--apply"))?,
+        json!({
+            "new": 1, "existing": 0, "needs_review": 1, "applied": true
+        })
+    );
+    let exported = dir.path().join("workspace.json");
+    call("export-workspace", &exported, None)?;
+    let copy: Value = serde_json::from_slice(&fs::read(exported)?)?;
+    let jobs = copy["workspace"]["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["enabled"], false);
+    assert_eq!(jobs[0]["next_at"], future);
+    assert!(jobs[0]["latest"].is_null());
+    Ok(())
+}
+
+#[test]
+fn provider_clis_open_in_real_terminals_and_keep_profiles_separate() -> anyhow::Result<()> {
+    use togle_session::Provider;
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("CLI project");
+    let root = dir.path().join("data");
+    std::fs::create_dir(&folder)?;
+    let endpoint = endpoint(dir.path());
+    let exe = dir
+        .path()
+        .join(format!("test-agent{}", std::env::consts::EXE_SUFFIX));
+    let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg("--edition=2024")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/terminal-agent.rs"))
+        .arg("-o")
+        .arg(&exe)
+        .status()?;
+    assert!(build.success());
+    let start = || -> io::Result<Running> {
+        let mut host = Command::new(env!("CARGO_BIN_EXE_togle-native-host"));
+        for provider in Provider::ALL {
+            host.env(
+                format!("TOGLE_NATIVE_{}", provider.key().to_ascii_uppercase()),
+                &exe,
+            );
+            host.env(provider.home_variable(), dir.path().join("unrelated"));
+        }
+        Ok(Running(
+            host.arg(&endpoint)
                 .arg("serve")
-                .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("data"))
+                .env("TOGLE_NATIVE_DEV_DATA", &root)
                 .env_remove("TOGLE_NATIVE_UPDATE_GATE")
-                .env_remove("TOGLE_ACP_FIXTURE_PROFILE")
+                .env("OPENAI_API_KEY", "ambient-test-value")
+                .env("ANTHROPIC_API_KEY", "ambient-test-value")
+                .env("HERMES_YOLO_MODE", "on")
                 .spawn()?,
         ))
     };
-    let mut host = start_host()?;
+    let mut host = start()?;
     let mut client = until(|| Client::connect(&endpoint).ok());
-    let start_agent = |client: &mut Client| -> anyhow::Result<u64> {
-        let Reply::Started(session) = client.call(Action::StartAcp {
-            program: node.clone(),
-            args: vec![fixture.display().to_string()],
-            folder: dir.path().into(),
+    let mut saved = Vec::new();
+    for provider in Provider::ALL {
+        let Reply::Profile(profile) = client.call(Action::SaveProfile {
+            provider,
+            id: None,
+            name: "Work".into(),
         })?
         else {
-            anyhow::bail!("Could not start the ACP fixture");
+            panic!("Could not create CLI profile")
         };
+        let response = client.call(Action::LaunchProfile {
+            provider,
+            id: profile.id.clone(),
+            folder: folder.clone(),
+        })?;
+        let Reply::Started(session) = response else {
+            panic!("CLI failed to launch: {response:?}")
+        };
+        assert_eq!(session.cli.as_ref().unwrap().provider, provider);
+        assert!(session.opens_terminal());
+        assert!(session.agent_item());
+        assert!(session.codex_profile.is_none() && !session.legacy_chat && !session.sign_in);
+        assert!(session.pid > 0);
+        let id = session.id;
+        let log = root
+            .join(provider.key())
+            .join(&profile.id)
+            .join(format!("fixture-{}.txt", session.pid));
         until(|| {
-            match client
-                .call(Action::CodexChat {
-                    session: session.id,
+            let Reply::Output(output) = client
+                .call(Action::Read {
+                    session: id,
+                    after: 0,
                 })
                 .unwrap()
-            {
-                Reply::Chat(chat) if chat.ready => Some(()),
-                _ => None,
-            }
+            else {
+                return None;
+            };
+            let text = String::from_utf8_lossy(&output.bytes);
+            assert!(
+                output.exit_code.is_none(),
+                "The agent closed unexpectedly: {text}"
+            );
+            text.contains("Terminal ready").then_some(())
         });
-        Ok(session.id)
-    };
-    let first = start_agent(&mut client)?;
-    let second = start_agent(&mut client)?;
-    #[cfg(all(windows, feature = "voice"))]
-    assert!(matches!(
-        client.call(Action::StartDictation { session: first })?,
-        Reply::Error(error) if error == "Connect an AI model in Settings to use dictation"
-    ));
-    assert!(matches!(
-        client.call(Action::CodexSend {
-            session: first,
-            text: "Report session usage".into(),
-            draft_version: None,
-        })?,
-        Reply::Queued
-    ));
-    let first_chat = until(
-        || match client.call(Action::CodexChat { session: first }).unwrap() {
-            Reply::Chat(chat) if !chat.pending.is_empty() => Some(chat),
-            _ => None,
-        },
-    );
-    let expected = Some(ContextUsage {
-        used: 1240,
-        capacity: 128000,
-        cost: Some(SessionCost {
-            amount: 0.0025,
-            currency: "USD".into(),
-        }),
-    });
-    assert_eq!(first_chat.usage.context, expected);
-    assert!(first_chat.usage.primary.is_none() && first_chat.usage.secondary.is_none());
-    assert!(matches!(
-        client.call(Action::CodexChat { session: second })?,
-        Reply::Chat(chat) if chat.usage.context.is_none()
-    ));
-    for session in [first, second] {
+        let info = std::fs::read_to_string(&log)?;
+        let mut rows = info.lines();
+        assert_eq!(
+            Path::new(rows.next().unwrap()).canonicalize()?,
+            folder.canonicalize()?
+        );
+        assert_eq!(rows.next(), Some(provider.home_variable()));
+        let args = rows.next().unwrap();
+        assert!(!args.contains("acp") && !args.contains("app-server") && !args.contains("remote"));
+        if provider == Provider::Claude {
+            verify_pane_ownership(&mut client, &endpoint, &session)?;
+        }
         assert!(matches!(
-            client.call(Action::StopAcp { session })?,
+            client.call(Action::CodexDraft {
+                session: id,
+                text: "Unsent".into(),
+                quote: togle_session::Quote::from_visible_text("Original excerpt"),
+                version: 0
+            })?,
+            Reply::Draft(_)
+        ));
+        drop(client);
+        client = until(|| Client::connect(&endpoint).ok());
+        let current = list(&mut client)
+            .into_iter()
+            .find(|row| row.id == id)
+            .unwrap();
+        assert_eq!(current.pid, session.pid);
+        assert!(current.updated_at > 0);
+        let Reply::Acquired { next_input } = client.call(Action::Acquire { session: id })? else {
+            panic!("input unavailable")
+        };
+        assert!(matches!(
+            client.call(Action::Resize {
+                session: id,
+                cols: 96,
+                rows: 32
+            })?,
             Reply::Ok
         ));
+        let guarded = || Action::Input {
+            session: id,
+            sequence: next_input,
+            bytes: b"/exit --delete\r\n".to_vec(),
+        };
+        assert!(
+            matches!(client.call(guarded())?, Reply::InputNotice(note) if note.contains("/exit"))
+        );
+        assert!(matches!(client.call(guarded())?, Reply::Error(_)));
+        assert!(matches!(
+            client.call(Action::FinishAgent {
+                session: id,
+                pid: session.pid.wrapping_add(1),
+                sequence: next_input + 1
+            })?,
+            Reply::Error(_)
+        ));
+        assert!(!std::fs::read_to_string(&log)?.contains("--delete"));
+        let next_input = next_input + 1;
+        let input = || Action::Input {
+            session: id,
+            sequence: next_input,
+            bytes: b"input after reconnect\r".to_vec(),
+        };
+        assert!(matches!(client.call(input())?, Reply::Queued));
+        assert!(matches!(client.call(input())?, Reply::Error(_)));
+        until(|| {
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("input after reconnect")
+                .then_some(())
+        });
+        let Reply::Chat(chat) = client.call(Action::CodexChat { session: id })? else {
+            panic!("Missing task history")
+        };
+        assert_eq!(chat.draft.text, "Unsent");
+        assert_eq!(
+            chat.draft.quote.as_ref().unwrap().as_str(),
+            "Original excerpt"
+        );
+        let draft_version = Some(chat.draft.version);
+        for (text, quote) in [
+            ("Unsent", None),
+            (
+                "Unsent",
+                togle_session::Quote::from_visible_text("Stale excerpt"),
+            ),
+            ("Other", chat.draft.quote.clone()),
+            ("/exit --delete", chat.draft.quote.clone()),
+        ] {
+            assert!(matches!(
+                client.call(Action::CodexSend {
+                    session: id,
+                    text: text.into(),
+                    quote,
+                    draft_version
+                })?,
+                Reply::Error(_)
+            ));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&log)?
+                .matches("input after reconnect")
+                .count(),
+            1
+        );
+        if provider == Provider::Hermes {
+            assert!(args.starts_with("chat --tui -c Togle-"));
+            let renderer = matches!(
+                client.call(Action::Screen {
+                    session: id,
+                    revision: None,
+                    history_rows: 0
+                })?,
+                Reply::Screen(_)
+            );
+            if renderer {
+                until(
+                    || match client.call(Action::CodexChat { session: id }).ok()? {
+                        Reply::Chat(chat) if chat.ready => Some(()),
+                        _ => None,
+                    },
+                );
+                let finish = || Action::FinishAgent {
+                    session: id,
+                    pid: session.pid,
+                    sequence: next_input + 1,
+                };
+                assert!(matches!(client.call(finish())?, Reply::Queued));
+                assert!(matches!(client.call(finish())?, Reply::Error(_)));
+            } else {
+                assert!(matches!(
+                    client.call(Action::FinishAgent {
+                        session: id,
+                        pid: session.pid,
+                        sequence: next_input + 1
+                    })?,
+                    Reply::Error(_)
+                ));
+                // A host without a renderer cannot validate an empty prompt.
+                // The fixture can still simulate an independent clean exit.
+                assert!(matches!(
+                    client.call(Action::Input {
+                        session: id,
+                        sequence: next_input + 1,
+                        bytes: b"exit\r".to_vec()
+                    })?,
+                    Reply::Queued
+                ));
+            }
+        } else {
+            assert!(matches!(
+                client.call(Action::Stop { session: id })?,
+                Reply::Ok
+            ));
+        }
+        until(|| {
+            list(&mut client)
+                .iter()
+                .any(|row| row.id == id && row.ended)
+                .then_some(())
+        });
+        if provider == Provider::Hermes {
+            let Reply::Output(output) = client.call(Action::Read {
+                session: id,
+                after: 0,
+            })?
+            else {
+                panic!("Missing Hermes terminal output")
+            };
+            let original = list(&mut client).into_iter().find(|s| s.id == id).unwrap();
+            assert!(
+                original.can_resume,
+                "Missing original exit hint ({:?}): {:?}",
+                output.exit_code,
+                String::from_utf8_lossy(&output.bytes)
+            );
+        }
+        saved.push((provider, id));
     }
-    until(|| matches!(client.call(Action::Shutdown), Ok(Reply::Ok)).then_some(()));
-    assert!(host.0.wait()?.success());
-
-    let mut host = start_host()?;
-    let mut client = until(|| Client::connect(&endpoint).ok());
-    let Reply::Chat(archived) = client.call(Action::CodexChat { session: first })? else {
-        anyhow::bail!("Could not reopen the ACP conversation");
-    };
-    assert_eq!(archived.usage.context, expected);
     assert!(matches!(client.call(Action::Shutdown)?, Reply::Ok));
     assert!(host.0.wait()?.success());
+    drop(client);
+    host = start()?;
+    let mut client = until(|| Client::connect(&endpoint).ok());
+    let mut hermes = None;
+    for (provider, session) in saved {
+        let history = list(&mut client)
+            .into_iter()
+            .find(|row| row.id == session)
+            .unwrap();
+        assert!(history.ended && !history.opens_terminal());
+        assert_eq!(history.cli.as_ref().unwrap().provider, provider);
+        if provider == Provider::Hermes {
+            assert!(history.can_resume);
+            hermes = Some(history);
+        }
+        assert!(matches!(
+            client.call(Action::OpenCodexTerminal { session })?,
+            Reply::Error(_)
+        ));
+        let Reply::Chat(chat) = client.call(Action::CodexChat { session })? else {
+            panic!("Missing CLI history")
+        };
+        assert!(chat.disconnected && !chat.ready);
+        assert_eq!(chat.draft.text, "Unsent");
+        assert_eq!(
+            chat.draft.quote.as_ref().unwrap().as_str(),
+            "Original excerpt"
+        );
+    }
+    let Reply::HostUpdateReview { blockers, .. } = client.call(Action::ReviewHostUpdate)? else {
+        panic!("Missing update review")
+    };
+    assert!(
+        blockers.is_empty(),
+        "Reading saved work must not start a hidden terminal"
+    );
+    verify_hermes_resume(&mut client, &root, &hermes.unwrap())?;
+    assert!(matches!(client.call(Action::Shutdown)?, Reply::Ok));
+    assert!(host.0.wait()?.success());
+    Ok(())
+}
+
+fn verify_hermes_resume(
+    client: &mut Client,
+    root: &Path,
+    original: &Session,
+) -> anyhow::Result<()> {
+    let session = original.id;
+    let Reply::Started(resumed) = client.call(Action::ResumeCli { session })? else {
+        panic!("Could not continue the saved Hermes session")
+    };
+    assert_eq!(resumed.id, session);
+    let expected = original.cli.as_ref().unwrap();
+    let actual = resumed.cli.as_ref().unwrap();
+    assert_eq!(actual.provider, expected.provider);
+    assert_eq!(actual.id, expected.id);
+    assert_eq!(resumed.folder, original.folder);
+    let home = root.join("hermes").join(&original.cli.as_ref().unwrap().id);
+    let log = home.join(format!("fixture-{}.txt", resumed.pid));
+    until(|| {
+        std::fs::read_to_string(&log)
+            .ok()
+            .filter(|body| body.lines().count() >= 3)
+    });
+    let args = std::fs::read_to_string(log)?;
+    assert_eq!(
+        args.lines().nth(2),
+        Some("--tui --resume 20261221_205059_389fe2 --no-restore-cwd")
+    );
+    let Reply::Started(again) = client.call(Action::ResumeCli { session })? else {
+        panic!("Could not reattach to the running CLI")
+    };
+    assert_eq!(again.pid, resumed.pid);
+    let Reply::Chat(chat) = client.call(Action::CodexChat { session })? else {
+        panic!("Missing resumed conversation")
+    };
+    assert_eq!(chat.draft.text, "Unsent");
+    assert_eq!(
+        chat.draft.quote.as_ref().unwrap().as_str(),
+        "Original excerpt"
+    );
+    client.call(Action::Acquire { session })?;
+    assert!(matches!(client.call(Action::Stop { session })?, Reply::Ok));
+    until(|| {
+        list(client)
+            .iter()
+            .any(|row| row.id == session && row.ended)
+            .then_some(())
+    });
+    std::fs::write(home.join("config.yaml"), "model: changed")?;
+    assert!(matches!(
+        client.call(Action::ResumeCli { session })?,
+        Reply::Error(_)
+    ));
+    assert_eq!(
+        list(client).iter().filter(|row| row.id == session).count(),
+        1
+    );
+    Ok(())
+}
+
+/// Identical profile, project and title deliberately rule out name-based
+/// matching. Each item owns a distinct CLI and only its own regular shells.
+fn verify_pane_ownership(
+    client: &mut Client,
+    endpoint: &Path,
+    master: &Session,
+) -> anyhow::Result<()> {
+    let profile = master.cli.as_ref().unwrap();
+    let Reply::Started(other) = client.call(Action::LaunchProfile {
+        provider: profile.provider,
+        id: profile.id.clone(),
+        folder: master.folder.clone(),
+    })?
+    else {
+        panic!("second agent failed to start")
+    };
+    assert!(other.agent_item());
+    assert_eq!(other.label, master.label);
+    assert_ne!(other.id, master.id);
+    assert_ne!(other.pid, master.pid);
+    let mut shells = Vec::new();
+    for number in 2..=togle_session::MAX_TERMINAL_PANES {
+        let Reply::Started(child) = client.call(Action::OpenShell { parent: master.id })? else {
+            panic!("failed to split")
+        };
+        assert!(child.shell_of(master));
+        assert_eq!(child.label, Some(format!("Terminal {number}")));
+        assert!(!child.shell_of(&other) && !child.agent_item() && child.cli.is_none());
+        assert!(shells.iter().all(|id| *id != child.id));
+        shells.push(child.id);
+    }
+    for parent in [master.id, shells[0]] {
+        assert!(matches!(
+            client.call(Action::OpenShell { parent })?,
+            Reply::Error(_)
+        ));
+    }
+    for action in [
+        Action::OpenCodexTerminal { session: shells[0] },
+        Action::ResumeCli { session: shells[0] },
+    ] {
+        assert!(matches!(client.call(action)?, Reply::Error(_)));
+    }
+    let Reply::Started(sibling) = client.call(Action::OpenShell { parent: other.id })? else {
+        panic!("wrong split limit")
+    };
+    assert!(sibling.shell_of(&other) && !sibling.shell_of(master));
+    hand_back::verify(client, endpoint, &other, &sibling)?;
+    for action in [
+        Action::OpenCodexTerminal { session: master.id },
+        Action::ResumeCli { session: master.id },
+    ] {
+        let Reply::Started(original) = client.call(action)? else {
+            panic!("failed to reopen the master")
+        };
+        assert_eq!((original.id, original.pid), (master.id, master.pid));
+    }
+    let rows = list(client);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.agent_item() && !row.ended)
+            .count(),
+        2
+    );
+    for item in [master, &other] {
+        assert_eq!(rows.iter().filter(|row| row.id == item.id).count(), 1);
+    }
+    let stop = |client: &mut Client, session| -> anyhow::Result<()> {
+        assert!(matches!(
+            client.call(Action::Acquire { session })?,
+            Reply::Acquired { .. }
+        ));
+        assert!(matches!(client.call(Action::Stop { session })?, Reply::Ok));
+        Ok(())
+    };
+    let first = shells.remove(0);
+    stop(client, first)?;
+    until(|| {
+        list(client)
+            .iter()
+            .any(|row| row.id == first && row.ended)
+            .then_some(())
+    });
+    let Reply::Started(reused) = client.call(Action::OpenShell { parent: master.id })? else {
+        panic!("could not reuse the free slot")
+    };
+    assert_ne!(first, reused.id);
+    assert_eq!(reused.label.as_deref(), Some("Terminal 2"));
+    let rows = list(client);
+    for (index, id) in shells.iter().enumerate() {
+        assert_eq!(
+            rows.iter().find(|row| row.id == *id).unwrap().label,
+            Some(format!("Terminal {}", index + 3))
+        );
+    }
+    shells.push(reused.id);
+    stop(client, other.id)?;
+    until(|| {
+        list(client)
+            .iter()
+            .any(|row| row.id == other.id && row.ended)
+            .then_some(())
+    });
+    let rows = list(client);
+    assert!(
+        rows.iter()
+            .any(|row| row.id == other.id && row.ended && row.agent_item())
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.id == sibling.id && row.shell_of(&other) && !row.ended)
+    );
+    assert!(matches!(
+        client.call(Action::OpenShell { parent: other.id })?,
+        Reply::Error(_)
+    ));
+    assert!(matches!(
+        client.call(Action::OpenCodexTerminal { session: other.id })?,
+        Reply::Error(_)
+    ));
+    for id in shells.into_iter().chain([sibling.id]) {
+        stop(client, id)?;
+    }
+    until(|| {
+        list(client)
+            .iter()
+            .all(|row| row.parent.is_none() || row.ended)
+            .then_some(())
+    });
+    let rows = list(client);
+    let live: Vec<_> = rows.iter().filter(|row| !row.ended).collect();
+    assert_eq!(live.len(), 1);
+    assert_eq!((live[0].id, live[0].pid), (master.id, master.pid));
     Ok(())
 }
 
@@ -218,6 +707,32 @@ fn host_versions_are_checked_before_decoding_or_dispatching_actions() -> anyhow:
     let mut client = Client::connect(&endpoint)?;
     assert!(matches!(client.call(Action::Tasks)?, Reply::Tasks(tasks) if tasks.is_empty()));
     assert!(client.supports_task_removal());
+    assert!(client.supports_inbox_handling());
+    assert!(client.supports_inbox_discussion());
+    assert!(matches!(
+        client.call(Action::InboxUnread)?,
+        Reply::InboxUnread(0)
+    ));
+    assert!(client.supports_task_suggestions());
+    let Reply::Meeting(meeting) = client.call(Action::SaveMeeting {
+        id: None,
+        version: None,
+        title: "Unrecorded meeting".into(),
+        starts_at: None,
+        calendar: None,
+    })?
+    else {
+        anyhow::bail!("expected local meeting");
+    };
+    assert!(matches!(client.call(Action::SaveMeetingRecap {
+        id: meeting.id,
+        version: meeting.version,
+        text: "Reviewed".into(),
+        follow_ups: vec!["Send the decision".into()],
+    })?, Reply::Error(error) if error.contains("finished recording")));
+    assert!(
+        matches!(client.call(Action::TaskSuggestions)?, Reply::TaskSuggestions(rows) if rows.is_empty())
+    );
     let Reply::Task(task) = client.call(Action::SaveTask {
         id: None,
         version: None,
@@ -280,6 +795,23 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 staged: false,
                 update_review: false,
                 task_removal: false,
+                inbox_handling: false,
+                inbox_discussion: false,
+                meeting_followups: false,
+                paired_project_tasks: false,
+                paired_services: false,
+                paired_schedules: false,
+                service_agents: false,
+                agent_usage: false,
+                agent_groups: false,
+                linked_agent_tasks: false,
+                hand_back: false,
+                geni_skills: false,
+                geni_cancel: false,
+                geni_goals: false,
+                geni_checks: false,
+                geni_workspace: false,
+                chat_quotes: false,
             },
         )
         .unwrap();
@@ -470,7 +1002,7 @@ fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyh
         .join(format!("rollout-2026-12-20T08-05-01-{thread}.jsonl"));
     let original = format!(
         "{}\n",
-        json!({"type":"session_meta","payload":{"id":thread,"cwd":dir.path()}})
+        json!({"type":"session_meta","payload":{"id":thread,"cwd":dir.path(),"source":"vscode"}})
     );
     fs::write(&rollout, &original)?;
     let binary = env!("CARGO_BIN_EXE_togle-native-host");
@@ -584,6 +1116,7 @@ fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyh
         assert!(old_host.0.wait()?.success());
         assert_eq!(fs::read(checkpoint)?, staged);
     }
+    codex_terminal::check(call(), &endpoint, &data, &home, id, thread)?;
     Ok(())
 }
 
@@ -645,6 +1178,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
         .env("TOGLE_NATIVE_TEST_FIXTURE", "1")
+        .env_remove("TOGLE_NATIVE_UPDATE_GATE")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
@@ -673,6 +1207,9 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         reply => panic!("Expected the fixture to start, got {reply:?}"),
     };
     let id = session.id;
+    // The fixture opens its delivery log before reading from the terminal.
+    let delivery_log = dir.path().join("deliveries.txt");
+    until(|| delivery_log.is_file().then_some(()));
     let ready = dir.path().join("client.ready");
     let process = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "input_client_fixture", "--nocapture"])
@@ -682,7 +1219,13 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         .spawn()
         .unwrap();
     let mut writer = Running(process);
-    until(|| ready.exists().then_some(()));
+    until(|| {
+        assert!(
+            writer.0.try_wait().unwrap().is_none(),
+            "The input client exited before reporting that it queued the first input"
+        );
+        ready.is_file().then_some(())
+    });
     assert!(matches!(
         observer.call(Action::Acquire { session: id }).unwrap(),
         Reply::Error(_)
@@ -764,7 +1307,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
     });
     // A resize can redraw old terminal rows. Read the fixture's own record
     // to distinguish a repaint from another delivery.
-    let deliveries = std::fs::read_to_string(dir.path().join("deliveries.txt")).unwrap();
+    let deliveries = std::fs::read_to_string(delivery_log).unwrap();
     assert_eq!(deliveries.lines().collect::<Vec<_>>(), ["first", "second"]);
     if std::env::var_os("TOGLE_GHOSTTY_VT").is_some() {
         assert!(matches!(
@@ -856,6 +1399,26 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
             .iter()
             .any(|row| row.id == split.id && !row.ended)
     );
+    #[cfg(windows)]
+    until(|| {
+        let Reply::Output(output) = split_client
+            .call(Action::Read {
+                session: split.id,
+                after: 0,
+            })
+            .unwrap()
+        else {
+            panic!("Missing PowerShell output");
+        };
+        assert!(
+            output.exit_code.is_none(),
+            "PowerShell exited before showing its prompt"
+        );
+        // PowerShell initializes its interactive input as it draws the first prompt.
+        let text = String::from_utf8_lossy(&output.bytes);
+        let (_, prompt) = text.rsplit_once("PS ")?;
+        prompt.contains('>').then_some(())
+    });
     assert!(matches!(
         split_client
             .call(Action::Acquire { session: split.id })
@@ -913,6 +1476,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         .arg(&endpoint)
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
+        .env_remove("TOGLE_NATIVE_UPDATE_GATE")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
@@ -983,5 +1547,8 @@ fn input_client_fixture() {
         Reply::Queued
     ));
     std::fs::write(ready, b"ready").unwrap();
-    thread::sleep(Duration::from_secs(20));
+    // Keep the input lease until the parent kills this client.
+    loop {
+        thread::park();
+    }
 }

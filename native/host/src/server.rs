@@ -1,10 +1,4 @@
-use crate::{
-    codex::{Codex, Profiles},
-    endpoint, local,
-    process::Process,
-    services::Check,
-    workspace::Workspace,
-};
+use crate::{codex::Profiles, endpoint, local, process::Process, workspace::Workspace};
 use anyhow::{Context, Result};
 use interprocess::local_socket::{
     Listener, ListenerNonblockingMode, ListenerOptions, Stream, prelude::*,
@@ -16,30 +10,58 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use togle_session::{
-    Action, Attention, AttentionId, INPUT_BYTES, JobRun, JobState, MeetingSource, MeetingSourceId,
-    Provider, Reply, Request, UpdateBlocker, UpdateTerminal, VERSION, read_frame, write_frame,
+    Action, Attention, AttentionId, INPUT_BYTES, MeetingSource, MeetingSourceId, Provider, Reply,
+    Request, UpdateBlocker, UpdateTerminal, VERSION, read_frame, write_frame,
 };
+
+#[cfg(feature = "geni-api")]
+mod checks;
+mod continuation;
+mod conversations;
+#[cfg(feature = "geni-api")]
+mod geni_workspace;
+mod groups;
+mod inbox;
+mod jobs;
+mod panes;
+mod quick_task;
+#[cfg(feature = "geni-api")]
+mod schedule_chat;
+#[cfg(all(feature = "geni-api", feature = "reach-setup"))]
+mod schedule_creation;
+#[cfg(feature = "geni-api")]
+mod schedule_offer;
+#[cfg(feature = "reach-setup")]
+mod schedules;
+#[cfg(feature = "geni-api")]
+mod service_agents;
+mod session_ids;
+#[cfg(feature = "geni-api")]
+mod subjects;
+#[cfg(all(feature = "geni-api", feature = "reach-setup"))]
+mod task_launch;
+mod turns;
 
 const MAX_SESSIONS: usize = 24;
 const MAX_CLIENTS: usize = 32;
-const MAX_SPLITS: usize = 5;
-const ACP_SESSION_BASE: u64 = 1 << 50;
+const MAX_SPLITS: usize = togle_session::MAX_TERMINAL_PANES - 1;
 
 pub(crate) struct SessionState {
     pub(crate) process: Process,
     pub(crate) owner: Option<u64>,
+    #[cfg(feature = "reach-setup")]
+    pub(crate) pane_key: Option<String>,
     next_input: u64,
 }
 
-struct JobDispatch {
-    job: u64,
-    run: JobRun,
-    prompt: Option<String>,
-    automatic: bool,
-    ready_by: Instant,
-    persist: bool,
-    check: Option<Check>,
-    meeting: Option<u64>,
+use jobs::JobDispatch;
+
+#[cfg(feature = "geni-api")]
+fn active_sessions(jobs: &BTreeMap<u64, JobDispatch>) -> BTreeSet<u64> {
+    jobs.values()
+        .filter(|job| job.run.state.active())
+        .filter_map(|job| job.run.session)
+        .collect()
 }
 
 struct MeetingQuestion {
@@ -55,13 +77,22 @@ struct Host {
     update_gate: Option<PathBuf>,
     recovery_pending: bool,
     geni: crate::geni::Geni,
+    #[cfg(feature = "geni-api")]
+    checks: checks::Runtime,
+    #[cfg(feature = "geni-api")]
+    schedule_reviews: schedule_chat::Pending,
+    inbox: inbox::Inbox,
     meeting_questions: BTreeMap<u64, MeetingQuestion>,
     #[cfg(feature = "reach-setup")]
     reach_setup: crate::reach_setup::Setup,
     #[cfg(feature = "reach-setup")]
     device_control: crate::reach_setup::Control,
     #[cfg(feature = "reach-setup")]
+    task_starts: quick_task::paired::Starts,
+    #[cfg(feature = "reach-setup")]
     device_terminals: crate::reach_setup::Terminals,
+    #[cfg(feature = "reach-setup")]
+    paired_geni: crate::reach_setup::PairedGeni,
     #[cfg(feature = "reach-setup")]
     remote_signins: BTreeMap<PathBuf, crate::codex::device_login::Login>,
     #[cfg(feature = "voice")]
@@ -72,12 +103,18 @@ struct Host {
     read_attention: BTreeSet<AttentionId>,
     sessions: BTreeMap<u64, SessionState>,
     saved: Vec<togle_session::Session>,
-    codex: BTreeMap<u64, Codex>,
-    acp: BTreeMap<u64, crate::acp::Agent>,
+    /// The conversations of the saved sessions, as their agents name them.
+    threads: BTreeMap<u64, crate::cli::found::Thread>,
+    cli: BTreeMap<u64, crate::cli::Journal>,
     profiles: Profiles,
+    groups: groups::Groups,
+    #[cfg(feature = "geni-api")]
+    sorting: subjects::Sorting,
+    turns: turns::Updates,
+    meter: crate::usage::Meter,
     sign_ins: BTreeMap<PathBuf, u64>,
     next_session: u64,
-    next_acp: u64,
+    cli_ids: session_ids::CliIds,
     next_client: u64,
     connected: usize,
     shutting_down: bool,
@@ -85,11 +122,12 @@ struct Host {
 
 impl Host {
     fn new(mut workspace: Workspace, root: PathBuf) -> Result<Self> {
-        let (next_session, mut saved) = crate::codex::saved_sessions()?;
-        let mut next_acp = ACP_SESSION_BASE;
-        for session in crate::acp::saved(&root)? {
-            if session.acp {
-                next_acp = next_acp.max(session.id);
+        let (next_session, codex) = crate::codex::saved_sessions()?;
+        let mut saved: Vec<togle_session::Session> = Vec::new();
+        let mut threads = BTreeMap::new();
+        for (session, thread) in codex.into_iter().chain(crate::cli::saved(&root)?) {
+            if let Some(thread) = thread {
+                threads.insert(session.id, thread);
             }
             if !saved.iter().any(|existing| existing.id == session.id) {
                 saved.push(session);
@@ -110,6 +148,11 @@ impl Host {
             .map_err(|_| anyhow::anyhow!("Could not identify this Native Dev host"))?;
         Ok(Self {
             workspace,
+            groups: groups::Groups::new(&root),
+            #[cfg(feature = "geni-api")]
+            sorting: subjects::Sorting::default(),
+            turns: turns::Updates::open(&root),
+            cli_ids: session_ids::CliIds::new(&root, saved.iter().map(|session| session.id)),
             instance,
             #[cfg(feature = "reach-setup")]
             reach_setup: crate::reach_setup::Setup::new(root.clone()),
@@ -118,12 +161,21 @@ impl Host {
             #[cfg(feature = "reach-setup")]
             device_terminals: crate::reach_setup::Terminals::default(),
             #[cfg(feature = "reach-setup")]
+            task_starts: Default::default(),
+            #[cfg(feature = "reach-setup")]
+            paired_geni: crate::reach_setup::PairedGeni::default(),
+            #[cfg(feature = "reach-setup")]
             remote_signins: BTreeMap::new(),
             update_gate,
             recovery_pending,
             #[cfg(feature = "voice")]
             voice: crate::voice::Voice::new(root.clone()),
             geni: crate::geni::Geni::new(root),
+            #[cfg(feature = "geni-api")]
+            checks: checks::Runtime::default(),
+            #[cfg(feature = "geni-api")]
+            schedule_reviews: Default::default(),
+            inbox: inbox::Inbox::default(),
             meeting_questions: BTreeMap::new(),
             #[cfg(feature = "agent-install")]
             installer: crate::install::Installer::default(),
@@ -131,16 +183,24 @@ impl Host {
             read_attention: BTreeSet::new(),
             sessions: BTreeMap::new(),
             saved,
-            codex: BTreeMap::new(),
-            acp: BTreeMap::new(),
+            threads,
+            cli: BTreeMap::new(),
             profiles: Profiles::default(),
+            meter: crate::usage::Meter::default(),
             sign_ins: BTreeMap::new(),
             next_session,
-            next_acp,
             next_client: 0,
             connected: 0,
             shutting_down: false,
         })
+    }
+
+    #[cfg(feature = "geni-api")]
+    fn assistant_phone_busy(&self) -> Result<bool> {
+        #[cfg(feature = "reach-setup")]
+        return Ok(self.paired_geni.busy(crate::reach_setup::now()?));
+        #[cfg(not(feature = "reach-setup"))]
+        Ok(false)
     }
 
     fn request(&mut self, client: u64, action: Action) -> Result<Reply> {
@@ -162,6 +222,23 @@ impl Host {
                 staged,
                 update_review: true,
                 task_removal: true,
+                inbox_handling: true,
+                inbox_discussion: true,
+                meeting_followups: true,
+                paired_project_tasks: cfg!(feature = "reach-setup"),
+                paired_services: cfg!(feature = "reach-setup"),
+                paired_schedules: cfg!(feature = "reach-setup"),
+                service_agents: cfg!(feature = "geni-api"),
+                agent_usage: true,
+                agent_groups: true,
+                linked_agent_tasks: true,
+                hand_back: true,
+                geni_cancel: cfg!(feature = "geni-api"),
+                geni_skills: cfg!(feature = "geni-api"),
+                geni_goals: cfg!(feature = "geni-api"),
+                geni_checks: cfg!(feature = "geni-api"),
+                geni_workspace: cfg!(feature = "geni-api"),
+                chat_quotes: true,
             }),
             Action::ReviewHostUpdate => {
                 let (_, blockers) = self.update_blockers(client);
@@ -187,6 +264,38 @@ impl Host {
                 self.stop_terminal(target.session)
             }
             Action::DeviceSetup => self.device_setup(),
+            Action::ReviewServerAssistant { request } => {
+                #[cfg(all(feature = "geni-api", feature = "reach-setup"))]
+                {
+                    let (review, device) =
+                        self.reach_setup.server_assistant(request, &self.geni)?;
+                    if let Some(phone) = device {
+                        self.paired_geni.revoke(&phone);
+                        self.geni.revoke_goals(&phone);
+                    }
+                    Ok(Reply::ServerAssistant(review))
+                }
+                #[cfg(not(all(feature = "geni-api", feature = "reach-setup")))]
+                {
+                    let _ = request;
+                    anyhow::bail!("Ask Geni is unavailable")
+                }
+            }
+            Action::ReviewServerSharing { request } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    let (review, device, revoked) = self.reach_setup.server_sharing(request)?;
+                    for view in revoked {
+                        self.workspace.pause_from_device(&device, view)?;
+                    }
+                    Ok(Reply::ServerSharing(review))
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = request;
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
             Action::DeviceRecoveryKey => {
                 #[cfg(feature = "reach-setup")]
                 {
@@ -215,6 +324,53 @@ impl Host {
                         togle_session::WorkspaceView::Tasks,
                         enabled,
                     )?;
+                    if !enabled {
+                        self.workspace.pause_phone_jobs(&device)?;
+                    }
+                    self.device_setup()
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, enabled);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::SetDeviceChecks { device, enabled } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.set_checks(&device, enabled)?;
+                    self.device_setup()
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, enabled);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::SetDeviceGeniHistory { device, enabled } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.set_geni_history(&device, enabled)?;
+                    self.paired_geni.revoke(&device);
+                    #[cfg(feature = "geni-api")]
+                    self.geni.revoke_goals(&device);
+                    self.device_setup()
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, enabled);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::SetDeviceGeni { device, enabled } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.set_geni(&device, enabled)?;
+                    if !enabled {
+                        self.paired_geni.revoke(&device);
+                        #[cfg(feature = "geni-api")]
+                        self.geni.revoke_goals(&device);
+                    }
                     self.device_setup()
                 }
                 #[cfg(not(feature = "reach-setup"))]
@@ -240,6 +396,22 @@ impl Host {
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
+            Action::StartEarlierPairedChat {
+                device,
+                task,
+                before,
+            } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup
+                        .start_earlier_chat(client, &device, task, before)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, task, before);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
             Action::StartDeviceChatAction {
                 device,
                 task,
@@ -254,6 +426,71 @@ impl Host {
                 #[cfg(not(feature = "reach-setup"))]
                 {
                     let _ = (device, task, request);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::StartPairedMessage { device, message } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.start_message(client, &device, message)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, message);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::StartPairedTaskChange {
+                device,
+                scope,
+                change,
+            } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup
+                        .start_task_change(client, &device, &scope, change)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, scope, change);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::StartPairedAgentUsage { device } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.start_agent_usage(client, &device)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = device;
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::StartPairedService {
+                device,
+                scope,
+                request,
+            } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup
+                        .start_service(client, &device, &scope, request)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, scope, request);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::StartPairedProjectTasks { device } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.start_project_tasks(client, &device)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = device;
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
@@ -276,6 +513,9 @@ impl Host {
                 #[cfg(feature = "reach-setup")]
                 {
                     self.reach_setup.set_project(&device, view, enabled)?;
+                    if !enabled {
+                        self.workspace.pause_from_device(&device, view)?;
+                    }
                     if view == togle_session::WorkspaceView::AgentSetup && !enabled {
                         for login in self
                             .remote_signins
@@ -354,26 +594,160 @@ impl Host {
             Action::SaveGeniConnection { model, key } => {
                 Ok(Reply::GeniConnection(self.geni.save(model, key)?))
             }
+            Action::GeniSkills { command } => Ok(Reply::GeniSkills(self.geni.skills(command)?)),
+            Action::RenameAssistant { context, change } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    self.geni
+                        .rename_assistant(&context, change, self.assistant_phone_busy()?)?;
+                    Ok(Reply::GeniConnection(self.geni.connection()?))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (context, change);
+                    anyhow::bail!("Assistant settings are unavailable on this host.")
+                }
+            }
+            Action::GeniHistory { context, command } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    Ok(Reply::GeniHistory(self.geni.history(&context, command)?))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (context, command);
+                    anyhow::bail!(togle_session::geni_history::UNAVAILABLE)
+                }
+            }
+            Action::GeniMemory { context, command } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    Ok(Reply::GeniMemory(self.geni.memory(&context, command)?))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (context, command);
+                    anyhow::bail!("Assistant memory is unavailable on this host.")
+                }
+            }
+            Action::GeniModels { context, command } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    let phone_busy = self.assistant_phone_busy()?;
+                    Ok(Reply::GeniModels(self.geni.models(
+                        &context,
+                        command,
+                        phone_busy,
+                        &mut self.profiles,
+                    )?))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (context, command);
+                    anyhow::bail!("Model selection is unavailable on this host.")
+                }
+            }
+            Action::AskGeniWorkspace {
+                context,
+                folder,
+                prompt,
+            } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    self.workspace_question(client, context, folder, prompt)
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (context, folder, prompt);
+                    anyhow::bail!("Connect an AI model on the desktop to use Ask Geni.")
+                }
+            }
+            Action::GeniChecks {
+                context,
+                folder,
+                command,
+            } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    Ok(Reply::GeniChecks(
+                        self.task_checks(&context, folder, None, command)?,
+                    ))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (context, folder, command);
+                    anyhow::bail!("To-do checks are unavailable.")
+                }
+            }
+            Action::GeniGoal { context, command } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    Ok(Reply::GeniGoal(self.geni.goal(
+                        crate::geni::goals::Audience::Desktop(client),
+                        context.as_deref(),
+                        command,
+                        crate::geni::goals::Sessions {
+                            journals: &self.cli,
+                            groups: self.groups.read()?,
+                            active_jobs: active_sessions(&self.jobs),
+                        },
+                        #[cfg(feature = "reach-setup")]
+                        crate::geni::goals::remote::Pairing {
+                            setup: &self.reach_setup,
+                            origin: None,
+                        },
+                        &mut self.profiles,
+                    )?))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (context, command);
+                    anyhow::bail!("Goals are unavailable on this host.")
+                }
+            }
+            Action::AskGeniSkill {
+                at,
+                messages,
+                context,
+                history,
+            } => Ok(Reply::GeniTicket(self.geni.ask(
+                client,
+                crate::geni::ChatOptions {
+                    history,
+                    skill: Some(at),
+                },
+                messages,
+                crate::geni::AskMode::Desktop,
+                Some(&context),
+                &mut self.profiles,
+            )?)),
             Action::AskGeni {
                 mut messages,
+                history,
                 context,
             } => {
-                if let Some(expected) = context {
-                    anyhow::ensure!(
-                        self.geni.connection()?.context.as_ref() == Some(&expected),
-                        "The Geni connection changed. Open Ask Geni again to continue."
-                    );
-                } else if messages.len() > 1 {
+                if context.is_none() && messages.len() > 1 {
                     messages.drain(..messages.len() - 1);
                 }
                 Ok(Reply::GeniTicket(self.geni.ask(
                     client,
+                    crate::geni::ChatOptions {
+                        history,
+                        skill: None,
+                    },
                     messages,
-                    false,
+                    crate::geni::AskMode::Desktop,
+                    context.as_deref(),
                     &mut self.profiles,
                 )?))
             }
             Action::GeniAnswer { ticket } => self.geni_answer(client, ticket),
+            Action::GeniCancel { ticket } => {
+                self.meeting_questions
+                    .retain(|id, question| *id != ticket || question.owner != client);
+                self.geni.cancel(client, ticket);
+                Ok(Reply::Ok)
+            }
             Action::Attention => Ok(Reply::Attention(self.attention())),
             Action::ReadAttention { ids } => {
                 anyhow::ensure!(ids.len() <= MAX_SESSIONS * 16, "Too many notices");
@@ -384,9 +758,21 @@ impl Host {
                 Ok(Reply::Ok)
             }
             Action::Tasks => Ok(Reply::Tasks(self.workspace.tasks())),
+            Action::TaskSuggestions => {
+                Ok(Reply::TaskSuggestions(self.workspace.task_suggestions()))
+            }
+            Action::ResolveTaskSuggestion { id, add } => Ok(Reply::TaskSuggestionResolved {
+                task: self.workspace.resolve_task_suggestion(id, add)?,
+            }),
             Action::ImportMarkdownTasks { source, apply } => {
                 self.workspace.import_markdown_tasks(&source, apply)
             }
+            Action::QueueAgentTask {
+                session,
+                pid,
+                text,
+                image,
+            } => self.queue_agent_task(session, pid, text, image),
             Action::SaveTask {
                 id,
                 version,
@@ -415,12 +801,10 @@ impl Host {
                     let sessions = self.list_sessions();
                     let selected = sessions
                         .iter()
-                        .find(|item| {
-                            item.id == session && item.background_job.is_none() && item.has_chat()
-                        })
+                        .find(|item| item.id == session && item.agent_item())
                         .context("Choose a saved agent session")?;
-                    if selected.acp || selected.imported.is_some() {
-                        crate::acp::saved_chat(&crate::codex::dev_home()?, session)?;
+                    if selected.terminal_history() || selected.imported.is_some() {
+                        crate::cli::saved_chat(&crate::codex::dev_home()?, session)?;
                     } else {
                         crate::codex::saved_chat(session)
                             .context("Wait until this conversation has been saved")?;
@@ -440,8 +824,51 @@ impl Host {
             Action::ServiceReports { job } => {
                 Ok(Reply::ServiceReports(self.workspace.service_report(job)))
             }
+            Action::Inbox { target, command } => Ok(Reply::InboxDiscussion(self.inbox.handle(
+                &mut self.workspace,
+                &mut self.profiles,
+                target,
+                command,
+            )?)),
+            Action::InboxUnread => Ok(Reply::InboxUnread(self.workspace.inbox_unread())),
+            Action::SetInboxHandled { update, handled } => {
+                let report = self.workspace.set_inbox_handled(update, handled)?;
+                Ok(Reply::InboxHandled {
+                    report,
+                    unread: self.workspace.inbox_unread(),
+                })
+            }
             Action::Meetings => Ok(Reply::Meetings(self.workspace.meetings())),
             Action::Meeting { id } => Ok(Reply::Meeting(self.workspace.meeting(id)?)),
+            Action::SaveMeetingRecap {
+                id,
+                version,
+                text,
+                follow_ups,
+            } => {
+                self.workspace.meeting(id)?;
+                let Reply::MeetingAudio(audio) =
+                    self.meeting_audio(client, id, Action::MeetingAudio { id })?
+                else {
+                    anyhow::bail!("The meeting recording is unavailable");
+                };
+                anyhow::ensure!(
+                    audio.can_review_recap(),
+                    "Review a finished recording before saving the recap"
+                );
+                Ok(Reply::Meeting(self.workspace.save_meeting_recap(
+                    id,
+                    version,
+                    text,
+                    follow_ups,
+                    crate::workspace::now(),
+                )?))
+            }
+            Action::ReleaseMicrophone => {
+                #[cfg(feature = "voice")]
+                self.voice.release(client);
+                Ok(Reply::Ok)
+            }
             action @ (Action::MeetingAudio { id }
             | Action::StartMeetingCapture { id, .. }
             | Action::PauseMeetingCapture { id, .. }
@@ -477,7 +904,14 @@ impl Host {
                 if live_transcript {
                     self.include_live_transcript(id, &mut messages)?;
                 }
-                let ticket = self.geni.ask(client, messages, true, &mut self.profiles)?;
+                let ticket = self.geni.ask(
+                    client,
+                    crate::geni::ChatOptions::default(),
+                    messages,
+                    crate::geni::AskMode::Meeting,
+                    Some(&connection),
+                    &mut self.profiles,
+                )?;
                 self.meeting_questions.insert(
                     ticket,
                     MeetingQuestion {
@@ -550,10 +984,33 @@ impl Host {
             Action::ShareMeetingChat { .. } | Action::AllowDeviceCaptions { .. } => {
                 anyhow::bail!("Live meeting support is available on desktop")
             }
-            Action::AllowDevicePreparation { id, version, allow } => Ok(Reply::Meeting(
-                self.workspace
-                    .allow_device_preparation(id, version, allow)?,
-            )),
+            Action::AllowDevicePreparation { id, version, allow } => {
+                let review = if allow {
+                    let job = self.workspace.preparation_job(id).context(
+                        "Prepare this calendar meeting before allowing a paired request",
+                    )?;
+                    Some(jobs::preparation_key(job)?)
+                } else {
+                    None
+                };
+                Ok(Reply::Meeting(
+                    self.workspace
+                        .allow_device_preparation(id, version, review)?,
+                ))
+            }
+            Action::ServiceAgent { folder, request } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    self.local_service_agent(folder, request)
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (folder, request);
+                    Ok(Reply::ServiceAgent(
+                        togle_session::service_agents::Response::Unavailable,
+                    ))
+                }
+            }
             Action::ConnectService {
                 service,
                 profile,
@@ -567,6 +1024,21 @@ impl Host {
                     .connect_service(profile, service, folder, recurring, now)?;
                 let run = self.dispatch_job(job.id, job.version, now, false, None)?;
                 Ok(Reply::ServiceConnected { job: job.id, run })
+            }
+            Action::DisconnectCalendar { connection } => {
+                #[cfg(feature = "voice")]
+                let recording = self.voice.recording_meeting();
+                #[cfg(not(feature = "voice"))]
+                let recording = None;
+                self.workspace.disconnect_calendar(connection, |id| {
+                    recording == Some(id)
+                        || self.jobs.values().any(|job| job.meeting == Some(id))
+                        || self
+                            .meeting_questions
+                            .values()
+                            .any(|question| question.meeting == id)
+                })?;
+                Ok(Reply::Ok)
             }
             Action::SaveScheduledJob {
                 id,
@@ -586,19 +1058,72 @@ impl Host {
                 id,
                 version,
                 enabled,
-            } => Ok(Reply::ScheduledJob(self.workspace.enable_job(
+            } => Ok(Reply::ScheduledJob(self.enable_schedule(
                 id,
                 version,
                 enabled,
                 crate::workspace::now(),
             )?)),
-            Action::RunScheduledJob { id, version } => Ok(Reply::JobRun(self.dispatch_job(
-                id,
+            Action::RemoveScheduledJob { id, version } => {
+                self.workspace.remove_job(id, version)?;
+                Ok(Reply::Ok)
+            }
+            Action::RunScheduledJob { id, version } => {
+                self.workspace.check_manual_job(id)?;
+                Ok(Reply::JobRun(self.dispatch_job(
+                    id,
+                    version,
+                    crate::workspace::now(),
+                    false,
+                    None,
+                )?))
+            }
+            Action::AgentTurnSeen {
+                session,
+                pid,
                 version,
-                crate::workspace::now(),
-                false,
-                None,
-            )?)),
+            } => {
+                if self
+                    .cli
+                    .get(&session)
+                    .is_some_and(|journal| journal.session.pid == pid)
+                {
+                    self.turns.seen(session, version);
+                }
+                Ok(Reply::Ok)
+            }
+            Action::AgentGroups { known } => {
+                #[cfg(feature = "geni-api")]
+                self.sorting.viewed();
+                let groups = self.groups.read()?;
+                Ok(if Some(groups.version) == known {
+                    Reply::Ok
+                } else {
+                    Reply::AgentGroups(groups.clone())
+                })
+            }
+            Action::ChangeAgentGroups { version, change } => {
+                if let togle_session::GroupChange::SortSubjects {
+                    context: Some(context),
+                } = &change
+                {
+                    anyhow::ensure!(
+                        !context.is_empty()
+                            && self.geni.connection()?.context.as_ref() == Some(context),
+                        "The AI connection changed. Check Accounts before turning on sorting."
+                    );
+                }
+                let sessions = self.list_sessions();
+                #[cfg(feature = "geni-api")]
+                let reset = matches!(change, togle_session::GroupChange::SortSubjects { .. });
+                let updated = self.groups.change(version, change, &sessions)?;
+                #[cfg(feature = "geni-api")]
+                if reset {
+                    self.sorting.clear();
+                }
+                Ok(Reply::AgentGroups(updated))
+            }
+            Action::AgentUsage => Ok(Reply::AgentUsage(self.meter.report())),
             Action::LocalSetup => Ok(Reply::LocalSetup(self.local_setup()?)),
             Action::InstallAgent { provider } => {
                 #[cfg(feature = "agent-install")]
@@ -614,12 +1139,18 @@ impl Host {
             }
             Action::SaveProfile { provider, id, name } => {
                 let profile = local::save(provider, id, &name)?;
-                if provider == Provider::Codex {
-                    for codex in self.codex.values_mut() {
-                        if codex.session.codex_profile.as_ref() == Some(&profile.id) {
-                            codex.session.label =
-                                Some(crate::codex::profile_label(&codex.session, &profile.name));
-                            let _ = codex.update_session_label();
+                for state in self.sessions.values_mut() {
+                    let session = &mut state.process.session;
+                    if session
+                        .cli
+                        .as_ref()
+                        .is_some_and(|cli| cli.provider == provider && cli.id == profile.id)
+                        && session.background_job.is_none()
+                    {
+                        session.label = Some(format!("{} · {}", provider.label(), profile.name));
+                        session.cli = Some(profile.clone());
+                        if let Some(journal) = self.cli.get_mut(&session.id) {
+                            journal.rename(&profile)?;
                         }
                     }
                 }
@@ -630,11 +1161,6 @@ impl Host {
                 id,
                 folder,
             } => self.launch_profile(provider, id, folder),
-            Action::LaunchProfileChat {
-                provider,
-                id,
-                folder,
-            } => self.launch_profile_chat(provider, id, folder),
             Action::SignInCodex { id, device_code } => {
                 let mut args = vec!["login".to_owned()];
                 if device_code {
@@ -663,81 +1189,60 @@ impl Host {
                 args,
                 folder,
             } => self.start(program, args, folder, None),
-            Action::OpenShell { parent } => {
-                let folder = if let Some(codex) = self.codex.get(&parent) {
-                    codex.thread()?;
-                    codex.session.folder.clone()
-                } else if let Some(agent) = self.acp.get(&parent) {
-                    agent.session.folder.clone()
-                } else {
-                    let state = self.session(parent)?;
-                    anyhow::ensure!(
-                        state.process.session.parent.is_none(),
-                        "Open a shell from the primary pane"
-                    );
-                    anyhow::ensure!(!state.process.ended(), "The primary session ended");
-                    anyhow::ensure!(
-                        !state.process.session.sign_in,
-                        "Finish sign-in before opening a project shell"
-                    );
-                    state.process.session.folder.clone()
-                };
-                let open = self
-                    .sessions
-                    .values()
-                    .filter(|s| s.process.session.parent == Some(parent) && !s.process.ended())
-                    .count();
-                anyhow::ensure!(
-                    open < MAX_SPLITS,
-                    "Close a shell pane before opening another"
-                );
-                let (program, args) = project_shell();
-                self.start(program, args, folder, Some(parent))
-            }
+            Action::OpenShell { parent } => self.open_shell(parent),
             Action::StartCodex {
                 program,
                 profile,
                 folder,
-            } => self.start_codex(program, profile, folder, None),
-            Action::StartAcp {
-                program,
-                args,
-                folder,
-            } => self.start_acp(program, args, folder, None),
-            Action::StopAcp { session } => {
-                self.acp
-                    .get(&session)
-                    .context("This ACP session is not running")?
-                    .stop();
-                Ok(Reply::Ok)
+            } => {
+                // The command-line diagnostic accepts an unlisted home created
+                // by codex-login. Never overwrite an existing profile record.
+                let account = local::account(Provider::Codex, &profile)?;
+                let id = profile.to_ascii_lowercase();
+                let profile = if account.notes.join("togle-profile.json").try_exists()? {
+                    local::profile(Provider::Codex, &id)?
+                } else {
+                    account.prepare()?;
+                    togle_session::AgentProfile {
+                        provider: Provider::Codex,
+                        id,
+                        name: profile,
+                    }
+                };
+                self.launch_cli(profile, program, folder)
             }
-            Action::ResumeAcp { session } => self.resume_acp(session),
-            Action::ResumeCodex { session } => self.resume_codex(session),
+            Action::ResumeCli { session } => self.resume_cli(session),
+            Action::ResumeCodex { .. } => {
+                anyhow::bail!("Continue the saved conversation from this computer")
+            }
             Action::CodexChat { session } => {
-                Ok(Reply::Chat(if let Some(codex) = self.codex.get(&session) {
-                    codex.chat()
-                } else if let Some(agent) = self.acp.get(&session) {
+                Ok(Reply::Chat(if let Some(agent) = self.cli.get(&session) {
                     agent.chat()
+                } else if let Some(batch) = self.jobs.values().find_map(|job| {
+                    job.batch
+                        .as_ref()
+                        .filter(|batch| batch.archived() && batch.session().id == session)
+                }) {
+                    batch.chat()
                 } else if self.saved.iter().any(|item| {
                     item.id == session
-                        && (item.acp || item.imported.is_some() && item.codex_profile.is_none())
-                }) {
-                    crate::acp::saved_chat(&crate::codex::dev_home()?, session)?
+                        && (item.terminal_history()
+                            || item.imported.is_some() && item.codex_profile.is_none())
+                }) || self.outside(session)?
+                {
+                    crate::cli::saved_chat(&crate::codex::dev_home()?, session)?
                 } else {
                     crate::codex::saved_chat(session)?
                 }))
             }
             Action::EarlierChat { session, before } => {
-                let page = if let Some(codex) = self.codex.get(&session) {
-                    codex.earlier(&before)?
-                } else if let Some(agent) = self.acp.get(&session) {
+                let page = if let Some(agent) = self.cli.get(&session) {
                     agent.earlier(&before)?
-                } else if self
-                    .saved
-                    .iter()
-                    .any(|item| item.id == session && (item.acp || item.imported.is_some()))
+                } else if self.saved.iter().any(|item| {
+                    item.id == session && (item.terminal_history() || item.imported.is_some())
+                }) || self.outside(session)?
                 {
-                    crate::acp::earlier_saved_chat(&crate::codex::dev_home()?, session, &before)?
+                    crate::cli::earlier_saved_chat(&crate::codex::dev_home()?, session, &before)?
                 } else {
                     anyhow::bail!("Open the saved conversation to load its history");
                 };
@@ -746,26 +1251,59 @@ impl Host {
             Action::CodexSend {
                 session,
                 text,
+                quote,
                 draft_version,
             } => {
                 self.ensure_job_idle(session)?;
-                if let Some(agent) = self.acp.get(&session) {
-                    agent.send(text, draft_version)?;
-                } else {
-                    self.codex(session)?.send(&text, draft_version)?;
-                }
+                self.journal(session)?
+                    .send_or_wait(text, draft_version, quote, false)?;
                 Ok(Reply::Queued)
+            }
+            Action::InterruptAndSend {
+                session,
+                text,
+                quote,
+                draft_version,
+            } => {
+                self.ensure_job_idle(session)?;
+                self.journal(session)?
+                    .send_or_wait(text, draft_version, quote, true)?;
+                Ok(Reply::Queued)
+            }
+            Action::ControlTurn { session, control } => {
+                self.ensure_job_idle(session)?;
+                Ok(match self.journal(session)?.control(control)? {
+                    Some(draft) => Reply::Draft(draft),
+                    None => Reply::Ok,
+                })
+            }
+            Action::SendChatImage {
+                session,
+                text,
+                source,
+            } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.ensure_job_idle(session)?;
+                    let image = crate::codex::images::selected(&source)?;
+                    let name = image.name().to_owned();
+                    self.journal(session)?
+                        .send_image(text, name, &image.bytes)?;
+                    Ok(Reply::Queued)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (session, text, source);
+                    anyhow::bail!("Build the desktop host with image support")
+                }
             }
             Action::CodexDraft {
                 session,
                 text,
+                quote,
                 version,
             } => {
-                let draft = if let Some(agent) = self.acp.get(&session) {
-                    agent.draft(text, version)?
-                } else {
-                    self.codex(session)?.set_draft(text, version)?
-                };
+                let draft = self.journal(session)?.draft(text, quote, version)?;
                 Ok(Reply::Draft(draft))
             }
             action @ (Action::StartDictation { session }
@@ -775,15 +1313,16 @@ impl Host {
                 session,
                 source,
                 version,
-            } => Ok(Reply::Draft(
-                self.codex(session)?.add_image(&source, version)?,
-            )),
+            } => {
+                let draft = self.journal(session)?.attach_image(&source, version)?;
+                Ok(Reply::Draft(draft))
+            }
             Action::SaveCopiedImage {
                 session,
                 image,
                 destination,
             } => {
-                crate::acp::save_copied_image(
+                crate::cli::save_copied_image(
                     &crate::codex::dev_home()?,
                     session,
                     image,
@@ -796,55 +1335,33 @@ impl Host {
                 image,
                 version,
             } => {
-                let draft = if let Some(agent) = self.acp.get(&session) {
-                    agent.remove_copied_image(image, version)?
-                } else {
-                    self.codex(session)?.remove_image(image, version)?
-                };
+                let draft = self.journal(session)?.remove_image(image, version)?;
                 Ok(Reply::Draft(draft))
             }
             Action::RemoveCodexMessage { session, message } => {
-                if let Some(agent) = self.acp.get(&session) {
-                    agent.remove(message)?;
-                } else {
-                    self.codex(session)?.remove_queued(message)?;
-                }
+                self.journal(session)?.remove(message)?;
                 Ok(Reply::Ok)
             }
-            Action::CodexAnswer {
-                session,
-                request,
-                answers,
-            } => {
-                self.codex(session)?.answer(request, answers)?;
-                Ok(Reply::Queued)
-            }
-            Action::CodexDecide {
-                session,
-                request,
-                allow,
-            } => {
-                if let Some(agent) = self.acp.get(&session) {
-                    agent.decide(request, allow)?;
-                } else {
-                    self.codex(session)?.decide(request, allow)?;
-                }
-                Ok(Reply::Queued)
-            }
-            Action::SetCodexYolo {
-                session,
-                enabled,
-                version,
-            } => {
-                self.codex(session)?.set_yolo(enabled, version)?;
-                Ok(Reply::Ok)
+            // Older clients can still send these actions. Trust and approval
+            // always belong to the CLI attached to this item's master pane.
+            Action::CodexAnswer { .. }
+            | Action::CodexDecide { .. }
+            | Action::SetCodexYolo { .. } => {
+                anyhow::bail!("Use the agent terminal for this action")
             }
             Action::CodexInterrupt { session } => {
-                self.codex(session)?.interrupt()?;
-                Ok(Reply::Queued)
+                self.journal(session)?
+                    .control(togle_session::TurnControl::Stop)?;
+                Ok(Reply::Ok)
             }
             Action::OpenCodexTerminal { session } => self.open_agent_terminal(session),
-            Action::List => Ok(Reply::Sessions(self.list_sessions())),
+            Action::List => {
+                let mut rows = self.list_sessions();
+                for row in &mut rows {
+                    self.turns.mark(row);
+                }
+                Ok(Reply::Sessions(rows))
+            }
             Action::Read { session, after } => {
                 Ok(Reply::Output(self.session(session)?.process.read(after)?))
             }
@@ -862,20 +1379,17 @@ impl Host {
                     None => Reply::ScreenUnavailable,
                 },
             ),
-            Action::Acquire { session } => {
-                self.ensure_job_idle(session)?;
-                let state = self.session(session)?;
-                anyhow::ensure!(!state.process.ended(), "Session ended");
+            Action::HandBackAgent { session, pid } => {
+                let program = std::env::current_exe()?;
                 anyhow::ensure!(
-                    state.owner.is_none() || state.owner == Some(client),
-                    "Another client holds input"
+                    program.is_absolute() && program.is_file(),
+                    "The host executable is unavailable"
                 );
-                state.owner = Some(client);
-                let next_input = state.next_input;
-                #[cfg(feature = "reach-setup")]
-                self.device_terminals.release_yolo(session);
-                Ok(Reply::Acquired { next_input })
+                self.claimable(session, client, Some(pid))?.owner = None;
+                Ok(Reply::AttachProgram(program))
             }
+            Action::AttachAgent { session, pid } => self.acquire(session, client, Some(pid)),
+            Action::Acquire { session } => self.acquire(session, client, None),
             Action::Release { session } => {
                 self.writer(session, client)?.owner = None;
                 Ok(Reply::Ok)
@@ -891,8 +1405,29 @@ impl Host {
                     !bytes.is_empty() && bytes.len() <= INPUT_BYTES,
                     "Invalid terminal input length"
                 );
-                state.process.send(bytes)?;
+                let notice = state.process.send(bytes)?;
                 state.next_input += 1;
+                Ok(notice.map_or(Reply::Queued, Reply::InputNotice))
+            }
+            Action::FinishAgent {
+                session,
+                sequence,
+                pid,
+            } => {
+                let state = self.writer(session, client)?;
+                anyhow::ensure!(
+                    state.next_input == sequence && state.process.session.pid == pid,
+                    "The agent terminal changed. Review the current session."
+                );
+                anyhow::ensure!(
+                    state.process.session.agent_item() && !state.process.ended(),
+                    "Choose a running agent session"
+                );
+                self.cli
+                    .get(&session)
+                    .context("This session has no attached agent")?
+                    .finish_terminal()?;
+                self.session(session)?.next_input += 1;
                 Ok(Reply::Queued)
             }
             Action::Resize {
@@ -916,8 +1451,7 @@ impl Host {
                     anyhow::bail!("{reason}");
                 }
                 self.shutting_down = true;
-                self.codex.clear();
-                self.acp.clear();
+                self.cli.clear();
                 self.profiles.stop_all();
                 Ok(Reply::Ok)
             }
@@ -928,8 +1462,6 @@ impl Host {
         let state = self.session(session)?;
         state.process.stop()?;
         state.owner = None;
-        #[cfg(feature = "reach-setup")]
-        self.device_terminals.release_yolo(session);
         Ok(Reply::Ok)
     }
 
@@ -937,8 +1469,10 @@ impl Host {
         let session = state.process.session.id;
         self.ensure_job_idle(session)?;
         anyhow::ensure!(
-            self.codex.get(&session).is_none_or(|agent| !agent.busy())
-                && self.acp.get(&session).is_none_or(|agent| !agent.busy()),
+            !self.cli.get(&session).is_some_and(|journal| {
+                let s = journal.live();
+                !s.ended && s.working
+            }),
             "The agent attached to this terminal is still working"
         );
         anyhow::ensure!(
@@ -990,6 +1524,14 @@ impl Host {
             let message = "Meeting audio is still in progress";
             add(message, "Meeting audio".into(), None, None);
         }
+        if self.inbox.busy() {
+            add(
+                "An Inbox agent is still answering",
+                "Inbox reply".into(),
+                None,
+                None,
+            );
+        }
         if self.geni.busy() {
             let message = "Geni is still answering";
             add(message, "Geni reply".into(), None, None);
@@ -1009,7 +1551,13 @@ impl Host {
                         session: session.id,
                         pid: session.pid,
                     });
-            let mut title = format!("Terminal {}", session.id);
+            // Keep siblings identifiable even when two agents have the same
+            // profile and working directory. The stop target is still the
+            // individual process above, never the entire group.
+            let mut title = match session.parent {
+                Some(parent) => format!("Session {parent}"),
+                None => format!("Terminal {}", session.id),
+            };
             if let Some(label) = &session.label {
                 title.push_str(" · ");
                 title.push_str(label);
@@ -1020,19 +1568,6 @@ impl Host {
                 Some(session.folder.clone()),
                 terminal,
             );
-        }
-        for codex in self.codex.values().filter(|codex| codex.busy()) {
-            let session = &codex.session;
-            let title = session
-                .label
-                .clone()
-                .unwrap_or_else(|| "Codex conversation".into());
-            add(active_sessions, title, Some(session.folder.clone()), None);
-        }
-        for agent in self.acp.values().filter(|agent| agent.busy()) {
-            let session = agent.live();
-            let title = session.label.unwrap_or_else(|| "Agent conversation".into());
-            add(active_sessions, title, Some(session.folder), None);
         }
         if !self.jobs.is_empty() {
             let schedules = self.workspace.scheduled_jobs(crate::workspace::now());
@@ -1089,42 +1624,11 @@ impl Host {
         #[cfg(feature = "reach-setup")]
         let setup = self.reach_setup.status()?;
         #[cfg(not(feature = "reach-setup"))]
-        let setup = togle_session::DeviceSetup::default();
+        let setup = togle_session::DeviceSetup {
+            name: crate::computer::name(),
+            ..Default::default()
+        };
         Ok(Reply::DeviceSetup(setup))
-    }
-
-    fn list_sessions(&self) -> Vec<togle_session::Session> {
-        self.sessions
-            .values()
-            .filter(|state| {
-                !self.codex.contains_key(&state.process.session.id)
-                    && !self.acp.contains_key(&state.process.session.id)
-                    && !self.saved.iter().any(|session| {
-                        session.id == state.process.session.id
-                            && (session.acp || session.imported.is_some())
-                    })
-            })
-            .map(|state| {
-                let mut session = state.process.session.clone();
-                session.ended = state.process.ended();
-                session
-            })
-            .chain(self.codex.values().map(|codex| {
-                let mut session = codex.session.clone();
-                (session.ended, session.waiting, session.working) = codex.live_status();
-                session.can_resume = session.ended && codex.can_resume();
-                session
-            }))
-            .chain(self.acp.values().map(crate::acp::Agent::live))
-            .chain(
-                self.saved
-                    .iter()
-                    .filter(|session| {
-                        !self.codex.contains_key(&session.id) && !self.acp.contains_key(&session.id)
-                    })
-                    .cloned(),
-            )
-            .collect()
     }
 
     fn set_device_control(&mut self, action: Action) -> Result<Reply> {
@@ -1140,6 +1644,10 @@ impl Host {
                 _ => unreachable!("device control grant"),
             };
             self.reach_setup.set_control(&device, enabled, permission)?;
+            #[cfg(feature = "geni-api")]
+            if !enabled {
+                self.geni.revoke_goals(&device);
+            }
             self.device_control.clear(&device);
             self.device_terminals.clear(&device);
             self.device_setup()
@@ -1149,6 +1657,42 @@ impl Host {
             let _ = action;
             anyhow::bail!("This host has no device controls")
         }
+    }
+
+    /// Limit phone review links and read receipts to the same live roots
+    /// as the shared Agents list. A shell, a job or a similarly named item
+    /// in another project cannot stand in for the master.
+    #[cfg(feature = "reach-setup")]
+    fn device_notices(
+        &mut self,
+        folder: &Path,
+        sessions: &[togle_session::Session],
+    ) -> BTreeMap<u64, togle_session::DeviceNotice> {
+        let waiting: BTreeSet<_> = sessions
+            .iter()
+            .filter(|session| {
+                session.waiting > 0
+                    && !session.ended
+                    && session.agent_item()
+                    && crate::reach_setup::in_scope(session, folder)
+            })
+            .map(|session| session.id)
+            .collect();
+        let mut notices = BTreeMap::new();
+        if !waiting.is_empty() {
+            for alert in self.attention() {
+                if waiting.contains(&alert.id.session) {
+                    notices
+                        .entry(alert.id.session)
+                        .or_insert(togle_session::DeviceNotice {
+                            id: alert.id,
+                            question: alert.question,
+                            unread: alert.unread,
+                        });
+                }
+            }
+        }
+        notices
     }
 
     #[cfg(feature = "reach-setup")]
@@ -1182,6 +1726,124 @@ impl Host {
             now,
             connection,
         };
+        #[cfg(feature = "geni-api")]
+        if request["kind"] == "native-goal-sources" {
+            use crate::geni::goals::{Sessions, peer::Report};
+            let id = request["n"]
+                .as_str()
+                .filter(|s| s.len() == 24)
+                .context("Missing goal request ID")?;
+            let sessions = Sessions {
+                journals: &self.cli,
+                groups: self.groups.read()?,
+                active_jobs: active_sessions(&self.jobs),
+            };
+            let response = sessions
+                .share_goals(&mut self.reach_setup, folder, &context, &request)
+                .unwrap_or(Report::Denied);
+            return Ok(vec![
+                serde_json::json!({"kind":"native-goal-sources-report","n":id,"response":response}),
+            ]);
+        }
+        if request["kind"] == "native-geni" {
+            let id = request["n"]
+                .as_str()
+                .context("Missing Ask Geni request ID")?;
+            #[cfg(feature = "geni-api")]
+            if request["request"]["operation"] == "checks" {
+                let result = self.device_checks(folder, &context, &request);
+                let response =
+                    result.unwrap_or_else(|error| togle_session::DeviceGeniResult::Error {
+                        message: crate::reach_setup::redacted(&error.to_string(), 200),
+                    });
+                return Ok(vec![serde_json::json!({
+                    "kind": "native-geni-report", "n": id, "response": response,
+                })]);
+            }
+            let reading = request["request"]["operation"] == "read_attention";
+            #[cfg(feature = "geni-api")]
+            let plan = self
+                .paired_geni
+                .workspace_plan(&context, &request["request"]);
+            #[cfg(feature = "geni-api")]
+            let question = if request["request"]["operation"] == "workspace" {
+                let prompt = serde_json::from_value::<togle_session::geni_workspace::Prompt>(
+                    request["request"]["prompt"].clone(),
+                )
+                .ok();
+                prompt
+                    .as_ref()
+                    .filter(|prompt| prompt.text.len() <= 8000)
+                    .and_then(|prompt| self.phone_purpose(&context.pass.keys.device, prompt))
+            } else {
+                None
+            };
+            #[cfg(feature = "geni-api")]
+            let activity = question
+                .as_ref()
+                .is_some_and(|q| matches!(q.purpose, crate::geni::workspace::Purpose::Activity));
+            #[cfg(not(feature = "geni-api"))]
+            let activity = false;
+            let sessions = if reading || request["request"]["operation"] == "activity" || activity {
+                self.list_sessions()
+            } else {
+                Vec::new()
+            };
+            let notices = if reading {
+                self.device_notices(folder, &sessions)
+            } else {
+                BTreeMap::new()
+            };
+            #[cfg(feature = "geni-api")]
+            let checking_schedule = plan.as_ref().is_some_and(|(scope, plan)| {
+                self.checking_phone_schedule(folder, &context, scope, plan)
+            });
+            let response = self.paired_geni.reply(
+                &mut self.reach_setup,
+                folder,
+                &context,
+                crate::reach_setup::Assistant {
+                    #[cfg(feature = "geni-api")]
+                    checking_schedule,
+                    #[cfg(feature = "geni-api")]
+                    question,
+                    geni: &mut self.geni,
+                    #[cfg(feature = "geni-api")]
+                    goal_sessions: if request["request"]["operation"] == "goal" {
+                        self.groups
+                            .read()
+                            .ok()
+                            .map(|groups| crate::geni::goals::Sessions {
+                                journals: &self.cli,
+                                groups,
+                                active_jobs: active_sessions(&self.jobs),
+                            })
+                    } else {
+                        None
+                    },
+                    profiles: &mut self.profiles,
+                    workspace: &self.workspace,
+                    sessions,
+                    notices,
+                    read: &mut self.read_attention,
+                },
+                &request,
+            );
+            #[cfg(feature = "geni-api")]
+            let response = match (response, plan) {
+                (Ok(togle_session::DeviceGeniResult::Answer { text, .. }), Some((_, plan))) => {
+                    self.phone_workspace_answer(folder, &context, plan, text)
+                }
+                (other, _) => other,
+            };
+            let response =
+                response.unwrap_or_else(|error| togle_session::DeviceGeniResult::Error {
+                    message: crate::reach_setup::redacted(&error.to_string(), 200),
+                });
+            return Ok(vec![serde_json::json!({
+                "kind": "native-geni-report", "n": id, "response": response,
+            })]);
+        }
         if request["kind"] == "native-agent-setup" {
             let id = request["n"]
                 .as_str()
@@ -1218,37 +1880,47 @@ impl Host {
             })]);
         }
         let terminal = self.reach_setup.access.terminal(book, pass)?;
+        if request["kind"] == "act" && request["act"]["what"] == "continue-cli" {
+            return Ok(vec![
+                self.continue_from_device(folder, &context, &request, terminal),
+            ]);
+        }
         if request["kind"] == "terminal-request" {
-            if terminal
-                && let Some(session) =
-                    crate::reach_setup::Terminals::requested_primary(&request, now)
-                && self
-                    .codex
-                    .get(&session)
-                    .map(|agent| &agent.session)
-                    .or_else(|| self.acp.get(&session).map(|agent| &agent.session))
-                    .is_some_and(|agent| crate::reach_setup::in_scope(agent, folder))
-                && self
-                    .sessions
-                    .get(&session)
-                    .is_none_or(|state| state.process.ended())
-                && let Err(error) = self.open_agent_terminal(session)
-            {
-                return Ok(vec![serde_json::json!({
-                    "kind": "terminal-response", "id": request["id"], "error": error.to_string(),
-                })]);
-            }
-            return self.device_terminals.request(
-                &self.sessions,
+            return self.paired_terminal(folder, &context, request, terminal);
+        }
+        #[cfg(feature = "geni-api")]
+        if request["kind"] == "native-service-agent" {
+            return Ok(vec![self.paired_service_agent(folder, &context, &request)?]);
+        }
+        if request["kind"] == "native-inbox" {
+            return Ok(vec![self.paired_inbox(folder, &context, &request)?]);
+        }
+        #[cfg(feature = "geni-api")]
+        if request["kind"] == "native-start-task" {
+            return Ok(vec![self.start_phone_task(folder, &context, &request)?]);
+        }
+        #[cfg(feature = "geni-api")]
+        if request["kind"] == "native-manage-schedule" {
+            return Ok(vec![self.manage_schedule(folder, &context, &request)?]);
+        }
+        #[cfg(feature = "geni-api")]
+        if request["kind"] == "native-create-schedule" {
+            return Ok(vec![self.create_schedule(folder, &context, &request)?]);
+        }
+        if request["kind"] == "native-schedule-change" {
+            return Ok(vec![self.paired_schedule(folder, &context, &request)?]);
+        }
+        if request["kind"] == "native-task-change" {
+            let epoch = self.reach_setup.access.task_epoch(book, pass, folder)?;
+            let sessions = self.list_sessions();
+            return Ok(vec![crate::reach_setup::change_task(
+                &mut self.workspace,
+                &sessions,
                 folder,
-                &context,
-                crate::reach_setup::TerminalAccess {
-                    input: terminal,
-                    yolo: self.reach_setup.access.yolo(book, pass)?,
-                    agents: &self.codex,
-                },
-                request,
-            );
+                epoch.as_deref(),
+                now,
+                &request,
+            )?]);
         }
         let view = match request["kind"].as_str() {
             Some("project-tasks") => Some(togle_session::WorkspaceView::Tasks),
@@ -1258,32 +1930,138 @@ impl Host {
         };
         if let Some(view) = view {
             let permitted = self.reach_setup.access.project(book, pass, folder, view)?;
-            return Ok(vec![crate::reach_setup::project_report(
+            let edit_epoch = match view {
+                togle_session::WorkspaceView::Tasks if permitted => {
+                    self.reach_setup.access.task_epoch(book, pass, folder)?
+                }
+                togle_session::WorkspaceView::Inbox if permitted => {
+                    self.reach_setup.access.inbox_epoch(book, pass, folder)?
+                }
+                _ => None,
+            };
+            let requested_schedules = request["nativeSchedules"] == true;
+            #[cfg(feature = "geni-api")]
+            let review = request["nativeScheduleReview"].as_str().map(str::to_owned);
+            let mut report = crate::reach_setup::project_report(
                 &self.workspace,
                 folder,
                 &self.list_sessions(),
-                permitted,
+                crate::reach_setup::ViewGrant {
+                    terminal,
+                    allowed: permitted,
+                    edit_epoch,
+                    schedule_epoch: if permitted && view == togle_session::WorkspaceView::Tasks {
+                        self.reach_setup.access.schedule_epoch(book, pass, folder)?
+                    } else {
+                        None
+                    },
+                },
                 now,
                 request,
                 view,
-            )?]);
+            )?;
+            if permitted && view == togle_session::WorkspaceView::Calendar {
+                let grant = self
+                    .reach_setup
+                    .access
+                    .preparation_epoch(book, pass, folder)?;
+                report["canPrepare"] = serde_json::json!(grant.is_some());
+                if let Some(items) = report["items"].as_array_mut() {
+                    for item in items {
+                        if grant.is_none() {
+                            item["prepare"] = serde_json::Value::Null;
+                        } else if let Some(preparation) = item["prepare"].as_object_mut() {
+                            preparation.insert("grant".into(), serde_json::json!(grant));
+                        }
+                    }
+                }
+            }
+            if view == togle_session::WorkspaceView::Tasks {
+                use togle_native_reach::DeviceKind;
+                let phone = pass.role == DeviceKind::Phone;
+                let paired_schedules = pass.role == DeviceKind::Computer
+                    && permitted
+                    && requested_schedules
+                    && self.reach_setup.access.project(
+                        book,
+                        pass,
+                        folder,
+                        togle_session::WorkspaceView::ScheduleControl,
+                    )?;
+                // Old desktop task lists and computers without a schedule
+                // grant cannot see schedule names, dates or agent choices.
+                if !phone
+                    && !paired_schedules
+                    && let Some(report) = report.as_object_mut()
+                {
+                    report.remove("scheduled");
+                }
+                #[cfg(feature = "geni-api")]
+                if permitted && (phone || paired_schedules) {
+                    self.include_schedule_setup(folder, &context, &mut report, review.as_deref());
+                    if phone {
+                        self.include_task_profiles(folder, &context, &mut report);
+                    }
+                }
+            }
+            return Ok(vec![report]);
         }
+        let sessions = self.list_sessions();
+        let mut notices = BTreeMap::new();
+        if terminal
+            && request["kind"] == "want"
+            && request["nativeBadges"] == true
+            && pass.role == togle_native_reach::DeviceKind::Phone
+        {
+            notices = self.device_notices(folder, &sessions);
+            // Missing or inaccessible Geni credentials must never break Agents.
+            if !notices.is_empty()
+                && (self
+                    .reach_setup
+                    .geni_epoch(folder, &context)
+                    .ok()
+                    .flatten()
+                    .is_none()
+                    || self
+                        .geni
+                        .connection()
+                        .ok()
+                        .and_then(|provider| provider.context)
+                        .is_none())
+            {
+                notices.clear();
+            }
+        }
+        let link = match self.paired_task_request(folder, &context, &request) {
+            Ok(pending) => pending,
+            Err(_) => {
+                return Ok(vec![
+                    serde_json::json!({"kind":"acted","n":request["n"],"at":now,"ok":false,
+                "message":"The task or its permissions changed. Check Agents before sending again."}),
+                ]);
+            }
+        };
         let shared = crate::reach_setup::Shared {
             folder,
-            sessions: self.list_sessions(),
-            active: &self.codex,
-            acp: &self.acp,
+            workspace: &self.workspace,
+            sessions,
+            // Only labels and report-scoped member references for visible
+            // groups cross the device boundary. Local keys remain private.
+            groups: self.groups.read().ok(),
+            meter: &mut self.meter,
+            cli: &self.cli,
+            notices,
             terminals: terminal.then_some(&self.sessions),
         };
-        Ok(crate::reach_setup::response(
+        let mut response = crate::reach_setup::response(
             &mut self.reach_setup.access,
             &mut self.device_control,
             shared,
             context,
             request,
-        )?
-        .into_iter()
-        .collect())
+        )?;
+        self.finish_paired_task(link, &mut response);
+        Ok(response.into_iter().collect())
     }
 
     fn local_setup(&mut self) -> Result<togle_session::LocalSetup> {
@@ -1303,73 +2081,28 @@ impl Host {
         let profile = local::profile(provider, &id)?;
         let program = local::executable(provider)
             .with_context(|| format!("Install {} on this device first", provider.label()))?;
-        if provider == Provider::Codex {
-            return self.start_codex(program, id, folder, Some(profile.name));
-        }
-        let home = local::home(provider, &id)?;
-        self.ensure_sign_in_idle(&home)?;
-        let mut process =
-            self.start_profile_terminal(provider, &home, program, Vec::new(), folder)?;
-        process.session.label = Some(format!("{} · {}", provider.label(), profile.name));
-        Ok(self.insert(process))
+        self.launch_cli(profile, program, folder)
     }
 
-    fn launch_profile_chat(
-        &mut self,
-        provider: Provider,
-        id: String,
-        folder: PathBuf,
-    ) -> Result<Reply> {
-        if provider == Provider::Codex {
-            return self.launch_profile(provider, id, folder);
-        }
-        self.launch_acp_profile(local::profile(provider, &id)?, folder, None)
-    }
-
-    fn launch_acp_profile(
+    fn launch_cli(
         &mut self,
         profile: togle_session::AgentProfile,
-        folder: PathBuf,
-        background: Option<(u64, String)>,
-    ) -> Result<Reply> {
-        let provider = profile.provider;
-        let home = local::home(provider, &profile.id)?;
-        self.ensure_sign_in_idle(&home)?;
-        let launch = crate::acp::ProfileLaunch {
-            provider,
-            id: profile.id,
-            home,
-            background_job: background.as_ref().map(|(job, _)| *job),
-            label: background.map_or_else(
-                || format!("{} · {}", provider.label(), profile.name),
-                |(_, title)| title,
-            ),
-        };
-        let (program, args) = launch.command(&folder)?;
-        self.start_acp(program, args, folder, Some(launch))
-    }
-
-    fn start_acp(
-        &mut self,
         program: PathBuf,
-        args: Vec<String>,
         folder: PathBuf,
-        profile: Option<crate::acp::ProfileLaunch>,
     ) -> Result<Reply> {
-        anyhow::ensure!(
-            self.acp.len() < MAX_SESSIONS,
-            "Too many ACP sessions are open"
-        );
-        self.next_acp = self
-            .next_acp
-            .checked_add(1)
-            .context("Session ID overflow")?;
-        let root = crate::codex::dev_home()?;
-        let agent =
-            crate::acp::Agent::launch(&root, self.next_acp, program, args, folder, profile)?;
-        let session = agent.session.clone();
-        self.acp.insert(session.id, agent);
-        Ok(Reply::Started(session))
+        let home = local::home(profile.provider, &profile.id)?;
+        self.ensure_sign_in_idle(&home)?;
+        self.make_room()?;
+        let session = self.cli_ids.reserve()?;
+        let (process, journal) = crate::cli::Journal::launch(
+            &crate::codex::dev_home()?,
+            session,
+            profile,
+            program,
+            folder,
+        )?;
+        self.cli.insert(session, journal);
+        self.insert(process)
     }
 
     #[cfg(feature = "reach-setup")]
@@ -1390,33 +2123,38 @@ impl Host {
             peer.now.saturating_sub(at) <= 35_000 && at <= peer.now.saturating_add(10_000),
             "The meeting request expired"
         );
-        let id = request["request"]["meeting"]
-            .as_u64()
-            .context("Missing meeting ID")?;
-        self.prepare_from_device(id, folder, peer, request, at)
+        let target: togle_session::group_reports::Preparation =
+            serde_json::from_value(request["request"].clone())
+                .context("Refresh this meeting before requesting preparation.")?;
+        self.prepare_from_device(target, folder, peer, request, at)
     }
 
     #[cfg(feature = "reach-setup")]
     fn prepare_from_device(
         &mut self,
-        id: u64,
+        target: togle_session::group_reports::Preparation,
         folder: &Path,
         peer: &crate::reach_setup::Peer<'_>,
         request: &serde_json::Value,
         at: u64,
     ) -> Result<togle_session::DeviceMeetingResult> {
         use togle_session::{DeviceMeetingResult, WorkspaceView};
-        for view in [WorkspaceView::Calendar, WorkspaceView::AgentSetup] {
-            if !self
+        if !target.valid()
+            || self
                 .reach_setup
                 .access
-                .project(peer.book, peer.pass, folder, view)?
-            {
-                return Ok(DeviceMeetingResult::Unavailable);
-            }
+                .preparation_epoch(peer.book, peer.pass, folder)?
+                .as_ref()
+                != Some(&target.grant)
+        {
+            return Ok(DeviceMeetingResult::Unavailable);
         }
-        let meeting = self.workspace.meeting(id)?;
-        let Some(job) = self.workspace.paired_preparation(&meeting, folder) else {
+        let meeting = self.workspace.meeting(target.meeting)?;
+        anyhow::ensure!(
+            meeting.version == target.version,
+            "The meeting changed. Review the current brief first."
+        );
+        let Some((job, review)) = self.workspace.paired_preparation(&meeting, folder) else {
             return Ok(DeviceMeetingResult::Unavailable);
         };
         let has_chat = self.reach_setup.access.allowed(peer.book, peer.pass)?;
@@ -1444,6 +2182,12 @@ impl Host {
                 .preparation_evidence_matches(&meeting, &self.meeting_sources()),
             "Review the updated meeting sources on the host before preparing again"
         );
+        if !jobs::preparation_key(job).is_ok_and(|current| current == review) {
+            self.workspace
+                .allow_device_preparation(meeting.id, meeting.version, None)?;
+            anyhow::bail!("The preparation setup changed. Review it again on the host.");
+        }
+        let (id, version) = (job.id, job.version);
         let nonce = request["n"]
             .as_str()
             .context("Missing meeting preparation request ID")?;
@@ -1453,7 +2197,7 @@ impl Host {
                 .reserve_reply(peer.pass, nonce, at, peer.now)?,
             "The preparation request was already received"
         );
-        let run = self.dispatch_job(job.id, job.version, crate::workspace::now(), false, None)?;
+        let run = self.dispatch_job(id, version, crate::workspace::now(), false, None)?;
         anyhow::ensure!(
             run.state.active(),
             "The preparation could not start on this host"
@@ -1500,6 +2244,55 @@ impl Host {
         }
         match operation {
             DeviceAgentRequest::Inventory => {}
+            DeviceAgentRequest::Organize { revision, change } => {
+                use crate::reach_setup::{GroupDecision, authorize_group, scope_sessions};
+                let terminal = self.reach_setup.access.terminal(peer.book, peer.pass)?;
+                let mut rows = self.list_sessions();
+                scope_sessions(&mut rows, folder, terminal.then_some(&self.sessions));
+                rows.truncate(60);
+                let groups = self.groups.read()?;
+                let version = groups.version;
+                let decision = authorize_group(
+                    &mut self.reach_setup.access,
+                    peer,
+                    folder,
+                    groups,
+                    &rows,
+                    &revision,
+                    change,
+                )?;
+                match decision {
+                    GroupDecision::Edit(edit) => {
+                        self.groups.change(version, edit, &rows).map_err(|_| {
+                            anyhow::anyhow!("Could not change this group. Refresh Agents.")
+                        })?;
+                        return Ok(DeviceAgentResult::Arranged);
+                    }
+                    GroupDecision::Launch {
+                        provider,
+                        profile,
+                        folder: destination,
+                    } => {
+                        let Reply::Started(session) = self
+                            .launch_profile(provider, profile, destination)
+                            .map_err(|_| {
+                                anyhow::anyhow!(
+                                    "Could not open this project with the chosen agent."
+                                )
+                            })?
+                        else {
+                            anyhow::bail!("The host did not start an agent");
+                        };
+                        self.remember_start(
+                            folder,
+                            peer,
+                            &session,
+                            quick_task::paired::Origin::Group,
+                        );
+                        return Ok(DeviceAgentResult::Started(session.id.to_string()));
+                    }
+                }
+            }
             DeviceAgentRequest::Install { provider } => {
                 #[cfg(feature = "agent-install")]
                 self.installer.start(provider)?;
@@ -1518,14 +2311,7 @@ impl Host {
                 else {
                     anyhow::bail!("The host did not start an agent");
                 };
-                return Ok(DeviceAgentResult::Started(session.id.to_string()));
-            }
-            DeviceAgentRequest::StartChat { provider, profile } => {
-                let Reply::Started(session) =
-                    self.launch_profile_chat(provider, profile, folder.to_path_buf())?
-                else {
-                    anyhow::bail!("The host did not open Chat");
-                };
+                self.remember_start(folder, peer, &session, quick_task::paired::Origin::Project);
                 return Ok(DeviceAgentResult::Started(session.id.to_string()));
             }
             DeviceAgentRequest::SignIn { profile } => {
@@ -1577,6 +2363,11 @@ impl Host {
         }
         let setup = self.local_setup()?;
         Ok(DeviceAgentResult::Setup(DeviceAgentSetup {
+            create_tasks: self
+                .reach_setup
+                .access
+                .task_access(peer.book, peer.pass, folder, false)?
+                .is_some(),
             folder: folder
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -1590,57 +2381,34 @@ impl Host {
                     installed: agent.executable.is_some(),
                     can_install: agent.can_install,
                     installing: agent.installing,
+                    install_progress: agent.install_progress,
                     install_error: agent.install_error,
-                    profile_chat: agent.profile_chat,
                 })
                 .collect(),
             profiles: setup.profiles.into_iter().take(60).collect(),
         }))
     }
 
-    fn open_agent_terminal(&mut self, session: u64) -> Result<Reply> {
-        if let Some(state) = self.sessions.get(&session).filter(|s| !s.process.ended()) {
-            return Ok(Reply::Started(state.process.session.clone()));
-        }
-        if let Some(acp) = self
-            .acp
+    // Opening Terminal is a lookup. A shell, a report or a saved thread
+    // can never create a replacement master.
+    fn open_agent_terminal(&self, session: u64) -> Result<Reply> {
+        let journal = self
+            .cli
             .get(&session)
-            .map(|agent| &agent.session)
-            .or_else(|| {
-                self.saved.iter().find(|item| {
-                    item.id == session
-                        && (item.acp || item.imported.is_some() && item.codex_profile.is_none())
-                })
-            })
-        {
-            let folder = acp.folder.clone();
-            let imported = acp.imported.clone();
-            let background = acp.background_job;
-            let (program, args) = project_shell();
-            self.make_room()?;
-            let mut process = Process::spawn(session, program, args, folder)?;
-            process.session.imported = imported;
-            process.session.background_job = background;
-            return Ok(self.insert(process));
-        }
-        let codex = self.codex(session)?;
-        let thread = codex.thread()?;
-        let program = codex.program.clone();
-        let folder = codex.session.folder.clone();
-        let home = codex.home.clone();
-        let (_, address) = crate::codex::control_socket(&home)?;
-        let args = vec!["--remote".into(), address, "resume".into(), thread];
-        let background = codex.session.background_job;
-        self.make_room()?;
-        let mut process = Process::spawn_in(
-            session,
-            program,
-            args,
-            folder,
-            Some((Provider::Codex, &home)),
-        )?;
-        process.session.background_job = background;
-        Ok(self.insert(process))
+            .context("Choose the main terminal of an agent session")?;
+        let process = &self
+            .sessions
+            .get(&session)
+            .context("This terminal has ended. Continue the original CLI or start a new session.")?
+            .process;
+        anyhow::ensure!(
+            !process.ended()
+                && process.session.agent_item()
+                && process.session.cli.is_some()
+                && journal.session.pid == process.session.pid,
+            "This terminal has ended. Continue the original CLI or start a new session."
+        );
+        Ok(Reply::Started(process.session.clone()))
     }
 
     fn start_device_setup(&mut self, action: Action) -> Result<Reply> {
@@ -1757,13 +2525,9 @@ impl Host {
             match action {
                 Action::StartDictation { .. } => {
                     self.ensure_job_idle(session)?;
-                    let chat = if let Some(agent) = self.acp.get(&session) {
-                        agent.chat()
-                    } else {
-                        self.codex(session)?.chat()
-                    };
+                    let chat = self.journal(session)?.chat();
                     anyhow::ensure!(
-                        chat.ready && !chat.disconnected,
+                        chat.queue.accepts && !chat.disconnected,
                         "Open a connected Chat first"
                     );
                     self.voice.start_dictation(client, session)?;
@@ -1789,53 +2553,46 @@ impl Host {
         program: PathBuf,
         args: Vec<String>,
         folder: PathBuf,
-        parent: Option<u64>,
+        split: Option<(u64, String)>,
     ) -> Result<Reply> {
         self.make_room()?;
         self.next_session += 1;
         let mut process = Process::spawn(self.next_session, program, args, folder)?;
-        process.session.parent = parent;
-        Ok(self.insert(process))
+        if let Some((parent, label)) = split {
+            process.session.parent = Some(parent);
+            process.session.label = Some(label);
+        }
+        self.insert(process)
     }
 
     fn attention(&mut self) -> Vec<Attention> {
         let mut alerts = Vec::new();
-        for codex in self.codex.values() {
-            let label = codex.session.label.clone().unwrap_or_else(|| {
-                format!(
-                    "Codex · {}",
-                    codex.session.codex_profile.as_deref().unwrap_or("Profile")
-                )
-            });
-            for (request, question) in codex.attention() {
+        for cli in self.cli.values() {
+            if let Some(request) = cli.attention() {
                 let id = AttentionId {
-                    session: codex.session.id,
+                    session: cli.session.id,
                     request,
                 };
                 alerts.push(Attention {
                     id,
-                    label: label.clone(),
-                    question,
+                    label: cli
+                        .session
+                        .label
+                        .clone()
+                        .unwrap_or_else(|| "Terminal".into()),
+                    provider: cli.session.cli.as_ref().map(|agent| agent.provider),
+                    question: false,
                     unread: !self.read_attention.contains(&id),
                 });
             }
         }
-        for agent in self.acp.values() {
-            for request in agent.chat().pending {
-                let id = AttentionId {
-                    session: agent.session.id,
-                    request: request.id,
-                };
-                alerts.push(Attention {
-                    id,
-                    label: agent
-                        .session
-                        .label
-                        .clone()
-                        .unwrap_or_else(|| "ACP agent".into()),
-                    question: false,
-                    unread: !self.read_attention.contains(&id),
-                });
+        if !alerts.is_empty()
+            && let Ok(groups) = self.groups.read()
+        {
+            for alert in &mut alerts {
+                if let Some(title) = groups.titles.get(&alert.id.session) {
+                    alert.label.clone_from(title);
+                }
             }
         }
         let active: BTreeSet<_> = alerts.iter().map(|alert| alert.id).collect();
@@ -1845,17 +2602,8 @@ impl Host {
 
     fn meeting_sources(&self) -> BTreeMap<MeetingSourceId, (MeetingSource, String)> {
         let mut sources = BTreeMap::new();
-        for codex in self
-            .codex
-            .values()
-            .filter(|codex| codex.session.background_job.is_none())
-        {
-            if let Some(entry) = summarize_source(&codex.session, &codex.chat().messages) {
-                sources.insert(entry.0.id.clone(), entry);
-            }
-        }
         for agent in self
-            .acp
+            .cli
             .values()
             .filter(|agent| agent.session.background_job.is_none())
         {
@@ -1865,13 +2613,14 @@ impl Host {
         }
         if let Ok(root) = crate::codex::dev_home() {
             for session in self.saved.iter().filter(|session| {
-                session.background_job.is_none() && (session.acp || session.imported.is_some())
+                session.background_job.is_none()
+                    && (session.terminal_history() || session.imported.is_some())
             }) {
                 let id = MeetingSourceId::Agent(session.id);
-                if self.acp.contains_key(&session.id) {
+                if self.cli.contains_key(&session.id) {
                     continue;
                 }
-                if let Ok(chat) = crate::acp::saved_chat(&root, session.id)
+                if let Ok(chat) = crate::cli::saved_chat(&root, session.id)
                     && let Some(entry) = summarize_source(session, &chat.messages)
                 {
                     sources.insert(id, entry);
@@ -1892,7 +2641,21 @@ impl Host {
     }
 
     fn geni_answer(&mut self, client: u64, ticket: u64) -> Result<Reply> {
+        #[cfg(feature = "geni-api")]
+        let workspace = self.geni.workspace_plan(client, ticket);
+        #[cfg(feature = "geni-api")]
+        if self.checking_schedule(workspace.as_ref()) {
+            return Ok(Reply::GeniPending);
+        }
         let answer = self.geni.answer(client, ticket);
+        #[cfg(feature = "geni-api")]
+        let answer = match (answer, workspace) {
+            (Ok(Reply::GeniAnswer(response)), Some(plan)) => {
+                anyhow::ensure!(response.screen.is_none(), "Unexpected workspace action");
+                return self.workspace_answer(client, plan, response.text);
+            }
+            (response, _) => response,
+        };
         self.finish_meeting_answer(client, ticket, answer)
     }
 
@@ -1924,293 +2687,29 @@ impl Host {
         answer
     }
 
-    fn dispatch_job(
-        &mut self,
-        id: u64,
-        version: u64,
-        at: i64,
-        automatic: bool,
-        skip: Option<String>,
-    ) -> Result<JobRun> {
-        let (schedule, mut run) = self.workspace.claim(id, version, at, automatic, skip)?;
-        let meeting = schedule.meeting;
-        if !run.state.active() {
-            return Ok(run);
-        }
-        // An open pane keeps its own thread. A completed background run can fall off the workspace list.
-        self.codex.retain(|&id, codex| {
-            codex.session.background_job.is_none()
-                || codex.busy()
-                || self
-                    .sessions
-                    .get(&id)
-                    .is_some_and(|pane| !pane.process.ended())
-                || self.jobs.values().any(|job| job.run.session == Some(id))
-        });
-        self.acp.retain(|&session, agent| {
-            let retain = agent.session.background_job.is_none()
-                || agent.busy()
-                || self
-                    .sessions
-                    .get(&session)
-                    .is_some_and(|pane| !pane.process.ended())
-                || self
-                    .jobs
-                    .values()
-                    .any(|job| job.run.session == Some(session));
-            if !retain {
-                let mut archived = agent.live();
-                archived.ended = true;
-                self.saved.push(archived);
-            }
-            retain
-        });
-        let started = (|| {
-            let profile = local::scheduled_profile(&schedule.profile)?;
-            if profile.provider == Provider::Codex {
-                let program = local::executable(Provider::Codex)
-                    .context("Install Codex on this device first")?;
-                self.start_codex(program, profile.id, schedule.folder, Some(profile.name))
-            } else {
-                self.launch_acp_profile(
-                    profile,
-                    schedule.folder,
-                    Some((id, schedule.title.clone())),
-                )
-            }
-        })();
-        let mut prompt = None;
-        let mut check = None;
-        match started {
-            Ok(Reply::Started(session)) => {
-                if let Some(codex) = self.codex.get_mut(&session.id) {
-                    codex.session.background_job = Some(id);
-                    codex.session.label = Some(schedule.title);
-                    let _ = codex.update_session_label();
-                }
-                run.session = Some(session.id);
-                if let Some(service) = schedule.service {
-                    match Check::new(service, id, at).and_then(|check| {
-                        let instructions = check.instructions(&schedule.instructions)?;
-                        Ok((check, instructions))
-                    }) {
-                        Ok((request, instructions)) => {
-                            prompt = Some(instructions);
-                            check = Some(request);
-                        }
-                        Err(error) => {
-                            run.state = JobState::Failed;
-                            run.notice = Some(error.to_string());
-                        }
-                    }
-                } else {
-                    prompt = Some(schedule.instructions);
-                }
-            }
-            Ok(_) => anyhow::bail!("Invalid scheduled job start"),
-            Err(error) => {
-                run.state = JobState::Failed;
-                run.notice = Some(error.to_string());
-            }
-        }
-        let persist = self.workspace.update_run(run.clone()).is_err();
-        if run.state.active() || persist {
-            self.jobs.insert(
-                run.id,
-                JobDispatch {
-                    job: id,
-                    run: run.clone(),
-                    prompt,
-                    automatic,
-                    ready_by: Instant::now() + Duration::from_secs(30),
-                    persist,
-                    check,
-                    meeting,
-                },
-            );
-        }
-        Ok(run)
-    }
-
-    fn tick_jobs(&mut self) {
-        if self.shutting_down {
-            return;
-        }
-        #[cfg(feature = "reach-setup")]
-        self.remote_signins.retain(|_, login| {
-            login.active();
-            login.retained()
-        });
-        let at = crate::workspace::now();
-        for job in self.jobs.values_mut() {
-            if let Some(session) = job.run.session
-                && job.run.state.active()
-            {
-                let before = job.run.state;
-                job.advance(JobAgent::find(&self.codex, &self.acp, session), at);
-                if job.run.state != before {
-                    job.persist = true;
-                }
-            }
-            if job.persist {
-                let saved = if job.run.state == JobState::Finished
-                    && let Some(request) = &job.check
-                {
-                    let answer = job
-                        .run
-                        .session
-                        .and_then(|id| JobAgent::find(&self.codex, &self.acp, id))
-                        .and_then(JobAgent::final_text);
-                    match answer
-                        .context("The service agent did not return a final report")
-                        .and_then(|text| request.parse(&text))
-                    {
-                        Ok(report) => self.workspace.publish_service_check(
-                            job.job,
-                            job.run.clone(),
-                            request,
-                            report,
-                            at,
-                        ),
-                        Err(error) => {
-                            job.run.state = JobState::Failed;
-                            job.run.notice = Some(error.to_string());
-                            self.workspace.fail_service_check(
-                                job.job,
-                                job.run.clone(),
-                                error.is::<crate::services::TemporaryFailure>(),
-                            )
-                        }
-                    }
-                } else if job.run.state == JobState::Finished
-                    && let Some(meeting) = job.meeting
-                {
-                    let answer = job
-                        .run
-                        .session
-                        .and_then(|id| JobAgent::find(&self.codex, &self.acp, id))
-                        .and_then(JobAgent::final_text);
-                    if let Some(answer) = answer.filter(|answer| !answer.trim().is_empty()) {
-                        self.workspace
-                            .publish_preparation(meeting, job.run.clone(), &answer)
-                    } else {
-                        job.run.state = JobState::Failed;
-                        job.run.notice =
-                            Some("The preparing agent did not return an answer".into());
-                        self.workspace.update_run(job.run.clone())
-                    }
-                } else {
-                    self.workspace.update_run(job.run.clone())
-                };
-                if saved.is_ok() {
-                    job.persist = false;
-                }
-            }
-        }
-        self.jobs
-            .retain(|_, job| job.run.state.active() || job.persist);
-        if let Some(job) = self.workspace.due(at) {
-            let skip = if job.next_at.is_some_and(|due| at - due > 900) {
-                Some("The scheduled time passed while the host was away.".into())
-            } else {
-                match local::scheduled_profile(&job.schedule.profile) {
-                    Err(error) => Some(error.to_string()),
-                    Ok(profile)
-                        if profile.provider == Provider::Codex
-                            && !self.codex.values().any(|codex| {
-                                codex.session.codex_profile.as_ref() == Some(&profile.id)
-                                    && codex.automatic_ready(at)
-                            }) =>
-                    {
-                        Some("The assigned profile has no recent subscription allowance.".into())
-                    }
-                    Ok(_) => None,
-                }
-            };
-            let _ = self.dispatch_job(job.id, job.version, at, true, skip);
-        }
-    }
-
-    fn start_codex(
-        &mut self,
-        program: PathBuf,
-        id: String,
-        folder: PathBuf,
-        display_name: Option<String>,
-    ) -> Result<Reply> {
-        let home = local::home(Provider::Codex, &id)?;
-        self.ensure_sign_in_idle(&home)?;
-        anyhow::ensure!(
-            self.codex.len() < MAX_SESSIONS,
-            "The host has too many Codex sessions"
-        );
-        self.next_session += 1;
-        let codex = self
-            .profiles
-            .start(self.next_session, program, id, folder, display_name)?;
-        let session = codex.session.clone();
-        self.codex.insert(session.id, codex);
-        Ok(Reply::Started(session))
-    }
-
-    fn resume_acp(&mut self, id: u64) -> Result<Reply> {
-        if let Some(agent) = self.acp.get(&id)
-            && !agent.live().ended
+    fn resume_cli(&mut self, id: u64) -> Result<Reply> {
+        if self
+            .sessions
+            .get(&id)
+            .is_some_and(|state| !state.process.ended())
         {
-            return Ok(Reply::Started(agent.session.clone()));
+            return self.open_agent_terminal(id);
         }
-        anyhow::ensure!(
-            self.acp.contains_key(&id) || self.acp.len() < MAX_SESSIONS,
-            "Too many ACP sessions are open"
-        );
+        if let Some(journal) = self.cli.get(&id) {
+            // A direct Resume request can arrive before the next List or Chat
+            // poll. Record the CLI's verified exit hint before reading it back.
+            journal.live();
+        }
+        if !self.sessions.contains_key(&id) {
+            self.make_room()?;
+        }
         let root = crate::codex::dev_home()?;
-        let agent = crate::acp::Agent::resume(&root, id, |home| self.ensure_sign_in_idle(home))?;
-        let session = agent.session.clone();
-        self.acp.insert(id, agent);
-        Ok(Reply::Started(session))
-    }
-
-    fn resume_codex(&mut self, id: u64) -> Result<Reply> {
-        if let Some(running) = self.codex.get(&id)
-            && !running.live_status().0
-        {
-            return Ok(Reply::Started(running.session.clone()));
-        }
-        anyhow::ensure!(
-            self.sessions
-                .values()
-                .filter(
-                    |pane| pane.process.session.id == id || pane.process.session.parent == Some(id)
-                )
-                .all(|pane| pane.process.ended()),
-            "Close the attached terminal panes before resuming this session"
-        );
-        anyhow::ensure!(
-            self.codex.contains_key(&id) || self.codex.len() < MAX_SESSIONS,
-            "The host has too many Codex sessions"
-        );
-        if let Some(profile) = self
-            .saved
-            .iter()
-            .find(|session| session.id == id)
-            .or_else(|| self.codex.get(&id).map(|codex| &codex.session))
-            .and_then(|session| session.codex_profile.as_deref())
-        {
-            let home = local::home(Provider::Codex, profile)?;
-            self.ensure_sign_in_idle(&home)?;
-        }
-        let mut resumed = self.profiles.resume(id)?;
-        if resumed.session.background_job.is_none()
-            && let Some(profile) = &resumed.session.codex_profile
-            && let Ok(profile) = local::profile(Provider::Codex, profile)
-        {
-            resumed.session.label =
-                Some(crate::codex::profile_label(&resumed.session, &profile.name));
-            resumed.update_session_label()?;
-        }
-        let session = resumed.session.clone();
-        self.codex.insert(id, resumed);
-        Ok(Reply::Started(session))
+        let (process, journal) =
+            crate::cli::Journal::resume(&root, id, |home, profile, thread| {
+                self.ensure_thread_free(home, profile, thread)
+            })?;
+        self.cli.insert(id, journal);
+        self.insert(process)
     }
 
     fn start_profile_terminal(
@@ -2234,7 +2733,9 @@ impl Host {
 
     fn sign_in(&mut self, provider: Provider, id: &str, args: Vec<String>) -> Result<Reply> {
         let profile = local::profile(provider, id)?;
-        let home = local::home(provider, id)?;
+        let account = local::account(provider, id)?;
+        account.prepare()?;
+        let home = account.home.clone();
         if let Some(state) = self
             .sign_ins
             .get(&home)
@@ -2249,38 +2750,34 @@ impl Host {
             .ok_or_else(|| anyhow::anyhow!("Install {} on this device first", provider.label()))?;
         if provider == Provider::Codex {
             self.profiles.close_server(&home);
-        } else {
-            crate::acp::replace_generation(&home)?;
+        }
+        {
+            crate::cli::replace_generation(&account)?;
             let root = crate::codex::dev_home()?;
             for session in self
                 .saved
                 .iter_mut()
-                .filter(|session| session.acp && session.can_resume)
+                .filter(|session| session.terminal_history() && session.can_resume)
             {
-                session.can_resume = crate::acp::can_resume(&root, session.id);
+                session.can_resume = crate::cli::can_resume(&root, session.id);
             }
         }
         let mut process =
-            self.start_profile_terminal(provider, &home, program, args, home.clone())?;
+            self.start_profile_terminal(provider, &home, program, args, account.notes)?;
         process.session.sign_in = true;
         process.session.label = Some(format!("{} setup · {}", provider.label(), profile.name));
         self.sign_ins.insert(home, process.session.id);
-        Ok(self.insert(process))
+        self.insert(process)
     }
 
     fn ensure_profile_ready_for_sign_in(&self, home: &Path) -> Result<()> {
         anyhow::ensure!(
             self.sessions.values().all(|state| state.process.ended()
                 || state.process.profile_home.as_deref() != Some(home))
-                && self
-                    .acp
-                    .values()
-                    .all(|agent| !agent.uses_profile(home) || agent.live().ended)
-                && self
-                    .codex
-                    .values()
-                    .filter(|codex| codex.home == home)
-                    .all(Codex::can_begin_sign_in),
+                && self.jobs.values().all(|job| !job
+                    .batch
+                    .as_ref()
+                    .is_some_and(|batch| batch.uses_home(home))),
             "Finish the conversations using this profile before signing in again"
         );
         Ok(())
@@ -2319,27 +2816,46 @@ impl Host {
                 })
                 .ok_or_else(|| anyhow::anyhow!("Stop a session before opening another"))?;
             self.sessions.remove(&id);
+            if let Some(journal) = self.cli.remove(&id) {
+                self.saved.retain(|session| session.id != id);
+                self.saved.push(journal.live());
+                if let Some(thread) = journal.thread() {
+                    self.threads.insert(id, thread);
+                }
+            }
         }
         Ok(())
     }
 
-    fn insert(&mut self, process: Process) -> Reply {
+    fn insert(&mut self, process: Process) -> Result<Reply> {
         let session = process.session.clone();
+        // An explicit continuation may reuse an agent's logical ID. Never
+        // apply outstanding remote input to a different process.
+        #[cfg(feature = "reach-setup")]
+        if session.parent.is_none() {
+            self.device_control.forget_continuation(session.id);
+            self.device_terminals.forget_master(session.id);
+        }
         self.sessions.insert(
             session.id,
             SessionState {
+                #[cfg(feature = "reach-setup")]
+                pane_key: session
+                    .parent
+                    .map(|_| crate::reach_setup::pane_key())
+                    .transpose()?,
                 process,
                 next_input: 0,
                 owner: None,
             },
         );
-        Reply::Started(session)
+        Ok(Reply::Started(session))
     }
 
-    fn codex(&self, id: u64) -> Result<&Codex> {
-        self.codex
+    fn journal(&self, id: u64) -> Result<&crate::cli::Journal> {
+        self.cli
             .get(&id)
-            .ok_or_else(|| anyhow::anyhow!("Unknown Codex session"))
+            .context("Open the original agent terminal before editing or sending")
     }
 
     fn ensure_job_idle(&self, session: u64) -> Result<()> {
@@ -2400,95 +2916,6 @@ fn summarize_source(
     })
 }
 
-enum JobAgent<'a> {
-    Codex(&'a Codex),
-    Acp(&'a crate::acp::Agent),
-}
-
-impl<'a> JobAgent<'a> {
-    fn find(
-        codex: &'a BTreeMap<u64, Codex>,
-        acp: &'a BTreeMap<u64, crate::acp::Agent>,
-        id: u64,
-    ) -> Option<Self> {
-        codex
-            .get(&id)
-            .map(Self::Codex)
-            .or_else(|| acp.get(&id).map(Self::Acp))
-    }
-
-    fn progress(&self) -> (bool, Option<JobState>) {
-        match self {
-            Self::Codex(agent) => agent.job_progress(),
-            Self::Acp(agent) => agent.job_progress(),
-        }
-    }
-
-    fn automatic_ready(&self, at: i64) -> bool {
-        match self {
-            Self::Codex(agent) => agent.automatic_ready(at),
-            // The enabled schedule already authorizes use of the configured ACP profile.
-            Self::Acp(_) => true,
-        }
-    }
-
-    fn send(&self, prompt: String) -> Result<()> {
-        match self {
-            Self::Codex(agent) => agent.send(&prompt, None),
-            Self::Acp(agent) => agent.send(prompt, None),
-        }
-    }
-
-    fn final_text(self) -> Option<String> {
-        match self {
-            Self::Codex(agent) => agent.final_text(),
-            Self::Acp(agent) => agent.final_text(),
-        }
-    }
-
-    fn failure_notice(&self) -> Option<String> {
-        match self {
-            Self::Codex(_) => None,
-            Self::Acp(agent) => agent.notice(),
-        }
-    }
-}
-
-impl JobDispatch {
-    fn advance(&mut self, agent: Option<JobAgent<'_>>, at: i64) {
-        let Some(agent) = agent else {
-            self.run.state = JobState::Interrupted;
-            return;
-        };
-        let (ready, outcome) = agent.progress();
-        if let Some(outcome) = outcome {
-            self.run.state = outcome;
-            if outcome == JobState::Failed {
-                self.run.notice = agent.failure_notice();
-            }
-            return;
-        }
-        if self.run.state != JobState::Starting {
-            return;
-        }
-        if Instant::now() >= self.ready_by {
-            self.run.state = JobState::Failed;
-            self.run.notice = Some("The assigned profile did not become ready.".into());
-        } else if ready
-            && (!self.automatic || agent.automatic_ready(at))
-            && let Some(prompt) = self.prompt.take()
-        {
-            match agent.send(prompt) {
-                Ok(()) => self.run.state = JobState::Working,
-                Err(error) => {
-                    self.run.state = JobState::Failed;
-                    self.run.notice = Some(error.to_string());
-                }
-            }
-        }
-    }
-}
-
 fn project_shell() -> (PathBuf, Vec<String>) {
     #[cfg(windows)]
     {
@@ -2510,6 +2937,8 @@ fn gate_closed(gate: Option<&Path>) -> bool {
 pub fn serve(path: &Path) -> io::Result<()> {
     let _owner = local::claim_data()?;
     let root = crate::codex::dev_home().map_err(io::Error::other)?;
+    local::programs::prepare();
+    let _ = local::accounts::refresh(&root);
     let workspace = Workspace::load(&root).map_err(io::Error::other)?;
     let listener = listen(path)?;
     let host = Arc::new(Mutex::new(
@@ -2535,6 +2964,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                 let Some(host) = local.upgrade() else {
                     return Ok(Vec::new());
                 };
+                conversations::prepare_paired(&host, &request);
                 host.lock()
                     .unwrap()
                     .device_request(folder, book, device, connection, request)
@@ -2550,6 +2980,12 @@ pub fn serve(path: &Path) -> io::Result<()> {
             let mut host = host.lock().unwrap();
             if !gate_closed(host.update_gate.as_deref()) && host.recover_workspace().is_ok() {
                 host.tick_jobs();
+                #[cfg(feature = "geni-api")]
+                if !host.shutting_down {
+                    host.tick_checks();
+                    host.tick_subjects();
+                    host.geni.expire_habits();
+                }
             }
             last_tick = Instant::now();
         }
@@ -2618,11 +3054,14 @@ fn run_client(stream: &mut Stream, host: &Mutex<Host>, client: u64) -> bool {
             break;
         };
         let shutdown = matches!(action, Action::Shutdown);
-        let reply = host
-            .lock()
-            .unwrap()
-            .request(client, action)
-            .unwrap_or_else(|error| Reply::Error(error.to_string()));
+        let reply = match action {
+            Action::ResumeCodex { session } => continuation::resume(host, session),
+            action => {
+                conversations::prepare(host, &action);
+                host.lock().unwrap().request(client, action)
+            }
+        }
+        .unwrap_or_else(|error| Reply::Error(error.to_string()));
         let shutdown = shutdown && matches!(reply, Reply::Ok);
         if write_frame(stream, &reply).is_err() || shutdown {
             return shutdown;

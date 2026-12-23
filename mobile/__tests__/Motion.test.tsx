@@ -19,7 +19,11 @@ import { GeniMark } from '../src/geni/Common';
 import { Workspace } from '../src/Workspace';
 
 jest.mock('../src/account', () => ({
-  deviceStore: () => ({ read: async () => null, write: async () => {} }),
+  deviceStore: () => ({
+    read: async (key:string) => key==='personal-todos-v1'
+      ? [{id:'release',title:'Review a release',done:false,session:'remote:host:session'}] : null,
+    write: async () => {},
+  }),
   tokenFor: async () => 'test-token',
 }));
 jest.mock('../src/config.generated', () => ({
@@ -103,11 +107,20 @@ const finish = (which: Run[] = going()) =>
   });
 
 type Look = { opacity?: number; transform?: Record<string, number>[] };
-/** How the thing with this test id is drawn right now. */
+// Native animations update their values without a React render. Inspect the
+// value attached to the animated view, not the last paint in Test Renderer.
+function currentStyle(node: Renderer.ReactTestInstance):Look {
+  const style = StyleSheet.flatten(node.props.style) ?? {};
+  const current = (value: number | {__getValue(): number}) =>
+    typeof value === 'object' ? value.__getValue() : value;
+  return {
+    opacity: current(style.opacity),
+    transform: style.transform?.map((part:Record<string,number>) =>
+      Object.fromEntries(Object.entries(part).map(([name,value])=>[name,current(value)]))),
+  };
+}
 const look = (tree: Renderer.ReactTestRenderer, testID: string) =>
-  StyleSheet.flatten(
-    tree.root.findAllByProps({ testID }).at(-1)?.props.style,
-  ) as Look;
+  currentStyle(tree.root.findAllByType(Animated.View).find(node=>node.props.testID===testID)!);
 const words = (tree: Renderer.ReactTestRenderer) =>
   tree.root.findAllByType(Text).map(node => node.props.children);
 
@@ -230,9 +243,7 @@ test('a mark that changes gives a small bounce, and none when it first shows', a
     </Pop>
   );
   const drawn = (tree: Renderer.ReactTestRenderer) =>
-    StyleSheet.flatten(
-      (tree.toJSON() as Renderer.ReactTestRendererJSON).props.style,
-    ) as Look;
+    currentStyle(tree.root.findAllByType(Animated.View)[0]);
   const tree = await draw(mark('sending'));
   expect(runs).toHaveLength(0);
   expect(drawn(tree).transform).toEqual([{ scale: 1 }]);
@@ -290,10 +301,7 @@ test('with the phone set to remove animations nothing moves', async () => {
 
 /** The sheet itself, as it is drawn right now. */
 const sheetLook = (tree: Renderer.ReactTestRenderer) =>
-  StyleSheet.flatten(
-    tree.root.findAll(node => node.props.accessibilityViewIsModal).at(-1)?.props
-      .style,
-  ) as Look;
+  currentStyle(tree.root.findAll(node => node.props.accessibilityViewIsModal)[0]);
 /** The phone has laid the sheet out and says how tall it is. */
 const laidOut = (tree: Renderer.ReactTestRenderer, height: number) =>
   Renderer.act(() => {
@@ -497,6 +505,7 @@ const settling = (tree: Renderer.ReactTestRenderer) =>
   tree.root.findAllByType(Appear).map(node => node.props.rise);
 
 test('what a conversation shows at first is simply there, and what comes after settles in', async () => {
+  watchMovement();
   const readReplyTime = jest.fn(() => 1_700_000_000_000);
   const reply = {
     ...line('agent', 2, 'On it'),
@@ -532,6 +541,7 @@ test('what a conversation shows at first is simply there, and what comes after s
 });
 
 test('the first lines the computer sends are simply there, a message written before them settles in', async () => {
+  watchMovement();
   const tree = await draw(thread([]));
   await redraw(tree, thread([], [written('m1', 'Are you there?')]));
   expect(settling(tree)).toEqual([14]);
@@ -654,8 +664,8 @@ test('one page gives way before the next shows, and a closed session stays until
 
   await press('Tasks');
   finish(transitions());
-  await press('Reply to Review a release');
-  expect(inUse('Back to Agents')).toBe(true);
+  await press('Open Review a release');
+  expect(inUse('Back to Tasks')).toBe(true);
   const timing = (to: number) =>
     transitions()
       .filter(run => run.config.toValue === to)
@@ -673,15 +683,15 @@ test('one page gives way before the next shows, and a closed session stays until
   finish(transitions());
 
   // Closed at the press: the list is the page in use. The session is still drawn, on its way out.
-  await press('Back to Agents');
-  expect(inUse('Agent usage')).toBe(true);
-  expect(button('Back to Agents')).toBeDefined();
-  expect(inUse('Back to Agents')).toBe(false);
+  await press('Back to Tasks');
+  expect(inUse('Filter tasks')).toBe(true);
+  expect(button('Back to Tasks')).toBeDefined();
+  expect(inUse('Back to Tasks')).toBe(false);
   // The list being in its place does not take the session away. Its own leaving does.
   finish(transitions().filter(run => run.config.toValue === 1));
-  expect(button('Back to Agents')).toBeDefined();
+  expect(button('Back to Tasks')).toBeDefined();
   finish(transitions());
-  expect(button('Back to Agents')).toBeUndefined();
+  expect(button('Back to Tasks')).toBeUndefined();
 
   // Every movement runs on the phone's drawing thread.
   expect(runs.length).toBeGreaterThan(0);
@@ -694,10 +704,10 @@ test('with no movement a closed session is gone at the press', async () => {
   watchMovement();
   const { tree, button, press } = await workspace();
   await press('Tasks');
-  await press('Reply to Review a release');
-  expect(button('Back to Agents')).toBeDefined();
-  await press('Back to Agents');
-  expect(button('Back to Agents')).toBeUndefined();
+  await press('Open Review a release');
+  expect(button('Back to Tasks')).toBeDefined();
+  await press('Back to Tasks');
+  expect(button('Back to Tasks')).toBeUndefined();
   expect(runs).toHaveLength(0);
   await Renderer.act(() => tree.unmount());
 });

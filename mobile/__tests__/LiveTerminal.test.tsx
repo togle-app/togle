@@ -99,10 +99,17 @@ const view = () =>
   tree!.root.findAll(
     node => node.props.testID === 'terminal' && typeof node.type === 'string',
   )[0].props;
-const slide = () => tree!.root.findAllByType(ScrollView)[0].props;
-/** How many times wider than the phone the terminal is. */
-const pages = () =>
-  StyleSheet.flatten(slide().contentContainerStyle).width / 400;
+function expectFits() {
+  const screen = tree!.root.findAll(
+    node => node.props.testID === 'terminal' && typeof node.type === 'string',
+  )[0];
+  expect(StyleSheet.flatten(screen.props.style)).toMatchObject({ flex: 1 });
+  for (let node = screen.parent; node; node = node.parent) {
+    expect(node.type === ScrollView && node.props.horizontal).toBe(false);
+  }
+}
+
+const tapTerminal = () => Renderer.act(async () => view().onRequestInput());
 /** The native view says that it is laid out. Without rows of its own it takes the 40 that fit. */
 const layOut = () =>
   Renderer.act(async () =>
@@ -116,9 +123,6 @@ async function open(
   await Renderer.act(async () => {
     tree = Renderer.create(page(props));
   });
-  await Renderer.act(async () =>
-    slide().onLayout({ nativeEvent: { layout: { width: 400 } } }),
-  );
   await layOut();
 }
 const draw = async (part: Parameters<TerminalViewer['draw']>[0]) => {
@@ -161,7 +165,7 @@ test('a closed terminal opens in the size that fits this phone, and keeps its vi
   expect(shown().show.mock.calls).toEqual([['cGFja2Vk', true]]);
   expect(shown().write.mock.calls).toEqual([['more']]);
   expect(view()).toMatchObject({ ...fits, typing: false });
-  expect(pages()).toBe(1);
+  expectFits();
   expect(words()).toEqual(
     expect.arrayContaining([
       'Claude Code · website',
@@ -171,7 +175,7 @@ test('a closed terminal opens in the size that fits this phone, and keeps its vi
   expect(watch).toHaveBeenCalledTimes(1);
 });
 
-test('a terminal that is open on the computer keeps its size and slides to the side', async () => {
+test('the entire desktop grid fits the phone even after a pinch or a remote resize', async () => {
   await open();
   const size = { cols: 120, rows: 32 };
   const drawn = await draw({ data: 'wide', reset: true, size });
@@ -185,15 +189,11 @@ test('a terminal that is open on the computer keeps its size and slides to the s
   expect(shown().show.mock.calls).toEqual([['wide', false]]);
   expect(watch).toHaveBeenCalledTimes(1);
 
-  // The phone shows a readable part of it. A pinch shows more of it, up to the whole width, or larger text.
-  const first = pages();
-  expect(first).toBeGreaterThan(1);
+  expectFits();
   await pinch(-1);
-  expect(pages()).toBeLessThan(first);
-  for (let step = 0; step < 8; step++) await pinch(-1);
-  expect(pages()).toBe(1);
-  for (let step = 0; step < 12; step++) await pinch(1);
-  expect(pages()).toBe(120 / 24);
+  await pinch(1);
+  expectFits();
+  expect(view()).toMatchObject(size);
   expect(mockViews).toHaveLength(2);
 
   // Someone makes the window there smaller.
@@ -201,22 +201,87 @@ test('a terminal that is open on the computer keeps its size and slides to the s
   await layOut();
   expect(view()).toMatchObject({ cols: 90, rows: 25 });
   expect(shown().show.mock.calls).toEqual([['narrow', false]]);
+  expectFits();
 });
 
-test('a terminal narrower than the phone fills the width, and its text grows from there', async () => {
+test('a narrow terminal never needs a horizontal swipe', async () => {
   await open();
   await draw({ data: 'x', reset: true, size: { cols: 40, rows: 20 } });
   await layOut();
-  expect(pages()).toBe(1);
+  expectFits();
   await pinch(1);
-  expect(pages()).toBe(40 / 32);
+  expectFits();
+  expect(view().cols).toBe(40);
 });
 
-test('there is no way to type here', async () => {
+test('a tap requests the keyboard only while the live pane has a writer', async () => {
+  await open();
+  const write = jest.fn();
+  await Renderer.act(async () => viewer.input?.(write));
+  await tapTerminal();
+  expect(view().typing).toBe(false);
+  await draw({ data: 'ready', reset: true, size: { cols: view().cols, rows: 40 } });
+  expect(buttons('Type in the terminal')).toHaveLength(0);
+  const key = () => view().onInput({ nativeEvent: { text: 'x', data: '' } });
+  key();
+  await tapTerminal();
+  expect(write).not.toHaveBeenCalled();
+  expect(view().typing).toBe(true);
+  key();
+  expect(write.mock.calls).toEqual([['x']]);
+
+  await press('Control');
+  await Renderer.act(async () => viewer.input?.());
+  expect(view().typing).toBe(false);
+  expect(view().modifiers).toEqual([]);
+  key();
+  await Renderer.act(async () => viewer.input?.(write));
+  expect(view().typing).toBe(false);
+  await tapTerminal();
+  expect(view().typing).toBe(true);
+  await Renderer.act(async () => viewer.waiting());
+  expect(view().typing).toBe(false);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test('a wheel press scrolls without typing, and Chat keeps the same screen without accepting input', async () => {
+  await open();
+  const write = jest.fn();
+  await Renderer.act(async () => viewer.input?.(write));
+  const size = { cols: view().cols, rows: 40 };
+  await draw({ data: '\x1b[?1049h\x1b[?1003h\x1b[?1006h', reset: true, size });
+  const wheel = (up = true) => view().onInput({ nativeEvent: {
+    wheel: true, data: '', text: up ? '\x1b[<64;23;12M' : '\x1b[<65;23;12M',
+  } });
+  wheel();
+  expect(view().typing).toBe(false);
+  expect(write.mock.calls).toEqual([['\x1b[<64;23;12M']]);
+  await tapTerminal();
+  expect(view().typing).toBe(true);
+  await change({ visible: false });
+  expect(view().typing).toBe(false);
+  wheel();
+  view().onInput({ nativeEvent: { text: 'x', data: '' } });
+  await draw({ data: 'new output while in Chat' });
+  await change({ visible: true });
+  expect(view().typing).toBe(false);
+  expect(mockViews).toHaveLength(1);
+  expect(watch).toHaveBeenCalledTimes(1);
+  expect(stop).not.toHaveBeenCalled();
+  expect(shown().show).toHaveBeenCalledTimes(1);
+  expect(shown().write).toHaveBeenCalledWith('new output while in Chat');
+  wheel(false);
+  await Renderer.act(async () => viewer.input?.());
+  wheel();
+  expect(write.mock.calls).toEqual([['\x1b[<64;23;12M'], ['\x1b[<65;23;12M']]);
+});
+
+test('a tap on a view-only terminal does not open the keyboard', async () => {
   await open();
   await draw({ data: 'x', reset: true, size: { cols: view().cols, rows: 40 } });
   expect(buttons('Type in the terminal')).toHaveLength(0);
   expect(buttons('New terminal')).toHaveLength(0);
+  await tapTerminal();
   expect(view().typing).toBe(false);
   expect(() =>
     view().onInput({ nativeEvent: { text: 'x', data: '' } }),
@@ -259,6 +324,23 @@ test('a phone whose connection is gone says that the terminal is closed', async 
   expect(words()).toContain('This terminal is closed.');
 });
 
+test('a new approval puts away the keyboard without typing an answer or leaving Terminal', async () => {
+  await open();
+  const write = jest.fn();
+  await Renderer.act(async () => viewer.input?.(write));
+  await draw({ data: 'ready', reset: true, size: { cols: view().cols, rows: 40 } });
+  await tapTerminal();
+  expect(view().typing).toBe(true);
+  await change({task: waiting});
+  expect(view().typing).toBe(false);
+  expect(words()).toContain('npm run migrate');
+  expect(buttons('Approve once')).toHaveLength(1);
+  expect(buttons('Deny')).toHaveLength(1);
+  expect(buttons('Open Chat')).toHaveLength(0);
+  expect(write).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 test('an action waits in the same card as in the chat', async () => {
   let confirm = () => {};
   onDecide.mockReturnValue(
@@ -275,8 +357,8 @@ test('an action waits in the same card as in the chat', async () => {
       'npm run migrate',
     ]),
   );
-  await press('Allow once');
-  await press('Allowing…');
+  await press('Approve once');
+  await press('Approving…');
   expect(onDecide.mock.calls).toEqual([
     [{ what: 'allow-once', token: command.approval, request: 'r1' }],
   ]);
@@ -286,12 +368,12 @@ test('an action waits in the same card as in the chat', async () => {
   expect(buttons('Open Chat')).toHaveLength(0);
 });
 
-test('what this phone cannot decide is answered in Chat', async () => {
+test('a native terminal prompt has no extra notice or Open Chat action', async () => {
   await open({ task: waiting, onDecide: undefined });
   expect(words()).not.toContain('npm run migrate');
-  expect(words()).toContain('Claude Code is waiting for an answer.');
-  await press('Open Chat');
-  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(words()).not.toContain('Claude Code is waiting for an answer.');
+  expect(buttons('Open Chat')).toHaveLength(0);
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 test('a session that is no longer shared keeps its last screen and says why it stopped', async () => {

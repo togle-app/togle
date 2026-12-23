@@ -79,13 +79,20 @@ case "$mode" in
         printf '%s\n' "$base/togle-native-dev"
         exit 0
         ;;
-    --signed) shift ;;
+    --signed|--signed-key) shift ;;
     *) fail "Use --signed <tag> <manifest> <signature> <bundle> [<trusted-host>], --launch or --rollback." ;;
 esac
 
-[ "$#" -ge 4 ] && [ "$#" -le 5 ] ||
-    fail "Use --signed <tag> <manifest> <signature> <bundle> [<trusted-host>]."
+if [ "$mode" = --signed-key ]; then
+    [ "$#" -eq 6 ] ||
+        fail "Use --signed-key <tag> <manifest> <signature> <bundle> <pinned-key> <bundle-signature>."
+else
+    [ "$#" -ge 4 ] && [ "$#" -le 5 ] ||
+        fail "Use --signed <tag> <manifest> <signature> <bundle> [<trusted-host>]."
+fi
 tag=$1
+manifest=$2
+signature=$3
 case "$tag" in *[!a-z0-9.-]*) fail "Invalid release tag." ;; esac
 printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || fail "Invalid release tag."
 case "$(uname -m)" in
@@ -96,11 +103,13 @@ esac
 bundle=$4
 name="Togle-Native-${tag#v}-linux-$arch-desktop.tar.gz"
 [ "${bundle##*/}" = "$name" ] || fail "Choose the Native Desktop bundle for $tag and $arch."
+trusted=
 if [ -n "$current" ]; then
-    [ "$#" -eq 4 ] || fail "An installed Native Desktop release supplies the trusted verifier."
+    [ "$mode" = --signed-key ] || [ "$#" -eq 4 ] ||
+        fail "An installed Native Desktop release supplies the trusted verifier."
     check_release "$current"
     trusted="$base/releases/$current/togle-native-host"
-else
+elif [ "$mode" = --signed ]; then
     trusted=${5:-}
     case "$trusted" in /*) ;; *) fail "Pass the absolute path to an existing trusted Native host for the first install." ;; esac
     [ -f "$trusted" ] && [ -x "$trusted" ] || fail "The trusted Native host executable is unavailable."
@@ -113,8 +122,33 @@ trap 'exit 1' HUP INT TERM
     fail "The Native Desktop bundle is missing or too large."
 cp -- "$bundle" "$stage/$name"
 [ "$(stat -c %s -- "$stage/$name")" -le 805306368 ] || fail "The Native Desktop bundle is too large."
-"$trusted" "$stage/verify.sock" verify-update "$2" "$3" "$tag" "$stage/$name" >/dev/null ||
-    fail "Signature verification failed. The candidate was not installed."
+
+if [ "$mode" = --signed-key ]; then
+    stage_input() (
+        [ -s "$1" ] && [ -f "$1" ] && [ "$(stat -Lc %s -- "$1")" -le "$3" ] ||
+            fail "The Native Desktop release verification file is missing or too large."
+        cp -- "$1" "$2"
+        [ -s "$2" ] && [ "$(stat -c %s -- "$2")" -le "$3" ] ||
+            fail "The Native Desktop release verification file is missing or too large."
+    )
+    stage_input "$manifest" "$stage/update.json" 131072
+    stage_input "$signature" "$stage/update.json.sig" 1024
+    stage_input "$5" "$stage/release.pub" 16384
+    stage_input "$6" "$stage/$name.sig" 1024
+    manifest="$stage/update.json"
+    signature="$stage/update.json.sig"
+    # Authenticate the archive independently before extracting or executing its verifier.
+    openssl dgst -sha256 -verify "$stage/release.pub" -signature "$signature" "$manifest" >/dev/null 2>&1 &&
+        openssl dgst -sha256 -verify "$stage/release.pub" -signature "$stage/$name.sig" "$stage/$name" >/dev/null 2>&1 ||
+        fail "Signature verification failed. The candidate was not installed."
+fi
+
+verify_bundle() {
+    "$1" "$stage/verify.sock" verify-update "$manifest" "$signature" "$tag" "$stage/$name" >/dev/null
+}
+if [ -n "$trusted" ]; then
+    verify_bundle "$trusted" || fail "Signature verification failed. The candidate was not installed."
+fi
 
 LC_ALL=C tar -tvzf "$stage/$name" --numeric-owner >"$stage/entries"
 awk '
@@ -138,6 +172,17 @@ for file in togle-native-terminal togle-native-host libghostty-vt.so; do
     check_elf "$stage/release/$file" || fail "Incompatible ELF architecture in $file."
 done
 chmod 700 -- "$stage/release/togle-native-terminal" "$stage/release/togle-native-host"
+if [ "$mode" = --signed-key ]; then
+    verify_bundle "$stage/release/togle-native-host" ||
+        fail "The Native Desktop host could not verify the signed release. The candidate was not installed."
+fi
+# Probe the verified host before it becomes the verifier for future updates.
+format=$(TOGLE_NATIVE_DEV_DATA="$stage/workspace-check" timeout -k 2s 10s \
+    "$stage/release/togle-native-host" "$stage/probe.sock" store-format 2>/dev/null) ||
+    fail "The signed Native Desktop host could not start. The candidate was not installed."
+case "$format" in
+    ''|*[!0-9]*) fail "The signed Native Desktop host did not report a valid workspace format." ;;
+esac
 revision=$(bundle_revision "$stage/release")
 hash_ok "$revision" || fail "Could not identify the verified Native Desktop release."
 if [ -e "$base/releases/$revision" ] || [ -L "$base/releases/$revision" ]; then

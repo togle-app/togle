@@ -13,6 +13,7 @@ const SHAPES = {
   wrench: <path d="M21 6.6a5.6 5.6 0 0 1-7 6.8l-7.1 7.1a2.4 2.4 0 0 1-3.4-3.4l7.1-7.1a5.6 5.6 0 0 1 6.8-7l-3.6 3.6 3.6 3.6z" />,
   pause: <><rect x="5" y="4" width="4" height="16" rx="1" /><rect x="15" y="4" width="4" height="16" rx="1" /></>,
   record: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" fill="currentColor" /></>,
+  bot: <path d="M12 7V3H9M7 7h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3ZM2 12v3m20-3v3M9 12v3m6-3v3" />,
   calendar: <><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M3 10h18M8 3v4M16 3v4M7 14h2m3 0h1m3 0h1m-10 3h2m3 0h1" /></>,
   arrowRight: <path d="M4 12h16m-6-6 6 6-6 6" />,
   arrowUp: <path d="M12 20V4m-7 7 7-7 7 7" />,
@@ -107,8 +108,8 @@ const SHAPES = {
   // The to-do list: a box with a tick in it.
   todo: (
     <>
-      <rect x="4" y="4" width="16" height="16" rx="3.5" />
-      <path d="m8.5 12.2 2.4 2.4 4.6-5.2" />
+      <path d="M3 6.4 5.1 8.5 9 4.5M13 6.5h8M13 17h6" />
+      <circle cx="6" cy="17" r="3" />
     </>
   ),
   // The coding agents' tasks: a checklist.

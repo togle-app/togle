@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -15,8 +16,9 @@ const scratch = () => {
   made.push(dir)
   return dir
 }
-after(() => {
-  for (const dir of made) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+after(async () => {
+  // Allow ConPTY's exit callbacks to release the working directory between retries.
+  for (const dir of made) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 })
 const agent = path.join(import.meta.dirname, 'fake-terminal-agent.mjs')
 const until = async (check, what, ms = 15_000) => {

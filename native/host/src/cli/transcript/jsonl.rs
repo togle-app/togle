@@ -1,0 +1,300 @@
+//! Read public messages and aggregate completed actions by category.
+//! Tool input, output and internal instructions never become Chat text.
+use super::{Cursor, Message, Provider, Read, ResumeRecord, claude, turn::Phase};
+use anyhow::{Result, ensure};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read as _, Seek, SeekFrom},
+};
+
+const SCAN: u64 = 12 * 1024 * 1024;
+const RECORD: usize = 2 * 1024 * 1024;
+const ANCHOR: u64 = 128;
+
+pub(super) fn anchor(file: &mut File, offset: u64) -> Result<String> {
+    let start = offset.saturating_sub(ANCHOR);
+    let mut tail = [0u8; ANCHOR as usize];
+    let bytes = &mut tail[..(offset - start) as usize];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(bytes)?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+pub(super) fn read(input: &mut Read) -> Result<()> {
+    let path = input.source.file()?;
+    let mut file = File::open(path)?;
+    append(input, &mut file)
+}
+
+/// The first record that begins at this place or after it.
+pub(super) fn record_from(file: &mut File, at: u64) -> Result<u64> {
+    if at == 0 {
+        return Ok(0);
+    }
+    file.seek(SeekFrom::Start(at - 1))?;
+    Ok(at - 1 + BufReader::new(file).skip_until(b'\n')? as u64)
+}
+
+/// Codex says in its first record how the others are written.
+pub(super) fn begin(input: &mut Read, file: &mut File) -> Result<()> {
+    if input.source.binding.provider != Provider::Codex {
+        return Ok(());
+    }
+    let mut line = Vec::new();
+    file.seek(SeekFrom::Start(0))?;
+    BufReader::new(file.take(RECORD as u64)).read_until(b'\n', &mut line)?;
+    codex(
+        &serde_json::from_slice(&line)?,
+        &input.source,
+        0,
+        &mut input.cursor,
+    )?;
+    Ok(())
+}
+
+pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
+    let source = &input.source;
+    let size = file.metadata()?.len();
+    let cursor = &mut input.cursor;
+    ensure!(size >= cursor.offset, "The conversation file was shortened");
+    if cursor.offset > 0 {
+        ensure!(
+            anchor(file, cursor.offset)? == cursor.anchor,
+            "The conversation file changed"
+        );
+    }
+    if cursor.offset == size {
+        return Ok(());
+    }
+    file.seek(SeekFrom::Start(cursor.offset))?;
+    let mut rows = BufReader::new((&mut *file).take((size - cursor.offset).min(SCAN)));
+    let mut line = Vec::new();
+    let mut words = 0;
+    let end = input.until.unwrap_or(u64::MAX);
+    while cursor.offset < end {
+        line.clear();
+        let n = rows.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        if line.last() != Some(&b'\n') {
+            // A writer can be halfway through a record. Come back for
+            // the whole row, or skip an oversized non-display payload.
+            if n > RECORD || cursor.skip {
+                cursor.offset += n as u64;
+                cursor.skip = true;
+            }
+            break;
+        }
+        let position = cursor.offset;
+        cursor.offset += n as u64;
+        if std::mem::take(&mut cursor.skip) || n > RECORD {
+            continue;
+        }
+        if source.binding.provider == Provider::Codex
+            && !line.windows(9).any(|w| w == b"event_msg")
+            && position != 0
+        {
+            continue;
+        }
+        let Ok(row) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let next = match source.binding.provider {
+            Provider::Codex => codex(&row, source, position, cursor)?,
+            Provider::Claude => claude::record(&row, source)?,
+            Provider::Hermes => unreachable!(),
+        };
+        if let Some(mut message) = next {
+            if let Some(raw) = row["timestamp"].as_str()
+                && let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(raw)
+                && let Ok(at) = u64::try_from(stamp.timestamp_millis())
+            {
+                message.at = at;
+                message.whole_seconds = !raw.contains('.');
+            }
+            message.position = position;
+            if source.original_header.is_some() && message.user {
+                message.source_id = row["payload"]["item"]["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 256)
+                    .map(str::to_owned);
+            }
+            words += message.text.len();
+            input.messages.push(message);
+            if input.messages.len() >= 256 || words >= 2 * 1024 * 1024 {
+                break;
+            }
+        }
+    }
+    drop(rows);
+    input.more = cursor.offset < size.min(end)
+        && (cursor.skip
+            || cursor.offset + (RECORD as u64) < size
+            || input.messages.len() >= 256
+            || words >= 2 * 1024 * 1024);
+    cursor.anchor = anchor(file, cursor.offset)?;
+    Ok(())
+}
+
+fn codex(
+    row: &Value,
+    source: &ResumeRecord,
+    position: u64,
+    cursor: &mut Cursor,
+) -> Result<Option<Message>> {
+    let p = &row["payload"];
+    let thread = source.thread.as_str();
+    if position == 0 && source.found {
+        ensure!(
+            row["type"] == "session_meta" && p["id"] == thread,
+            "This is not the original Codex session"
+        );
+        cursor.paginated = p["history_mode"] == "paginated";
+        return Ok(None);
+    }
+    if position == 0 {
+        ensure!(
+            row["type"] == "session_meta"
+                && p["source"] == "cli"
+                && p["id"] == thread
+                && (p["session_id"].is_null() || p["session_id"] == thread)
+                && p["forked_from_id"].is_null()
+                && (p["thread_source"].is_null() || p["thread_source"] == "user"),
+            "This is not the original CLI session"
+        );
+        cursor.paginated = p["history_mode"] == "paginated";
+        return Ok(None);
+    }
+    if row["type"] != "event_msg" {
+        return Ok(None);
+    }
+    if !p["thread_id"].is_null() && p["thread_id"] != thread {
+        // A helper's work can stand in the record of the one that asked it.
+        ensure!(source.found, "A different Codex thread was found");
+        return Ok(None);
+    }
+    #[cfg(feature = "geni-api")]
+    cursor.record_end(p);
+    let result = match p["type"].as_str() {
+        Some("item_completed") if p["thread_id"] == thread && cursor.paginated => {
+            let item = &p["item"];
+            match item["type"].as_str() {
+                Some("AgentMessage" | "agentMessage") => {
+                    Message::new(false, visible_text(&item["content"]), 0)
+                        .map(|message| message.phase(codex_phase(item)))
+                }
+                Some("UserMessage" | "userMessage") => {
+                    let images = item["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|part| {
+                            matches!(
+                                part["type"].as_str(),
+                                Some("local_image" | "image" | "localImage")
+                            )
+                        })
+                        .count();
+                    let text = visible_text(&item["content"]);
+                    let mut body = text.trim();
+                    for index in 1..=images {
+                        if let Some(after) = body.strip_prefix(&format!("[Image #{index}]")) {
+                            body = after.trim_start();
+                        }
+                    }
+                    Message::new(true, body.to_owned(), images)
+                }
+                Some(kind) => super::work::codex(kind, true),
+                None => None,
+            }
+        }
+        Some("agent_message" | "user_message") if !cursor.paginated => {
+            let user = p["type"] == "user_message";
+            let images = ["images", "local_images"]
+                .into_iter()
+                .filter_map(|k| p[k].as_array())
+                .map(Vec::len)
+                .sum();
+            Message::new(
+                user,
+                p["message"].as_str().unwrap_or_default().to_owned(),
+                images,
+            )
+            .map(|message| {
+                if user {
+                    message
+                } else {
+                    message.phase(codex_phase(p))
+                }
+            })
+        }
+        Some("turn_aborted" | "task_complete" | "turn_complete") => {
+            Some(Message::marker(Phase::Final))
+        }
+        Some(kind) if !cursor.paginated => super::work::codex(kind, false),
+        _ => None,
+    };
+    Ok(result)
+}
+
+/// What a person asked with this record, for the title of a conversation.
+pub(in crate::cli) fn codex_request(row: &Value) -> Option<String> {
+    let p = &row["payload"];
+    if row["type"] != "event_msg" {
+        return None;
+    }
+    let text = match p["type"].as_str()? {
+        "user_message" => p["message"].as_str()?.to_owned(),
+        "item_completed"
+            if matches!(
+                p["item"]["type"].as_str(),
+                Some("UserMessage" | "userMessage")
+            ) =>
+        {
+            visible_text(&p["item"]["content"])
+        }
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Whether this record ends a turn, or begins one.
+pub(in crate::cli) fn codex_ends(row: &Value) -> Option<bool> {
+    match row["payload"]["type"].as_str()? {
+        "task_started" | "turn_started" => Some(false),
+        "task_complete" | "turn_complete" | "turn_aborted" => Some(true),
+        _ => None,
+    }
+}
+
+fn codex_phase(item: &Value) -> Phase {
+    if matches!(item["phase"].as_str(), Some("progress" | "commentary"))
+        && item["questions"].as_array().is_none_or(Vec::is_empty)
+    {
+        Phase::Progress
+    } else {
+        Phase::Final
+    }
+}
+
+pub(super) fn visible_text(value: &Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.to_owned();
+    }
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| {
+            matches!(
+                part["type"].as_str(),
+                Some("text" | "Text" | "input_text" | "output_text")
+            )
+        })
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}

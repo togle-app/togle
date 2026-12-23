@@ -90,6 +90,26 @@ test('the actual phone and two desktop managers exchange only granted data over 
   await assert.rejects(phone.queryGeni(secondary, { op: 'snapshot' }))
 })
 
+test('Check again gets an explicit answer even with no grant and no workspace details leak', async () => {
+  const replies = []
+  const desktop = new GeniLinkHost(async (_, note) => {
+    replies.push(note)
+    phone.receive('primary', note)
+  }, () => true, Date.now)
+  const phone = new GeniLinkClient((_, note) => desktop.receive('phone', note), () => true, Date.now, () => {})
+  desktop.register({ canUse: () => false, badge: () => ({ status: 'online', count: 9 }), query: () => assert.fail('private read') })
+  phone.watch('primary')
+  desktop.changed()
+  desktop.changed(false)
+  assert.equal(replies.length, 1)
+  phone.watch('primary', true)
+  assert.equal(replies.length, 2)
+  assert.deepEqual(phone.state('primary'), { allowed: false, revision: 2 })
+  assert.ok(replies.every(note => !note.allowed && !note.badge))
+  await assert.rejects(phone.query('primary', { op: 'history' }), /Review Geni access/)
+  phone.close()
+})
+
 test('split responses preserve UTF-8, ignore a different desktop and reject a revoked request', async () => {
   let allowed = true
   let hold = false

@@ -16,7 +16,7 @@ The mobile client is open source under the repository’s [MIT license](../LICEN
 
 ## Daily development
 
-Use [Togle Dev](../docs/development.md) on `build`. From the repository root start `npm run dev:all -- my-vps`, substituting your SSH alias or omitting it for desktop and phone only. Install once with `npm run dev:android` or, on a Mac, `npm run dev:ios`. Keep Metro running for Fast Refresh. USB Android and the iOS simulator can use the local test mailbox and relay.
+For Native mobile development on `build`, use the [Rust Dev workflow](../docs/development.md). To work on this Expo app, start `npm run dev:legacy:all -- my-vps` from the repository root, substituting your SSH alias or omitting it for desktop and phone only. Install with `npm run dev:legacy:android` or, on a Mac, `npm run dev:legacy:ios`. Keep Metro running for Fast Refresh. USB Android and the iOS simulator can use the local test mailbox and relay.
 
 ## Build Android
 
@@ -35,13 +35,21 @@ Pass `-PtogleDevelopmentSuffix=.qrdev` to build **Togle QR Development** alongsi
 
 Pass `-PtogleDevelopmentSuffix=.terminal` to build **Togle Terminal**, which installs alongside the others. **Terminal** at the top of any development build opens recorded terminals and needs no account. [modules/terminal](modules/terminal/README.md) describes the view. The first Android build fetches its engine, 7 MB.
 
-Open **Terminal** to see one pane at a time. A phone with Chat and task control can watch a shared screen. To type, add a project shell or change YOLO, use **Allow Terminal and YOLO** for that phone and host on the managing computer. [Device permissions](../docs/reach.md) explains how to grant and revoke access. Full terminal output may include secrets. In Chat, sign-ins and questions still need your answer when YOLO is on.
+In **Agents**, expand **Agent usage** and tap a profile to see the breakdown for that device. The bar shows the percentage used for the most-used limit. A host can keep usage private.
 
-For a loopback smoke test, run `npm run dev:check` in the repository root with local services running. To try a real phone, connect over USB, approve the device in Togle Dev and share a test folder. Use a separate Dev profile for each agent you want to test.
+In **Tasks**, open a saved task to read its conversation and see which device and account are handling it. The working indicator keeps the dots still and turns the colored stroke. Progress updates replace one temporary line. The final reply stays in the conversation. Choose **Mark as done** to file the task in **Resolved**. Use **Undo** or **Reopen task** to bring it back.
+
+Choose **Open agent** to see the same session’s terminal in **Agents**. Tap a writable terminal to type, swipe vertically to read history and use the tabs below to switch panes. **Open task** returns to the linked conversation and its draft. The terminal stays in memory with its keyboard disabled while you read the task. Sessions with no linked task stay in **Agents**. Where available, **Make task** in the session details links one to your list.
+
+Codex opens a phone-sized view of the same conversation. Its draft and scroll position are local to that view. An extra project shell or a CLI that supports only one terminal shares its running process. The host wraps the visible output for the phone without resizing the desktop. Leave the terminal on the connected desktop to release its keyboard for a shared shell. Older hosts may still send a wide desktop grid.
+
+A phone with Chat and task control can watch a shared screen. To type, scroll inside an interactive CLI, add a project shell or change YOLO, use **Allow Terminal and YOLO** for that phone and host on the managing computer. [Device permissions](../docs/reach.md) explains how to grant and revoke access. Full terminal output may include secrets. In Chat, sign-ins and questions still need your answer when YOLO is on.
+
+For an Expo loopback smoke test, run `npm run dev:legacy:check` in the repository root with local services running. To try a real phone, connect over USB, approve the device in Togle Dev and share a test folder. Use a separate Dev profile for each agent you want to test.
 
 ## Build iOS
 
-Togle uses Expo SDK 58 with an iOS 16.4 deployment target. On macOS with Xcode 26.4 or later, run `npm ci` and `bundle install` from `mobile/`, then `bundle exec pod install` from `mobile/ios/`. Return to the repository root and run `npm run dev:ios` to launch the simulator. Debug uses `app.togle.mobile.dev` and disables release updates. For a physical iPhone, follow the [Dev Wi-Fi steps](../docs/development.md#iphone).
+Togle uses Expo SDK 58 with an iOS 16.4 deployment target. On macOS with Xcode 26.4 or later, run `npm ci` and `bundle install` from `mobile/`, then `bundle exec pod install` from `mobile/ios/`. Return to the repository root and run `npm run dev:legacy:ios` to launch the simulator. Debug uses `app.togle.mobile.dev` and disables release updates. For Expo on an iPhone, set the hosted Dev endpoints, run `npm run dev:legacy:all -- --lan` on a trusted Wi-Fi network, and install with `npm run dev:legacy:ios -- --device --no-bundler`.
 
 `pod install` fetches the [terminal view](modules/terminal/README.md)'s engine and symbols, 20 MB. With `TOGLE_TERMINAL_TRIAL=1` set, the build also carries recorded terminals: **Terminal** at the top of the app opens them and needs no account.
 

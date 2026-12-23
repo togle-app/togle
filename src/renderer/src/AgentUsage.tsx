@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { RunnerStatus } from '@shared/runner'
 import type { PhoneUsage, PhoneUsageReport } from '@shared/phone-report'
 import { REQUEST_TIME_ERROR, requestTimeMessage } from '@shared/reach-time'
 import { formatAgentMoney, resetCountdown, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
+import { combinedUsage, usageByAgent, usageMeter, usageSummary, type DeviceUsage } from '@shared/usage-display'
 import { AgentMark } from './AgentMark'
 import { Icon } from './Icon'
 import { KeptDetails, useKeptState } from './kept'
@@ -88,7 +89,7 @@ function AgentUsageValue({ runner, value, hideUnavailable = false }: { runner: s
   return hideUnavailable ? null : <span className="usage-empty" title="No usage reading is available for this scope">Not reported</span>
 }
 
-export function AccountLimits({ runner, folded = false }: { runner: string; folded?: boolean }) {
+function useAccountLimits(runner: string) {
   const [value, setWindows] = useKeptState<UsageWindow[] | undefined>('account-limits:' + runner, undefined)
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -102,19 +103,28 @@ export function AccountLimits({ runner, folded = false }: { runner: string; fold
     const stopClock = watchMinute(() => setNow(Date.now()))
     return () => { live = false; off(); stopClock() }
   }, [runner, setWindows])
-  return <UsageLimits windows={value} now={now} fold={folded ? 'agents.limits:' + runner : undefined} />
+  return { windows:value, now }
 }
 
-export function UsageLimits({ windows: supplied, now, fold }: { windows?: UsageWindow[]; now: number; fold?: string }) {
-  if (!supplied?.length) return null
+export function AccountLimits({ runner }: { runner: string }) {
+  return <UsageLimits {...useAccountLimits(runner)} />
+}
+
+function UsageWindows({ windows: supplied, now }: { windows: UsageWindow[]; now: number }) {
   const windows = supplied.toSorted((a, b) => Number(b.label === 'weekly') - Number(a.label === 'weekly'))
-  const limits = <span className="usage-windows">{windows.map((w, i) =>
+  return <span className="usage-windows">{windows.map((w, i) =>
     <span className="usage-window" key={w.label + i} title={w.resetsAt ? 'Account limit resets ' + new Date(w.resetsAt).toLocaleString() : undefined}>
       {w.provider && <span>{w.provider}</span>} <span className="window-name">{w.label}</span> <strong>{Number(w.usedPercent.toFixed(1))}% used</strong>
       {w.resetsAt && <small>{resetCountdown(w.resetsAt, now)}</small>}
     </span>)}</span>
-  return fold ? <KeptDetails name={fold} className="usage-account-fold" summary={<>Account limits <Icon name="chevron" size={11} /></>}>{limits}</KeptDetails>
-    : <span className="usage-account" role="group" aria-label="Account limits"><span className="usage-caption"><Icon name="clock" size={13} />Account limits</span>{limits}</span>
+}
+
+export function UsageLimits({ windows, now }: { windows?: UsageWindow[]; now: number }) {
+  if (!windows?.length) return null
+  return <span className="usage-account" role="group" aria-label="Account limits">
+    <span className="usage-caption"><Icon name="clock" size={13} />Account limits</span>
+    <UsageWindows windows={windows} now={now} />
+  </span>
 }
 
 export function SharedUsageValue({ usage, runner }: { usage: PhoneUsage; runner: string }) {
@@ -123,7 +133,71 @@ export function SharedUsageValue({ usage, runner }: { usage: PhoneUsage; runner:
   return <span className="usage-value">{usage.readings.map((line, at) => <span key={at}>{line}</span>)}</span>
 }
 
-export function SharedAgentUsageList({ device, available, online, now }: { device: string; available: boolean; online: boolean; now: number }) {
+function summaryOf(value?: RunnerUsage) {
+  if (!value || value.kind === 'unavailable') return
+  if (value.kind === 'providers') return value.sources.length === 1 ? value.sources[0].provider :
+    value.sources.length + ' readings'
+  if (value.kind === 'tokens') return compact.format(value.total) + ' tokens' +
+    (value.period === '7d' ? ' · 7d' : value.period === 'all' ? ' · All time' : '')
+  if (value.amounts.length === 1) return (value.estimated ? '≈ ' : '') + formatAgentMoney(value.amounts[0]) +
+    (value.scope === 'api-tasks' ? ' · API cost' : ' · Reported') + (value.partial ? ' · partial' : '')
+  return value.amounts.length ? value.amounts.length + ' currencies' : undefined
+}
+
+/** Each profile owns one disclosure, even when several profiles share a limit. */
+function UsageRow({ runner, name, fold, now, value, windows, readings }: {
+  runner: string; name: string; fold: string; now: number; value?: RunnerUsage; windows?: UsageWindow[]; readings?: string[]
+}) {
+  const meter = usageMeter(windows ?? [], now)
+  const total = summaryOf(value) ?? (readings?.length ? usageSummary(readings) : undefined)
+  const detail = total ?? meter?.reset ?? (meter ? 'Account limit' : value || readings ? 'Not reported' : 'Checking…')
+  const expandedReading = !!value && value.kind !== 'unavailable' || !!readings?.length && (readings.length > 1 || readings[0] !== total)
+  const expandable = !!meter || expandedReading
+  const headline = <span className="usage-overview" title={name}>
+    <span className="usage-profile">
+      <AgentMark runner={runner} name={name} />
+      <span className="usage-summary" title={detail}>{detail}</span>
+    </span>
+    {meter && <span className="usage-meter" data-tone={meter.tone} title={(meter.window ? meter.window + ' · ' : '') + meter.percent + '% used'}>
+      <span>{meter.window || 'Used'} <strong>{meter.percent}%</strong>{meter.window && <span className="sr-only"> used</span>}</span>
+      <span className="usage-track"><span style={{width:meter.percent+'%'}} /></span>
+    </span>}
+    {expandable && <Icon name="chevron" size={12} />}
+  </span>
+  return <div className="agent-usage-row">
+    {expandable ? <KeptDetails name={fold} className="usage-account-fold" summary={headline}>
+      <div className="usage-breakdown">
+        {value?.kind === 'tokens' && <span>{exact.format(value.total)} tokens · {value.period === '7d' ? 'Last 7 days' : 'All time'}</span>}
+        {value?.kind === 'tokens' && value.period === 'all' && value.apiEstimate &&
+          <span>≈ {formatAgentMoney(value.apiEstimate)} {value.partial ? 'partial API estimate' : 'estimated API cost'}</span>}
+        {value?.kind === 'tokens' && value.period !== 'all' && value.trackedApi &&
+          <AgentUsageValue runner={runner} value={value.trackedApi} />}
+        {value?.kind === 'providers' && <AgentUsageValue runner={runner} value={value} />}
+        {value?.kind === 'cost' && <span>{costScope[value.scope]}{value.amounts.length > 1 &&
+          <AgentUsageValue runner={runner} value={value} />}</span>}
+        {(!value || value.kind === 'unavailable') && expandedReading &&
+          readings?.map((line,i) => <span key={i}>{line}</span>)}
+        {meter?.remaining ? <span>{meter.remaining}</span> :
+          !!windows?.length && <UsageWindows windows={windows} now={now} />}
+      </div>
+    </KeptDetails> : headline}
+  </div>
+}
+
+type ShareReadings = (key:string, readings?:DeviceUsage[])=>void
+function LocalUsageRow({runner,name,share}: Pick<RunnerStatus, 'runner' | 'name'> & {share?:ShareReadings}) {
+  const value = useAgentUsage(runner)
+  const { windows, now } = useAccountLimits(runner)
+  useEffect(()=>{
+    if (!share || !value) return
+    const key = 'local/'+runner
+    share(key,[{device:'local',runner,name,measured:value}])
+    return ()=>share(key)
+  },[runner,name,value,share])
+  return <UsageRow runner={runner} name={name} value={value} windows={windows} now={now} fold={'agents.limits:' + runner} />
+}
+
+export function SharedAgentUsageList({ device, available, online, now, share }: { device: string; available: boolean; online: boolean; now: number; share?:ShareReadings }) {
   const [report, setReport] = useKeptState<PhoneUsageReport | undefined>('device.usage:' + device, undefined)
   const [clockDevice, setClockDevice] = useState<string>()
   useEffect(() => {
@@ -150,25 +224,73 @@ export function SharedAgentUsageList({ device, available, online, now }: { devic
     })
     return () => { live = false; stop() }
   }, [available, online, device, setReport])
+  useEffect(()=>{
+    if (!share || !report || !online || !available || clockDevice === device) return
+    share(device,report.agents.map(({runner,name,usage})=>({device,runner,name,measured:usage.measured,readings:usage.readings})))
+    return ()=>share(device)
+  },[device,share,report,online,available,clockDevice])
   if (!available) return null
   const clockProblem = online && clockDevice === device
-  return <KeptDetails name={'agents.usage:' + device} className="agent-usage-list" summary={<><Icon name="usage" size={16} /><span>Agent usage</span><Icon name="chevron" size={14} /></>}>
-    <div className="agent-usage-rows">
+  const rows = <div className="agent-usage-rows">
       {clockProblem && <p className="hint agent-usage-empty" role="status">{REQUEST_TIME_ERROR}</p>}
-      {report?.agents.length ? report.agents.map(agent => <div className="agent-usage-row" key={agent.runner}>
-        <AgentMark runner={agent.runner} name={agent.name} /><SharedUsageValue usage={agent.usage} runner={agent.runner} />
-        <UsageLimits windows={agent.usage.limits} now={now} fold={`agents.limits:${device}:${agent.runner}`} />
-      </div>) : !clockProblem && <p className="hint agent-usage-empty">{online ? 'Usage hasn’t been reported yet.' : 'Usage will appear when the device reconnects.'}</p>}
+      {report?.agents.length ? report.agents.map(({runner,name,usage}) => <UsageRow key={runner} runner={runner} name={name}
+        fold={`agents.limits:${device}:${runner}`} now={now} value={usage.measured} readings={usage.readings} windows={usage.limits} />) : !clockProblem && <p className="hint agent-usage-empty">{online ? 'Usage hasn’t been reported yet.' : 'Usage will appear when the device reconnects.'}</p>}
     </div>
+  if (share) return rows
+  return <KeptDetails name={'agents.usage:' + device} className="agent-usage-list" summary={<><Icon name="usage" size={16} /><span>Agent usage</span><Icon name="chevron" size={14} /></>}>
+    {rows}
   </KeptDetails>
+}
+
+/** One view of allowed measurements. Only visible accounts on connected
+ * devices contribute. Keep offline readings labeled under their own host. */
+export function CombinedAgentUsage({agents,devices,now}:{
+  agents:RunnerStatus[]
+  devices:{device:string;name:string;online:boolean;agentUsage?:boolean}[]
+  now:number
+}) {
+  const [groups,setGroups] = useState(new Map<string,DeviceUsage[]>())
+  const share = useCallback<ShareReadings>((key,readings)=>{
+    setGroups(was=>{
+      const next=new Map(was)
+      if (readings) next.set(key,readings)
+      else next.delete(key)
+      return next
+    })
+  },[])
+  const permitted = new Set(devices.filter(d=>d.online && d.agentUsage).map(d=>d.device))
+  const current = [...groups.values()].flat().filter(r=>r.device==='local'
+    ? agents.some(agent=>agent.runner===r.runner) : permitted.has(r.device))
+  const totals = combinedUsage(current)
+  const programs = usageByAgent(current)
+  return <div className="usage-by-device" aria-label="Agent usage across devices">
+    <section className="usage-totals">
+      <h3>All devices</h3>
+      {totals.map(item=><div key={item.label+item.value}><span>{item.label}</span>
+        <strong>{item.value}{item.partial?' · partial':''}</strong></div>)}
+      <p>{totals.length ? 'Recorded usage from connected devices. Account limits are shown separately.' : 'No combined readings yet.'}</p>
+    </section>
+    {!!programs.length && <details className="usage-by-agent">
+      <summary>By agent<Icon name="chevron" size={14} /></summary>
+      {programs.map(program=><section key={program.runner}>
+        <h3><AgentMark runner={program.runner} name={program.name}/><small>{program.devices} {program.devices===1?'device':'devices'}</small></h3>
+        {program.totals.map(item=><div key={item.label+item.value}><span>{item.label}</span>
+          <strong>{item.value}{item.partial?' · partial':''}</strong></div>)}
+      </section>)}
+    </details>}
+    {!!agents.length && <section><h3>This computer</h3><div className="agent-usage-rows">{agents.map(agent=>
+      <LocalUsageRow key={agent.runner} runner={agent.runner} name={agent.name} share={share}/>)}</div></section>}
+    {devices.map(device=><section key={device.device}><h3>{device.name}{!device.online?' · Offline':''}</h3>
+      {device.agentUsage ? <SharedAgentUsageList device={device.device} available online={device.online} now={now} share={share}/>
+        : <p className="hint">Usage isn’t shared by this device.</p>}
+    </section>)}
+  </div>
 }
 
 export function AgentUsageList({ agents }: { agents: RunnerStatus[] }) {
   if (!agents.length) return null
   return <KeptDetails name="agents.usage" className="agent-usage-list" summary={<><Icon name="usage" size={16} /><span>Agent usage</span><Icon name="chevron" size={14} /></>}>
-    <div className="agent-usage-rows">{agents.map(agent => <div className="agent-usage-row" key={agent.runner}>
-      <AgentMark runner={agent.runner} name={agent.name} /><AgentUsage runner={agent.runner} />
-      <AccountLimits runner={agent.runner} folded />
-    </div>)}</div>
+    <div className="agent-usage-rows">{agents.map(agent =>
+      <LocalUsageRow key={agent.runner} runner={agent.runner} name={agent.name} />)}</div>
   </KeptDetails>
 }

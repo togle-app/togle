@@ -19,6 +19,7 @@ const mockRecording = (cols: number): Recording => ({
 });
 const mockModule = {
   available: true,
+  tapToType: true,
   recordings: [
     'agent-40',
     'agent-52',
@@ -129,6 +130,7 @@ const press = (label: string) =>
   Renderer.act(async () => button(label).props.onPress());
 const pass = (ms: number) =>
   Renderer.act(async () => jest.advanceTimersByTime(ms));
+const tapTerminal = () => Renderer.act(async () => view().onRequestInput());
 const typed = (text: string) =>
   Renderer.act(async () => view().onInput({ nativeEvent: { text, data: '' } }));
 
@@ -176,7 +178,7 @@ test('an agent opens at a readable width, only to watch, and asks in a card over
     ]),
   );
 
-  await press('Allow once');
+  await press('Approve once');
   await pass(500);
   expect(screen()).toMatch(/proceed\? Applied\.$/);
   expect(words()).toContain('Idle · recorded');
@@ -186,7 +188,7 @@ test('an agent opens at a readable width, only to watch, and asks in a card over
 test('a refusal takes the other end of the recording', async () => {
   await open();
   await pass(1000);
-  await press('Refuse');
+  await press('Deny');
   await pass(500);
   expect(screen()).toMatch(/proceed\? Interrupted\.$/);
 });
@@ -220,7 +222,7 @@ test('a pinch takes the same moment at the next text size', async () => {
   expect(screen()).toBe('started at 40. Do you want to proceed?');
   await pinch(1);
   expect(view().cols).toBe(40);
-  await press('Allow once');
+  await press('Approve once');
   await pass(500);
   await pinch(-1);
   expect(view().cols).toBe(52);
@@ -241,7 +243,7 @@ function keyboardAway() {
 test('keys go to the terminal only while typing, and putting the keyboard away ends it', async () => {
   const putAway = keyboardAway();
   await open();
-  await press('Type in the terminal');
+  await tapTerminal();
   expect(view().typing).toBe(true);
   const handle = mockHandles[0];
   await press('Escape');
@@ -262,7 +264,10 @@ test('keys go to the terminal only while typing, and putting the keyboard away e
 
   await putAway();
   expect(view().typing).toBe(false);
-  expect(button('Type in the terminal')).toBeTruthy();
+  expect(button('Type in the terminal')).toBeUndefined();
+  await tapTerminal();
+  expect(view().typing).toBe(true);
+  expect(view().modifiers).toEqual([]);
 });
 
 test('several lines are pasted only after a yes, and the question does not end typing', async () => {
@@ -273,7 +278,7 @@ test('several lines are pasted only after a yes, and the question does not end t
       ask.mock.lastCall![2]!.find(choice => choice.text === text)!.onPress!(),
     );
   await open();
-  await press('Type in the terminal');
+  await tapTerminal();
   const { paste } = mockHandles[0];
 
   await Renderer.act(async () => view().onUnsafePaste());
@@ -293,7 +298,7 @@ test('several lines are pasted only after a yes, and the question does not end t
 
 test('typed keys answer the question, then show in the agent’s own text box', async () => {
   await open();
-  await press('Type in the terminal');
+  await tapTerminal();
   await pass(1000);
   await typed('1');
   await pass(500);

@@ -147,6 +147,46 @@ try {
         throw 'The first installed desktop did not reopen its fixture draft.'
     }
 
+    $taskReply = Request @{ action = 'save_task'; title = 'Signed workspace task'; notes = 'Before upgrade'; done = $false }
+    if ($taskReply.result -ne 'task') { throw "Could not create fixture task ($($taskReply.result))." }
+    $task = $taskReply.data
+    $link = Request @{ action = 'link_task_session'; task = $task.id; version = $task.version; session = $initialSession; linked = $true }
+    if ($link.result -ne 'task' -or $link.data.sessions.Count -ne 1 -or $link.data.sessions[0] -ne $initialSession) {
+        throw 'Could not link the archived conversation to the fixture task.'
+    }
+    $task = $link.data
+    $profile = Request @{ action = 'save_profile'; provider = 'codex'; name = 'Signed Windows workspace fixture' }
+    if ($profile.result -ne 'profile') { throw "Could not save fixture profile ($($profile.result))." }
+    $job = Request @{ action = 'save_scheduled_job'; schedule = @{
+        title = 'Paused signed workspace schedule'; instructions = 'Inspect the disposable fixture.'
+        profile = $profile.data.id; folder = $workspace; first_day = [DateTime]::UtcNow.AddDays(2).ToString('yyyy-MM-dd')
+        time = '09:00'; timezone = 'UTC'; repeat = 'weekdays'; service = 'email'
+    } }
+    if ($job.result -ne 'scheduled_job' -or $job.data.enabled -or $job.data.latest) {
+        throw 'Could not save the paused fixture job.'
+    }
+
+    function Assert-FixtureWorkspace([string] $Notes, [bool] $Done) {
+        $tasks = @((Request @{ action = 'tasks' }).data)
+        if ($tasks.Count -ne 1 -or $tasks[0].id -ne $task.id -or $tasks[0].notes -ne $Notes -or
+            $tasks[0].done -ne $Done -or $tasks[0].sessions.Count -ne 1 -or
+            $tasks[0].sessions[0] -ne $initialSession -or $tasks[0].links_version -ne $task.links_version) {
+            throw 'The signed desktop switch altered the task or its conversation link.'
+        }
+        $profiles = (Request @{ action = 'local_setup' }).data.profiles
+        $savedProfile = @($profiles | Where-Object { $_.provider -eq 'codex' -and $_.id -eq $profile.data.id })
+        if ($savedProfile.Count -ne 1 -or $savedProfile[0].name -ne $profile.data.name) {
+            throw 'The signed desktop switch changed the profile.'
+        }
+        $jobs = @((Request @{ action = 'scheduled_jobs' }).data.jobs)
+        if ($jobs.Count -ne 1 -or $jobs[0].id -ne $job.data.id -or $jobs[0].schedule.profile -ne $profile.data.id -or
+            $jobs[0].schedule.service -ne 'email' -or $jobs[0].next_at -ne $job.data.next_at -or
+            $jobs[0].enabled -or $jobs[0].latest) {
+            throw 'The signed desktop switch changed, duplicated, or ran the paused schedule.'
+        }
+    }
+    Assert-FixtureWorkspace 'Before upgrade' $false
+
     $tamperedDirectory = Join-Path $root 'tampered'
     [IO.Directory]::CreateDirectory($tamperedDirectory) | Out-Null
     $tampered = $next.Clone()
@@ -202,6 +242,11 @@ try {
     }
     Check-VerifiedWorkspace $NextClient
 
+    Assert-FixtureWorkspace 'Before upgrade' $false
+    $edit = Request @{ action = 'save_task'; id = $task.id; version = $task.version; title = $task.title; notes = 'Edited on upgraded host'; done = $true }
+    if ($edit.result -ne 'task') { throw 'The signed upgraded desktop could not write the task.' }
+    Assert-FixtureWorkspace 'Edited on upgraded host' $true
+
     # Recreate an interruption after the active pair was recorded and before the gate was released.
     $gate = Join-Path (Split-Path -Parent $installed.RecordPath) 'validating'
     Stop-FixtureHost $NextHost
@@ -234,6 +279,7 @@ try {
         (Request @{ action = 'codex_chat'; session = $successorSession }).data.draft.text -ne $successorDraft) {
         throw 'Desktop rollback did not restore the former pair and both saved drafts.'
     }
+    Assert-FixtureWorkspace 'Edited on upgraded host' $true
 
     # Interrupt activation before startup both before and after writing the gate.
     foreach ($withGate in @($false, $true)) {

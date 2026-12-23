@@ -11,6 +11,10 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+mod invited;
+mod legacy_phone;
+pub use invited::OpenInvitation;
+
 const ROOM_BYTES: usize = 16 * 1024;
 const SEND: &[u8] = b"togle-reach-v1|pairing-new-device|pairing-computer";
 const RECEIVE: &[u8] = b"togle-reach-v1|pairing-computer|pairing-new-device";
@@ -32,6 +36,40 @@ struct Welcome {
     book: BookData,
     #[serde(rename = "relayPass")]
     relay_pass: Credential,
+}
+
+impl Welcome {
+    fn issue(
+        roster: &Roster,
+        pass: &Pass,
+        account: &str,
+        manager: &Identity,
+        now: u64,
+    ) -> Result<Self> {
+        let adder = roster
+            .trusted(&manager.public_keys().device, now)
+            .context("The managing device is unavailable")?;
+        Ok(Self {
+            pass: pass.clone(),
+            adder: adder.clone(),
+            book: roster.snapshot(),
+            relay_pass: Credential {
+                account: account.into(),
+                pass: MemberPass::issue(manager, account, pass)?,
+            },
+        })
+    }
+}
+
+fn sealed_welcome(key: &[u8; 32], welcome: &Welcome) -> Result<String> {
+    let contents = Zeroizing::new(serde_json::to_vec(welcome)?);
+    let (nonce, ciphertext) = seal(key, &contents, RECEIVE)?;
+    let frame = serde_json::to_string(&Message::Welcome { nonce, ciphertext })?;
+    ensure!(
+        frame.len() <= ROOM_BYTES,
+        "The device roster is too large for this invitation"
+    );
+    Ok(frame)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -175,25 +213,8 @@ impl InviteExchange {
                     ),
             "The membership does not match the device being reviewed"
         );
-        let adder = roster
-            .trusted(&manager.public_keys().device, now)
-            .context("The managing device is unavailable")?;
-        let welcome = Welcome {
-            pass: pass.clone(),
-            adder: adder.clone(),
-            book: roster.snapshot(),
-            relay_pass: Credential {
-                account: account.into(),
-                pass: MemberPass::issue(manager, account, pass)?,
-            },
-        };
-        let contents = Zeroizing::new(serde_json::to_vec(&welcome)?);
-        let (nonce, ciphertext) = seal(&key, &contents, RECEIVE)?;
-        let frame = serde_json::to_string(&Message::Welcome { nonce, ciphertext })?;
-        ensure!(
-            frame.len() <= ROOM_BYTES,
-            "The device roster is too large for this invitation"
-        );
+        let welcome = Welcome::issue(roster, pass, account, manager, now)?;
+        let frame = sealed_welcome(&key, &welcome)?;
         self.0 = InviteState::Welcomed;
         Ok(frame)
     }
@@ -272,6 +293,28 @@ impl Drop for SavedMembership {
 }
 
 impl JoinedDevice {
+    /// Verify an Expo phone's original pairing from its protected platform store.
+    ///
+    /// The caller must authenticate the account and establish the source realm
+    /// independently of the two legacy records.
+    pub fn migrate_legacy_phone(
+        identity: &str,
+        book: &str,
+        authenticated_user: &str,
+        source_scope: &str,
+        target_scope: &str,
+        now: u64,
+    ) -> Result<Zeroizing<String>> {
+        legacy_phone::convert_membership(
+            identity,
+            book,
+            authenticated_user,
+            source_scope,
+            target_scope,
+            now,
+        )
+    }
+
     pub fn renew_manager(&mut self, identity: &Identity, at: u64) -> Result<bool> {
         let owner = identity.public_keys();
         if self.roster.owner() != &owner {

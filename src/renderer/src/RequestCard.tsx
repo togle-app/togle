@@ -25,7 +25,7 @@ export function RequestCard({ request, onAllow, onAlways, onRefuse, onReply }: {
   if (request.kind === 'question') {
     const questions = request.questions ?? []
     return (
-      <section className="task-request" aria-label="The agent asks you">
+      <section tabIndex={-1} data-task-request={request.id} className="task-request" aria-label="The agent asks you">
         <h3>Asks</h3>
         {questions.map((question) => (
           <div key={question.id}>
@@ -47,11 +47,13 @@ export function RequestCard({ request, onAllow, onAlways, onRefuse, onReply }: {
   }
   const edit = request.kind === 'edit'
   return (
-    <section tabIndex={-1} data-task-request={request.id} className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={edit ? 'The agent wants to change files' : 'The agent wants to run a command'}>
+    <section tabIndex={-1} data-task-request={request.id} data-terminal-approval={request.terminalApproval} className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={edit ? 'The agent wants to change files' : 'The agent wants to run a command'}>
       <h3>
-        {edit ? 'Wants to change' : 'Wants to run'}
+        {edit ? 'Wants to change' : request.terminalApproval ? 'Approval needed' : 'Wants to run'}
         {request.danger && <span className="task-danger" title={request.danger}>Dangerous</span>}
+        {request.terminalApproval && request.folder && <span className="hint task-request-folder">{request.folder}</span>}
       </h3>
+      {request.terminalApproval && request.reason && <p>{request.reason}</p>}
       {edit ? (
         <ul className="task-files">
           {(request.files ?? []).map((file) => (
@@ -63,10 +65,10 @@ export function RequestCard({ request, onAllow, onAlways, onRefuse, onReply }: {
       )}
       <div className="row">
         <button className="primary small" disabled={!!pressed} onClick={press('allow', onAllow)}>
-          {pressed === 'allow' ? 'Allowing…' : 'Allow once'}
+          {pressed === 'allow' ? 'Approving…' : 'Approve once'}
         </button>
         <button className="small" disabled={!!pressed} onClick={press('refuse', onRefuse)}>
-          {pressed === 'refuse' ? 'Refusing…' : 'Refuse'}
+          {pressed === 'refuse' ? 'Denying…' : 'Deny'}
         </button>
       </div>
       {/* What always reaches, in the agent's terms; never for a command that looks dangerous. */}

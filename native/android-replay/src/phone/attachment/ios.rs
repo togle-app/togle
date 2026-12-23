@@ -10,10 +10,9 @@ use objc2_foundation::{
     NSArray, NSFileCoordinator, NSFileCoordinatorReadingOptions, NSObject, NSObjectProtocol, NSURL,
 };
 use objc2_ui_kit::{
-    UIDocumentPickerDelegate, UIDocumentPickerViewController, UIModalPresentationStyle, UIView,
+    UIDocumentPickerDelegate, UIDocumentPickerViewController, UIModalPresentationStyle,
 };
 use objc2_uniform_type_identifiers::{UTTypeJPEG, UTTypePNG};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::RefCell,
     ffi::{CStr, OsStr},
@@ -74,22 +73,10 @@ impl Picker {
     pub fn open(frame: &eframe::Frame) -> Result<Self> {
         let main =
             MainThreadMarker::new().context("The image picker needs the UIKit main thread")?;
-        let handle = frame
-            .window_handle()
-            .context("The Togle window is unavailable")?;
-        let RawWindowHandle::UiKit(view) = handle.as_raw() else {
-            anyhow::bail!("The image picker needs an iOS window");
-        };
-        // SAFETY: The borrowed Winit handle identifies its live UIView on this main thread.
-        let view = unsafe { view.ui_view.cast::<UIView>().as_ref() };
-        let presenter = view
-            .window()
-            .and_then(|window| window.rootViewController())
-            .context("The Togle window is unavailable")?;
-        ensure!(
-            presenter.presentedViewController().is_none() && !presenter.isBeingDismissed(),
-            "Close the current window before choosing an image"
-        );
+        let presenter = super::super::presenter::presenter(
+            frame,
+            "Close the current window before choosing an image",
+        )?;
 
         let (sender, result) = sync_channel(1);
         let delegate = DocumentDelegate::alloc(main).set_ivars(RefCell::new(Some(sender)));

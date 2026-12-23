@@ -120,13 +120,13 @@ export function ApprovalCard({
       ) : null}
       <View style={styles.choices}>
         <Button
-          title={sending === 'allow-once' ? 'Allowing…' : 'Allow once'}
+          title={sending === 'allow-once' ? 'Approving…' : 'Approve once'}
           primary
           disabled={busy}
           onPress={() => onDecide('allow-once')}
         />
         <Button
-          title={sending === 'refuse-approval' ? 'Refusing…' : 'Refuse'}
+          title={sending === 'refuse-approval' ? 'Denying…' : 'Deny'}
           danger
           disabled={busy}
           onPress={() => onDecide('refuse-approval')}

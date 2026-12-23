@@ -14,17 +14,18 @@ import { nextCheck } from '@shared/geni-todos'
 import type { LLMProvider, Usage } from '../providers/types'
 import type { TodoFile } from '../todo'
 import {
-  GENI_SKILL_LIMIT, geniWorkerId, GENI_CALL_KINDS, geniError, geniShort, type GeniBadge, type GeniConnection, type GeniDesktopCommand, type GeniInsight, type GeniMessage, type GeniPrompt,
+  isAgentCalendar, GENI_SKILL_LIMIT, geniWorkerId, GENI_CALL_KINDS, geniError, geniShort, type GeniBadge, type GeniConnection, type GeniDesktopCommand, type GeniInsight, type GeniMessage, type GeniPrompt,
   type GeniWork, type GeniPresence, type GeniQuery, type GeniResponse, type GeniResult, type GeniSession, type GeniSnapshot, type GeniTodo, type GeniWrite
 } from '@shared/geni'
 import { assistantAnswer, DEFAULT_ASSISTANT, onBehalf } from '@shared/geni-presence'
-import { noticeCount } from '@shared/geni-client'
+import { noticeCount, noticeKeys } from '@shared/geni-client'
 import { canDraftForGoal, eligibleForGoal } from '@shared/geni-goal'
 import { isProgressRequest, localFields, questionKey, recommendations, relatedWork } from '@shared/geni-logic'
 import { answer, canSuggest, expandSkill, liveScope, observation, readUpdates, suggest, type LiveContext } from './brain'
-import { GeniJobs, skipDue } from './jobs'
+import { GeniJobs, reportAllowed, skipDue } from './jobs'
 import { askMeetingAgent } from './meeting-agent'
 import { calendarChat } from './calendar-chat'
+import { agentCalendars, calendarSource, configureAgentCalendar, connectAgentCalendar, dueCalendar, visibleMeeting } from './agent-calendar'
 import { CallHistory } from './call-history'
 import { calendarAccess, evidenceScope, meetingData, prepareMeetings, reviewSources, selectionFor } from './meeting-sources'
 import { asTargets, authorizedSources, chosenSources, meetingSources, sameTargets, sourceLimit } from '@shared/meeting-sources'
@@ -149,6 +150,7 @@ export class GeniHost {
       // content. This runs before timers, recovery or phone discovery.
       if (returning) await this.store.update(data => {
         delete data.checks
+        for (const link of data.agentCalendars ?? []) link.automatic = false
         data.phones = []
         data.proactive = false
         delete data.observation
@@ -308,13 +310,17 @@ export class GeniHost {
     const sessions = shared.map(s => {
       const run = inboxes.get(s.id)
       if (!s.inbox && !run && !pending.has(geniWorkerId(s.device, s.runner)) && (!archived.size || !archived.has(digest(s.id)))) return s
-      const summary = run?.status === 'done' && !run.stale && (!run.teamId || run.account === this.account) ? run.result : undefined
-      return { ...s, title: run?.title ?? GENI_CALL_KINDS.inbox, inbox: true as const, line: summary || s.status,
+      return { ...s, title: run?.title ?? GENI_CALL_KINDS.inbox, inbox: true as const, line: s.status,
         requests: s.requests.map(q => ({ id: q.id, kind: q.kind, text: 'Review this request in the work agent’s session.' })) }
     })
     const policies = data.policies.map(w => w.pool === 'geni' && w.manager !== this.account ?
       { ...w, pool: undefined, auto: false, mailbox: false, login: undefined } : w)
     const workers = canRead ? applyLimits(await this.workspace.workers(sessions,policies),data.limitPreferences?.[this.account]) : []
+    for (const session of sessions) {
+      const run = inboxes.get(session.id)
+      if (run?.status === 'done' && run.result && !run.stale && run.rpc?.method !== 'calendar.list' &&
+        reportAllowed(data, this.account, run, workers)) session.line = run.result
+    }
     const allTodos = canRead ? await this.options.todo.list().catch(() => []) : []
     const todos = this.options.isolated ? allTodos.filter(item =>
       item.task ? sessions.some(s => s.id === item.task) : data.todoKeys?.includes(todoKey(item))) : allTodos
@@ -324,7 +330,7 @@ export class GeniHost {
     const tokens = usage?.day === localFields(now, localZone).day ? usage : emptyTokens()
     const connection = { ...source.connection, tokens }
     const recording = this.options.currentCall()
-    const events = data.events.map(e => ({ ...(phone ? withoutCall(e) : e),
+    const events = data.events.filter(e => visibleMeeting(data,this.account,e,workers)).map(e => ({ ...(phone ? withoutCall(e) : e),
       ...(e.call && recording === e.call && !e.endedAt ? { live: true as const } : {}),
       ...(!phone && canRead && e.call ? { callSelection:this.callHistory.selection(e.call,this.account,e.id) } : {}),
       hasChat: !!data.chats[this.account + '/' + e.id]?.length,
@@ -343,19 +349,18 @@ export class GeniHost {
       assistant: data.assistantNames?.[this.account] || DEFAULT_ASSISTANT,
       connection, sessions, workers, events, calendars: this.planner.info(), todos, skills: data.skills,
       checks: canRead ? this.checks.present(this.account, todos) : undefined,
-      activity: data.activity, insights: [], reused: data.reused,
+      activity: data.activity.filter(a => !a.event || events.some(e => e.id === a.event)), insights: [], reused: data.reused,
       schedules: data.jobs.filter(j => !j.call.team || data.teams?.[this.account]?.some(m => m.id === j.call.team?.id))
         .map(({ owner, ...job }) => phone && phone !== owner ? { ...job, editable: false } : job),
-      runs: data.runs.filter(r => !r.teamId || canRead && r.account === this.account &&
-        data.teams?.[this.account]?.some(m => m.id === r.teamId && m.scope === r.scope) &&
-        workers.some(w => w.id === r.worker && w.scope === r.scope && !w.accountChanged && w.login?.state !== 'signed-out'))
-        .map(({ completeTitle: _completeTitle, account: _account, scope: _scope, input: _input, key: _key, owner: _owner, workerVersion: _version, hasReply: _reply, ended: _ended, ...run }) =>
+      runs: data.runs.filter(r => r.rpc?.method !== 'calendar.list' && reportAllowed(data, this.account, r, workers))
+        .map(({ rpc: _rpc, completeTitle: _completeTitle, account: _account, scope: _scope, input: _input, key: _key, owner: _owner, workerVersion: _version, hasReply: _reply, ended: _ended, ...run }) =>
         run.kind !== 'inbox' || !run.findings ? run : { ...run,
           findings: run.findings.map(item => ({ ...item, related: relatedWork(item, sessions) })) }),
       ...(!phone ? { profiles: this.options.profiles?.list, phones: this.options.phones().map(p => ({ id: p.id, name: p.name, eligible: p.eligible, allowed: data.phones.includes(phoneGrant(p)) })) } : {}),
       note: this.note
     }
     if (canRead) {
+      view.calendars = [...agentCalendars(data,this.account,view), ...view.calendars]
       view.work = workView(data,this.account,view)
       prepareMeetings(view, data, this.account, this.options.calendar)
     }
@@ -388,6 +393,9 @@ export class GeniHost {
           !canSuggest(view) ? 'limited' : 'ready',
       lastCheck: view.proactive && canRead ? this.observation?.at : undefined
     }
+    const ids = this.noticeIds(view)
+    const read = new Set(data.readNotices)
+    view.notices = { count: ids.filter(id => !read.has(id)).length, version: digest(epoch, ids) }
     const count = noticeCount(view)
     if (data === this.store.data && revision === this.revision) this.lastCountRevision = revision
     if (count !== this.count && data === this.store.data && revision === this.revision) {
@@ -395,6 +403,12 @@ export class GeniHost {
       this.options.badgeChanged?.()
     }
     return view
+  }
+
+  // Keep only opaque, account-specific fingerprints. Reading chat must not
+  // dismiss recommendations, accept decisions or mark a worker report handled.
+  private noticeIds(view: GeniSnapshot) {
+    return noticeKeys(view).map(key => digest(this.account, key)).sort()
   }
 
   private async prune() {
@@ -455,6 +469,10 @@ export class GeniHost {
         check()
         if (view.proactive && !this.options.currentCall() && !this.turns.size)
           void this.background(view, check).catch(() => {})
+      }
+      if (!this.options.currentCall() && data.agentCalendars?.some(c => c.account === this.account && dueCalendar(c,now))) {
+        check()
+        await this.jobs.monitor(this.account)
       }
       if (now >= this.nextCalendar) {
         this.nextCalendar = now + minutes(10)
@@ -526,7 +544,7 @@ export class GeniHost {
   meetingIdentity(id?: string) {
     if (!id || !this.ready || this.stopped) return
     const event = this.store.data.events.find(e => e.id === id)
-    if (!event) return
+    if (!event || !visibleMeeting(this.store.data,this.account,event)) return
     const start = event.start ?? this.now()
     return { id: event.id, title: event.title, start, end: start + event.minutes * 60_000 }
   }
@@ -580,7 +598,7 @@ export class GeniHost {
         return {op:'discussion',data:discussion(this.store.data,this.account,query,view)}
       }
       case 'history': {
-        if (query.event) requireThat(this.store.data.events.some(e => e.id === query.event), 'Select a meeting first.')
+        if (query.event) requireThat(this.store.data.events.some(e => e.id === query.event && visibleMeeting(this.store.data,this.account,e)), 'Select a meeting first.')
         if (query.call) {
           const event = this.store.data.events.find(e => e.call === query.call)
           requireThat(!phone && this.ownsCall(query.call) && event?.id === query.event, 'Open the meeting with its original account.')
@@ -648,7 +666,7 @@ export class GeniHost {
           calendar:'local', start:quickStart, minutes:30, guests:[], sources:[], readOnly:true})
         return key
       }
-      const event = id && data.events.find(e => e.id === id)
+      const event = id && data.events.find(e => e.id === id && visibleMeeting(data,owner,e))
       if (!event || event.cancelled || event.call) return
       event.call = call
       event.endedAt = undefined
@@ -714,9 +732,10 @@ export class GeniHost {
     let version: number | undefined
     let linked: string | undefined
     let accessStamp: string | undefined
-    const stamp = () => digest(this.store.data.meetings?.[account]?.grants, this.store.data.teams?.[account],
+    const stamp = () => digest(this.store.data.meetings?.[account]?.grants,
+      this.store.data.agentCalendars?.filter(c => c.account === account).map(c => [c.id,c.scope,c.binding]), this.store.data.teams?.[account],
       this.store.data.policies, this.store.data.runs.filter(r => r.teamId && r.account === account)
-        .map(r => [r.id, r.status, r.stale]), this.options.calendar.status().map(c => this.options.calendar.binding?.(c.id)))
+        .map(r => [r.id, r.status, r.stale]), this.options.calendar.status().map(c => isAgentCalendar(c.id) ? undefined : this.options.calendar.binding?.(c.id)))
     const checkScope = () => {
       requireThat(!controller.signal.aborted && this.turns.get(prompt.id) === turn, 'Geni stopped this request.')
       if (prompt.intent === 'goal') requireThat(this.store.data.goals?.[account]?.id === prompt.goalId, goalChanged)
@@ -889,7 +908,7 @@ export class GeniHost {
             const { profiles, signin } = this.options
             requireThat(!phone && profiles && signin, 'Connect the profile in Settings → Agents on this desktop.')
             check()
-            const profile = await profiles.add(agent, nextAccountName(profiles.list, agent))
+            const profile = await profiles.add(agent, nextAccountName(profiles.list, agent, profiles.defaultNames?.[agent]))
             check()
             await signin(profile)
             return geniWorkerId('local', profile.id)
@@ -986,6 +1005,24 @@ export class GeniHost {
       }
       return { message: 'Stopped.' }
     }
+    if (c.op === 'read-notices') {
+      const active = this.guard(epoch, phone)
+      active()
+      const view = await this.snapshot(phone)
+      active()
+      // A later arrival needs its own visible snapshot. A delayed receipt
+      // cannot acknowledge it or cross an account or workspace switch.
+      if (view.notices?.version === c.version && view.notices.count) {
+        const ids = this.noticeIds(view)
+        await this.store.update(data => {
+          active()
+          requireThat(this.options.focused?.(phone) !== false, stale)
+          const previous = (data.readNotices ?? []).slice(-512)
+          data.readNotices = [...new Set([...previous, ...ids])]
+        })
+      }
+      return { message: 'Read.' }
+    }
     if (c.op === 'enable-live' || c.op === 'disable-live') {
       this.guard(epoch,phone)()
       requireThat(!phone && this.options.focused?.() !== false && this.options.currentCall() === c.call &&
@@ -1032,7 +1069,7 @@ export class GeniHost {
     }
   }
 
-  private async change(c: Exclude<GeniWrite['change'], {op:'enable-live'|'disable-live'}>, request: string, phone: string | undefined, accepted: Check): Promise<GeniResult> {
+  private async change(c: Exclude<GeniWrite['change'], {op:'enable-live'|'disable-live'|'read-notices'}>, request: string, phone: string | undefined, accepted: Check): Promise<GeniResult> {
     const running = this.guard(this.epoch, phone)
     const tools = this.guard(this.epoch, phone, true, true)
     const active = () => { accepted(); running() }
@@ -1053,7 +1090,7 @@ export class GeniHost {
         if (c.op === 'inbox-handle') return markHandled(this.store,account,c,view,active)
         if (c.op === 'inbox-ask') {
           const member = view.team?.find(m => m.id === c.member)
-          requireThat(member && teamWorker(view,member),'Review the current profile in Agents.')
+          requireThat(member && teamWorker(view,member),'Review the current profile in Settings → Agents.')
           return this.jobs.chat(member,c,acting,phone)
         }
         if (c.op === 'link-work') return linkWork(this.store,account,c,view,this.options.todo,active)
@@ -1157,6 +1194,10 @@ export class GeniHost {
           for (const plan of Object.values(data.checks ?? {})) {
             if (plan.next && plan.next <= now) plan.next = nextCheck(plan.frequency, now)
             if (!data.enabled) { plan.items = []; ++plan.version }
+          }
+          for (const link of data.agentCalendars ?? []) {
+            if (!data.enabled) link.automatic = false
+            else if (dueCalendar(link,now)) link.attempted = now
           }
           const name = assistant || DEFAULT_ASSISTANT
           skipDue(data, now, name + (c.op === 'pause' ? ' was paused.' : ' was off.'))
@@ -1403,12 +1444,22 @@ export class GeniHost {
           return {message:'Recap saved. Follow-ups are in Tasks → Suggested.', id:event.id}
         })
       }
+      case 'calendar-agent': {
+        active()
+        const view = await this.snapshot()
+        active()
+        if (c.action !== 'connect') return configureAgentCalendar(c,view,this.account,this.store,active)
+        acting()
+        const link = await connectAgentCalendar(c,view,this.account,this.store,this.workspace,acting)
+        return this.jobs.calendar(link,acting)
+      }
       case 'calendar-access':
       case 'calendar-visibility': {
         active()
         const view = await this.snapshot(phone)
         return this.store.update(data => {
           active()
+          if (isAgentCalendar(c.calendar)) requireThat(calendarSource(data,this.account,c.calendar),stale)
           return calendarAccess(data,this.account,this.options.calendar,view,c)
         })
       }
@@ -1428,10 +1479,20 @@ export class GeniHost {
         }
         return this.planner.change(c, check, request, this.account, selected)
       }
-      case 'calendar':
       case 'sync':
+        if (isAgentCalendar(c.calendar)) {
+          acting()
+          const link = calendarSource(this.store.data,this.account,c.calendar)
+          requireThat(link, 'Connect this calendar in Meetings first.')
+          return this.jobs.calendar(link,acting,phone)
+        }
+        return this.planner.change(c,accepted,request,this.account)
+      case 'calendar': return this.planner.change(c,accepted,request,this.account)
       case 'save-event':
-      case 'cancel-event': return this.planner.change(c, accepted, request, this.account)
+      case 'cancel-event': {
+        if (c.id) requireThat(this.store.data.events.some(e => e.id === c.id && visibleMeeting(this.store.data,this.account,e)),stale)
+        return this.planner.change(c, accepted, request, this.account)
+      }
 
       case 'save-skill': {
         const id = c.id ?? newId()
@@ -1469,6 +1530,7 @@ export class GeniHost {
             const record = data.meetings?.[this.account]?.events[c.event]
             if (record) delete record.brief
             const event = data.events.find(e => e.id === c.event)
+            if (event) requireThat(visibleMeeting(data,this.account,event),stale)
             if (event?.call) this.callHistory.forget(event.call)
           }
           const memory = data.learning?.[this.account]

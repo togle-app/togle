@@ -41,7 +41,7 @@ const drawingFor = (id: string): AgentDrawing | undefined => drawings.get(Object
 export function agentMarkOf(runner: string | undefined, name: string): AgentDrawing | undefined {
   if (runner) {
     const id = runner.replace(/^(?:known:|registry:|acp-|term-)/, '')
-    const mark = drawingFor(id)
+    const mark = drawingFor(id) ?? drawingFor(id.replace(/^(codex|claude)-account-?\d+$/i, '$1'))
     if (mark) return mark
     // Two registrations can have the same name. The main process adds a numeric suffix to the second ID.
     if (/^(?:acp|term)-/.test(runner) && /-\d+$/.test(id)) {
@@ -49,5 +49,7 @@ export function agentMarkOf(runner: string | undefined, name: string): AgentDraw
       if (original) return original
     }
   }
-  return drawingFor(agentIdOf(name).slice('acp-'.length))
+  const base = name.split(/\s+·\s+|[-_ ]account[-_ ]?\d+$/i, 1)[0]
+  return drawingFor(agentIdOf(name).slice('acp-'.length)) ??
+    (base !== name ? drawingFor(agentIdOf(base).slice('acp-'.length)) : undefined)
 }

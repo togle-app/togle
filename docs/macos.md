@@ -10,7 +10,7 @@ Use Node 22.12 or later; `.nvmrc` selects Node 24 for development and CI. Packag
 nvm use
 npm ci
 node node_modules/electron/install.js
-npm run dev
+npm run dev:legacy
 ```
 
 The explicit Electron install downloads the runtime before the first launch. It is useful when dependencies were installed without network access or before the runtime was cached. No local Whisper installation is needed to open Togle.

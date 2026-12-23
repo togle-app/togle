@@ -5,8 +5,21 @@ on:
     branches: [build]
     paths:
       - 'native/**'
+      - 'mobile/android/app/src/main/assets/fonts/**'
+      - 'mobile/assets/togle.png'
+      - 'mobile/assets/icons/*.png'
+      - 'src/renderer/src/design.css'
       - 'mobile/modules/terminal/recordings/**'
       - 'mobile/modules/terminal/ios/fetch.rb'
+      - 'install/install.ps1'
+      - 'install/install.sh'
+      - 'scripts/release-key.mjs'
+      - 'scripts/dev*.mjs'
+      - 'scripts/dev-native-host.sh'
+      - 'scripts/open-app.cjs'
+      - 'package.json'
+      - 'test/dev-native-*.test.mjs'
+      - 'test/install-scripts.test.mjs'
       - 'src/main/geni/skills/**'
       - 'src/main/release-key.ts'
       - 'src/main/runners/agent-packages.json'
@@ -16,8 +29,21 @@ on:
     branches: [build]
     paths:
       - 'native/**'
+      - 'mobile/android/app/src/main/assets/fonts/**'
+      - 'mobile/assets/togle.png'
+      - 'mobile/assets/icons/*.png'
+      - 'src/renderer/src/design.css'
       - 'mobile/modules/terminal/recordings/**'
       - 'mobile/modules/terminal/ios/fetch.rb'
+      - 'install/install.ps1'
+      - 'install/install.sh'
+      - 'scripts/release-key.mjs'
+      - 'scripts/dev*.mjs'
+      - 'scripts/dev-native-host.sh'
+      - 'scripts/open-app.cjs'
+      - 'package.json'
+      - 'test/dev-native-*.test.mjs'
+      - 'test/install-scripts.test.mjs'
       - 'src/main/geni/skills/**'
       - 'src/main/release-key.ts'
       - 'src/main/runners/agent-packages.json'
@@ -36,7 +62,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: native
@@ -48,6 +74,8 @@ jobs:
       - run: cargo test --locked --workspace --features togle-native-terminal/window
       - run: node tests/legacy-claude.cjs
       - run: cargo test --locked -p togle-native-host release::tests::verifies_a_compatible_signed_update_and_rejects_changes -- --ignored --exact
+      - if: runner.os == 'Windows'
+        run: node --test ../test/install-scripts.test.mjs
       - if: runner.os == 'Windows'
         run: cargo test --locked -p togle-native-host --features voice voice::tests
       - if: runner.os == 'Linux'
@@ -61,6 +89,67 @@ jobs:
           cargo check --locked -p togle-native-android-replay --features ios-simulator --target aarch64-apple-ios-sim
           cargo clippy --locked -p togle-native-android-replay --features ios-simulator,workspace-client --target aarch64-apple-ios-sim -- -D warnings
           cargo check --locked -p togle-native-android-replay --features ios-simulator,workspace-client --target aarch64-apple-ios
+
+  linux-signed-desktop:
+    if: github.ref_name == 'build' || github.base_ref == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          # Keep a known readable workspace revision until the migration baseline changes.
+          ref: e5971da1fdeef8decab929639333a59c763ab3c0
+          path: linux-desktop-baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install X11 fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl openssl xz-utils xauth xdotool xvfb \
+            libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+      - name: Check generated installers
+        run: node --test test/install-scripts.test.mjs
+      - name: Check Native Dev launchers
+        run: node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/dev-native-android.test.mjs test/dev-native-ios.test.mjs test/dev-native-vps.test.mjs
+      - name: Build pinned Ghostty library
+        run: bash native/tests/build-linux-ghostty.sh "$RUNNER_TEMP/togle-ghostty"
+      - name: Build disposable signed desktop fixtures
+        run: bash native/tests/build-linux-desktop-fixtures.sh linux-desktop-baseline "$RUNNER_TEMP/togle-linux-desktop"
+      - name: Rehearse signed installation, upgrade and rollback
+        run: |
+          fixtures="$RUNNER_TEMP/togle-linux-desktop"
+          xvfb-run -a -s '-screen 0 1280x900x24' python3 native/tests/linux-desktop-release.py \
+            "$fixtures/previous/target/debug/togle-native-host" \
+            "$fixtures/previous/target/debug/togle-native-terminal" \
+            "$RUNNER_TEMP/togle-ghostty/install/lib/libghostty-vt.so" \
+            "$fixtures/signing/togle-release.key" \
+            --candidate "$fixtures/candidate/target/debug/togle-native-host" "$fixtures/candidate/target/debug/togle-native-terminal"
+      - name: Rehearse signed headless installation with systemd
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          for attempt in $(seq 1 20); do
+            if systemctl --user list-units --no-pager >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          systemctl --user list-units --no-pager >/dev/null
+          fixtures="$RUNNER_TEMP/togle-linux-desktop"
+          python3 native/tests/linux-headless-release.py \
+            "$fixtures/previous/target/debug/togle-native-host" \
+            "$fixtures/candidate/target/debug/togle-native-host" \
+            "$RUNNER_TEMP/togle-ghostty/install/lib/libghostty-vt.so" \
+            "$fixtures/signing/togle-release.key"
 
   apple-runtime:
     if: github.ref_name == 'build' || github.base_ref == 'build'
@@ -79,9 +168,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - if: matrix.target == 'macos'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - if: matrix.target == 'ios'
-        run: rustup target add aarch64-apple-ios-sim
+        run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - if: matrix.target == 'ios'
+        name: Check iOS release preflight
+        run: python3 native/tests/ios-release-preflight.py
       - run: bash native/tests/apple-runtime.sh "${{ matrix.target }}" "$RUNNER_TEMP/togle-native-apple"
+      - if: matrix.target == 'ios'
+        name: Rehearse an in-place Expo Keychain upgrade
+        run: bash native/tests/ios-expo-pairing.sh "$RUNNER_TEMP/togle-native-apple"
+      - if: matrix.target == 'ios'
+        name: Check Native release code for an iPhone
+        env:
+          TOGLE_NATIVE_IOS_RELEASE_CHANNEL: beta
+          TOGLE_NATIVE_ACCOUNT_URL: https://account.example.invalid
+          TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY: sb_publishable_native_ci_fixture_only
+          TOGLE_NATIVE_RELAY_URL: wss://relay.example.invalid
+        run: |
+          cargo check --locked --manifest-path native/Cargo.toml -p togle-native-android-replay \
+            --features ios-simulator,workspace-client --bin togle-native-ios-replay \
+            --target aarch64-apple-ios --target-dir "$RUNNER_TEMP/togle-native-apple/target"
+      - if: matrix.target == 'macos'
+        name: Verify signed Mac channel staging with a disposable key
+        run: |
+          output="$RUNNER_TEMP/togle-native-apple"
+          fixture=$(mktemp -d "$RUNNER_TEMP/togle-mac-signed.XXXXXXXX")
+          cp src/main/release-key.ts "$fixture/original-key.ts"
+          trap 'cp "$fixture/original-key.ts" src/main/release-key.ts; rm -rf -- "$fixture"' EXIT
+          mkdir "$fixture/signing"
+          node scripts/release-key.mjs keygen "$fixture/signing"
+          cp "$fixture/signing/togle-release.pub" src/main/release-key.ts
+          cargo build --locked --manifest-path native/Cargo.toml -p togle-native-host --target-dir "$output/target"
+          python3 native/tests/macos-release.py "$output/target/debug/togle-native-host" \
+            "$output/libghostty-vt.dylib" "$fixture/signing/togle-release.key" "$fixture/staging"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

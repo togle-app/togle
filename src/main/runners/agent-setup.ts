@@ -32,7 +32,7 @@ export function agentSetup(hub: RunnerHub, programs: AgentPrograms, profiles?: R
     install: (agent, cancel) => work(() => installAgent(hub, programs, agent, cancel)),
     add: profiles && ((agent, allowed) => work(async () => {
       if (!allowed()) throw new Error('Access changed.')
-      const profile = await profiles.add(agent, nextAccountName(profiles.list, agent), undefined, allowed)
+      const profile = await profiles.add(agent, nextAccountName(profiles.list, agent, profiles.defaultNames?.[agent]), undefined, allowed)
       await hub.readAccount(profile.id, true)
       return profile.id
     })),

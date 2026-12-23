@@ -1,13 +1,15 @@
 use anyhow::{Context, Result, anyhow, ensure};
-use jni::objects::{JByteArray, JObject, JValue};
+use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::PathBuf;
+use togle_native_reach::{AccountSession, JoinedDevice};
 use zeroize::Zeroizing;
 
+use super::EXPO_BETA_SCOPE;
+
 const PROVIDER: &str = "AndroidKeyStore";
-const ALIAS: &str = "app.togle.native.dev.device-store-v1";
 const MAX: usize = 256 * 1024;
 
 #[derive(Clone, Copy)]
@@ -16,6 +18,9 @@ pub enum Record {
     Membership,
     Drafts,
     PictureDrafts,
+    PersonalTasks,
+    GeniDesktop,
+    ReloadView,
 }
 
 impl Record {
@@ -25,12 +30,18 @@ impl Record {
             Self::Membership => "paired-membership",
             Self::Drafts => "chat-drafts",
             Self::PictureDrafts => "chat-picture-drafts",
+            Self::PersonalTasks => "personal-tasks",
+            Self::GeniDesktop => "geni-desktop",
+            Self::ReloadView => "dev-reload-view",
         }
     }
 
     fn limit(self) -> usize {
         match self {
             Self::PictureDrafts => 12 * 1024 * 1024,
+            // Up to 32 drafts plus 32 pending replies, including escaped
+            // Unicode and a separately bounded excerpt per message.
+            Self::Drafts => 2 * 1024 * 1024,
             _ => MAX,
         }
     }
@@ -62,14 +73,89 @@ impl Vault {
     }
 
     pub fn save(&self, record: Record, text: &str) -> Result<()> {
+        self.write(record, text)?
+            .persist(self.0.join(record.name()))?;
+        Ok(())
+    }
+
+    pub(super) fn take_reload_view(&self) -> Option<Zeroizing<String>> {
+        let view = self.read(Record::ReloadView);
+        fs::remove_file(self.0.join(Record::ReloadView.name())).ok()?;
+        view.ok().flatten()
+    }
+
+    pub fn forget_account(&self) -> Result<()> {
+        match fs::remove_file(self.0.join(Record::Account.name())) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("Could not clear the saved Togle sign-in"),
+        }
+    }
+
+    pub(super) fn expo_personal_tasks(
+        scope: &str,
+        user: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        if scope != EXPO_BETA_SCOPE {
+            return Ok(None);
+        }
+        with_expo_reader(user, |env, reader, context, user| {
+            let data = JByteArray::from(
+                env.call_static_method(
+                    reader,
+                    "readPersonalTasks",
+                    "(Landroid/content/Context;Ljava/lang/String;)[B",
+                    &[JValue::Object(context), JValue::Object(user)],
+                )?
+                .l()?,
+            );
+            if data.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(copy_expo_record(env, data)?))
+        })
+    }
+
+    pub(super) fn recover_expo_pairing(
+        &self,
+        account: &AccountSession,
+        scope: &str,
+        at: u64,
+    ) -> Result<()> {
+        let path = self.0.join(Record::Membership.name());
+        if scope != EXPO_BETA_SCOPE || path.try_exists()? {
+            return Ok(());
+        }
+        ensure!(account.access(at).is_some(), "Sign in to Togle again");
+        let Some((identity, book)) = read_expo_pairing(account.user())? else {
+            return Ok(());
+        };
+        let paired = JoinedDevice::migrate_legacy_phone(
+            std::str::from_utf8(&identity)?,
+            std::str::from_utf8(&book)?,
+            account.user(),
+            EXPO_BETA_SCOPE,
+            scope,
+            at,
+        )?;
+        match self
+            .write(Record::Membership, &paired)?
+            .persist_noclobber(path)
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn write(&self, record: Record, text: &str) -> Result<tempfile::NamedTempFile> {
         ensure!(text.len() <= record.limit(), "The device data is too large");
         let sealed = self.cipher(record, text.as_bytes(), None)?;
         fs::create_dir_all(&self.0)?;
         let mut file = tempfile::NamedTempFile::new_in(&self.0)?;
         file.write_all(&sealed)?;
         file.as_file().sync_all()?;
-        file.persist(self.0.join(record.name()))?;
-        Ok(())
+        Ok(file)
     }
 
     fn cipher(&self, record: Record, input: &[u8], nonce: Option<&[u8]>) -> Result<Vec<u8>> {
@@ -80,6 +166,8 @@ impl Vault {
             && !self.0.join(Record::Account.name()).try_exists()?
             && !self.0.join(Record::Drafts.name()).try_exists()?
             && !self.0.join(Record::PictureDrafts.name()).try_exists()?
+            && !self.0.join(Record::PersonalTasks.name()).try_exists()?
+            && !self.0.join(Record::GeniDesktop.name()).try_exists()?
             && !self.0.join(Record::Membership.name()).try_exists()?;
         let result = env.with_local_frame(32, |env| transform(env, input, record, nonce, create));
         if env.exception_check()? {
@@ -90,6 +178,80 @@ impl Vault {
         }
         result
     }
+}
+
+type ExpoPairing = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
+fn read_expo_pairing(user: &str) -> Result<Option<ExpoPairing>> {
+    with_expo_reader(user, |env, reader, context, user| {
+        let records = JObjectArray::from(
+            env.call_static_method(
+                reader,
+                "read",
+                "(Landroid/content/Context;Ljava/lang/String;)[[B",
+                &[JValue::Object(context), JValue::Object(user)],
+            )?
+            .l()?,
+        );
+        if records.is_null() {
+            return Ok(None);
+        }
+        let identity = JByteArray::from(env.get_object_array_element(&records, 0)?);
+        let book = JByteArray::from(env.get_object_array_element(&records, 1)?);
+        Ok(Some((
+            copy_expo_record(env, identity)?,
+            copy_expo_record(env, book)?,
+        )))
+    })
+}
+
+fn copy_expo_record(env: &mut JNIEnv, record: JByteArray) -> Result<Zeroizing<Vec<u8>>> {
+    let bytes = Zeroizing::new(env.convert_byte_array(&record)?);
+    env.set_byte_array_region(&record, 0, &vec![0; bytes.len()])?;
+    Ok(bytes)
+}
+
+fn with_expo_reader<T>(
+    user: &str,
+    read: impl FnOnce(&mut JNIEnv, JClass, &JObject, &JString) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let android = ndk_context::android_context();
+    // Android keeps the application context and VM handles alive for the native app.
+    let vm = unsafe { JavaVM::from_raw(android.vm().cast()) }?;
+    let context = unsafe { JObject::from_raw(android.context().cast()) };
+    let mut env = vm.attach_current_thread()?;
+    let result = env.with_local_frame(16, |env| {
+        let package = JString::from(
+            env.call_method(&context, "getPackageName", "()Ljava/lang/String;", &[])?
+                .l()?,
+        );
+        if env.get_string(&package)?.to_str()? != "app.togle.mobile" {
+            return Ok(None);
+        }
+        // A Rust worker is attached to the VM without an application loader on its stack.
+        let loader = env
+            .call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        let name = env.new_string("app.togle.devhost.ExpoPairing")?;
+        let reader = JClass::from(
+            env.call_method(
+                loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?,
+        );
+        let user = env.new_string(user)?;
+        read(env, reader, &context, &user)
+    });
+    if env.exception_check()? {
+        env.exception_clear()?;
+        return Err(anyhow!(
+            "Android could not read the saved Expo device record"
+        ));
+    }
+    result
 }
 
 fn transform(
@@ -152,7 +314,10 @@ fn transform(
 
 fn get_key<'local>(env: &mut JNIEnv<'local>, create: bool) -> Result<JObject<'local>> {
     let provider = env.new_string(PROVIDER)?;
-    let alias = env.new_string(ALIAS)?;
+    let alias = env.new_string(format!(
+        "app.togle.native.{}.device-store-v1",
+        super::device_channel()
+    ))?;
     let store = env
         .call_static_method(
             "java/security/KeyStore",

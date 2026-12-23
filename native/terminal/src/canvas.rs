@@ -1,82 +1,16 @@
-use crate::{Frame, Rgb};
-use egui::{Color32, FontId, Pos2, Rect, Vec2};
+mod colors;
+mod paint;
+mod reflow;
+use crate::Frame;
+#[cfg(test)]
+use crate::Rgb;
+use egui::{FontId, Pos2, Vec2};
+pub use reflow::Reflow;
 
-pub fn draw_chat_header(ui: &egui::Ui, viewport: Rect, prompts: &[(Rect, &str)], author: &str) {
-    let index = prompts.partition_point(|(rect, _)| rect.top() <= viewport.top());
-    let Some((rect, text)) = index.checked_sub(1).and_then(|last| prompts.get(last)) else {
-        return;
-    };
-    if rect.bottom() >= viewport.top() {
-        return;
-    }
-    let next = prompts
-        .get(index)
-        .map_or(viewport.bottom(), |(rect, _)| rect.top());
-    let height = 26.0;
-    let header = Rect::from_min_size(
-        egui::pos2(viewport.left(), viewport.top().min(next - height)),
-        egui::vec2(viewport.width(), height),
-    );
-    let painter = ui.painter().with_clip_rect(viewport);
-    painter.rect_filled(header, 5, ui.visuals().widgets.inactive.bg_fill);
-    let title = text
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
-    let color = ui.visuals().text_color();
-    let mut job = egui::text::LayoutJob::simple(
-        format!("{author}  {title}"),
-        egui::TextStyle::Body.resolve(ui.style()),
-        color,
-        (header.width() - 16.0).max(1.0),
-    );
-    job.wrap.max_rows = 1;
-    painter.galley(
-        header.left_top() + egui::vec2(8.0, 4.0),
-        painter.layout_job(job),
-        color,
-    );
-}
-
-pub fn draw_receipt(ui: &mut egui::Ui, delivered: bool) {
-    let width = if delivered { 18.0 } else { 12.0 };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 14.0), egui::Sense::hover());
-    let label = if delivered {
-        "Delivered to agent"
-    } else {
-        "Received by host"
-    };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, label));
-    response.on_hover_text(label);
-    let stroke = egui::Stroke::new(1.5_f32, ui.visuals().selection.stroke.color);
-    let first = rect.left_top() + egui::vec2(1.0, 6.0);
-    ui.painter().add(egui::Shape::line(
-        vec![
-            first,
-            first + egui::vec2(3.0, 3.0),
-            first + egui::vec2(9.0, -2.0),
-        ],
-        stroke,
-    ));
-    if delivered {
-        let second = first + egui::vec2(5.0, 0.0);
-        ui.painter().add(egui::Shape::line(
-            vec![
-                second,
-                second + egui::vec2(3.0, 3.0),
-                second + egui::vec2(9.0, -2.0),
-            ],
-            stroke,
-        ));
-    }
-}
-
-fn color(Rgb(r, g, b): Rgb) -> Color32 {
-    Color32::from_rgb(r, g, b)
-}
+pub use crate::ui::draw_chat_header;
 
 pub fn draw_terminal(ui: &mut egui::Ui, frame: &Frame, fit_width: bool) -> egui::Response {
-    draw(ui, frame, fit_width, None, "Terminal")
+    draw(ui, frame, fit_width, None, "Terminal", 0.0)
 }
 
 #[derive(Default)]
@@ -150,11 +84,27 @@ pub fn draw_selectable_terminal(
     selection: &mut Selection,
     title: &str,
 ) -> egui::Response {
-    draw(ui, frame, fit_width, Some((selection, false)), title)
+    draw(ui, frame, fit_width, Some((selection, false)), title, 0.0)
 }
 
 pub fn draw_touch_selection(ui: &mut egui::Ui, frame: &Frame, selection: &mut Selection) {
-    draw(ui, frame, true, Some((selection, true)), "Terminal");
+    draw_touch_terminal(ui, frame, Some(selection), 0.0);
+}
+
+pub fn draw_touch_terminal(
+    ui: &mut egui::Ui,
+    frame: &Frame,
+    selection: Option<&mut Selection>,
+    height: f32,
+) -> egui::Response {
+    draw(
+        ui,
+        frame,
+        true,
+        selection.map(|sel| (sel, true)),
+        "Terminal",
+        height,
+    )
 }
 
 fn draw(
@@ -163,6 +113,7 @@ fn draw(
     fit_width: bool,
     selection: Option<(&mut Selection, bool)>,
     title: &str,
+    min_height: f32,
 ) -> egui::Response {
     let cols = frame.rows.first().map_or(0, Vec::len);
     let mut font = FontId::monospace(15.0);
@@ -180,13 +131,40 @@ fn draw(
     } else {
         grid_width
     };
-    let size = Vec2::new(width, cell.y * frame.rows.len() as f32);
+    let size = Vec2::new(width, (cell.y * frame.rows.len() as f32).max(min_height));
     let sense = if selection.is_some() {
         egui::Sense::click_and_drag()
     } else {
         egui::Sense::click()
     };
-    let (rect, response) = ui.allocate_exact_size(size, sense);
+    // A notice or history control can appear before the grid while the
+    // user types. Keep the input target scoped to the pane, independent of
+    // those siblings' positions in the widget list.
+    let (rect, response) = if matches!(selection, Some((_, false))) {
+        let (_, rect) = ui.allocate_space(size);
+        let bounds = ui.layout().align_size_within_rect(size, rect);
+        (
+            bounds,
+            ui.interact(rect, ui.make_persistent_id("terminal-grid"), sense),
+        )
+    } else {
+        ui.allocate_exact_size(size, sense)
+    };
+    if matches!(selection, Some((_, false))) && response.has_focus() {
+        // Arrow, completion and cancel belong to the program in this pane.
+        // Moving keyboard focus here would send the next key to a toolbar.
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    tab: true,
+                    escape: true,
+                },
+            )
+        });
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, title));
     #[cfg(feature = "terminal-accessibility")]
     describe_terminal(ui, &response, frame, &font, cell);
@@ -237,16 +215,24 @@ fn draw(
             *last = index(point);
         }
         if !*touch {
-            response.context_menu(|ui| {
-                if ui
-                    .add_enabled(!selection.is_empty(), egui::Button::new("Copy selection"))
-                    .clicked()
-                {
+            crate::ui::show_menu(egui::Popup::context_menu(&response), &response, |ui| {
+                let copy = crate::ui::MenuItem::new("Copy selection");
+                if copy.show(ui, !selection.is_empty()) {
                     ui.ctx().copy_text(selection.text(frame, |_| false));
-                    ui.close();
                 }
             });
         }
+    }
+    #[cfg(feature = "window")]
+    if let Some((selection, false)) = selection.as_ref() {
+        let focused = response.has_focus();
+        ui.data_mut(|data| {
+            if selection.is_empty() && focused {
+                data.insert_temp(response.id, eframe::RawControlKeys);
+            } else {
+                data.remove::<eframe::RawControlKeys>(response.id);
+            }
+        });
     }
     let selected = |x, y, terminal_selected| {
         terminal_selected
@@ -254,62 +240,7 @@ fn draw(
                 .as_ref()
                 .is_some_and(|(selection, _)| selection.selected(y * cols + x))
     };
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, color(frame.background));
-    let origin = rect.min;
-    let position =
-        |x: usize, y: usize| Pos2::new(origin.x + x as f32 * cell.x, origin.y + y as f32 * cell.y);
-    for (y, row) in frame.rows.iter().enumerate() {
-        for (x, part) in row.iter().enumerate() {
-            let pos = position(x, y);
-            if selected(x, y, part.selected) || part.background != frame.background {
-                let background = if selected(x, y, part.selected) {
-                    part.foreground
-                } else {
-                    part.background
-                };
-                painter.rect_filled(Rect::from_min_size(pos, cell), 0.0, color(background));
-            }
-        }
-    }
-    for (y, row) in frame.rows.iter().enumerate() {
-        for (x, part) in row
-            .iter()
-            .enumerate()
-            .filter(|(_, cell)| !cell.text.is_empty())
-        {
-            let foreground = if selected(x, y, part.selected) {
-                part.background
-            } else {
-                part.foreground
-            };
-            painter.text(
-                position(x, y),
-                egui::Align2::LEFT_TOP,
-                &part.text,
-                font.clone(),
-                color(foreground),
-            );
-        }
-    }
-    if let Some((x, y)) = frame.cursor {
-        let base = position(x.into(), y.into()) + Vec2::new(0.0, cell.y - 2.0);
-        let background = frame
-            .rows
-            .get(usize::from(y))
-            .and_then(|row| row.get(usize::from(x)))
-            .map_or(frame.background, |cell| cell.background);
-        let cursor = if color(background).intensity() > 0.5 {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
-        };
-        painter.rect_filled(
-            Rect::from_min_size(base, Vec2::new(cell.x, 2.0)),
-            0.0,
-            cursor,
-        );
-    }
+    paint::grid(ui, rect, frame, &font, cell, selected);
     response
 }
 
@@ -348,8 +279,12 @@ fn describe_terminal(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let mut layout =
-        egui::text::LayoutJob::simple(text, font.clone(), Color32::TRANSPARENT, f32::INFINITY);
+    let mut layout = egui::text::LayoutJob::simple(
+        text,
+        font.clone(),
+        egui::Color32::TRANSPARENT,
+        f32::INFINITY,
+    );
     layout.sections[0].format.line_height = Some(cell.y);
     let galley = ctx.fonts_mut(|fonts| fonts.layout_job(layout));
     let origin =
@@ -378,6 +313,43 @@ mod tests {
             foreground: Rgb(255, 255, 255),
             background: Rgb(0, 0, 0),
             selected: false,
+            style: Default::default(),
+        }
+    }
+
+    #[test]
+    fn transient_notices_and_sibling_panes_do_not_move_keyboard_focus() {
+        let ctx = egui::Context::default();
+        let frame = Frame {
+            rows: vec![vec![cell("p")]],
+            cursor: None,
+            background: Rgb(0, 0, 0),
+        };
+        let mut selected = None;
+        for (pass, order) in [[1, 2], [2, 1], [1, 2]].into_iter().enumerate() {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for pane in order {
+                        let mut ui = ui.new_child(egui::UiBuilder::new().id(("pane", pane)));
+                        if pass == 1 {
+                            ui.label("Check this terminal");
+                        }
+                        let response = draw_selectable_terminal(
+                            &mut ui,
+                            &frame,
+                            true,
+                            &mut Selection::default(),
+                            "CLI",
+                        );
+                        if pane == 1 && pass == 0 {
+                            selected = Some(response.id);
+                            response.request_focus();
+                        }
+                        assert_eq!(response.has_focus(), pane == 1);
+                        assert_eq!(Some(response.id) == selected, pane == 1);
+                    }
+                });
+            });
         }
     }
 
@@ -422,7 +394,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let cell_width =
                         ui.fonts_mut(|fonts| fonts.glyph_width(&FontId::monospace(15.0), 'M'));
-                    ui.set_clip_rect(Rect::from_min_size(
+                    ui.set_clip_rect(egui::Rect::from_min_size(
                         ui.cursor().min + egui::vec2(left * cell_width, 0.0),
                         egui::vec2((right - left) * cell_width, 38.0),
                     ));

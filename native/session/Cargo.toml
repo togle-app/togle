@@ -5,7 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+schedule-time = ["dep:chrono", "dep:chrono-tz"]
+
 [dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["std"], optional = true }
+chrono-tz = { version = "0.10.4", optional = true }
 serde.workspace = true
+regex = "1"
+unicode-normalization = "0.1"
 serde_json.workspace = true
 zeroize = "1"

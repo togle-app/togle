@@ -9,7 +9,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { encodeUpdateManifest, generate, sign, verify, installers, rsaParameters } from '../scripts/release-key.mjs'
+import { encodeUpdateManifest, generate, sign, verify, installers, rsaParameters, writeUpdateManifest } from '../scripts/release-key.mjs'
 
 const { key, pub } = generate()
 const other = generate()
@@ -82,6 +82,37 @@ test('the release key signs and checks a file, and the scripts get the key writt
   }
   assert.match(installers(pub, 'v0.1.0-beta.4').sh, /\[ 'default' = beta \]/)
   assert.match(installers(pub, 'v0.1.0-beta.5').sh, /\[ 'beta' = beta \]/)
+})
+
+test('a signed Android beta manifest lists the legacy APK and separate Native ABIs', t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-install-'))
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  const tag = 'v0.2.0-beta.3'
+  const legacy = 'Togle-Android-0.2.0-beta.3.apk'
+  const arm = 'Togle-Native-0.2.0-beta.3-arm64-v8a.apk'
+  const x86 = 'Togle-Native-0.2.0-beta.3-x86_64.apk'
+  const fixture = name => {
+    const file = path.join(folder, name)
+    const bytes = Buffer.from(`Fixture for ${name}`)
+    fs.writeFileSync(file, bytes)
+    fs.writeFileSync(file + '.sig', sign(key, bytes))
+    return file
+  }
+  const builds = [legacy, arm, x86].map(fixture)
+  writeUpdateManifest(key, tag, folder, builds)
+  const manifest = fs.readFileSync(path.join(folder, 'togle-update.json'))
+  const signature = fs.readFileSync(path.join(folder, 'togle-update.json.sig'))
+  assert.ok(verify(pub, manifest, signature))
+  const expected = Object.fromEntries(builds.map(file => {
+    const bytes = fs.readFileSync(file)
+    return [path.basename(file), { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }]
+  }))
+  assert.deepEqual(JSON.parse(manifest), { schema: 1, tag, assets: expected })
+  assert.throws(() => writeUpdateManifest(key, 'v0.2.0-beta.4', folder, [builds[1]]), /does not name an installer/)
+  assert.throws(() => writeUpdateManifest(key, 'v0.2.0', folder, [fixture('Togle-Native-0.2.0-arm64-v8a.apk')]), /does not name an installer/)
+  assert.throws(() => writeUpdateManifest(key, tag, folder, [fixture('Togle-Native-0.2.0-beta.3-armeabi-v7a.apk')]), /does not name an installer/)
+  fs.appendFileSync(builds[2], 'different bytes')
+  assert.throws(() => writeUpdateManifest(key, tag, folder, [builds[2]]), /missing a valid release signature/)
 })
 
 const powershell = process.platform === 'win32' && spawnSync('powershell.exe', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.Major'], { windowsHide: true }).status === 0
@@ -224,6 +255,55 @@ test('install.ps1 installs only what the release key signed', { skip: !powershel
   assert.match(bare.out, /no release key written in/)
 })
 
+test('the opt-in Native Windows installer authenticates its bundle alongside the Electron installer', {
+  skip: !powershell || !['x64', 'arm64'].includes(process.arch)
+}, async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-win-native-'))
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  const tag = 'v0.2.0-beta.1'
+  const architecture = spawnSync('powershell.exe', ['-NoProfile', '-Command',
+    '[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()'],
+  { encoding: 'utf8', windowsHide: true })
+  assert.equal(architecture.status, 0, architecture.stderr)
+  const native = `Togle-Native-${tag.slice(1)}-windows-${architecture.stdout.trim()}-desktop.zip`
+  const legacy = `Togle.Setup.${tag.slice(1)}.exe`
+  // An empty ZIP reaches the real updater's bundle layout check without running an executable.
+  const emptyZip = Buffer.alloc(22)
+  emptyZip.writeUInt32LE(0x06054b50)
+  const builds = { [native]: emptyZip, [legacy]: files['Togle.Setup.0.2.0.exe'] }
+  const script = path.join(folder, 'install.ps1')
+  const appData = path.join(folder, 'local')
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script]
+  const env = { TEMP: folder, TMP: folder, LOCALAPPDATA: appData, TOGLE_INSTALL_DRY_RUN: '1' }
+  async function fromRelease(signer, settings = {}, options = {}) {
+    const release = await serve(signer, builds, tag, undefined, options)
+    try {
+      return await run('powershell.exe', args, { ...env, ...settings, TOGLE_INSTALL_RELEASES: release.url })
+    } finally { release.close() }
+  }
+
+  fs.writeFileSync(script, installers(pub, tag).ps1)
+  const legacyCheck = await fromRelease(key)
+  assert.equal(legacyCheck.code, 0, legacyCheck.out)
+  assert.ok(legacyCheck.out.includes('Checked, not installed: ' + legacy))
+  fs.writeFileSync(script, installers(pub, tag, { nativeWindows: true }).ps1)
+  const nativeCheck = await fromRelease(key)
+  assert.equal(nativeCheck.code, 0, nativeCheck.out)
+  assert.ok(nativeCheck.out.includes('Checked, not installed: ' + native))
+  const wrongKey = await fromRelease(other.key, { TOGLE_INSTALL_DRY_RUN: '' })
+  assert.notEqual(wrongKey.code, 0, wrongKey.out)
+  assert.match(wrongKey.out, /does not match Togle's release key/)
+  const changed = await fromRelease(key, { TOGLE_INSTALL_DRY_RUN: '' }, { signedBuilds: { [native]: Buffer.alloc(22, 1) } })
+  assert.notEqual(changed.code, 0, changed.out)
+  assert.match(changed.out, /installer does not match the signed release/)
+  assert.equal(fs.existsSync(appData), false, 'unverified downloads never enter the updater')
+
+  const invalidLayout = await fromRelease(key, { TOGLE_INSTALL_DRY_RUN: '' })
+  assert.notEqual(invalidLayout.code, 0, invalidLayout.out)
+  assert.match(invalidLayout.out, /signed desktop bundle must contain only the Native client, host and Ghostty library/)
+  assert.equal(fs.existsSync(path.join(appData, 'togle-native-preview')), false)
+})
+
 const shell = ['sh', 'C:\\Program Files\\Git\\bin\\sh.exe'].find((candidate) => spawnSync(candidate, ['-c', 'command -v openssl && command -v curl'], { windowsHide: true }).status === 0)
 test('install.sh installs only what the release key signed', { skip: !shell && 'needs a POSIX shell with curl and openssl' }, async () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-install-'))
@@ -349,6 +429,296 @@ test('the Linux installer retries a partial download and installs Beta alongside
   assert.ok(fs.readFileSync(path.join(dataHome, 'applications', 'togle-beta.desktop'), 'utf8').includes(`Exec="${launch}"`))
   for (const file of [stableApp, stableShortcut]) assert.equal(fs.readFileSync(file, 'utf8'), 'existing Togle')
   assert.deepEqual(await run(launch, [], {}), { code: 0, out: 'app started\n' })
+})
+
+test('the opt-in Native Linux installer verifies a fresh install and upgrade alongside Electron', {
+  skip: !shell || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch) ||
+    spawnSync('cc', ['--version']).status !== 0
+}, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-native-install-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const script = path.join(home, 'install-native-linux.sh')
+  const dataHome = path.join(home, 'user data')
+  const trace = path.join(home, 'native-calls')
+  const install = path.join(dataHome, 'togle-native-dev-desktop')
+  const launcher = path.join(install, 'togle-native-dev')
+  const selected = path.join(install, 'selected')
+  const legacy = path.join(dataHome, 'togle-beta', 'Togle.AppImage')
+  fs.mkdirSync(path.dirname(legacy), { recursive: true })
+  fs.writeFileSync(legacy, 'existing Electron installation')
+  const tag = 'v0.2.0-beta.1'
+  const nextTag = 'v0.2.0-beta.2'
+  const archive = value => `Togle-Native-${value.slice(1)}-linux-${process.arch}-desktop.tar.gz`
+  const env = {
+    HOME: home, XDG_DATA_HOME: dataHome, TOGLE_INSTALL_PLATFORM: 'linux-' + process.arch,
+    TOGLE_TEST_NATIVE_CALLS: trace, TOGLE_NATIVE_DESKTOP_INSTALL: '', TOGLE_INSTALL_DRY_RUN: ''
+  }
+  function bundle(revision) {
+    const dir = path.join(home, revision)
+    fs.mkdirSync(dir)
+    const host = path.join(dir, 'togle-native-host')
+    const result = spawnSync('cc', ['-x', 'c', '-', '-o', host], { input: `
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char **argv) {
+  if (argc < 3) return 1;
+  FILE *trace = fopen(getenv("TOGLE_TEST_NATIVE_CALLS"), "a");
+  if (!trace) return 1;
+  fprintf(trace, "${revision}:%s\\n", argv[2]);
+  fclose(trace);
+  if (argc == 7 && strcmp(argv[2], "verify-update") == 0)
+    return getenv("TOGLE_TEST_REJECT_VERIFY") != NULL;
+  if (argc == 3 && strcmp(argv[2], "store-format") == 0) {
+    puts("1");
+    return 0;
+  }
+  return 1;
+}
+` })
+    assert.equal(result.status, 0, result.stderr?.toString())
+    for (const name of ['togle-native-terminal', 'libghostty-vt.so']) fs.copyFileSync(host, path.join(dir, name))
+    const tar = spawnSync('tar', ['-czf', '-', '-C', dir, 'togle-native-host', 'togle-native-terminal', 'libghostty-vt.so'])
+    assert.equal(tar.status, 0, tar.stderr?.toString())
+    return tar.stdout
+  }
+  const first = bundle('first')
+  const second = bundle('second')
+  fs.writeFileSync(script, installers(pub, tag, { nativeLinux: true }).sh)
+  async function fromRelease(signer, releaseTag, data, { intercept, signedBuilds, ...settings } = {}) {
+    const release = await serve(signer, data, releaseTag, intercept, { signedBuilds })
+    try {
+      return await run(shell, ['-c', 'cat "$TOGLE_TEST_INSTALL_SCRIPT" | sh'], {
+        ...env, ...settings, TOGLE_TEST_INSTALL_SCRIPT: script, TOGLE_INSTALL_RELEASES: release.url
+      })
+    } finally { release.close() }
+  }
+  const builds = { [archive(tag)]: first, 'Togle-0.2.0-beta.1.AppImage': files['Togle-0.2.0.AppImage'] }
+  const legacyScript = path.join(home, 'install.sh')
+  fs.writeFileSync(legacyScript, installers(pub, tag).sh)
+  const legacyRelease = await serve(key, builds, tag)
+  try {
+    const legacyDryRun = await run(shell, [legacyScript, '--desktop'], {
+      ...env, TOGLE_INSTALL_DRY_RUN: '1', TOGLE_INSTALL_RELEASES: legacyRelease.url
+    })
+    assert.equal(legacyDryRun.code, 0, legacyDryRun.out)
+    assert.match(legacyDryRun.out, /Checked, not installed: Togle-0\.2\.0-beta\.1\.AppImage/)
+  } finally { legacyRelease.close() }
+  const dryRun = await fromRelease(key, tag, builds, { TOGLE_INSTALL_DRY_RUN: '1' })
+  assert.equal(dryRun.code, 0, dryRun.out)
+  assert.ok(dryRun.out.includes('Checked, not installed: ' + archive(tag)))
+  const wrongKey = await fromRelease(other.key, tag, builds)
+  assert.notEqual(wrongKey.code, 0, wrongKey.out)
+  assert.match(wrongKey.out, /does not match Togle's release key/)
+  const changed = await fromRelease(key, tag, builds, { signedBuilds: { [archive(tag)]: second } })
+  assert.notEqual(changed.code, 0, changed.out)
+  assert.match(changed.out, /does not match the signed release/)
+  const detached = await fromRelease(key, tag, builds, { intercept(name, req, res) {
+    if (name !== archive(tag) + '.sig') return false
+    res.end(sign(other.key, first))
+    return true
+  } })
+  assert.notEqual(detached.code, 0, detached.out)
+  assert.match(detached.out, /bundle signature did not verify/)
+  assert.equal(fs.existsSync(trace), false, 'no unverified candidate may execute')
+
+  const incompatible = await fromRelease(key, tag, builds, { TOGLE_TEST_REJECT_VERIFY: '1' })
+  assert.notEqual(incompatible.code, 0, incompatible.out)
+  assert.match(incompatible.out, /host could not verify the signed release/)
+  assert.equal(fs.existsSync(launcher), false)
+  assert.equal(fs.existsSync(selected), false)
+  assert.equal(fs.readFileSync(trace, 'utf8'), 'first:verify-update\n')
+  fs.unlinkSync(trace)
+
+  const installed = await fromRelease(key, tag, builds)
+  assert.equal(installed.code, 0, installed.out)
+  assert.ok(installed.out.includes('Open it with "' + launcher + '"'))
+  const shortcut = path.join(dataHome, 'applications', 'app.togle.native.dev.desktop')
+  assert.ok(fs.readFileSync(shortcut, 'utf8').split('\n').includes(`Exec="${launcher}"`))
+  assert.equal(fs.readFileSync(trace, 'utf8'), 'first:verify-update\nfirst:store-format\n')
+  const firstRevision = fs.readFileSync(selected, 'utf8').trim()
+  fs.unlinkSync(trace)
+
+  fs.writeFileSync(script, installers(pub, nextTag, { nativeLinux: true }).sh)
+  const nextBuilds = { [archive(nextTag)]: second }
+  const refusedUpgrade = await fromRelease(key, nextTag, nextBuilds, { TOGLE_TEST_REJECT_VERIFY: '1' })
+  assert.notEqual(refusedUpgrade.code, 0, refusedUpgrade.out)
+  assert.match(refusedUpgrade.out, /Signature verification failed/)
+  assert.equal(fs.readFileSync(trace, 'utf8'), 'first:verify-update\n')
+  assert.equal(fs.readFileSync(selected, 'utf8').trim(), firstRevision)
+  fs.unlinkSync(trace)
+
+  const upgraded = await fromRelease(key, nextTag, nextBuilds)
+  assert.equal(upgraded.code, 0, upgraded.out)
+  assert.equal(fs.readFileSync(trace, 'utf8'), 'first:verify-update\nsecond:verify-update\nsecond:store-format\n')
+  const [current, previous] = fs.readFileSync(selected, 'utf8').trim().split(' ')
+  assert.notEqual(current, firstRevision)
+  assert.equal(previous, firstRevision)
+  const rollback = await run(shell, [launcher, '--rollback'], env)
+  assert.equal(rollback.code, 0, rollback.out)
+  assert.equal(fs.readFileSync(selected, 'utf8').trim(), firstRevision + ' ' + current)
+  assert.equal(fs.readFileSync(legacy, 'utf8'), 'existing Electron installation')
+})
+
+test('the opt-in Native Linux host bootstraps and rolls back its own signed service', {
+  skip: !shell || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch) ||
+    spawnSync('cc', ['--version']).status !== 0
+}, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-native-host-install-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const script = path.join(home, 'install-native-linux-host.sh')
+  const bin = path.join(home, 'bin')
+  const data = path.join(home, 'data')
+  const state = path.join(home, 'state')
+  const config = path.join(home, 'config')
+  const runtime = path.join(home, 'runtime')
+  const instance = 'togle-native-dev-preview-beta'
+  const workspace = path.join(state, instance)
+  const installation = path.join(data, instance)
+  const active = path.join(installation, 'fixture-active')
+  const calls = path.join(home, 'verifier-calls')
+  const legacy = path.join(state, 'togle-beta', 'host')
+  fs.mkdirSync(legacy, { recursive: true })
+  fs.writeFileSync(path.join(legacy, 'keep'), 'legacy host state')
+  fs.mkdirSync(bin)
+  fs.mkdirSync(runtime)
+  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/sh
+[ "$1" = --user ] || exit 2
+command=$2
+shift 2
+for unit do :; done
+[ "$command" != daemon-reload ] || exit 0
+service="$XDG_CONFIG_HOME/systemd/user/$unit"
+active="$XDG_DATA_HOME/\${unit%-host.service}/fixture-active"
+case "$command" in
+  is-active) [ -s "$active" ] ;;
+  is-failed) exit 1 ;;
+  start)
+    revision=$(sed -n '/^Environment="TOGLE_NATIVE_HOST_REVISION=/ { s/^Environment="TOGLE_NATIVE_HOST_REVISION=//; s/"$//; p; }' "$service")
+    [ "\${#revision}" -eq 64 ] && printf '%s\\n' "$revision" > "$active" ;;
+  stop) rm -f "$active" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 })
+  const env = {
+    HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: config, XDG_STATE_HOME: state, XDG_RUNTIME_DIR: runtime,
+    PATH: bin + ':' + process.env.PATH, TOGLE_NATIVE_DEPLOY_INSTANCE: 'unused', TOGLE_INSTALL_DRY_RUN: '',
+    TOGLE_INSTALL_PLATFORM: 'linux-' + process.arch, TOGLE_TEST_NATIVE_CALLS: calls,
+    TOGLE_TEST_NATIVE_ACTIVE: active, TOGLE_TEST_NATIVE_GATE: path.join(installation, 'validating')
+  }
+  function archive(revision) {
+    const directory = path.join(home, revision)
+    fs.mkdirSync(directory)
+    const host = path.join(directory, 'togle-native-host')
+    const compiled = spawnSync('cc', ['-x', 'c', '-', '-o', host], { input: `
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  if (argc < 3) return 1;
+  if (!strcmp(argv[2], "verify-update") && argc == 7) {
+    FILE *calls = fopen(getenv("TOGLE_TEST_NATIVE_CALLS"), "a");
+    if (!calls) return 1;
+    fputs("${revision}\\n", calls);
+    fclose(calls);
+    const char *reject = getenv("TOGLE_TEST_REJECT_VERIFY");
+    return reject && !strcmp(reject, "${revision}");
+  }
+  if (!strcmp(argv[2], "store-format")) { puts("1"); return 0; }
+  if (!strcmp(argv[2], "shutdown")) {
+    if (getenv("TOGLE_TEST_NATIVE_BUSY")) { puts("Host has active sessions"); return 1; }
+    return unlink(getenv("TOGLE_TEST_NATIVE_ACTIVE"));
+  }
+  if (!strcmp(argv[2], "status")) {
+    FILE *active = fopen(getenv("TOGLE_TEST_NATIVE_ACTIVE"), "r");
+    if (!active) return 1;
+    char revision[65];
+    int result = fscanf(active, "%64s", revision);
+    fclose(active);
+    if (result != 1) return 1;
+    printf("{\\"revision\\":\\"%s\\",\\"staged\\":%s}\\n", revision,
+      access(getenv("TOGLE_TEST_NATIVE_GATE"), F_OK) == 0 ? "true" : "false");
+    return 0;
+  }
+  return 1;
+}
+` })
+    assert.equal(compiled.status, 0, compiled.stderr.toString())
+    fs.copyFileSync(host, path.join(directory, 'libghostty-vt.so'))
+    const bundle = spawnSync('tar', ['-czf', '-', '-C', directory, 'togle-native-host', 'libghostty-vt.so'])
+    assert.equal(bundle.status, 0, bundle.stderr.toString())
+    return bundle.stdout
+  }
+  const firstTag = 'v0.2.0-beta.3'
+  const nextTag = 'v0.2.0-beta.4'
+  const firstBundle = archive('first')
+  const secondBundle = archive('second')
+  const firstName = `Togle-Native-${firstTag.slice(1)}-linux-${process.arch}-host.tar.gz`
+  const nextName = `Togle-Native-${nextTag.slice(1)}-linux-${process.arch}-host.tar.gz`
+  const first = await serve(key, { [firstName]: firstBundle }, firstTag)
+  t.after(first.close)
+  const next = await serve(key, { [nextName]: secondBundle }, nextTag)
+  t.after(next.close)
+  const badSignature = await serve(key, { [firstName]: firstBundle }, firstTag, (name, req, res) => {
+    if (name !== firstName + '.sig') return false
+    res.end(sign(other.key, firstBundle))
+    return true
+  })
+  t.after(badSignature.close)
+  const command = (release, settings = {}, flags = []) => run(shell, [script, ...flags],
+    { ...env, TOGLE_INSTALL_RELEASES: release.url, ...settings })
+  fs.writeFileSync(script, installers(pub, firstTag, { nativeLinuxHost: true }).sh)
+
+  const rejected = await command(badSignature)
+  assert.notEqual(rejected.code, 0, rejected.out)
+  assert.match(rejected.out, /bundle signature did not verify/)
+  assert.equal(fs.existsSync(calls), false, 'an unverified archive must not run')
+  fs.mkdirSync(workspace, { recursive: true })
+  const occupied = path.join(workspace, 'keep')
+  fs.writeFileSync(occupied, 'existing preview workspace')
+  const refused = await command(first)
+  assert.notEqual(refused.code, 0, refused.out)
+  assert.match(refused.out, /empty workspace/)
+  assert.equal(fs.readFileSync(occupied, 'utf8'), 'existing preview workspace')
+  fs.unlinkSync(occupied)
+  const initial = await command(first)
+  assert.equal(initial.code, 0, initial.out)
+  assert.equal(fs.readFileSync(calls, 'utf8'), 'first\n')
+  const firstRevision = fs.readFileSync(active, 'utf8')
+  assert.match(firstRevision, /^[a-f0-9]{64}\n$/)
+  fs.writeFileSync(occupied, 'keep across the signed upgrade')
+
+  fs.writeFileSync(script, installers(pub, nextTag, { nativeLinuxHost: true }).sh)
+  fs.unlinkSync(calls)
+  const oldVerifier = await command(next, { TOGLE_TEST_REJECT_VERIFY: 'first' })
+  assert.notEqual(oldVerifier.code, 0, oldVerifier.out)
+  assert.match(oldVerifier.out, /installed Native Host/)
+  assert.equal(fs.readFileSync(calls, 'utf8'), 'first\n')
+  assert.equal(fs.readFileSync(active, 'utf8'), firstRevision)
+
+  fs.unlinkSync(calls)
+  const deferred = await command(next, { TOGLE_TEST_NATIVE_BUSY: '1' })
+  assert.notEqual(deferred.code, 0, deferred.out)
+  assert.match(deferred.out, /Host has active sessions/)
+  assert.equal(fs.readFileSync(calls, 'utf8'), 'first\nsecond\n')
+  assert.equal(fs.readFileSync(active, 'utf8'), firstRevision)
+  const upgraded = await command(next, {}, ['--wait'])
+  assert.equal(upgraded.code, 0, upgraded.out)
+  assert.notEqual(fs.readFileSync(active, 'utf8'), firstRevision)
+  const offline = { url: 'http://127.0.0.1:1' }
+  const rollback = await command(offline, {}, ['--rollback'])
+  assert.equal(rollback.code, 0, rollback.out)
+  assert.equal(fs.readFileSync(active, 'utf8'), firstRevision)
+  const status = await command(offline, {}, ['--status'])
+  assert.equal(status.code, 0, status.out)
+  assert.ok(status.out.includes(firstRevision.trim()))
+  fs.writeFileSync(script, installers(pub, 'v0.2.0', { nativeLinuxHost: true }).sh)
+  const stable = await command(offline, {}, ['--status'])
+  assert.equal(stable.code, 0, stable.out)
+  assert.match(stable.out, /Native Dev is stopped/)
+  assert.equal(fs.readFileSync(occupied, 'utf8'), 'keep across the signed upgrade')
+  assert.equal(fs.readFileSync(path.join(legacy, 'keep'), 'utf8'), 'legacy host state')
 })
 
 for (const beta of [true, false]) test(`the Linux ${beta ? 'Beta' : 'stable'} installer starts a signed host and offers to pair in a terminal`, {

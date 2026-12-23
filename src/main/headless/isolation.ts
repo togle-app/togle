@@ -58,7 +58,7 @@ function exists(file: string): Promise<boolean> {
 }
 
 /** Reveal agent state and received attachments inside the sandbox while masking the host profile. */
-export async function isolatedAgents(profile: string, bundle: string, account?: AgentProfile): Promise<AgentIsolation> {
+export async function isolatedAgents(profile: string, bundle: string, account?: AgentProfile, terminalAgents = false): Promise<AgentIsolation> {
   await systemBubblewrap()
   const [data, runtime, home] = await Promise.all([fs.realpath(profile), fs.realpath(bundle), fs.realpath(os.homedir())])
   if (within(data, home) || within(data, runtime)) throw new Error('Togle needs a dedicated private folder for its host profile.')
@@ -74,7 +74,8 @@ export async function isolatedAgents(profile: string, bundle: string, account?: 
   // Existing agent state includes the default daemon's sockets. Only the
   // read-only installation directory needs to be shared with other profiles.
   const sharedRoot = account ? await privateDirectory(path.join(agents, 'agent-programs')) : agents
-  const state = await privateDirectory(path.join(account ? path.dirname(account.directory) : agents, 'linux'))
+  // A daemon can outlive a Dev restart. Its sockets must always belong to the chosen homes.
+  const state = await privateDirectory(path.join(account ? path.dirname(account.directory) : agents, terminalAgents ? 'linux-terminal' : 'linux'))
   const temporary = await privateDirectory(path.join(state, 'tmp'))
   const agentRuntime = await privateDirectory(path.join(state, 'runtime'))
   const attachments = await privateDirectory(path.join(data, 'received-attachments'))

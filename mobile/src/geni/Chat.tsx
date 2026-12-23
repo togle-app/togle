@@ -8,14 +8,16 @@ import { GENI_TEXT_LIMIT, geniShort, type GeniMessage, type GeniProposal } from 
 import { shortcutItems } from '../../../src/shared/geni-client';
 import { progressRows } from '../../../src/shared/geni-logic';
 import { proposalLabel } from '../../../src/shared/geni-review';
-import { places } from '../../../src/shared/geni-navigation';
+import { messageDestination, places } from '../../../src/shared/geni-navigation';
 import { ChatText } from '../ChatText';
+import { PromptTitle, StickyMessages, StickyTurn, type TurnPin } from '../StickyTurn';
 import { Icon } from '../icons';
 import { Button, useGutter, useTheme } from '../ui';
 import { Card, Chip, Copy, Glyph, Item, Links, g, useGeni } from './Common';
 
 export function MessageActions({ message }: { message: GeniMessage }) {
   const {client, view, open} = useGeni();
+  const target = !view.paused && messageDestination(message, true);
   const review = (p: GeniProposal) => {
     if (p.kind !== 'open') { client.review(p, message.epoch); return; }
     const session = view.sessions.find(row => row.id === p.id);
@@ -42,7 +44,8 @@ export function MessageActions({ message }: { message: GeniMessage }) {
         <Chip label={message.confirmSchedule} onPress={() => void client.answerSchedule(message,true)} />
         <Chip label="Cancel" onPress={() => void client.answerSchedule(message,false)} />
       </View>}
-    {!view.paused && message.place && <Chip label={'Open ' + places[message.place]} onPress={() => client.show(message.place!)} />}
+    {target && <Chip label={'Open ' + places[target.screen]}
+      onPress={() => client.show(target.screen, message.epoch === view.epoch ? target.draft : undefined)} />}
     {!view.paused && (!message.goalId || message.goalId === view.goal?.id) && !!message.proposals?.length && (
       <View style={g.wrap}>
         {message.proposals.map((p, i) => {
@@ -63,11 +66,7 @@ function Message({ message }: { message: GeniMessage }) {
   const service = !view.paused && serviceReport(message.serviceRun, view);
   const run = view.runs.find(r => r.id === message.serviceRun && !r.stale);
   const member = run && view.team?.find(m => m.id === run.teamId);
-  if (message.role === 'user') return (
-    <View style={[styles.mine, {backgroundColor: colors.tint}]}>
-      <Text style={s.text} selectable>{message.text}</Text>
-    </View>
-  );
+  if (message.role === 'user') return <PromptTitle text={message.text}/>;
   return (
     <Card>
       <View style={g.row}>
@@ -101,23 +100,20 @@ function Message({ message }: { message: GeniMessage }) {
   );
 }
 
-export function Chat() {
+export function Chat({ pin }: { pin: TurnPin }) {
   const { state } = useGeni();
-  const { s, colors } = useTheme();
   const [length, more] = useState(8);
-  if (!state.messages.length && !state.pending) return null;
+  const rows = state.messages.slice(-length);
   return (
-    <View style={g.stack}>
+    <>
       {length < state.messages.length && <Button title="Earlier messages" link onPress={() => more(n => n + 10)} />}
-      {state.messages.slice(-length).map(message => <Message key={message.id} message={message} />)}
+      <StickyMessages rows={rows} pin={pin} render={message => <Message key={message.id} message={message} />}/>
       {state.pending && (
-        <>
-          <View style={[styles.mine, {backgroundColor: colors.tint}]}>
-            <Text style={s.text}>{state.pending.text}</Text>
-          </View>
-        </>
+        <StickyTurn pin={pin} gap={10} heading={<PromptTitle text={state.pending.text}/>} summary={state.pending.text}>
+          {state.pending.answer && <ChatText text={state.pending.answer}/>}
+        </StickyTurn>
       )}
-    </View>
+    </>
   );
 }
 
@@ -181,7 +177,6 @@ export function Composer() {
 }
 
 const styles = StyleSheet.create({
-  mine: { alignSelf: 'flex-end', maxWidth: '90%', borderRadius: 15, borderBottomRightRadius: 5, paddingVertical: 10, paddingHorizontal: 14 },
   dock: { paddingTop: 8, paddingBottom: 14 },
   skill: { borderWidth: 1, borderRadius: 11, width: 40, height: 40, alignItems: 'center', justifyContent: 'center', margin: 2 },
   skills: { maxHeight: 220, marginBottom: 6 },

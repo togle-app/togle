@@ -1,0 +1,320 @@
+//! Scheduled CLI invocations use each program's single-response mode. They
+//! never type into an interactive user's pane or require a second agent.
+use super::*;
+use std::{
+    io::{Read, Write},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{Receiver, TryRecvError, sync_channel},
+    time::{Duration, Instant},
+};
+
+const MAX_REPLY: usize = 128 * 1024;
+const DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+pub(crate) struct Batch {
+    program: PathBuf,
+    home: PathBuf,
+    // Service and meeting inputs and raw replies must not enter ordinary agent history.
+    path: Option<PathBuf>,
+    initial: Archive,
+    reader: Option<Receiver<Result<String>>>,
+    response: Option<String>,
+    started: Instant,
+    worker: Option<Child>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl Batch {
+    pub fn new(
+        id: u64,
+        profile: AgentProfile,
+        folder: PathBuf,
+        job: u64,
+        title: String,
+        private: bool,
+    ) -> Result<Self> {
+        let account = crate::local::account(profile.provider, &profile.id)?;
+        account.prepare()?;
+        let home = account.home;
+        let program = crate::local::executable(profile.provider)
+            .with_context(|| format!("Install {} on this host first", profile.provider.label()))?;
+        ensure!(
+            folder.is_absolute() && folder.is_dir(),
+            "The scheduled project is unavailable"
+        );
+        let path = crate::codex::dev_home()?
+            .join(DIRECTORY)
+            .join(format!("{id}.json"));
+        fs::create_dir_all(path.parent().context("Missing scheduled data directory")?)?;
+        ensure!(
+            !path.try_exists()?,
+            "The scheduled session ID already exists"
+        );
+        let initial = Archive {
+            session: Session {
+                id,
+                pid: 0,
+                folder,
+                parent: None,
+                ended: false,
+                codex_profile: None,
+                label: Some(title),
+                sign_in: false,
+                waiting: 0,
+                new_turn: None,
+                working: true,
+                background_job: Some(job),
+                can_resume: false,
+                legacy_chat: false,
+                cli: Some(profile),
+                updated_at: now_millis(),
+                imported: None,
+                outside: None,
+            },
+            draft: Draft::default(),
+            messages: Vec::new(),
+            progress: Default::default(),
+            queue: Vec::new(),
+            delivered_replies: Vec::new(),
+            context_usage: None,
+            next: 0,
+            next_review: 0,
+            resume: None,
+            imported_images: BTreeMap::new(),
+            native_images: BTreeMap::new(),
+            legacy_loaded: false,
+            copied_messages: 0,
+            binding: None,
+        };
+        let path = if private {
+            None
+        } else {
+            persist(&path, &initial)?;
+            Some(path)
+        };
+        Ok(Self {
+            program,
+            home,
+            path,
+            initial,
+            reader: None,
+            response: None,
+            started: Instant::now(),
+            worker: None,
+            #[cfg(windows)]
+            job: None,
+        })
+    }
+
+    pub fn archived(&self) -> bool {
+        self.path.is_some()
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.initial.session
+    }
+
+    pub fn chat(&self) -> Chat {
+        let mut chat = self.initial.snapshot();
+        chat.working = true;
+        chat.disconnected = false;
+        chat.notice = Some("This scheduled task is running.".into());
+        chat
+    }
+
+    pub fn completed_session(&self) -> Session {
+        Session {
+            ended: true,
+            working: false,
+            pid: 0,
+            updated_at: now_millis(),
+            ..self.initial.session.clone()
+        }
+    }
+
+    pub fn uses_home(&self, home: &Path) -> bool {
+        self.home == home
+    }
+
+    pub fn send(&mut self, prompt: String) -> Result<()> {
+        ensure!(self.reader.is_none(), "This schedule already started");
+        let provider = self
+            .initial
+            .session
+            .cli
+            .as_ref()
+            .context("Missing CLI profile")?
+            .provider;
+        let mut command = Command::new(&self.program);
+        command.current_dir(&self.initial.session.folder);
+        for (name, value) in crate::local::environment(Some((provider, &self.home)))? {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        match provider {
+            Provider::Claude => {
+                command
+                    .args(["--print", "--output-format", "text"])
+                    .stdin(Stdio::piped());
+            }
+            Provider::Hermes => {
+                // Togle keeps the answer. "tool" leaves the run out of the
+                // list of conversations.
+                command
+                    .args(["chat", "--query-file", "-", "--oneshot", "--source", "tool"])
+                    .stdin(Stdio::piped());
+            }
+            Provider::Codex => {
+                // One non-interactive result. Use this profile's trust settings,
+                // keep instructions off the command line and take no input lease.
+                command
+                    .args(["exec", "--sandbox", "read-only", "--ephemeral", "-"])
+                    .stdin(Stdio::piped());
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        if let Some(path) = &self.path {
+            self.initial.push(ChatMessage {
+                meta: togle_session::ChatMeta::saved(now_millis(), true),
+                id: "task".into(),
+                text: prompt.clone(),
+                user: true,
+                images: Vec::new(),
+            });
+            persist(path, &self.initial)?;
+        }
+        self.worker = Some(
+            command
+                .spawn()
+                .context("Could not open the scheduled CLI")?,
+        );
+        let child = self.worker.as_mut().context("The scheduled CLI exited")?;
+        self.initial.session.pid = child.id();
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            self.job = Some(crate::process::process_job(
+                child.as_raw_handle(),
+                Some(provider),
+            )?);
+        }
+        let (tx, rx) = sync_channel(1);
+        let mut stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .context("Missing scheduled CLI output")?;
+        std::thread::Builder::new()
+            .name("togle-scheduled-cli".into())
+            .spawn(move || {
+                let answer = (|| {
+                    if let Some(mut stdin) = stdin.take() {
+                        stdin.write_all(prompt.as_bytes())?;
+                    }
+                    let mut text = String::new();
+                    stdout
+                        .take((MAX_REPLY + 1) as u64)
+                        .read_to_string(&mut text)?;
+                    ensure!(text.len() <= MAX_REPLY, "The agent response exceeds 128 KB");
+                    ensure!(
+                        !text.trim().is_empty(),
+                        "The CLI exited without a response. Verify its sign-in in Terminal."
+                    );
+                    Ok(text)
+                })();
+                let _ = tx.send(answer);
+            })?;
+        self.reader = Some(rx);
+        self.started = Instant::now();
+        Ok(())
+    }
+
+    pub fn poll(&mut self) -> Result<Option<String>> {
+        ensure!(
+            self.started.elapsed() < DEADLINE,
+            "The scheduled CLI timed out"
+        );
+        let child = self
+            .worker
+            .as_mut()
+            .context("The scheduled CLI is unavailable")?;
+        let Some(status) = child.try_wait()? else {
+            // A response larger than the read limit can block the writer.
+            if self.response.is_none()
+                && let Some(reader) = &self.reader
+                && let Ok(response) = reader.try_recv()
+            {
+                self.response = Some(response?);
+            }
+            return Ok(None);
+        };
+        ensure!(
+            status.success(),
+            "The scheduled CLI exited with {status}. Check the profile in Terminal."
+        );
+        let value = if let Some(value) = self.response.take() {
+            value
+        } else {
+            match self
+                .reader
+                .as_ref()
+                .context("Missing scheduled response")?
+                .try_recv()
+            {
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => {
+                    anyhow::bail!("The scheduled response was interrupted")
+                }
+                Ok(response) => response?,
+            }
+        };
+        let Some(path) = &self.path else {
+            return Ok(Some(value));
+        };
+        self.initial.session = self.completed_session();
+        self.initial.push(ChatMessage {
+            meta: togle_session::ChatMeta::saved(now_millis(), false),
+            id: "answer".into(),
+            text: value[..value.floor_char_boundary(24_000)].into(),
+            user: false,
+            images: Vec::new(),
+        });
+        persist(path, &self.initial)?;
+        Ok(Some(value))
+    }
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.worker
+            && !matches!(child.try_wait(), Ok(Some(_)))
+        {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}

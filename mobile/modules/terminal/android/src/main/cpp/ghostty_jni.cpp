@@ -37,6 +37,7 @@
 #include <ghostty/vt.h>
 
 #include "readable.h"
+#include "terminal_wheel.h"
 
 namespace {
 
@@ -68,6 +69,7 @@ struct Session {
   GhosttyRenderStateRowCells cells = nullptr;
   GhosttyKeyEncoder encoder = nullptr;
   GhosttyKeyEvent keyEvent = nullptr;
+  TerminalWheel wheel;
   // Query responses emitted by the terminal during vt_write; forwarded to the
   // PTY by the caller after each write.
   std::vector<uint8_t> ptyOut;
@@ -305,6 +307,7 @@ Java_app_togle_terminal_GhosttyVt_nativeResize(
   ghostty_terminal_resize(session->term, static_cast<uint16_t>(cols),
                           static_cast<uint16_t>(rows), static_cast<uint32_t>(cellWidthPx),
                           static_cast<uint32_t>(cellHeightPx));
+  session->wheel.resize(cols, rows, cellWidthPx, cellHeightPx);
   // The renderer discards its bitmap on every resize; a same-grid resize
   // (font-size change landing on identical cols/rows) would otherwise leave
   // no dirty rows to repaint it with.
@@ -363,6 +366,24 @@ Java_app_togle_terminal_GhosttyVt_nativeParseColor(
     JNIEnv* env, jobject, jstring color) {
   GhosttyColorRgb rgb{};
   return parseColor(env, color, &rgb) ? argb(rgb) : 0;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_togle_terminal_GhosttyVt_nativeWantsWheel(JNIEnv*, jobject, jlong handle) {
+  auto* session = fromHandle(handle);
+  return session && terminal_wants_wheel(session->term);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_app_togle_terminal_GhosttyVt_nativeWheel(JNIEnv* env, jobject, jlong handle, jboolean up, jint col, jint row) {
+  auto* session = fromHandle(handle);
+  if (!session) return nullptr;
+  uint8_t bytes[64];
+  const auto length = static_cast<jsize>(session->wheel.encode(session->term, up, col, row, bytes, sizeof(bytes)));
+  if (!length) return nullptr;
+  auto result = env->NewByteArray(length);
+  if (result) env->SetByteArrayRegion(result, 0, length, reinterpret_cast<const jbyte*>(bytes));
+  return result;
 }
 
 JNIEXPORT void JNICALL

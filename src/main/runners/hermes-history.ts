@@ -117,8 +117,10 @@ export function hermesEntries(session: unknown, details?: Map<string, string>): 
       const more = keep(`think:${id}`, text(row.reasoning))
       if (more) entries.push({ id: id + 98, at, kind: 'step', step: 'think', text: '', more })
       const words = wordsOf(row.content).trim()
-      if (words) entries.push({ id, at, kind: 'agent', text: chatReply(words) })
-      callsOf(row.tool_calls).map(hermesFormat.read.call).slice(0, 90).forEach((call, index) => {
+      const calls = callsOf(row.tool_calls)
+      if (words) entries.push({ id, at, kind: 'agent', text: chatReply(words),
+        ...(calls.length || row.finishReason === 'progress' ? { phase: 'progress' as const } : {}) })
+      calls.map(hermesFormat.read.call).slice(0, 90).forEach((call, index) => {
         const tool = hermesFormat.read.tool(call.function)
         const name = text(tool.name)
         const group = hermesFormat.tool(name)

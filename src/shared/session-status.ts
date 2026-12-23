@@ -11,6 +11,8 @@ export type SessionStatus = {
   monitors?: readonly unknown[]
   shells?: readonly unknown[]
   waitingOn?: BackgroundWait
+  pending?: readonly { kind: string; appSignIn?: string }[]
+  waitingFor?: string
 }
 
 /** A waiting state is actionable even when an older host has no reason, or a
@@ -44,6 +46,12 @@ export function backgroundWaitText({ monitors, shells }: BackgroundWait): string
   return [backgroundCount(monitors, 'monitor'), backgroundCount(shells, 'shell')].filter(Boolean).join(' and ')
 }
 
+/** Opening the CLI's own answer menu trades the Chat card for a terminal prompt. */
+export function waitingOnQuestion(task: SessionStatus): boolean {
+  return task.state === 'waiting' && (task.waitingFor === 'an answer' || task.waitingFor === 'a question' ||
+    !!task.pending?.some(request => request.kind === 'question' && !request.appSignIn))
+}
+
 const labels: Record<TaskState, string> = {
   waiting: 'Waiting for you', working: 'Working', idle: 'Idle', stopped: 'Stopped', failed: 'Failed'
 }
@@ -55,7 +63,11 @@ export function sessionStatus(task: SessionStatus | undefined, online = true): {
 } {
   if (!online || !task) return { state: 'stopped', label: 'Offline' }
   if (task.setup) return { state: 'failed', label: 'Setup needed' }
-  if (task.signedOut) return { state: 'failed', label: task.accountChanged ? 'Check sign-in' : 'Signed out' }
+  if (task.accountChanged && task.state !== 'working' && task.state !== 'waiting') return { state: 'failed', label: 'Check sign-in' }
+  if (task.signedOut) return { state: 'failed', label: 'Signed out' }
+  if (waitingOnQuestion(task)) {
+    return { state: 'waiting', label: 'Question for you' }
+  }
   const background = waitingOnBackground(task)
   return background
     ? { state: 'watching', label: `Background · ${backgroundWaitText(background)}` }

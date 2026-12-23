@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use eframe::egui::{self, Key};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use terminal_layout::{Command as PaneCommand, Controls as PaneControls, PaneId, Tree};
 use togle_native_host::Client;
 use togle_native_terminal::{
     Frame, Recording, Terminal,
@@ -12,6 +13,7 @@ use togle_session::{Action, Reply, Session};
 struct Live {
     client: Client,
     session: u64,
+    agent_pid: Option<u32>,
     output: u64,
     revision: Option<u64>,
     host_screen: bool,
@@ -72,20 +74,6 @@ impl Live {
         Ok(())
     }
 
-    fn take_input(&mut self) -> Result<()> {
-        match self.client.call(Action::Acquire {
-            session: self.session,
-        })? {
-            Reply::Acquired { next_input } => {
-                self.input = Some(next_input);
-                self.grid = None;
-            }
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not acquire input"),
-        }
-        Ok(())
-    }
-
     fn release(&mut self) -> Result<()> {
         self.input = None;
         match self.client.call(Action::Release {
@@ -97,9 +85,9 @@ impl Live {
         }
     }
 
-    fn send(&mut self, bytes: Vec<u8>) -> Result<()> {
+    fn send(&mut self, bytes: Vec<u8>) -> Result<Option<String>> {
         let Some(sequence) = self.input.take() else {
-            return Ok(());
+            return Ok(None);
         };
         match self.client.call(Action::Input {
             session: self.session,
@@ -108,10 +96,40 @@ impl Live {
         })? {
             Reply::Queued => {
                 self.input = Some(sequence + 1);
-                Ok(())
+                Ok(None)
+            }
+            Reply::InputNotice(note) => {
+                self.input = Some(sequence + 1);
+                Ok(Some(note))
             }
             Reply::Error(error) => bail!("{error}"),
             _ => bail!("Could not confirm terminal input"),
+        }
+    }
+
+    fn finish_agent(&mut self, pid: u32) -> Result<()> {
+        let temporary_input = self.input.is_none();
+        if temporary_input {
+            self.take_input()?;
+        }
+        let sequence = self
+            .input
+            .context("Take input on the agent terminal first")?;
+        let result = self.client.call(Action::FinishAgent {
+            session: self.session,
+            pid,
+            sequence,
+        });
+        if matches!(result, Ok(Reply::Queued)) {
+            self.input = Some(sequence + 1);
+        }
+        if temporary_input {
+            let _ = self.release();
+        }
+        match result? {
+            Reply::Queued => Ok(()),
+            Reply::Error(error) => bail!("{error}"),
+            _ => bail!("Could not confirm the agent exit"),
         }
     }
 
@@ -137,6 +155,25 @@ impl Live {
             self.revision = None;
         }
     }
+
+    fn stop(&mut self) -> Result<()> {
+        let temporary_input = self.input.is_none();
+        if temporary_input {
+            self.take_input()?;
+        }
+        let result = match self.client.call(Action::Stop {
+            session: self.session,
+        }) {
+            Ok(Reply::Ok) => Ok(()),
+            Ok(Reply::Error(error)) => Err(anyhow::anyhow!("{error}")),
+            Ok(_) => Err(anyhow::anyhow!("Could not close the shell pane")),
+            Err(error) => Err(error.into()),
+        };
+        if temporary_input && result.is_err() {
+            let _ = self.release();
+        }
+        result
+    }
 }
 
 struct Pane {
@@ -144,14 +181,19 @@ struct Pane {
     frame: Frame,
     live: Option<Live>,
     message: Option<String>,
+    shell_title: Option<String>,
     follow_failed: bool,
     selection: Selection,
     composing: bool,
 }
 
-enum PaneSizeAction {
-    Maximize,
-    Restore,
+struct PaneView {
+    master_title: Option<&'static str>,
+    index: usize,
+    active: bool,
+    focus: bool,
+    zoom: Option<PaneCommand>,
+    controls: Option<PaneControls>,
 }
 
 impl Pane {
@@ -162,16 +204,24 @@ impl Pane {
             frame,
             live,
             message: None,
+            shell_title: None,
             follow_failed: false,
             selection: Selection::default(),
             composing: false,
         })
     }
 
-    fn attach(ghostty: &Path, endpoint: &Path, session: u64) -> Result<Self> {
+    fn shell(ghostty: &Path, endpoint: &Path, session: &Session) -> Result<Self> {
+        let mut pane = Self::attach(ghostty, endpoint, session)?;
+        pane.shell_title = session.label.clone();
+        Ok(pane)
+    }
+
+    fn attach(ghostty: &Path, endpoint: &Path, session: &Session) -> Result<Self> {
         let live = Live {
             client: Client::connect(endpoint)?,
-            session,
+            session: session.id,
+            agent_pid: (session.agent_item() && session.cli.is_some()).then_some(session.pid),
             output: 0,
             revision: None,
             host_screen: true,
@@ -201,7 +251,13 @@ impl Pane {
             }
             self.follow_failed = true;
             self.message = Some(error.to_string());
-        } else if !live.ended {
+        } else if live.ended {
+            // A resize or acquire can race the last screen. The status below
+            // already conveys that result. Keep unrelated errors visible.
+            if self.message.as_deref() == Some("Session ended") {
+                self.message = None;
+            }
+        } else {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
@@ -214,59 +270,78 @@ impl Pane {
         &mut self,
         parent: &mut egui::Ui,
         bounds: egui::Rect,
-        index: usize,
-        size_action: Option<PaneSizeAction>,
-    ) -> bool {
-        let session = self.live.as_ref().map(|live| live.session);
-        let mut child = parent.new_child(
-            egui::UiBuilder::new()
-                .id(("terminal-pane", session))
-                .max_rect(bounds),
+        view: Option<PaneView>,
+    ) -> (bool, Option<PaneCommand>) {
+        let session = self
+            .live
+            .as_ref()
+            .map(|live| (live.session, live.agent_pid));
+        let mut child = terminal_layout::pane_ui(
+            parent,
+            ("terminal-pane", session),
+            bounds,
+            view.as_ref().map(|v| v.active),
         );
-        child.set_clip_rect(bounds.intersect(parent.clip_rect()));
         let ui = &mut child;
-        let title = if index == 0 {
-            "Terminal"
+        let index = view.as_ref().map_or(0, |view| view.index);
+        let title = if view
+            .as_ref()
+            .is_some_and(|pane| pane.master_title.is_some())
+        {
+            "Agent terminal".to_owned()
+        } else if index == 0 {
+            "Terminal".to_owned()
         } else {
-            "Project shell"
+            self.shell_title
+                .clone()
+                .unwrap_or_else(|| format!("Terminal {}", index + 1))
         };
-        let split_title = (index != 0).then(|| format!("{title} {index}"));
-        let accessible_title = split_title.as_deref().unwrap_or(title);
-        let mut focus = false;
-        let mut resize_pane = false;
+        let mut focus = view.as_ref().is_some_and(|view| view.focus);
+        let mut command = None;
+        let mut toggle = false;
+        let has_header = view.is_some();
+        if let Some(view) = view {
+            let input = self
+                .live
+                .as_ref()
+                .filter(|live| !live.ended && !self.follow_failed)
+                .map(|live| live.input.is_some());
+            let action = terminal_layout::pane_header(
+                ui,
+                view.master_title.unwrap_or(&title),
+                view.zoom,
+                view.controls,
+                input,
+            );
+            focus |= action.focus;
+            command = action.command;
+            toggle = action.toggle_input;
+        }
         if let Some(live) = &mut self.live {
-            ui.horizontal(|ui| {
-                ui.strong(title);
-                if self.follow_failed {
-                    ui.label("Disconnected");
-                } else if live.ended {
-                    ui.label("Session ended");
-                } else if live.input.is_some() {
-                    if ui.button("Release input").clicked() {
-                        self.message = live.release().err().map(|error| error.to_string());
-                    }
-                } else if ui.button("Take input").clicked() {
+            if self.follow_failed {
+                ui.label("Disconnected");
+            } else if live.ended {
+                ui.label("Session ended");
+            } else if !has_header {
+                toggle = ui
+                    .button(if live.input.is_some() {
+                        "Release input"
+                    } else {
+                        "Take input"
+                    })
+                    .clicked();
+            }
+            if toggle {
+                if live.input.is_some() {
+                    self.message = live.release().err().map(|error| error.to_string());
+                } else {
                     self.message = live.take_input().err().map(|error| error.to_string());
                     focus = self.message.is_none();
                 }
-                if live.history_rows > 0 && ui.button("Jump to latest").clicked() {
-                    live.history(0);
-                }
-                if let Some(action) = size_action {
-                    let button = match action {
-                        PaneSizeAction::Maximize => {
-                            let button = ui.small_button("Maximize");
-                            ui.ctx().accesskit_node_builder(button.id, |node| {
-                                node.set_label(format!("Maximize {accessible_title}"));
-                            });
-                            button
-                        }
-                        PaneSizeAction::Restore => ui.small_button("Restore panes"),
-                    };
-                    resize_pane = button.clicked();
-                    focus |= resize_pane && live.input.is_some() && !self.follow_failed;
-                }
-            });
+            }
+            if live.history_rows > 0 && ui.button("Jump to latest").clicked() {
+                live.history(0);
+            }
         }
         if let Some(message) = &self.message {
             ui.label(message);
@@ -285,21 +360,24 @@ impl Pane {
                     self.message = Some(error.to_string());
                 }
             }
-            draw_selectable_terminal(ui, &self.frame, true, &mut self.selection, accessible_title)
+            draw_selectable_terminal(ui, &self.frame, true, &mut self.selection, &title)
         } else {
             egui::ScrollArea::both()
                 .show(ui, |ui| {
-                    draw_selectable_terminal(
-                        ui,
-                        &self.frame,
-                        false,
-                        &mut self.selection,
-                        accessible_title,
-                    )
+                    draw_selectable_terminal(ui, &self.frame, false, &mut self.selection, &title)
                 })
                 .inner
         };
         if let Some(live) = &mut self.live {
+            if response.clicked()
+                && has_header
+                && !self.follow_failed
+                && !live.ended
+                && live.input.is_none()
+            {
+                self.message = live.take_input().err().map(|error| error.to_string());
+                focus = self.message.is_none();
+            }
             if response.clicked() || focus {
                 response.request_focus();
             }
@@ -318,7 +396,7 @@ impl Pane {
             }
             // Keyboard activation of a pane control must never send the same key to the PTY.
             if !focus
-                && !resize_pane
+                && command.is_none()
                 && !self.follow_failed
                 && response.has_focus()
                 && live.input.is_some()
@@ -346,7 +424,9 @@ impl Pane {
                     Ok(bytes) if !bytes.is_empty() => {
                         live.history(0);
                         self.selection.clear();
-                        self.message = live.send(bytes).err().map(|error| error.to_string());
+                        self.message = live
+                            .send(bytes)
+                            .unwrap_or_else(|error| Some(error.to_string()));
                     }
                     Err(error) => self.message = Some(error.to_string()),
                     _ => {}
@@ -355,42 +435,48 @@ impl Pane {
                 self.composing = false;
             }
         }
-        resize_pane
+        (response.has_focus(), command)
     }
 }
 
 struct Workspace {
     ghostty: PathBuf,
     endpoint: PathBuf,
+    layout_path: Option<PathBuf>,
     browser: Client,
-    primary: u64,
+    master: Session,
     message: Option<String>,
-    label: String,
+    heading: session_header::Heading,
+    open_task: Option<u64>,
+    archive_session: Option<bool>,
     codex: Option<chat::ChatPanel>,
     show_chat: bool,
     sign_in: bool,
-    acp: bool,
-    imported: bool,
+    terminal_history: bool,
+    controls: session_controls::Controls,
 }
 
 impl Workspace {
-    fn split(&mut self) -> Result<Pane> {
+    fn split(&mut self) -> Result<(u64, Pane)> {
         match self.browser.call(Action::OpenShell {
-            parent: self.primary,
+            parent: self.master.id,
         })? {
-            Reply::Started(shell) => Pane::attach(&self.ghostty, &self.endpoint, shell.id),
+            Reply::Started(shell) if shell.shell_of(&self.master) => Ok((
+                shell.id,
+                Pane::shell(&self.ghostty, &self.endpoint, &shell)?,
+            )),
             Reply::Error(error) => bail!("{error}"),
             _ => bail!("Could not open a project shell"),
         }
     }
 
-    fn codex_terminal(&mut self) -> Result<Pane> {
+    fn master_terminal(&mut self) -> Result<Pane> {
         match self.browser.call(Action::OpenCodexTerminal {
-            session: self.primary,
+            session: self.master.id,
         })? {
-            Reply::Started(session) => Pane::attach(&self.ghostty, &self.endpoint, session.id),
+            Reply::Started(session) => self.attach_cli(&session),
             Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not open the Codex terminal"),
+            _ => bail!("Could not open the agent terminal"),
         }
     }
 }
@@ -398,11 +484,24 @@ impl Workspace {
 struct Window {
     primary: Pane,
     shells: Vec<Pane>,
-    maximized: Option<u64>,
+    layout: Tree,
+    active_pane: PaneId,
+    focus_pane: Option<PaneId>,
+    maximized: Option<PaneId>,
     workspace: Option<Workspace>,
 }
 
 impl Window {
+    fn suspend_input(&mut self) {
+        for pane in std::iter::once(&mut self.primary).chain(&mut self.shells) {
+            if let Some(live) = &mut pane.live
+                && live.input.is_some()
+            {
+                pane.message = live.release().err().map(|error| error.to_string());
+            }
+        }
+    }
+
     fn open(ghostty: &Path, endpoint: &Path, sessions: &[Session], requested: u64) -> Result<Self> {
         let session = sessions
             .iter()
@@ -411,102 +510,283 @@ impl Window {
         let primary = session.parent.unwrap_or(requested);
         let session = sessions
             .iter()
-            .find(|session| session.id == primary)
+            .find(|session| session.id == primary && session.parent.is_none())
             .context("Unknown primary session")?;
         let codex = session
             .has_chat()
-            .then(|| chat::ChatPanel::new(session.acp));
-        let label = session.label.clone().unwrap_or_else(|| {
-            session.codex_profile.as_ref().map_or_else(
-                || session.folder.display().to_string(),
-                |profile| format!("Codex · {profile}"),
-            )
-        });
-        let show_chat = codex.is_some();
+            .then(|| chat::ChatPanel::new(session.terminal_history()));
+        let open_shells = sessions
+            .iter()
+            .filter(|row| row.shell_of(session) && !row.ended);
+        let show_chat = !session.opens_terminal() && open_shells.clone().next().is_none();
         let first = if show_chat {
             Pane::new(unsafe { Terminal::load(ghostty, 80, 24)? }, None)?
         } else {
-            Pane::attach(ghostty, endpoint, primary)?
+            Pane::attach(ghostty, endpoint, session)?
         };
-        let shells = sessions
-            .iter()
-            .filter(|session| session.parent == Some(primary) && !session.ended)
-            .map(|session| Pane::attach(ghostty, endpoint, session.id))
+        let shells = open_shells
+            .map(|session| Pane::shell(ghostty, endpoint, session))
             .collect::<Result<Vec<_>>>()?;
+        let layout_path = terminal_layout::preference_path(endpoint, primary);
+        let shell_ids: Vec<_> = shells
+            .iter()
+            .filter_map(|pane| pane.live.as_ref().map(|live| live.session))
+            .collect();
+        let layout = Tree::load(layout_path.as_deref(), &shell_ids);
         Ok(Self {
             primary: first,
             shells,
+            layout,
+            active_pane: PaneId::Primary,
+            focus_pane: None,
             maximized: None,
             workspace: Some(Workspace {
                 ghostty: ghostty.to_path_buf(),
                 endpoint: endpoint.to_path_buf(),
+                layout_path,
                 browser: Client::connect(endpoint)?,
-                primary,
+                master: session.clone(),
                 message: None,
-                label,
+                heading: session_header::Heading::local(
+                    session,
+                    &Default::default(),
+                    &Default::default(),
+                ),
+                open_task: None,
+                archive_session: None,
                 codex,
                 show_chat,
                 sign_in: session.sign_in,
-                acp: session.acp,
-                imported: session.imported.is_some() && session.codex_profile.is_none(),
+                terminal_history: session.terminal_history(),
+                controls: Default::default(),
             }),
         })
     }
 
+    /// Enter the existing CLI when it is available. A second window or a
+    /// paired device may already have the keyboard, so acquire only once.
+    fn focus_cli(&mut self) {
+        let Some(workspace) = self
+            .workspace
+            .as_mut()
+            .filter(|workspace| workspace.terminal_history && !workspace.master.ended)
+        else {
+            return;
+        };
+        let Some(live) = self.primary.live.as_mut().filter(|live| !live.ended) else {
+            return;
+        };
+        workspace.show_chat = false;
+        self.maximized = None;
+        self.active_pane = PaneId::Primary;
+        if live.input.is_none() {
+            self.primary.message = live.take_input().err().map(|error| error.to_string());
+        }
+        if live.input.is_some() {
+            self.focus_pane = Some(PaneId::Primary);
+        }
+    }
+
     fn show_panes(&mut self, ui: &mut egui::Ui) {
         let viewport = ui.available_rect_before_wrap();
-        ui.allocate_rect(viewport, egui::Sense::hover());
-        if self.shells.is_empty() {
-            self.maximized = None;
-            self.primary.show(ui, viewport, 0, None);
+        if viewport.width() <= 0.0 || viewport.height() <= 0.0 {
             return;
         }
-        if let Some(maximized) = self.maximized {
-            if let Some((index, pane)) = std::iter::once(&mut self.primary)
-                .chain(&mut self.shells)
-                .enumerate()
-                .find(|(_, pane)| {
-                    pane.live
-                        .as_ref()
-                        .is_some_and(|live| live.session == maximized)
-                })
-            {
-                if pane.show(ui, viewport, index, Some(PaneSizeAction::Restore)) {
-                    self.maximized = None;
-                    ui.ctx().request_repaint();
-                }
-                return;
-            }
+        ui.allocate_rect(viewport, egui::Sense::hover());
+        let Some(workspace) = &self.workspace else {
+            self.primary.show(ui, viewport, None);
+            return;
+        };
+        if self.maximized.is_some()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.focus_pane = self.maximized;
             self.maximized = None;
         }
-        let total = self.shells.len() + 1;
-        let columns = if viewport.width() >= 1_150.0 && total > 4 {
-            3
+        let can_split = self.maximized.is_none()
+            && !workspace.sign_in
+            && !self.primary.ended()
+            && self.shells.len() + 1 < terminal_layout::MAX_PANES;
+        let can_zoom = !self.shells.is_empty();
+        let geometry = if let Some(id) = self.maximized {
+            terminal_layout::Geometry {
+                panes: vec![(id, viewport)],
+                saved_change: false,
+            }
         } else {
-            2
+            self.layout.geometry(ui, viewport, workspace.master.id)
         };
-        let rows = total.div_ceil(columns);
-        let gap = ui.spacing().item_spacing;
-        let height = (viewport.height() - gap.y * rows.saturating_sub(1) as f32) / rows as f32;
-        for (index, pane) in std::iter::once(&mut self.primary)
-            .chain(&mut self.shells)
-            .enumerate()
-        {
-            let row = index / columns;
-            let column = index % columns;
-            let row_columns = (total - row * columns).min(columns);
-            let width = (viewport.width() - gap.x * (row_columns - 1) as f32) / row_columns as f32;
-            let corner = viewport.min
-                + egui::vec2(
-                    column as f32 * (width + gap.x),
-                    row as f32 * (height + gap.y),
-                );
-            let rect =
-                egui::Rect::from_min_size(corner, egui::vec2(width.max(1.0), height.max(1.0)));
-            if pane.show(ui, rect, index, Some(PaneSizeAction::Maximize)) {
-                self.maximized = pane.live.as_ref().map(|live| live.session);
+        let press = ui.input(|input| {
+            input
+                .pointer
+                .press_origin()
+                .filter(|_| input.pointer.any_pressed())
+        });
+        if let Some((id, _)) = press.and_then(|point| {
+            geometry
+                .panes
+                .iter()
+                .find(|(_, bounds)| bounds.contains(point))
+        }) {
+            self.active_pane = *id;
+        }
+        let mut command = None;
+        for (id, bounds) in geometry.panes {
+            let (index, pane) = match id {
+                PaneId::Primary => (0, &mut self.primary),
+                PaneId::Shell(session) => {
+                    let Some((index, pane)) =
+                        self.shells.iter_mut().enumerate().find(|(_, pane)| {
+                            pane.live
+                                .as_ref()
+                                .is_some_and(|live| live.session == session)
+                        })
+                    else {
+                        continue;
+                    };
+                    (index + 1, pane)
+                }
+            };
+            let active = self.active_pane == id;
+            let focus = self.focus_pane == Some(id);
+            if focus {
+                self.focus_pane = None;
+            }
+            let zoom = if self.maximized == Some(id) {
+                Some(PaneCommand::Restore)
+            } else if can_zoom {
+                Some(PaneCommand::Maximize)
+            } else {
+                None
+            };
+            let controls = active.then_some(PaneControls {
+                split: can_split,
+                zoom,
+                close: matches!(id, PaneId::Shell(_)),
+            });
+            let (focused, action) = pane.show(
+                ui,
+                bounds,
+                Some(PaneView {
+                    master_title: (index == 0 && workspace.codex.is_some()).then(|| {
+                        workspace
+                            .heading
+                            .terminal_title()
+                            .unwrap_or("Agent terminal")
+                    }),
+                    index,
+                    active,
+                    focus,
+                    zoom,
+                    controls,
+                }),
+            );
+            if focused && press.is_none() && !active {
+                self.active_pane = id;
                 ui.ctx().request_repaint();
             }
+            if let Some(action) = action {
+                command = Some((id, action));
+            }
+        }
+        let mut save = geometry.saved_change;
+        if let Some((id, command)) = command {
+            save |= self.terminal_command(id, command);
+            ui.ctx().request_repaint();
+        }
+        if save {
+            self.save_layout();
+        }
+    }
+
+    fn terminal_command(&mut self, id: PaneId, command: PaneCommand) -> bool {
+        let Some(workspace) = &mut self.workspace else {
+            return false;
+        };
+        match command {
+            PaneCommand::Split(axis) => match workspace.split() {
+                Ok((shell, mut pane)) => {
+                    // This local split was explicitly requested. Existing
+                    // shells discovered from other views keep their writer.
+                    if let Some(live) = &mut pane.live {
+                        pane.message = live.take_input().err().map(|error| error.to_string());
+                    }
+                    self.layout.split(id, shell, axis);
+                    self.shells.push(pane);
+                    self.active_pane = PaneId::Shell(shell);
+                    self.focus_pane = Some(self.active_pane);
+                    workspace.message = None;
+                    true
+                }
+                Err(error) => {
+                    workspace.message = Some(error.to_string());
+                    false
+                }
+            },
+            PaneCommand::Maximize | PaneCommand::Restore => {
+                self.maximized = matches!(command, PaneCommand::Maximize).then_some(id);
+                self.active_pane = id;
+                self.focus_pane = Some(id);
+                false
+            }
+            PaneCommand::Close => {
+                let PaneId::Shell(shell) = id else {
+                    return false;
+                };
+                let Some(live) = self
+                    .shells
+                    .iter_mut()
+                    .filter_map(|pane| pane.live.as_mut())
+                    .find(|live| live.session == shell)
+                else {
+                    return false;
+                };
+                match live.stop() {
+                    Ok(()) => {
+                        workspace.message = None;
+                        self.forget_shell(shell);
+                        self.focus_pane = Some(self.active_pane);
+                        true
+                    }
+                    Err(error) => {
+                        workspace.message = Some(error.to_string());
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    fn forget_shell(&mut self, shell: u64) {
+        let id = PaneId::Shell(shell);
+        self.shells
+            .retain(|pane| pane.live.as_ref().is_none_or(|live| live.session != shell));
+        self.layout.remove_shell(shell);
+        if self.active_pane == id {
+            self.active_pane = PaneId::Primary;
+        }
+        if self.maximized == Some(id) {
+            self.maximized = None;
+        }
+        if self.focus_pane == Some(id) {
+            self.focus_pane = None;
+        }
+        if self.shells.is_empty()
+            && let Some(workspace) = &mut self.workspace
+            && workspace.terminal_history
+            && (workspace.master.ended || self.primary.ended())
+        {
+            workspace.show_chat = true;
+            workspace.message = None;
+        }
+    }
+
+    fn save_layout(&mut self) {
+        if let Some(workspace) = &mut self.workspace
+            && let Some(path) = &workspace.layout_path
+            && let Err(error) = self.layout.save(path)
+        {
+            workspace.message = Some(format!("Could not save the terminal layout: {error}"));
         }
     }
 }
@@ -516,179 +796,140 @@ impl eframe::App for Window {
         if let Some(workspace) = &mut self.workspace
             && let Some(chat) = &mut workspace.codex
         {
-            chat.refresh(ctx, &mut workspace.browser, workspace.primary);
+            chat.refresh(ctx, &mut workspace.browser, workspace.master.id);
         }
         self.primary.refresh(ctx);
         for pane in &mut self.shells {
             pane.refresh(ctx);
         }
-        self.shells.retain(|pane| !pane.ended());
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let ended: Vec<_> = self
+            .shells
+            .iter()
+            .filter_map(|pane| {
+                pane.live
+                    .as_ref()
+                    .filter(|live| live.ended)
+                    .map(|live| live.session)
+            })
+            .collect();
+        if !ended.is_empty() {
+            for shell in ended {
+                self.forget_shell(shell);
+            }
+            self.save_layout();
+        }
+        let mut resumed = None;
+        togle_native_terminal::ui::agent_pane(ctx).show(ctx, |ui| {
             if let Some(workspace) = &mut self.workspace {
-                if workspace.codex.is_some() {
+                if self.primary.ended() {
+                    workspace.heading.stopped();
+                }
+                workspace.session_header(ui, self.primary.live.as_mut());
+                if workspace.codex.is_some() && workspace.master.background_job.is_none() {
                     let waiting = workspace.codex.as_ref().map_or(0, chat::ChatPanel::pending);
                     let label = if waiting > 0 {
                         format!("Chat · {waiting}")
                     } else {
                         "Chat".into()
                     };
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.selectable_label(workspace.show_chat, label).clicked() {
                             workspace.show_chat = true;
                         }
-                        if ui
-                            .selectable_label(
-                                !workspace.show_chat,
-                                if workspace.imported {
-                                    "Project terminal"
-                                } else {
-                                    "Terminal"
-                                },
-                            )
+                        let terminal = egui::Button::selectable(!workspace.show_chat, "Terminal");
+                        let attached = self.primary.live.is_some() || !self.shells.is_empty();
+                        let explains = workspace.master.outside.is_some();
+                        if ui.add_enabled(attached || explains, terminal)
+                            .on_disabled_hover_text("No terminal is attached. Continue the saved conversation when available.")
                             .clicked()
                         {
-                            if self.primary.live.as_ref().is_none_or(|live| live.ended) {
-                                match workspace.codex_terminal() {
-                                    Ok(pane) => {
-                                        self.primary = pane;
-                                        workspace.show_chat = false;
-                                        workspace.message = None;
-                                    }
-                                    Err(error) => workspace.message = Some(error.to_string()),
-                                }
-                            } else {
-                                workspace.show_chat = false;
-                            }
+                            workspace.show_chat = false;
+                            self.focus_pane = Some(self.active_pane);
                         }
-                        if workspace.acp && ui.button("Stop agent").clicked() {
-                            workspace.message = match workspace.browser.call(Action::StopAcp {
-                                session: workspace.primary,
-                            }) {
-                                Ok(Reply::Ok) => None,
-                                Ok(Reply::Error(error)) => Some(error),
-                                _ => Some("Could not stop this agent".into()),
-                            };
-                        }
-                        if !workspace.acp
-                            && !workspace.imported
-                            && let Some(chat) = &mut workspace.codex
-                            && let Some(error) =
-                                chat.yolo_control(ui, &mut workspace.browser, workspace.primary)
+                        if workspace.terminal_history
+                            && let Some(live) =
+                                self.primary.live.as_mut().filter(|live| !live.ended)
                         {
-                            workspace.message = Some(error);
+                            workspace.finish_confirmation(ui, live);
                         }
                     });
                 }
+                workspace.control_notice(ui, self.primary.ended());
                 if workspace.show_chat
                     && let Some(chat) = &mut workspace.codex
                 {
                     if let Some(message) = &workspace.message {
                         ui.label(message);
                     }
-                    chat.show(
-                        ui,
-                        &mut workspace.browser,
-                        workspace.primary,
-                        &workspace.label,
-                    );
+                    chat.show(ui, &mut workspace.browser, &workspace.master, None);
+                    resumed = chat.take_resumed_cli();
+                    let attached = self.primary.live.is_some() || !self.shells.is_empty();
+                    if chat.take_open_terminal() && attached {
+                        workspace.show_chat = false;
+                        self.focus_pane = Some(self.active_pane);
+                        ctx.request_repaint();
+                    }
                     return;
                 }
                 if let Some(chat) = &mut workspace.codex {
-                    chat.cancel_dictation(&mut workspace.browser, workspace.primary);
-                }
-                if ui
-                    .add_enabled(
-                        !workspace.sign_in && !self.primary.ended() && self.shells.len() < 5,
-                        egui::Button::new("Split terminal"),
-                    )
-                    .clicked()
-                {
-                    match workspace.split() {
-                        Ok(pane) => {
-                            self.shells.push(pane);
-                            workspace.message = None;
-                        }
-                        Err(error) => workspace.message = Some(error.to_string()),
-                    }
+                    chat.cancel_dictation(&mut workspace.browser, workspace.master.id);
+                    chat.show_usage(ui);
                 }
                 if let Some(message) = &workspace.message {
                     ui.label(message);
                 }
+                if workspace.master.outside.is_some()
+                    && self.primary.live.is_none()
+                    && self.shells.is_empty()
+                    && let Some(chat) = &mut workspace.codex
+                {
+                    chat.show_without_terminal(ui, &mut workspace.browser, &workspace.master);
+                    resumed = chat.take_resumed_cli();
+                    return;
+                }
             }
             self.show_panes(ui);
         });
+        // Attach the returned master before the next launcher poll. A second
+        // lookup on the following frame could select a different process.
+        if let Some(started) = resumed
+            && let Some(workspace) = &mut self.workspace
+        {
+            match workspace.attach_cli(&started) {
+                Ok(pane) => {
+                    self.primary = pane;
+                    workspace.message = None;
+                    self.focus_cli();
+                }
+                Err(error) => workspace.message = Some(error.to_string()),
+            }
+        }
     }
 }
 
 fn input_bytes(ctx: &egui::Context, composing: &mut bool) -> Result<Vec<u8>> {
     ctx.input(|input| {
-        let mut bytes = Vec::new();
-        let ime = *composing
-            || input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Preedit(_))
-                )
-            });
-        for event in &input.events {
-            match event {
-                egui::Event::Ime(egui::ImeEvent::Preedit(text)) => *composing = !text.is_empty(),
-                egui::Event::Ime(egui::ImeEvent::Disabled) => *composing = false,
-                egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
-                    *composing = false;
-                    if !text.chars().any(char::is_control) {
-                        bytes.extend(text.bytes());
-                    }
-                }
-                egui::Event::Text(text) if !ime && !text.chars().any(char::is_control) => {
-                    bytes.extend(text.bytes())
-                }
-                egui::Event::Paste(text) => {
-                    anyhow::ensure!(
-                        !text.chars().any(char::is_control),
-                        "Paste one line of plain text into this terminal."
-                    );
-                    bytes.extend(text.bytes());
-                }
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if !ime => {
-                    let keys: &[u8] = match key {
-                        Key::Enter => b"\r",
-                        Key::Backspace => b"\x7f",
-                        Key::Tab => b"\t",
-                        Key::Escape => b"\x1b",
-                        Key::ArrowUp => b"\x1b[A",
-                        Key::ArrowDown => b"\x1b[B",
-                        Key::ArrowRight => b"\x1b[C",
-                        Key::ArrowLeft => b"\x1b[D",
-                        Key::C if modifiers.ctrl && !modifiers.shift => b"\x03",
-                        _ => b"",
-                    };
-                    bytes.extend(keys);
-                }
-                _ => {}
-            }
-        }
-        anyhow::ensure!(
-            bytes.len() <= togle_session::INPUT_BYTES,
-            "Paste up to 4 KB at a time."
-        );
-        Ok(bytes)
+        togle_native_terminal::keyboard::capture(&input.events, composing, &mut Default::default())
+            .map(String::into_bytes)
     })
 }
 
 fn main() -> Result<()> {
-    let args = std::env::args_os().skip(1);
-    #[cfg(unix)]
-    let mut args = args.peekable();
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--licenses") {
+        print!("{}", togle_native_terminal::theme::FONT_LICENSES);
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    let mut release_identity = None;
     #[cfg(unix)]
     let bundled = match args.peek() {
         #[cfg(target_os = "macos")]
-        None => Some(macos_bundle::launch_arguments()?),
+        None => {
+            let (args, update, identity) = macos_bundle::launch_arguments()?;
+            release_identity = identity;
+            Some((args, update))
+        }
         Some(mode) if mode == "dev-workspace" => {
             args.next();
             Some(unix_dev::launch_arguments(&mut args)?)
@@ -696,16 +937,23 @@ fn main() -> Result<()> {
         _ => None,
     };
     #[cfg(unix)]
-    let args = args.chain(bundled.iter().flat_map(|(args, _)| args.iter().cloned()));
+    let mut args = args.chain(bundled.iter().flat_map(|(args, _)| args.iter().cloned()));
     #[cfg(unix)]
     let update_record = bundled.as_ref().map(|(_, update)| update.record.clone());
     #[cfg(not(unix))]
     let update_record = None;
-    let mut args = args;
     let ghostty = args.next().map(PathBuf::from).context(
         "Usage: togle-native-terminal <Ghostty library> <workspace endpoint | replay recording.json [allow|refuse] | attach endpoint session>",
     )?;
     let mode = args.next().context("Choose workspace, replay or attach")?;
+    #[cfg(windows)]
+    if mode == "check-reload" {
+        // Warm the new image and verify the staged ABI without creating a
+        // window, connecting to the host or touching the user's workspace.
+        anyhow::ensure!(args.next().is_none(), "Unexpected reload check arguments");
+        let _terminal = unsafe { Terminal::load(&ghostty, 80, 24)? };
+        return Ok(());
+    }
     #[cfg(windows)]
     if mode == "check-desktop" {
         return check_desktop(&ghostty, args);
@@ -731,6 +979,9 @@ fn main() -> Result<()> {
             Box::new(Window {
                 primary: Pane::new(terminal, None)?,
                 shells: Vec::new(),
+                layout: Tree::default(),
+                active_pane: PaneId::Primary,
+                focus_pane: None,
                 maximized: None,
                 workspace: None,
             })
@@ -750,18 +1001,31 @@ fn main() -> Result<()> {
         }
         _ => bail!("Choose workspace, replay or attach"),
     };
+    let (app_id, app_title) = ("app.togle.native.dev", "Togle Native Dev");
+    #[cfg(target_os = "macos")]
+    let (app_id, app_title) = release_identity
+        .map(|identity| (identity.app_id, identity.app_title))
+        .unwrap_or((app_id, app_title));
+    let viewport = egui::ViewportBuilder::default().with_app_id(app_id);
+    let viewport = if mode == "workspace" {
+        #[cfg(windows)]
+        let viewport = viewport.with_decorations(false).with_has_shadow(true);
+        viewport
+            .with_inner_size([960.0, 820.0])
+            .with_min_inner_size([400.0, 420.0])
+    } else {
+        viewport.with_inner_size([830.0, 580.0])
+    };
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([830.0, 580.0])
-            .with_app_id("app.togle.native.dev"),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
-        "Togle Native Dev",
+        app_title,
         options,
         Box::new(move |context| {
-            togle_native_terminal::theme::apply(&context.egui_ctx);
+            togle_native_terminal::theme::apply_desktop(&context.egui_ctx);
             Ok(app)
         }),
     )
@@ -836,11 +1100,14 @@ fn check_desktop(ghostty: &Path, mut args: impl Iterator<Item = std::ffi::OsStri
     }
 }
 
+mod agent_group;
 mod chat;
 #[cfg(target_os = "linux")]
 mod desktop_linux;
 #[cfg(target_os = "macos")]
 mod desktop_macos;
+#[cfg(any(windows, target_os = "macos"))]
+mod desktop_motion;
 mod devices;
 mod geni;
 mod host_update;
@@ -849,10 +1116,15 @@ mod launcher;
 #[cfg(target_os = "macos")]
 mod macos_bundle;
 mod meetings;
+mod pane_input;
+mod pane_sync;
 mod quick_task;
 mod screenshot;
 mod services;
+mod session_controls;
+mod session_header;
 mod tasks;
+mod terminal_layout;
 #[cfg(windows)]
 mod tray;
 #[cfg(unix)]

@@ -8,6 +8,7 @@ import { studioReview } from '@shared/microphone-link'
 import { desktopHandoff } from '@shared/reach'
 import { readSetting, settingPatch } from '@shared/geni-settings'
 import { externalUrl } from '@shared/links'
+import { taskAssignment } from '@shared/task-list'
 import { speakerReview } from './speaker-review'
 import { playVoiceClip } from '../audio/playback'
 import { deviceReview } from './device-review'
@@ -44,7 +45,7 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
     return { ...details, label: 'Continue', run: ({ client, nav, setOpen }) => {
       if (route.kind === 'page') client.replace(route.value)
       else if (route.kind === 'meeting') client.meeting(route.id)
-      else { client.back(); setOpen(false); if (route.kind === 'agents') nav.openTask(''); else nav.openTodo() }
+      else { client.back(); setOpen(false); if (route.kind === 'agents') nav.openTask('', {view:'session'}); else nav.openTodo() }
     } }
   }
   const value = (key: string) => String(f[key] ?? '')
@@ -66,7 +67,7 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
     ({ title, target, detail: description, label, danger, run, refreshed: true })
   const go = (run: NonNullable<ReviewPlan['run']>, label = 'Continue in Togle', description = detail): ReviewPlan =>
     ({ title, target, detail: description, label, run })
-  const openSession = () => go(({ openTask }) => openTask(target?.id || ''), target ? 'Open session' : 'Open Agents')
+  const openSession = () => go(({ openTask }) => openTask(target?.id || '', target ? undefined : {view:'session'}), target ? 'Open session' : 'Open Agents')
   const openCall = () => go(({ nav, setOpen }) => {
     setOpen(false)
     if (callId) nav.openCall(callId)
@@ -160,7 +161,7 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
     }
     case 'session.subscribe': return go(m => m.openTask(id, { view: 'cards' }), 'Follow in Chat', detail)
     case 'session.unsubscribe': return go(m => m.openTask('', { view: 'list' }), 'Leave conversation',
-      detail + '\nReturn to the Agents list. The agent will keep working.')
+      detail + '\nReturn to the task list. The agent will keep working.')
     case 'session.open':
     case 'assignment.send': return openSession()
     case 'outbox.enqueue':
@@ -193,7 +194,12 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
     }
     case 'queue.takeBack': {
       if (!local || !target?.online || target.runner !== 'claude' || target.requests.length || target.state === 'waiting') return openSession()
+      // A queue may only be removed if the session has a task composer to receive it.
+      const canRestore = async () => (await api.todoList()).items.some(item =>
+        !item.done && taskAssignment(item, view.work?.links) === key)
+      if (!await canRestore()) return openSession()
       return apply(async m => {
+        required(await canRestore())
         const words = await api.takeBackRunnerQueue(key)
         restoreTaskDraft(key, words)
         m.openTask(id, { view: 'cards' })
@@ -525,7 +531,7 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
       f.paused ? 'Pause Togle shortcuts on this desktop for 30 seconds.' : 'Turn Togle shortcuts back on now.')
     case 'shortcut.answer': return f.choice === 'change' || f.choice === 'keep' ?
       apply(() => api.answerKeysNotice(f.choice === 'change' ? 'change' : 'keep')) : settings('keys')
-    case 'notice.open': return go(() => api.openTaskFromNotice(id), 'Open in Agents')
+    case 'notice.open': return go(() => api.openTaskFromNotice(id), 'Open in Tasks')
     case 'notice.dismiss': return apply(() => api.dismissTaskNotice(id), 'Dismiss notice', false, id)
     case 'app.checkUpdate': return apply(() => api.checkForUpdates())
     case 'app.install': {

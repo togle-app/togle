@@ -13,6 +13,7 @@ import { channelAddress, defaultDataFolder, readSecret } from '../channel/paths'
 import { runCli } from './togle'
 import { checkHostIsolation } from '../headless/isolation'
 import { commandName, devBuild, productName } from '../release-channel'
+import { selectTerminalAgents } from '../dev-agents'
 import type { AccountConfig } from '../account-config'
 import { StudioAccount } from '../reach/studio-account'
 
@@ -33,6 +34,7 @@ type HostStatus = {
   name: string
   version?: string
   devRevision?: string
+  terminalAgents?: boolean
   folder?: string
   shareSubfolders?: boolean
   shareTerminalSessions?: boolean
@@ -64,6 +66,7 @@ function status(host: HostStatus) {
   say(`${productName} is running on ${host.name}.`)
   if (host.version && !host.devRevision) say(`Host version: ${host.version}`)
   if (host.devRevision) say(`Dev build: ${host.devRevision}`)
+  if (host.terminalAgents !== undefined) say(host.terminalAgents ? 'Agents: terminal sessions and sign-ins' : 'Agents: separate Dev sessions and sign-ins')
   let connection = 'waiting to pair'
   if (host.online) connection = 'connected'
   else if (host.standing === 'member') {
@@ -324,6 +327,21 @@ async function addDevice(): Promise<void> {
   }
 }
 
+async function stopIdleDevHost(): Promise<boolean> {
+  try {
+    const result = await request<{ busy: boolean }>('host-dev-handoff')
+    if (result.busy) return false
+    for (let attempt = 0; attempt < 80; attempt++) {
+      await wait(100)
+      await request('host-status', {}, 500).catch(error => { if (!changing(error)) throw error })
+    }
+    throw new Error('The old Dev host did not stop in time.')
+  } catch (error) {
+    if (!(error instanceof ChannelUnavailable)) throw error
+    return true
+  }
+}
+
 async function main([command, ...args]: string[]) {
   if (!command) return setup()
   if (command === 'setup' && !args.length) return setup(true)
@@ -333,18 +351,18 @@ async function main([command, ...args]: string[]) {
   if (command === 'status' && !args.length) return status(await checkIncomingHost(await request<HostStatus>('host-status')))
   if (command === 'dev-handoff' && devBuild && !args.length) {
     // Only a Dev host knows this request. A busy host stays up with all of its sessions intact.
-    try {
-      const result = await request<{ busy: boolean }>('host-dev-handoff')
-      if (result.busy) { process.exitCode = 75; return }
-      for (let attempt = 0; attempt < 80; attempt++) {
-        await wait(100)
-        await request('host-status', {}, 500).catch(error => { if (!changing(error)) throw error })
-      }
-      throw new Error('The old Dev host did not stop in time.')
-    } catch (error) {
-      if (!(error instanceof ChannelUnavailable)) throw error
-    }
+    if (!await stopIdleDevHost()) process.exitCode = 75
     return
+  }
+  if (command === 'agent-homes' && devBuild && args.length === 1 && ['terminal', 'isolated'].includes(args[0])) {
+    const terminal = args[0] === 'terminal'
+    const current = await runningHost()
+    if (current.terminalAgents === terminal) return status(current)
+    if (!await stopIdleDevHost()) throw new Error('The Dev host is busy. Try again when its tasks are idle.')
+    selectTerminalAgents(data, terminal)
+    const next = await runningHost()
+    if (next.terminalAgents !== terminal) throw new Error('Check the running Dev build and try again.')
+    return status(next)
   }
   if (command === 'update' && devBuild) return say('In your checkout, run npm run dev:vps -- <ssh-alias> to update this Dev host.')
   if (command === 'update' && (!args.length || (args.length === 1 && ['--check', '--when-idle'].includes(args[0])))) {
@@ -466,7 +484,9 @@ async function main([command, ...args]: string[]) {
 ${commandName} setup                  Set up or change this server
 ${commandName} start                  Start Togle in the background
 ${commandName} status                 Check if Togle is running and paired
-${devBuild ? 'npm run dev:vps -- <ssh-alias>    Sync this host from your checkout' : `${commandName} update [--check|--when-idle]\n                                   Check or install a signed host update`}
+${devBuild ? `npm run dev:vps -- <ssh-alias>    Sync this host from your checkout
+${commandName} agent-homes terminal|isolated
+                                   Use the terminal’s live sign-ins and sessions or separate Dev profiles. Shared folders still apply.` : `${commandName} update [--check|--when-idle]\n                                   Check or install a signed host update`}
 ${commandName} shutdown               Shut down the background host
 ${commandName} pair                   Pair with your managing computer
 ${commandName} add-device             Invite a device and share this host’s access

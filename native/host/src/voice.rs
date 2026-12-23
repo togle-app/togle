@@ -176,6 +176,11 @@ impl Voice {
         {
             playback.stop.store(true, Ordering::Release);
         }
+        self.release(client);
+    }
+
+    /// Ends every recording and dictation that this window started.
+    pub fn release(&self, client: u64) {
         if let Some(recording) = &self.recording
             && recording.owner == client
         {
@@ -496,6 +501,10 @@ impl Voice {
         Ok(())
     }
 
+    pub(crate) fn recording_meeting(&self) -> Option<u64> {
+        self.recording.as_ref().map(|recording| recording.meeting)
+    }
+
     pub fn status(&mut self, client: u64, meeting: u64) -> Result<MeetingAudio> {
         self.tick();
         let active = self.recording.as_ref().filter(|r| r.meeting == meeting);
@@ -646,6 +655,38 @@ fn wav(path: &Path, scope: Scope, key: &Key) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releasing_the_microphone_ends_only_this_windows_capture() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut voice = Voice::new(directory.path().into());
+        let control = Arc::new(AtomicU64::new(0));
+        let (_recording, result) = mpsc::sync_channel(1);
+        voice.recording = Some(Recording {
+            owner: 2,
+            meeting: 5,
+            clip: Arc::new(AtomicU64::new(1)),
+            control: control.clone(),
+            result,
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let (_playing, result) = mpsc::sync_channel(1);
+        voice.playback = Some(Playback {
+            owner: 2,
+            meeting: 5,
+            clip: 1,
+            stop: stop.clone(),
+            result,
+        });
+        voice.release(3);
+        assert!(!capture_stopped(control.load(Ordering::Acquire)));
+        voice.release(2);
+        assert!(capture_stopped(control.load(Ordering::Acquire)));
+        assert!(!stop.load(Ordering::Acquire));
+        voice.disconnect(2);
+        assert!(stop.load(Ordering::Acquire));
+        Ok(())
+    }
 
     #[test]
     fn cancelled_dictation_cannot_upload_and_keeps_the_microphone_until_drained() -> Result<()> {

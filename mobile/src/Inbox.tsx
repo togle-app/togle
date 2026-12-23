@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {BackHandler, Clipboard, ScrollView, Text, TextInput, View} from 'react-native';
+import {StickyMessages, useTurnScroll} from './StickyTurn';
+import {Animated, BackHandler, Clipboard, ScrollView, Text, TextInput, View} from 'react-native';
 import {geniDate, geniError, type GeniSnapshot} from '../../src/shared/geni';
 import type {TeamAgent} from '../../src/shared/geni-team';
 import {activeDiscussion, linkedTodo, memberName, taskLinks, teamStatus, type DiscussionTurn, type InboxItem} from '../../src/shared/work';
@@ -15,7 +16,7 @@ function Discussion({view,member,item}:{view:GeniSnapshot;member:TeamAgent;item?
   const open = useOpenSource();
   const keyboard = useKeyboardSpace();
   const gutter = useGutter();
-  const {label,service,worker,schedule,status} = teamStatus(view,member);
+  const {label,service,worker,schedule,status,problem:checkProblem,reviewed} = teamStatus(view,member);
   const thread = item?.id;
   const key = thread || member.id;
   const [draft,setDraft] = useState(() => client.inboxDraft(key));
@@ -24,6 +25,7 @@ function Discussion({view,member,item}:{view:GeniSnapshot;member:TeamAgent;item?
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const log = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const bottom = useRef(true);
+  const {pin, scrollProps} = useTurnScroll(key,bottom,30);
   const active = activeDiscussion(view,{member:member.id,thread});
   const checking = view.runs.find(r => r.teamId === member.id && !r.discussion &&
     ['working','sending','waiting','unknown'].includes(r.status) && !r.seen);
@@ -68,23 +70,23 @@ function Discussion({view,member,item}:{view:GeniSnapshot;member:TeamAgent;item?
       {schedule && <Glyph label="View schedule" icon="clock" onPress={() =>
         work.follow({page:'tasks',filter:'Scheduled',job:schedule.id})}/>}
     </View>
-    <ScrollView style={s.fill} ref={log} accessibilityLabel="Conversation" keyboardShouldPersistTaps="handled"
-      onScroll={event => {
-        const {contentSize,layoutMeasurement,contentOffset} = event.nativeEvent;
-        bottom.current = contentSize.height-layoutMeasurement.height-contentOffset.y < 30;
-      }} scrollEventThrottle={100} onContentSizeChange={() => {if (bottom.current) log.current?.scrollToEnd({animated:false});}}
+    <Animated.ScrollView style={s.fill} ref={log} accessibilityLabel="Conversation" keyboardShouldPersistTaps="handled"
+      {...scrollProps} onContentSizeChange={() => {if (bottom.current) log.current?.scrollToEnd({animated:false});}}
       contentContainerStyle={[g.stack,{paddingVertical:12}]}>
       {!item && <View style={g.tight}>
         {updates.length ? updates.map(row => <Item title={row.title} key={row.id} icon="geniExternal"
           onPress={() => work.follow({page:'inbox',member:member.id,thread:row.id})}/>) :
-          <Text style={s.secondary}>No open updates. Ask a question or check for new activity.</Text>}
+          !checking && !checkProblem && <Text style={s.secondary}>{reviewed ?
+            'No open updates. Ask a question or check for new activity.' :
+            'Run the first check to see what needs your attention.'}</Text>}
+        {!!checkProblem && !checking && <Text style={s.error} accessibilityRole="alert">{checkProblem}</Text>}
         <View style={g.wrap}>
           <Chip label={checking ? 'Checking…' : 'Run now'} icon="play" disabled={locked || !!checking}
             onPress={() => void client.change({op:'team-run',id:member.id},view.epoch,true)}/>
           {member.billing === 'api' && <Text style={s.meta}>Uses your API account.</Text>}
         </View>
       </View>}
-      {turns?.map(turn => {
+      <StickyMessages rows={turns ?? []} pin={pin} render={turn => {
         const mine = turn.role === 'user';
         return <Card key={turn.id} tint={mine}>
           <View style={g.row}>
@@ -112,7 +114,7 @@ function Discussion({view,member,item}:{view:GeniSnapshot;member:TeamAgent;item?
               onPress={() => void client.change({op:'inbox-handle',id:item.id,version:item.version,handled:!item.handled},view.epoch,true)}/>
           </View>}
         </Card>;
-      })}
+      }}/>
       {(active || checking) && <Text style={s.secondary} accessibilityLiveRegion="polite">
         {(active ?? checking)?.status === 'waiting' ? 'This agent needs your approval in Tasks.' :
           (active ?? checking)?.status === 'unknown' ? 'Check the latest result before trying again.' : 'Checking…'}
@@ -120,7 +122,7 @@ function Discussion({view,member,item}:{view:GeniSnapshot;member:TeamAgent;item?
       {!!problem && <Text style={s.error}>{problem}</Text>}
       {!worker && <Text style={s.error}>{status}</Text>}
       <WorkNotice/>
-    </ScrollView>
+    </Animated.ScrollView>
     <View style={g.row}>
       <Icon name="lock" size={13} color={colors.muted}/><Text style={s.meta}>Private chat · Nothing is sent to {service}</Text>
     </View>

@@ -25,7 +25,6 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -34,8 +33,8 @@ import android.widget.Magnifier
 import android.widget.OverScroller
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -53,7 +52,9 @@ import kotlin.math.roundToInt
  * the rest is a scroll away. So the keyboard can open without the program having to draw its screen anew.
  */
 internal class TerminalView(context: Context) : View(context) {
+  var onRequestInput: (() -> Unit)? = null
   var onInput: ((ByteArray) -> Unit)? = null
+  var onWheel: ((ByteArray) -> Unit)? = null
   var onGrid: ((cols: Int, rows: Int) -> Unit)? = null
   var onTextSize: ((step: Int) -> Unit)? = null
   var onModifiersUsed: (() -> Unit)? = null
@@ -66,7 +67,7 @@ internal class TerminalView(context: Context) : View(context) {
   /** Ctrl and Alt held in the app's row of keys, as KeyEvent meta bits. The next key uses them up. */
   var modifiers = 0
 
-  /** Whether keys go to the terminal. While it is off, a tap opens no keyboard and a key does nothing. */
+  /** Only the app can enable input. A tap requests focus without sending a key. */
   var typing = false
     set(on) {
       if (field == on) return
@@ -176,6 +177,8 @@ internal class TerminalView(context: Context) : View(context) {
   // ── Scrolling ──
   private val scroller = OverScroller(context)
   private var scrollAccum = 0f
+  private var wheelAccum = 0f
+  private var wheelGesture = false
   private var flingLastY = 0
   private var scrollbarTotal = 0L
   private var scrollbarOffset = 0L
@@ -197,7 +200,12 @@ internal class TerminalView(context: Context) : View(context) {
   private val gestureDetector = GestureDetector(
     context,
     object : GestureDetector.SimpleOnGestureListener() {
-      override fun onDown(e: MotionEvent) = true
+      override fun onDown(e: MotionEvent): Boolean {
+        scrollAccum = 0f
+        wheelAccum = 0f
+        wheelGesture = !selectionMode && GhosttyVt.nativeWantsWheel(handle)
+        return true
+      }
 
       override fun onSingleTapUp(e: MotionEvent): Boolean {
         if (awayFromEnd()) {
@@ -211,7 +219,7 @@ internal class TerminalView(context: Context) : View(context) {
           clearSelection()
           return true
         }
-        if (typing) showKeyboard()
+        if (typing) showKeyboard() else onRequestInput?.invoke()
         return true
       }
 
@@ -236,12 +244,15 @@ internal class TerminalView(context: Context) : View(context) {
 
       override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
         if (handle == 0L || scaleDetector.isInProgress) return false
-        scrollBy(distanceY)
+        if (e1 == null || abs(e2.y - e1.y) >= abs(e2.x - e1.x)) {
+          scrollBy(distanceY, if (wheelGesture) e1 ?: e2 else null)
+        }
         return true
       }
 
       override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-        if (handle == 0L || scaleDetector.isInProgress) return false
+        // A fling must not keep sending input after the finger lifts or a program exits.
+        if (handle == 0L || scaleDetector.isInProgress || wheelGesture || abs(velocityX) > abs(velocityY)) return false
         // Finger up (negative velocity) scrolls content down: invert.
         flingLastY = 0
         scroller.fling(0, 0, 0, -velocityY.toInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
@@ -514,11 +525,30 @@ internal class TerminalView(context: Context) : View(context) {
     scheduleFrame()
   }
 
-  private fun scrollBy(distance: Float) {
+  private fun scrollBy(distance: Float, touch: MotionEvent? = null) {
     scrollAccum += distance
     val step = (scrollAccum / cellHeight).toInt()
     if (step == 0) return
     scrollAccum -= step * cellHeight
+    // Pan any rows hidden by the keyboard first. An alternate screen has no
+    // local history. The program that requested mouse input scrolls it instead.
+    if (touch != null && !selectionMode && GhosttyVt.nativeWantsWheel(handle)) {
+      val within = step.coerceIn(-firstRow, max(0, endRow() - firstRow))
+      firstRow += within
+      following = firstRow >= endRow()
+      if (within != 0) {
+        lastScrollActivityAt = SystemClock.uptimeMillis()
+        scheduleFrame()
+      }
+      wheelAccum += (step - within) * cellHeight
+      val notch = max(cellHeight.toFloat(), 22f * resources.displayMetrics.density)
+      val count = (wheelAccum / notch).toInt()
+      if (count != 0) {
+        wheelAccum -= count * notch
+        wheel(touch, count)
+      }
+      return
+    }
     // Up: the rows of the grid that did not fit, then the history. Down: the other way round.
     if (step < 0) {
       val within = max(step, -firstRow)
@@ -532,6 +562,26 @@ internal class TerminalView(context: Context) : View(context) {
     following = rowsBehind() == 0 && firstRow >= endRow()
     lastScrollActivityAt = SystemClock.uptimeMillis()
     scheduleFrame()
+  }
+
+  private fun wheel(event: MotionEvent, count: Int) {
+    val bytes = GhosttyVt.nativeWheel(handle, count < 0, colAt(event.x), rowAt(event.y)) ?: return
+    // The wire carries UTF-8. A legacy binary mouse code must never turn into typed replacement characters.
+    if (!String(bytes, Charsets.UTF_8).toByteArray(Charsets.UTF_8).contentEquals(bytes)) return
+    val length = bytes.size * min(8, abs(count))
+    onWheel?.invoke(ByteArray(length) { bytes[it % bytes.size] })
+  }
+
+  // A trackpad or the emulator's mouse wheel may arrive without a touch stream.
+  override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked != MotionEvent.ACTION_SCROLL || handle == 0L) return super.onGenericMotionEvent(event)
+    val amount = -event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+    if (amount == 0f) return super.onGenericMotionEvent(event)
+    scroller.abortAnimation()
+    if (!selectionMode && GhosttyVt.nativeWantsWheel(handle)) {
+      wheel(event, if (amount > 0) max(1, amount.roundToInt()) else min(-1, amount.roundToInt()))
+    } else scrollBy(amount * cellHeight * 3)
+    return true
   }
 
   // ── Painting ──
@@ -1027,34 +1077,12 @@ internal class TerminalView(context: Context) : View(context) {
 
   // ── Touch and keys ──
 
-  // A drag to the side belongs to the page, which slides a terminal that is wider than the phone. The rest stays here.
-  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-  private var pressX = 0f
-  private var pressY = 0f
-  private var undecided = false
-
-  private fun shareTouch(event: MotionEvent) {
-    when (event.actionMasked) {
-      MotionEvent.ACTION_DOWN -> {
-        pressX = event.x
-        pressY = event.y
-        undecided = true
-        parent?.requestDisallowInterceptTouchEvent(true)
-      }
-      MotionEvent.ACTION_POINTER_DOWN -> undecided = false
-      MotionEvent.ACTION_MOVE -> {
-        val across = abs(event.x - pressX)
-        val along = abs(event.y - pressY)
-        if (!undecided || max(across, along) <= touchSlop) return
-        undecided = false
-        if (across > along && draggingHandle == HANDLE_NONE) parent?.requestDisallowInterceptTouchEvent(false)
-      }
-    }
-  }
-
   override fun onTouchEvent(event: MotionEvent): Boolean {
-    if (event.actionMasked == MotionEvent.ACTION_DOWN) scroller.abortAnimation()
-    shareTouch(event)
+    if (event.pointerCount > 1 || event.actionMasked == MotionEvent.ACTION_CANCEL) wheelGesture = false
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      scroller.abortAnimation()
+      parent?.requestDisallowInterceptTouchEvent(true)
+    }
     scaleDetector.onTouchEvent(event)
     if (scaleDetector.isInProgress) {
       if (draggingHandle != HANDLE_NONE) {

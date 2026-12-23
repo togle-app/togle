@@ -19,6 +19,7 @@ import { deviceStore, tokenFor, type Plan } from './account';
 import { canUsePhoneChat } from '../device-core/task-summaries';
 import type { TerminalViewer } from '../device-core/terminal-watch';
 import { Agents } from './Agents';
+import { remoteTaskKey } from '../../src/shared/reach';
 import { openUpdates, type WorkDestination } from '../../src/shared/work';
 import { ConnectDesktop, WorkProvider } from './Work';
 import { Inbox } from './Inbox';
@@ -55,6 +56,9 @@ import { Session, type ChangeSent } from './Session';
 import { canShowTerminals } from './terminal';
 import { Todo, type TodoActions } from './Todo';
 import type { WaitingItem } from './TaskList';
+import { taskBadges } from '../../src/shared/task-list';
+import type { TodoItem } from '../../src/shared/todo';
+import { useTaskRecords } from './SessionRows';
 import {
   Block,
   Button,
@@ -66,7 +70,7 @@ import {
   useTheme,
 } from './ui';
 
-type Tab = 'Agents' | 'Tasks' | 'Inbox' | 'Meetings' | 'Ask Geni';
+type Tab = 'Tasks' | 'Agents' | 'Inbox' | 'Meetings' | 'Ask Geni';
 type PairingAction = 'join' | 'paste';
 type Selection = { host: string; task: string; title: string; agent: string };
 const sessionKey = (host: string, task: string) => JSON.stringify([host, task]);
@@ -145,12 +149,12 @@ export function Workspace({
   const inboxCount = React.useSyncExternalStore(desktop?.client.subscribe ?? (() => () => {}), () =>
     desktop?.client.get().offline ? 0 : openUpdates(desktop?.client.get().view));
   useEffect(() => setWhere(undefined),[context,desktop?.device]);
-  const actionTab = target === 'todo' ? 'Tasks' : target === 'meetings' ? 'Meetings' : 'Agents';
+  const actionTab = target === 'meetings' ? 'Meetings' : target === 'agents' ? 'Agents' : 'Tasks';
   const detail = !!target && tab === actionTab && work?.page !== 'calls';
   useEffect(() => {
     if (target) {
       Keyboard.dismiss();
-      if (actionTab === 'Agents') setSelected(undefined);
+      if (actionTab !== 'Meetings') setSelected(undefined);
       setTab(actionTab);
     }
   }, [work, target, actionTab]);
@@ -178,7 +182,7 @@ export function Workspace({
   // The session that was just closed: it stays drawn while it moves off the screen.
   const [closing, setClosing] = useState<Selection>();
   // The selected terminal belongs to a session. Other tabs keep their scroll and draft.
-  const [terminal, setTerminal] = useState<string>();
+  const [terminalKey, setTerminalKey] = useState<string>();
   const [terminalTabs, setTerminalTabs] = useState<Record<string, string>>({});
   const [answers, setAnswers] = useState<Record<string, Answer[]>>({});
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
@@ -204,7 +208,7 @@ export function Workspace({
     const items: WaitingItem[] = [];
     if (!connected) return items;
     for (const host of devices) {
-      if (!host.canAct) continue;
+      if (!host.online || host.tasksPending || host.updateRequired || !host.canAct) continue;
       for (const task of host.tasks) {
         if (!task.mine) continue;
         const question = questionIn(task);
@@ -221,15 +225,41 @@ export function Workspace({
     return items;
   }, [connected, devices, answers]);
 
+  const linked = desktop && devices.some(d => d.device === desktop.device && d.online && d.geni?.allowed && !d.updateRequired);
+  const snapshot = React.useSyncExternalStore(desktop?.client.subscribe ?? (()=>()=>{}),()=>
+    linked && !desktop?.client.get().offline ? desktop?.client.get().view : undefined);
+  const [assignments,setAssignments] = useState<TodoItem[]>([]);
+  const records = useTaskRecords(devices,connected,snapshot,desktop?.device,assignments);
+  const saved = useRef(records);
+  saved.current = records;
+  const counts = taskBadges(waiting.filter(item=>!item.task.background).map(({host,task})=>remoteTaskKey(host.device,task.key)),
+    records.map(row=>row.item),snapshot?.work?.links,desktop?.device);
   const drawn = selected ?? closing;
+  const review = drawn && records.find(row=>row.link===remoteTaskKey(drawn.host,drawn.task));
   const host = drawn && devices.find(device => device.device === drawn.host);
   const task = host?.tasks.find(item => item.key === drawn?.task);
   const request = task && questionIn(task);
   const key = drawn && sessionKey(drawn.host, drawn.task);
   const grant = key ? grants.get(key) : undefined;
   const sessionAnswers = (key && answers[key]) || EMPTY_ANSWERS;
-  const activeSession = tab === 'Agents' && !!selected && !!host;
-  const showsTerminal = activeSession && !!task?.remoteTerminal && terminal === key;
+  const sessionTab = tab === 'Tasks' || tab === 'Agents';
+  const activeSession = sessionTab && !!selected && !!host && (tab==='Agents' || !!review);
+  // Losing a task link cannot expose a session in the Tasks tab.
+  const visibleSession = !!drawn && !!host && (tab!=='Tasks' || !!review);
+  const taskHome = sessionTab && !activeSession && !detail;
+  const browsing = taskHome && tab === 'Tasks';
+  const managing = taskHome && tab === 'Agents';
+  const showsTerminal = activeSession && tab === 'Agents';
+  const hasTerminal = !!task?.remoteTerminal && canShowTerminals();
+  const mountedTerminal = activeSession && hasTerminal && (showsTerminal || terminalKey === key);
+  useEffect(() => {
+    if (showsTerminal && hasTerminal) setTerminalKey(key);
+  }, [showsTerminal,hasTerminal,key]);
+  const openAgent = () => {
+    Keyboard.dismiss();
+    if (task?.state==='waiting' && !task.pending.length) selectTerminal(task.key);
+    setTab('Agents');
+  };
   const canReply = connected && !!host?.canAct;
   // A page joins the read its press started. Overlapping reads depend on the host's report queue support.
   const loadReport = useMemo<LoadReport>(
@@ -263,7 +293,7 @@ export function Workspace({
       grants.clear();
       lastShared.clear();
       setTerminalTabs({});
-      setTerminal(undefined);
+      setTerminalKey(undefined);
       inFlight.current.clear();
       setSelected(undefined);
       setClosing(undefined);
@@ -333,7 +363,7 @@ export function Workspace({
         // The host decides which shells still belong to this session.
         const sessions = new Map(nextDevices.flatMap(d => d.tasks.filter(t => t.mine && t.remoteTerminal && !t.background)
           .map(t => [sessionKey(d.device, t.key), t] as const)));
-        setTerminal(id => id && (removed.has(id) || !sessions.has(id)) ? undefined : id);
+        setTerminalKey(open => open && (removed.has(open) || !sessions.has(open)) ? undefined : open);
         setTerminalTabs(values => {
           const keptTabs = Object.entries(values).filter(([id, pane]) => !removed.has(id) && sessions.get(id)?.panes?.keys.includes(pane));
           return keptTabs.length === Object.keys(values).length ? values : Object.fromEntries(keptTabs);
@@ -371,14 +401,14 @@ export function Workspace({
 
   useEffect(() => {
     // Over a terminal, Back closes the terminal.
-    if (!activeSession || showsTerminal) return;
+    if (!activeSession || (showsTerminal && hasTerminal)) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
       setClosing(selected);
       setSelected(undefined);
       return true;
     });
     return () => listener.remove();
-  }, [activeSession, showsTerminal, selected]);
+  }, [activeSession, showsTerminal, hasTerminal, selected]);
 
   // Back to the list at the press; the page keeps its place on the screen for the moment it takes to move away.
   function closeSession() {
@@ -397,7 +427,7 @@ export function Workspace({
     setLinkError('');
   }, []);
   useEffect(() => {
-    if (!permitted || tab === 'Tasks' || (phone?.standing === 'member' && !phone.needsInvitation)) return;
+    if (!permitted || (!taskHome && tab !== 'Ask Geni') || (phone?.standing === 'member' && !phone.needsInvitation)) return;
     if (!showPaste && !phone?.invitation) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
       if (phone?.invitation) cancelPair();
@@ -408,6 +438,7 @@ export function Workspace({
   }, [
     permitted,
     tab,
+    taskHome,
     phone?.standing,
     phone?.needsInvitation,
     phone?.invitation,
@@ -546,10 +577,10 @@ export function Workspace({
     [kept, loadReport, prefetches],
   );
 
-  const openSession = useCallback((device: Device, next: Task) => {
+  const openSession = useCallback((device: Device, next: Task, destination: 'Tasks' | 'Agents' = 'Tasks') => {
     peek(device, next);
     Keyboard.dismiss();
-    setTerminal(undefined);
+    setTerminalKey(undefined);
     setClosing(undefined);
     setSelected({
       host: device.device,
@@ -557,7 +588,8 @@ export function Workspace({
       title: next.title,
       agent: next.agent,
     });
-    setTab('Agents');
+    const assigned = saved.current.some(row=>row.link===remoteTaskKey(device.device,next.key));
+    setTab(assigned ? destination : 'Agents');
   }, [peek]);
 
   const chatClient = client.current;
@@ -750,10 +782,21 @@ export function Workspace({
     </Block>
   ) : null;
 
-  const linked = desktop && devices.some(d => d.device === desktop.device && d.online && d.geni?.allowed && !d.updateRequired);
+  function showTasks(next: 'devices' | 'list' = 'list') {
+    desktop?.client.home();
+    closeSession();
+    setTab(next === 'devices' ? 'Agents' : 'Tasks');
+  }
+  const taskNotices = <>
+    {managing && notice}
+    {queuedReplies.length > 0 && managing && (
+      <QueuedReplies replies={queuedReplies} onRemove={cancelQueuedReply}
+        deviceName={device => devices.find(item => item.device === device)?.name} />
+    )}
+  </>;
   const tools = linked && desktop ? {link:desktop, openAccount, openSettings, openSession,
-    agents:() => { desktop.client.home(); closeSession(); setTab('Agents'); },
-    todo:() => { desktop.client.home(); setTab('Tasks'); },
+    agents:() => showTasks('devices'),
+    todo:() => showTasks(),
     addTodo:(title:string) => !!todos.current?.add(title)} : undefined;
   function follow(next:WorkDestination) {
     Keyboard.dismiss();
@@ -764,7 +807,8 @@ export function Workspace({
       if (session) desktop?.open(session);
       return;
     }
-    setTab(next.page === 'tasks' ? 'Tasks' : next.page === 'meeting' ? 'Meetings' : 'Inbox');
+    if (next.page === 'tasks') showTasks();
+    else setTab(next.page === 'meeting' ? 'Meetings' : 'Inbox');
   }
   function ask(words?:string) {
     desktop?.client.home();
@@ -776,39 +820,31 @@ export function Workspace({
     <WorkProvider link={linked ? desktop : undefined} destination={where} follow={follow} ask={ask}>
     <View style={s.fill}>
       <View>
-        {tab === 'Ask Geni' ? <View style={{height: insets.top, backgroundColor: colors.surface}} /> : header}
+        {tab === 'Ask Geni' || activeSession ? <View style={{height: insets.top, backgroundColor: colors.surface}} /> : header}
       </View>
       <View style={s.grow}>
-        <Pane
-          active={tab === 'Agents' && !activeSession && !detail}
-          shift={activeSession ? -PAGE_SHIFT : 0}
-        >
+        <Pane active={managing} shift={activeSession && tab === 'Agents' ? -PAGE_SHIFT : 0}>
           <AgentsPage
             devices={devices}
-            active={tab === 'Agents' && !activeSession}
+            active={managing}
             loadReport={loadReport}
             loadMoreSessions={loadMoreSessions}
             action={phone?.canPairDevices && chatClient && !phone.needsInvitation && !accessBlocked && (
-              <PairDevices state={phone} client={chatClient} active={tab === 'Agents' && !activeSession} />
+              <PairDevices state={phone} client={chatClient} active={managing} />
             )}
-            notice={(
-              <>
-                {tab !== 'Ask Geni' && notice}
-                {queuedReplies.length > 0 && !activeSession && (
-                  <QueuedReplies replies={queuedReplies} onRemove={cancelQueuedReply}
-                    deviceName={device => devices.find(item => item.device === device)?.name} />
-                )}
-              </>
-            )}
+            notice={managing && taskNotices}
             hint={permitted ? 'Your computers and servers' : undefined}
             kept={kept}
             onPeek={peek}
-            onOpen={openSession}
+            onOpen={(device, next) => openSession(device, next, 'Agents')}
           />
         </Pane>
-        <Pane active={tab === 'Tasks' && !detail} full>
+        <Pane active={browsing} full shift={activeSession && tab === 'Tasks' ? -PAGE_SHIFT : 0}>
           <ListPage narrow tasks>
-            <TodoPage actions={todos} userId={userId} waiting={waiting} onOpen={openSession}/>
+            <TodoPage actions={todos} userId={userId} onOpen={openSession}
+              active={browsing} devices={devices} onPeek={peek}
+              connection={browsing && permitted && phone && (phone.standing!=='member' || phone.needsInvitation) ? notice : null}
+              records={records} onAssignments={setAssignments}/>
           </ListPage>
         </Pane>
         <Pane active={tab === 'Inbox'} full>
@@ -821,19 +857,19 @@ export function Workspace({
           <PhoneWork {...tools} />
         </Pane>}
         <Pane active={tab === 'Ask Geni'} full>
-          <GeniTab onLink={setDesktop} workTab={tab === 'Tasks' || tab === 'Meetings' || tab === 'Inbox' || detail || activeSession ? tab : undefined} key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
+          <GeniTab onLink={setDesktop} workTab={tab === 'Ask Geni' ? undefined : tab} key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
             connection={tab === 'Ask Geni' ? notice : null} pairing={showPaste || !!phone?.invitation || !!pairingAction}
             openAccount={openAccount} openSettings={openSettings}
             phone={connected && !phone?.needsInvitation ? chatClient ?? undefined : undefined} onStatus={badge} selectedName={geniName} onName={setGeniName}
             openSession={openSession} addTodo={text => !!todos.current?.add(text)}
-            agents={() => { closeSession(); setTab('Agents'); }} todo={() => setTab('Tasks')} />
+            agents={() => showTasks('devices')} todo={() => showTasks()} />
         </Pane>
-        {drawn && host && (
+        {visibleSession && drawn && host && (
           <Pane
             key={key}
             active={activeSession}
             detail
-            shift={tab === 'Agents' ? PAGE_SHIFT : 0}
+            shift={sessionTab ? PAGE_SHIFT : 0}
             onGone={() => setClosing(now => (now === drawn ? undefined : now))}
           >
             <Session
@@ -860,18 +896,25 @@ export function Workspace({
               confirmation={replyConfirmations?.find(entry => entry.device === drawn.host && entry.task === drawn.task)}
               onQueueReply={canQueue ? queueReply : undefined}
               onCancelReply={cancelQueuedReply}
-              terminal={showsTerminal && task && <LiveTerminal
+              terminalShown={showsTerminal}
+              terminal={mountedTerminal && task ? <LiveTerminal visible={showsTerminal}
                 key={pane ?? task.key} host={host} task={task} agent={task.agent} watch={watchTerminal}
                 navigation={{active: pane ?? task.key, onOpen: selectTerminal}}
                 onDecide={canReply ? chat : undefined}
-                onClose={() => setTerminal(undefined)}
-              />}
-              onChatView={() => setTerminal(undefined)}
-              onTerminal={task?.remoteTerminal && canShowTerminals() ? () => {
-                Keyboard.dismiss();
-                if (task.state === 'waiting' && !task.pending.length) selectTerminal(task.key);
-                setTerminal(key);
+                onClose={closeSession}
+              /> : showsTerminal && <View style={s.page}>
+                <Text style={s.h2}>Terminal unavailable</Text>
+                <Text style={s.secondary}>{!host.online ? 'Reconnect to ' + host.name + ' to see this terminal.'
+                  : !canShowTerminals() ? 'Update Togle on this phone to use Terminal.'
+                  : !task?.mine ? 'Continue this session on ' + host.name + ' to use its terminal.'
+                  : 'On ' + host.name + ', check Terminal access for this phone and project in Settings → Devices.'}</Text>
+              </View>}
+              review={review ? {row:review,openAgent,markLocal:(id,done)=>todos.current?.done(id,done)} : undefined}
+              onChatView={review ? ()=>setTab('Tasks') : undefined}
+              onMakeTask={!review && task && !task.background ? ()=>{
+                if (todos.current?.assign(host,task)) setTab('Tasks');
               } : undefined}
+              onTerminal={task && hasTerminal ? openAgent : undefined}
             />
           </Pane>
         )}
@@ -902,7 +945,7 @@ export function Workspace({
               style={styles.tab}
               onPress={() => {
                 Keyboard.dismiss();
-                if (name === 'Agents' && tab === name) closeSession();
+                if ((name==='Tasks' || name==='Agents') && (tab===name || (name==='Tasks' && !review))) closeSession();
                 desktop?.client.home();
                 setWhere(name === 'Meetings' ? {page:'meeting'} : undefined);
                 if (name === 'Ask Geni' && desktop?.client.get().mode !== 'agents') desktop?.client.mode('agents');
@@ -920,12 +963,20 @@ export function Workspace({
                     ]}
                   />
                 )}
-                {name === 'Ask Geni' ? <GeniMark status={geniStatus} compact /> : (
+                {name === 'Ask Geni' ? <GeniMark status={geniStatus} compact /> : name === 'Tasks' ? (
+                  <ChecklistIcon color={tab === name ? colors.accent : colors.muted}/>
+                ) : (
                   <Icon
-                    name={name === 'Tasks' ? 'todo' : name === 'Inbox' ? 'inbox' : name === 'Meetings' ? 'calendar' : 'agents'}
+                    name={name === 'Agents' ? 'bot' : name === 'Inbox' ? 'inbox' : 'calendar'}
                     color={tab === name ? colors.accent : colors.muted}
                     size={19}
                   />
+                )}
+                {(name==='Tasks' && counts.waiting>0 || name==='Agents' && counts.agentWaiting>0) && (
+                  <View style={[styles.geniBadge, {backgroundColor:colors.wait,borderColor:colors.surface}]}>
+                    <Text style={[s.tiny,{color:colors.surface}]}>{(name==='Tasks'?counts.waiting:counts.agentWaiting)>9
+                      ? '9+' : name==='Tasks'?counts.waiting:counts.agentWaiting}</Text>
+                  </View>
                 )}
                 {name === 'Inbox' && linked && inboxCount > 0 && (
                   <View style={[styles.geniBadge, {backgroundColor:colors.accent,borderColor:colors.surface}]}>
@@ -953,6 +1004,19 @@ export function Workspace({
     </View>
     </WorkProvider>
   );
+}
+
+function ChecklistIcon({color}: {color:string}) {
+  return <View accessible={false} style={{width:20, height:19, justifyContent:'space-evenly'}}>
+    <View style={{flexDirection:'row', alignItems:'center', justifyContent:'space-between'}}>
+      <View style={{width:7,height:4,borderLeftWidth:1.6,borderBottomWidth:1.6,borderColor:color,transform:[{rotate:'-45deg'}]}}/>
+      <View style={{width:10,height:1.6,borderRadius:1,backgroundColor:color}}/>
+    </View>
+    <View style={{flexDirection:'row', alignItems:'center', justifyContent:'space-between'}}>
+      <View style={{width:6,height:6,borderRadius:3,borderWidth:1.5,borderColor:color}}/>
+      <View style={{width:10,height:1.6,borderRadius:1,backgroundColor:color}}/>
+    </View>
+  </View>;
 }
 
 function PairDevices({ state, client, active }: { state: PhoneState; client: PhoneClient; active: boolean }) {
@@ -1049,7 +1113,7 @@ function Pane({
   active: boolean;
   detail?: boolean;
   full?: boolean;
-  /** A single list reads best as a column; the Agents page takes the width for two columns of computers. */
+  /** A single list reads best as a column; the device view takes the width for two columns of computers. */
   narrow?: boolean;
   /** Where it is while put away, to the right (more than 0) or to the left of its place. */
   shift?: number;

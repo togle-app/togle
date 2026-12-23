@@ -26,7 +26,7 @@ const where = (task: TaskView): string => [agentOf(task), whereRest(task)].filte
  * words on their screen only, when their turn has ended (Codex takes them while it works too).
  */
 export function whyNotSent(task: TaskView): string | undefined {
-  if (!task.mine) return task.pid ? 'It runs in your terminal' : 'Open it in Agents first'
+  if (!task.mine) return task.pid ? 'It runs in your terminal' : 'Open it in Tasks first'
   if (task.terminal && !task.screen) return 'It runs in a terminal of its own'
   if (task.signedOut) return 'It is signed out'
   if ((task.state === 'working' || task.state === 'waiting' || !!task.waitingFor) && task.runner !== 'codex') return task.state === 'waiting' ? 'It waits for you' : 'It is working'
@@ -233,7 +233,7 @@ function CallAnswer({ taskKey, asked, task, onDismiss }: { taskKey: string; aske
       <header className="call-answer-head">
         <b className="cut">{task ? <AgentLead runner={task.runner} name={agentOf(task)} rest={task.folder ? baseName(projectFolderOf(task.folder)) : task.title} /> : 'Gone'}</b>
         {state && <span className="state-chip" data-state={state}>{state === 'idle' && !said.text ? 'Idle' : ANSWER_STATE[state]}</span>}
-        {task && <button type="button" className="link" onClick={() => openTaskFrom(taskKey)} title="Open the task in Agents">Open</button>}
+        {task && <button type="button" className="link" onClick={() => openTaskFrom(taskKey)} title="Open in Tasks">Open</button>}
         <button type="button" className="ghost small" aria-label="Dismiss this answer" onClick={onDismiss}><Icon name="close" size={12} /></button>
       </header>
       <p className="hint call-answer-question">You asked: {asked.question}</p>
@@ -436,7 +436,7 @@ export function GivePanel({ call, mode, connected, onClose, onChanged, onGiven }
             </label>
           )
         })}
-        {!rows.length && <p className="hint">{!loaded ? 'Looking for tasks…' : tasks.length && searchable ? 'No matching tasks.' : mode === 'give' ? 'No existing tasks yet. You can start a new task below.' : 'No agent task on this computer yet. Start one from Agents, and it shows here.'}</p>}
+        {!rows.length && <p className="hint">{!loaded ? 'Looking for tasks…' : tasks.length && searchable ? 'No matching tasks.' : mode === 'give' ? 'No existing tasks yet. You can start a new task below.' : 'No agent task on this computer yet. Start one from Tasks to see it here.'}</p>}
         {!searchable && newTaskRow}
       </div>
       {/* The words and the button that gives the call share one box, as the design draws it. */}

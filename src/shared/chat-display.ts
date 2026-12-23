@@ -9,6 +9,17 @@ export function startsReply(previous?: { kind: string }): boolean {
   return previous?.kind !== 'agent'
 }
 
+/** One transient line below the thread. A final answer can arrive just before the idle event. */
+export function chatTurnStatus(state: string, progress: string | undefined, answered: boolean): string | undefined {
+  if (state === 'waiting') return progress || 'Waiting for you'
+  if (state === 'working' && (progress || !answered)) return progress || 'Working'
+}
+
+/** A brief is plain text. Keep formatting, links and larger requests in the conversation. */
+export function isPlainBrief(text: string): boolean {
+  return text.length <= 280 && !!text.trim() && !/[\r\n`*~_#|<>[\]]|https?:\/\/|^\s*(?:[-+]|\d+\.)\s/i.test(text)
+}
+
 /** An elapsed duration on a running turn or step. */
 export function chatClock(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))

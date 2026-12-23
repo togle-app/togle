@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Linking,
   Pressable,
   ScrollView,
@@ -14,7 +15,7 @@ import {
 import { canReopenChat, chatContinueToken, deviceUpdateInstructions } from '../../src/shared/reach';
 import { needsTerminalDecision, sessionStatus, terminalDecisionText } from '../../src/shared/session-status';
 import { connectorSignIn, declineOnly, signInChoices } from '../../src/shared/connector-signin';
-import { cleanQuote, replyWords } from '../../src/shared/quote';
+import { cleanQuote, replyWords, splitQuote } from '../../src/shared/quote';
 import { approvalConfirmation, type ApprovalChoice } from '../../src/shared/remote-approval';
 import { ApprovalCard, useApproval } from './Approval';
 import { mobileProduct } from './brand';
@@ -32,8 +33,12 @@ import { activityKey, ChatThread, type Answer, type LoadPicture } from './ChatTh
 import type { Device, PhoneChatAction, PhoneChatResult, PhoneReply, QueuedRemoteReply, RemoteReplyConfirmation, Request, Task } from './device-client';
 import { agentName, Icon } from './icons';
 import { upgradeProblem } from '../../src/shared/agent-upgrade';
+import { promptPreview } from '../../src/shared/phone-report';
+import { chatTurnStatus, isPlainBrief } from '../../src/shared/chat-display';
 import { SessionBar } from './SessionBar';
-import { Appear, Spin, useStill } from './motion';
+import { ReviewActions, ReviewHeader, ReviewHeading, TypingDots, useCompletion, type TaskReview } from './TaskReview';
+import { Appear, useStill } from './motion';
+import { TaskStateMark } from './TaskStateMark';
 import type {
   PhoneActivity,
   PhoneSessionReport,
@@ -102,28 +107,9 @@ export function StatusPill({
     failed: [colors.danger, colors.dangerSoft],
   };
   const [ink, fill] = palette[state];
-  // The open ring spins during an active turn. Other states use still marks.
-  const mark =
-    state === 'working'
-      ? [
-          styles.ring,
-          styles.openRing,
-          {
-            borderTopColor: ink,
-            borderBottomColor: ink,
-            borderLeftColor: ink,
-          },
-        ]
-      : state === 'idle' || state === 'watching'
-      ? [styles.ring, { borderColor: ink }]
-      : [{ backgroundColor: ink }, state === 'stopped' && styles.square];
   return (
     <View style={[styles.pill, { backgroundColor: fill }]}>
-      {state === 'working' ? (
-        <Spin on={active} style={[styles.dot, mark]} />
-      ) : (
-        <View style={[styles.dot, mark]} />
-      )}
+      <TaskStateMark state={state} ink={ink} active={active} size={12}/>
       <Text style={[s.tiny, styles.pillLabel, { color: ink }]} accessibilityLiveRegion={announce ? 'polite' : undefined}>{label}</Text>
     </View>
   );
@@ -178,6 +164,7 @@ function SessionInfo({ host, details, updatedAt }: {
 }
 
 const EMPTY_ACTIVITY: PhoneActivity[] = [];
+const THREAD_INSET = 12;
 
 function replyPermissionHelp(host: Device): string {
   const action = host.phoneAccessViaManager === 'control'
@@ -231,7 +218,10 @@ export function Session({
   onCancelReply,
   onTerminal,
   onChatView,
+  review,
+  onMakeTask,
   terminal,
+  terminalShown = !!terminal,
 }: {
   host: Device;
   task: Task | undefined;
@@ -262,13 +252,17 @@ export function Session({
   /** Shows the agent's own screen. Missing where this phone may not look at it, or cannot show it. */
   onTerminal?(): void;
   onChatView?(): void;
+  review?: TaskReview;
+  onMakeTask?(): void;
   terminal?: React.ReactNode;
+  terminalShown?: boolean;
 }) {
   const { s, colors } = useTheme();
   const keyboard = useKeyboardSpace();
   const still = useStill();
+  const completion = useCompletion(review);
   const { width, height, fontScale } = useWindowDimensions();
-  const compactHeader = width > height || height < 620 || fontScale > 1.35 || keyboard.space > 0;
+  const compactHeader = width < 600 || width > height || height < 620 || fontScale > 1.35 || keyboard.space > 0;
   // The conversation keeps 14 beside it on a phone and up to 26 on a tablet, where it is a column with an edge each side.
   const side = Math.round(Math.min(26, Math.max(14, width * 0.03)));
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -283,6 +277,11 @@ export function Session({
     if (currentSnapshot) previousUpdate.current = { place, at: task?.updatedAt };
   }, [currentSnapshot, place, task?.updatedAt]);
   const measured = useRef({ content: 0, viewport: 0 });
+  const offset = useMemo(() => new Animated.Value(0), [place]);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const pin = useMemo(() => ({
+    offset, maxHeight: Math.min(136, viewportHeight / 3), background: colors.surface,
+  }), [offset, viewportHeight, colors.surface]);
   const previousScroll = useRef<{
     content: number;
     viewport: number;
@@ -291,15 +290,26 @@ export function Session({
   const dragging = useRef(false);
   const followsLatest = useRef(true);
   const [away, setAway] = useState(false);
+  const positionThread = useCallback(() => {
+    const { content, viewport } = measured.current;
+    if (!active || !viewport) return;
+    const end = Math.max(0, content - viewport);
+    if (followsLatest.current && !dragging.current) {
+      // A resize or a shorter transcript can move the end without a scroll event.
+      offset.setValue(end);
+      if (content) scroll.current?.scrollToEnd({ animated: false });
+    } else if (previousScroll.current && previousScroll.current.y > end) {
+      offset.setValue(end);
+    }
+  }, [active, offset]);
   useEffect(() => {
     if (!active) return;
     dragging.current = false;
     previousScroll.current = undefined;
     followsLatest.current = true;
     setAway(false);
-    if (measured.current.content && measured.current.viewport)
-      scroll.current?.scrollToEnd({ animated: false });
-  }, [active, place]);
+    positionThread();
+  }, [active, positionThread]);
   // What a session shows when it opens is simply there. A question or a hand-back that comes later settles in.
   const opened = useRef(false);
   useEffect(() => {
@@ -326,6 +336,7 @@ export function Session({
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
   const continueToken = currentSnapshot && canReply && onChat && task?.canRead && canReopenChat(task)
     ? chatContinueToken(task.handoff) : undefined;
+  const serverCodex = host.role === 'server' && task?.agent === 'Codex';
   const needsReplyPermission = !canReply || host.phoneAccessViaManager === 'view' || host.phoneAccessViaManager === 'control';
   const queueBeforeSend = !host.updateRequired && !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
   const currentAnswer = answers.find(answer => answer.request === request?.id);
@@ -340,6 +351,11 @@ export function Session({
   const [openedApp, setOpenedApp] = useState<string>();
   const [linkFailure, setLinkFailure] = useState<string>();
   const handBack = currentSnapshot && !!task && needsTerminalDecision(task, !!pending || !!currentAnswer || !!approval.review);
+  // The host may share the wording without granting a mobile answer action,
+  // for example when Codex expects free text in its own prompt.
+  const prompt = pending?.question ?? (handBack && !host.updateRequired
+    ? task?.pending.find(item => item.kind === 'question' && !item.appSignIn && item.question)?.question
+    : undefined);
   const decline = canReply && declineOnly(pending?.choices);
   const canCompose = !handBack && !app && !decline && (canSend || queueBeforeSend);
   const openApp = () => {
@@ -381,12 +397,28 @@ export function Session({
   );
   const queuedIds = queuedReplies.length ? new Set(queuedReplies.map(reply => reply.id)) : undefined;
   const visibleSent = queuedIds ? waitingSent.filter(message => !queuedIds.has(message.id)) : waitingSent;
+  const displayed = useMemo(() => {
+    const preview = !visibleSent.length ? promptPreview(details) : undefined;
+    return preview ? [preview, ...activity] : activity;
+  }, [details, activity, visibleSent.length]);
+  // Only the original, plain request can be folded into the task heading.
+  const first = displayed[0];
+  const brief = review && !details?.history?.earlier && first?.kind === 'you' &&
+    isPlainBrief(first.text) && first.delivery !== 'sent' && !first.attachments?.length && !first.queued && !answers.length &&
+    !splitQuote(first.text) ? first.text : undefined;
+  const messages = useMemo(() => brief ? displayed.slice(1) : displayed, [brief, displayed]);
   // A message the record shows now has no card of its own any more, for good.
   useEffect(() => {
     if (waitingSent !== sentHere)
       changeSentHere(list => unplaced(list, activity, queue));
   }, [waitingSent, sentHere, changeSentHere, activity, queue]);
   const lastEntry = activity.at(-1);
+  // A waiting question already has its own card. An overview-only host cannot
+  // tell whether the agent has started a reply, even when it reports Working.
+  const progress = active && !terminalShown && !review?.row.item.done && currentSnapshot && host.phoneReports && !host.updateRequired && !unread &&
+    task && !task.turnOver && !task.waitingOn && !task.setup &&
+    (details?.progress || ((!!activity.length || !!visibleSent.length) && !pending && !handBack && !approval.request)) &&
+    chatTurnStatus(task.state, details?.progress, lastEntry?.kind === 'agent' && !visibleSent.length);
   const sessionTitle = task?.title ?? title;
   const update = task?.state === 'failed' && upgradeProblem(task.key.split(':')[0], task.line);
   const error =
@@ -401,14 +433,18 @@ export function Session({
     },
   ];
 
-  function trackPosition({
+  const trackPosition = useCallback(({
     nativeEvent,
-  }: NativeSyntheticEvent<NativeScrollEvent>) {
+  }: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentSize, layoutMeasurement, contentOffset } = nativeEvent;
     if (!active || !layoutMeasurement.height) return;
     const content = contentSize.height;
     const viewport = layoutMeasurement.height;
     const y = Math.max(0, Math.min(contentOffset.y, content - viewport));
+    // When the last heading unmounts, a native Animated.event can stay bound
+    // to its detached node. Drive the pins from the same bounded position we
+    // use to follow replies, even after all the visible turns are replaced.
+    offset.setValue(y);
     const previous = previousScroll.current;
     previousScroll.current = { content, viewport, y };
     const following = content - viewport - y < 64;
@@ -427,14 +463,7 @@ export function Session({
     if (following === followsLatest.current) return;
     followsLatest.current = following;
     setAway(!following);
-  }
-
-  function positionThread() {
-    const { content, viewport } = measured.current;
-    if (active && content && viewport && followsLatest.current && !dragging.current) {
-      scroll.current?.scrollToEnd({ animated: false });
-    }
-  }
+  }, [active, offset]);
 
   // The pressed look of Stop gives way to the computer's own word as soon as the task changes.
   const state = task?.state;
@@ -641,6 +670,84 @@ export function Session({
     changeDraft?.(current => quote ? { ...current, quote } : { text: current.text });
   }, [changeDraft]);
 
+  const questionCard = prompt && !app ? (
+    <Appear on={opened.current} testID="chat-question" style={card}>
+      <Text style={s.small}>{`On ${host.name}`}</Text>
+      <Text
+        accessibilityRole="header"
+        selectable
+        style={[s.h2, styles.questionTitle]}
+      >
+        {prompt}
+      </Text>
+      {pending && canReply ? (
+        <View style={styles.choices}>
+          {pending.choices?.map((choice, index) => (
+            <Rounded key={index}>
+              <Pressable
+                accessibilityRole="button"
+                testID={'answer-choice-' + index}
+                onPress={() =>
+                  onReply(
+                    index,
+                    lastEntry ? activityKey(lastEntry) : undefined,
+                  )
+                }
+                android_ripple={{ color: colors.line }}
+                style={({ pressed }) => [
+                  s.button,
+                  styles.choice,
+                  dimmed(pressed),
+                ]}
+              >
+                <Text style={[s.buttonText, styles.choiceText]}>
+                  {choice}
+                </Text>
+                <Icon name="right" color={colors.ink} size={19} />
+              </Pressable>
+            </Rounded>
+          ))}
+        </View>
+      ) : !handBack && (
+        <Text style={s.secondary}>
+          {'Continue on ' + host.name}
+        </Text>
+      )}
+      <ErrorMessage message={error ?? ''} />
+    </Appear>
+  ) : null;
+  const approvalCard = approval.decision?.state === 'confirmed' ? (
+    <Text style={s.secondary} accessibilityLiveRegion="polite">
+      {approvalConfirmation(approval.decision.choice, host.name)}
+    </Text>
+  ) : approval.request ? (
+    <Appear on={opened.current} testID="chat-approval" style={card}>
+      <ApprovalCard host={host} request={approval.request} decision={approval.decision}
+        busy={approval.busy} onDecide={decideApproval} />
+    </Appear>
+  ) : null;
+  const signInCard = app && pending && !host.updateRequired ? (
+    <View testID="app-sign-in" style={[styles.decision,{paddingHorizontal:side, borderColor:colors.line}]}>
+      <View style={styles.decisionInfo}>
+        <Text style={s.strong} accessibilityRole="header" accessibilityLiveRegion="polite">
+          {openedApp === pending.id ? `Finish signing in to ${app.app}, then confirm here to let Codex retry.`
+            : `Codex needs ${app.app}. ${!review && task?.yolo?.enabled ? 'YOLO can’t sign you in. ' : ''}Use this session’s account on chatgpt.com.`}
+        </Text>
+        {linkFailure === pending.id && <Text selectable style={s.secondary}>Open {app.url} in your browser.</Text>}
+        {!!error && <ErrorMessage message={error}/>}
+      </View>
+      {(openedApp === pending.id || linkFailure === pending.id) && <Button primary title={signInChoices[0]}
+        testID="app-sign-in-continue" onPress={() => onReply(0, lastEntry ? activityKey(lastEntry) : undefined)}/>}
+      <Button primary={openedApp !== pending.id} testID="open-app-sign-in"
+        title={openedApp === pending.id ? 'Open again' : `Sign in to ${app.app}`} onPress={openApp}/>
+      <Button title={signInChoices[1]} testID="app-sign-in-skip" onPress={() => onReply(1, lastEntry ? activityKey(lastEntry) : undefined)}/>
+    </View>
+  ) : null;
+
+  // A host can share decisions without sharing a terminal. An unassigned
+  // session has no task to return to, so keep its pending action reachable.
+  const showDecision = terminalShown && !review && !onTerminal &&
+    !!(questionCard || approvalCard || signInCard);
   return (
     <View
       ref={keyboard.ref}
@@ -654,17 +761,33 @@ export function Session({
           width > 800 && styles.column,
         ]}
       >
+        {review && !terminalShown ? <ReviewHeader review={review} completion={completion} onBack={onBack}/> :
         <SessionBar host={host} task={task} agent={displayName} side={side} active={active}
-          title={sessionTitle} compact={compactHeader} wide={width >= 600 && fontScale < 1.4} onBack={onBack} terminal={!!terminal}
+          title={sessionTitle} compact={compactHeader} wide={width >= 600 && fontScale < 1.4} onBack={onBack} terminal={terminalShown}
           status={<StatusPill task={task} online={host.online} active={active} announce />}
-          onTerminal={onTerminal} onChatView={onChatView} send={canReply && onChat ? act : undefined}>
+          onTerminal={onTerminal} onChatView={onChatView} onMakeTask={onMakeTask} send={canReply && onChat ? act : undefined}>
           <SessionInfo host={host} details={details} updatedAt={updatedAt} />
-        </SessionBar>
-        {terminal}
-        <View style={terminal ? styles.hiddenChat : s.grow}>
+        </SessionBar>}
+        {/* Both views keep their measurements, scroll offset and draft when switching modes. */}
         <View style={s.grow}>
-          <ScrollView
+        {!!terminal && <View style={terminalShown ? s.grow : styles.away}
+          pointerEvents={terminalShown ? 'auto' : 'none'} accessibilityElementsHidden={!terminalShown}
+          importantForAccessibility={terminalShown ? 'auto' : 'no-hide-descendants'}>
+          {showDecision ? (
+            <ScrollView testID="session-decision" contentContainerStyle={{padding:side, gap:12}}>
+              {questionCard}
+              {approvalCard}
+              {signInCard}
+            </ScrollView>
+          ) : terminal}
+        </View>}
+        <View style={terminalShown ? styles.away : s.grow}
+          pointerEvents={terminalShown ? 'none' : 'auto'} accessibilityElementsHidden={terminalShown}
+          importantForAccessibility={terminalShown ? 'no-hide-descendants' : 'auto'}>
+        <View style={s.grow}>
+          <Animated.ScrollView
             ref={scroll}
+            removeClippedSubviews={false}
             style={s.grow}
             onScroll={trackPosition}
             onScrollBeginDrag={() => {
@@ -674,11 +797,12 @@ export function Session({
               trackPosition(event);
               dragging.current = false;
             }}
-            scrollEventThrottle={32}
+            scrollEventThrottle={16}
             keyboardShouldPersistTaps="handled"
             nestedScrollEnabled
             onLayout={event => {
               measured.current.viewport = event.nativeEvent.layout.height;
+              setViewportHeight(measured.current.viewport);
               positionThread();
             }}
             onContentSizeChange={(_width, contentHeight) => {
@@ -690,6 +814,7 @@ export function Session({
               style={[styles.thread, { paddingHorizontal: side }]}
               testID="session-conversation"
             >
+              {review && <ReviewHeading row={review.row} active={active && !terminalShown} brief={brief}/>}
               {details?.history?.earlier ? (
                 <>
                   <Button title={readingEarlier ? 'Reading earlier messages…' : 'Show earlier'}
@@ -702,13 +827,14 @@ export function Session({
               {update && <Text style={s.secondary} accessibilityLiveRegion="polite">
                 {update} Open this session on your managing computer to update the agent on {host.name}. Your message hasn’t been resent.
               </Text>}
-              {!update && !activity.length && !!task?.line && (
+              {!update && !progress && !activity.length && !!task?.line && (!review || !task.mine) && (
                 <Text selectable style={s.message}>
                   {task.line}
                 </Text>
               )}
               <ChatThread
-                activity={activity}
+                pin={review ? undefined : pin}
+                activity={messages}
                 answers={answers}
                 agent={displayName}
                 sent={visibleSent}
@@ -717,6 +843,14 @@ export function Session({
                 onRetry={canSend ? sendAgain : undefined}
                 onRemove={forget}
               />
+              {progress ? (
+                <View testID="agent-progress" style={styles.progress}>
+                  {review ? <TypingDots animate={!still && task?.state === 'working'}/> : task?.state === 'working' && !still
+                    ? <ActivityIndicator color={colors.accent} size="small" accessible={false} />
+                    : <Text style={s.secondary} accessible={false}>•••</Text>}
+                  <Text style={[s.secondary, s.grow]} accessibilityLiveRegion="polite">{progress}</Text>
+                </View>
+              ) : null}
               {onCancelReply && queuedReplies.length ? (
                 <QueuedReplies replies={queuedReplies} deviceName={() => host.name} onRemove={onCancelReply} />
               ) : null}
@@ -725,52 +859,7 @@ export function Session({
                   {confirmation.delivery === 'queued' ? `Reply queued on ${host.name}.` : `Queued reply sent to ${host.name}.`}
                 </Text>
               )}
-              {pending && !app ? (
-                <Appear on={opened.current} testID="chat-question" style={card}>
-                  <Text style={s.small}>{`On ${host.name}`}</Text>
-                  <Text
-                    accessibilityRole="header"
-                    selectable
-                    style={[s.h2, styles.questionTitle]}
-                  >
-                    {pending.question}
-                  </Text>
-                  {canReply ? (
-                    <View style={styles.choices}>
-                      {pending.choices?.map((choice, index) => (
-                        <Rounded key={index}>
-                          <Pressable
-                            accessibilityRole="button"
-                            testID={'answer-choice-' + index}
-                            onPress={() =>
-                              onReply(
-                                index,
-                                lastEntry ? activityKey(lastEntry) : undefined,
-                              )
-                            }
-                            android_ripple={{ color: colors.line }}
-                            style={({ pressed }) => [
-                              s.button,
-                              styles.choice,
-                              dimmed(pressed),
-                            ]}
-                          >
-                            <Text style={[s.buttonText, styles.choiceText]}>
-                              {choice}
-                            </Text>
-                            <Icon name="right" color={colors.ink} size={19} />
-                          </Pressable>
-                        </Rounded>
-                      ))}
-                    </View>
-                  ) : (
-                    <Text style={s.secondary}>
-                      {'Continue on ' + host.name}
-                    </Text>
-                  )}
-                  <ErrorMessage message={error ?? ''} />
-                </Appear>
-              ) : (
+              {questionCard ? !showDecision && questionCard : (
                 <>
                   {currentSnapshot && !task && !displayedAnswer && (
                     <Text
@@ -819,17 +908,7 @@ export function Session({
                       <Button title="Try again" link onPress={retry} />
                     </View>
                   )}
-                  {approval.decision?.state === 'confirmed' && (
-                    <Text style={s.secondary} accessibilityLiveRegion="polite">
-                      {approvalConfirmation(approval.decision.choice, host.name)}
-                    </Text>
-                  )}
-                  {approval.request && (
-                    <Appear on={opened.current} testID="chat-approval" style={card}>
-                      <ApprovalCard host={host} request={approval.request} decision={approval.decision}
-                        busy={approval.busy} onDecide={decideApproval} />
-                    </Appear>
-                  )}
+                  {!showDecision && approvalCard}
                   {task?.setup && (
                     <View testID="session-agent-setup" style={card} accessibilityRole="alert">
                       <Text style={[s.h2, styles.questionTitle]}>Agent setup needed</Text>
@@ -843,6 +922,7 @@ export function Session({
                   {currentSnapshot &&
                     task &&
                     task.state !== 'waiting' &&
+                    !progress &&
                     !task.setup &&
                     !loading &&
                     !unread &&
@@ -880,8 +960,9 @@ export function Session({
                   }
                 />
               )}
+              {review && <ReviewActions row={review.row} completion={completion}/>}
             </View>
-          </ScrollView>
+          </Animated.ScrollView>
           {away && (
             <Appear style={styles.latestPlace}>
               <Pressable
@@ -900,20 +981,21 @@ export function Session({
             </Appear>
           )}
         </View>
-        {host.updateRequired || app || decline ? null : handBack ? (
+        {host.updateRequired || app || decline || review?.row.item.done ? null : handBack ? (
           <View testID="session-hand-back" style={[styles.decision, {paddingHorizontal:side, borderColor:colors.line}]}>
             <View style={styles.decisionInfo}>
               <Text style={s.strong} accessibilityRole="header" accessibilityLiveRegion="polite">
-                {onTerminal ? terminalDecisionText(displayName, undefined, task?.yolo?.enabled) : 'Continue on ' + host.name}
+                {onTerminal ? terminalDecisionText(displayName, prompt ? 'an answer' : task?.waitingFor, !review && task?.yolo?.enabled) : 'Continue on ' + host.name}
               </Text>
               {!onTerminal && <Text style={s.secondary}>{displayName + ' is waiting for an answer there.'}</Text>}
               {!!actionError && <ErrorMessage message={actionError}/>}
             </View>
-            {onTerminal && <Button primary testID="answer-in-terminal" title="Open Terminal" onPress={onTerminal}/>}
+            {onTerminal && <Button primary testID="answer-in-terminal" title={review ? "Open agent" : "Open Terminal"} onPress={onTerminal}/>}
             {stopInCard && <Button title={stopping ? 'Stopping…' : 'Stop task'} danger disabled={stopping} onPress={stopTask}/>}
           </View>
         ) : canCompose ? (
           <ChatDock
+            review={!!review}
             agent={displayName}
             draft={draft}
             waiting={queueBeforeSend || task?.state === 'waiting'}
@@ -934,9 +1016,10 @@ export function Session({
             side={side}
           />
         ) : !task ? null : continueToken ? (
-          <ReplyNotice icon={deviceIcon} title="Saved conversation" detail={`Continue this session on ${host.name} to reply here.`} side={side}>
+          <ReplyNotice icon={deviceIcon} title="Saved conversation"
+            detail={serverCodex ? 'Reopen this conversation in Chat and Terminal.' : `Continue this session on ${host.name} to reply here.`} side={side}>
             {!!actionError && <ErrorMessage message={actionError} />}
-            <Button title={opening === continueToken ? 'Opening…' : 'Continue session'} disabled={opening === continueToken}
+            <Button title={opening === continueToken ? 'Opening…' : serverCodex ? 'Continue' : 'Continue session'} disabled={opening === continueToken}
               style={styles.continueButton} onPress={continueSession} />
           </ReplyNotice>
         ) : !task.mine && task.canRead ? (
@@ -945,7 +1028,9 @@ export function Session({
             title="Read-only conversation"
             detail={task.state === 'working' || task.state === 'waiting'
               ? `This session is still open on ${host.name}. Reply there.`
-              : `Togle is showing the saved history. Continue this session on ${host.name}.`}
+              : serverCodex && canReopenChat(task)
+                ? `On the managing computer, check this phone’s Chat and Terminal access to ${host.name} and the Codex sign-in.`
+                : `Togle is showing the saved history. Continue this session on ${host.name}.`}
             side={side}
           />
         ) : needsReplyPermission ? (
@@ -963,35 +1048,21 @@ export function Session({
           />
         )}
         </View>
-        {app && pending && !host.updateRequired && (
-          <View testID="app-sign-in" style={[styles.decision,{paddingHorizontal:side, borderColor:colors.line}]}>
-            <View style={styles.decisionInfo}>
-              <Text style={s.strong} accessibilityRole="header" accessibilityLiveRegion="polite">
-                {openedApp === pending.id ? `Finish signing in to ${app.app}, then confirm here to let Codex retry.`
-                  : `Codex needs ${app.app}. ${task?.yolo?.enabled ? 'YOLO can’t sign you in. ' : ''}Use this session’s account on chatgpt.com.`}
-              </Text>
-              {linkFailure === pending.id && <Text selectable style={s.secondary}>Open {app.url} in your browser.</Text>}
-              {!!error && <ErrorMessage message={error}/>}
-            </View>
-            {(openedApp === pending.id || linkFailure === pending.id) && <Button primary title={signInChoices[0]}
-              testID="app-sign-in-continue" onPress={() => onReply(0, lastEntry ? activityKey(lastEntry) : undefined)}/>}
-            <Button primary={openedApp !== pending.id} testID="open-app-sign-in"
-              title={openedApp === pending.id ? 'Open again' : `Sign in to ${app.app}`} onPress={openApp}/>
-            <Button title={signInChoices[1]} testID="app-sign-in-skip" onPress={() => onReply(1, lastEntry ? activityKey(lastEntry) : undefined)}/>
-          </View>
-        )}
+        </View>
+        {!showDecision && signInCard}
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  progress: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 6 },
   decision: { flexDirection: 'row', flexWrap:'wrap', alignItems:'center', gap:8, paddingVertical:10, borderTopWidth: StyleSheet.hairlineWidth },
   decisionInfo: { flexGrow: 1, flexBasis: 220, flexShrink: 1, gap: 4 },
   continueButton: { alignSelf: 'flex-start', marginTop: 8 },
   screen: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
   column: { borderLeftWidth: 1, borderRightWidth: 1 },
-  hiddenChat: { display:'none' },
+  away: { ...StyleSheet.absoluteFill, opacity: 0 },
   offline: { marginTop: 6 },
   usage: { gap: 3, marginTop: 5 },
   usageRow: {
@@ -1002,7 +1073,7 @@ const styles = StyleSheet.create({
   },
   usageLabel: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   wrapping: { flexShrink: 1 },
-  thread: { paddingTop: 12, paddingBottom: 12 },
+  thread: { paddingVertical: THREAD_INSET },
   question: {
     marginTop: 14,
     marginBottom: 6,
@@ -1058,13 +1129,5 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   pillLabel: { flexShrink: 1 },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  ring: { borderWidth: 1.5 },
-  openRing: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    borderRightColor: 'transparent',
-  },
-  square: { borderRadius: 1 },
+
 });

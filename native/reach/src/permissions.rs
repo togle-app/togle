@@ -8,6 +8,13 @@ pub enum DeviceKind {
     Phone,
 }
 
+impl DeviceKind {
+    /// A host may receive authorized work. This says nothing about its right
+    /// to control another member, which a server never gets.
+    pub fn can_host(self) -> bool {
+        matches!(self, Self::Computer | Self::Server)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhoneAccess {
     View,

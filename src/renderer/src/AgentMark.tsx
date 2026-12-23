@@ -1,4 +1,4 @@
-import { profileAgent, isProfile } from '@shared/agent-account'
+import { accountLabel, profileAgent } from '@shared/agent-account'
 import { KNOWN_AGENTS, type TaskView } from '@shared/runner'
 import { agentMarkOf, type AgentDrawing } from './agent-marks'
 
@@ -20,8 +20,9 @@ function Drawing({ mark }: { mark: AgentDrawing }) {
 }
 
 /** Compact rows show the logo with an accessible name and tooltip. A custom agent with no logo keeps its name visible. */
-export function AgentMark({ runner, name, quiet = false }: { runner?: string; name: string; quiet?: boolean }) {
+export function AgentMark({ runner, name, quiet = false, showAccount = true }: { runner?: string; name: string; quiet?: boolean; showAccount?: boolean }) {
   const mark = agentMarkOf(runner ? profileAgent(runner) : runner, name)
+  const label = quiet && showAccount && accountLabel(name)
   if (!mark) {
     return (
       <span className="agent-mark">
@@ -32,18 +33,18 @@ export function AgentMark({ runner, name, quiet = false }: { runner?: string; na
     )
   }
   return (
-    <span className={quiet ? 'agent-mark quiet' : 'agent-mark'} data-agent={mark.id} title={quiet ? name : undefined}>
+    <span className={quiet ? label ? 'agent-mark quiet named' : 'agent-mark quiet' : 'agent-mark'} data-agent={mark.id} title={name}>
       <Drawing mark={mark} />
-      {quiet ? <><span className="sr-only">{name}</span>{runner && isProfile(runner) && <span className="cut" aria-hidden="true">{name.split(' · ').slice(1).join(' · ')}</span>}</> : name}
+      {quiet ? <><span className="sr-only">{name}</span>{label && <bdi className="cut" aria-hidden="true">{label}</bdi>}</> : name}
     </span>
   )
 }
 
 /** The first thing in a line that says which agent: its mark, then what follows after a dot (the mark alone has no dot after it). */
-export function AgentLead({ runner, name, rest }: { runner?: string; name: string; rest?: string }) {
+export function AgentLead({ runner, name, rest, showAccount }: { runner?: string; name: string; rest?: string; showAccount?: boolean }) {
   return (
     <>
-      <AgentMark runner={runner} name={name} quiet />
+      <AgentMark runner={runner} name={name} quiet showAccount={showAccount} />
       {rest ? <><span className="agent-dot"> · </span>{rest}</> : null}
     </>
   )

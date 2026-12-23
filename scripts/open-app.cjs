@@ -8,6 +8,14 @@ const { name, cli } = channels[channel]
 const T = require('./build-tools.cjs')
 
 try {
+  if (channel === 'dev' && !process.argv.includes('--legacy')) {
+    if (process.argv.includes('--shortcut')) throw new Error('Use npm run open:legacy -- --shortcut for the Electron Dev shortcut.')
+    const child = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', '--experimental-strip-types',
+      'scripts/dev.mjs', 'native', ...process.argv.slice(2)], { cwd: T.ROOT, stdio: 'inherit', windowsHide: true })
+    child.once('error', error => { console.error(error.message); process.exitCode = 1 })
+    child.once('close', code => { process.exitCode = code ?? 1 })
+    return
+  }
   const directories = channel === 'dev' ? ['dist-dev-app', 'dist'] : ['dist']
   const portable = directory => process.platform === 'win32' ? path.join(directory, 'win-unpacked', name + '.exe')
     : process.platform === 'darwin' ? path.join(directory, process.arch === 'arm64' ? 'mac-arm64' : 'mac', name + '.app/Contents/MacOS', name)

@@ -4,6 +4,8 @@ import { changedLogin, type AgentLogin } from '@shared/agent-account'
 export interface SessionAccounts {
   get(key: string): string | undefined
   remember(key: string, tag: string): void
+  /** Only the local desktop can confirm a change to an existing binding. */
+  replace?(key: string, previous: string, next: string): Promise<void>
 }
 
 /** Short-lived status for display. Every dispatch uses a new observation from
@@ -55,6 +57,18 @@ export class RunnerSignins {
     if (!login?.tag || this.origin(key)) return
     this.bindings.set(key, login.tag)
     this.book?.remember(key, login.tag)
+  }
+
+  /** Ordinary bind/remember calls stay first-write-only. Do not enable
+   * delivery under the new sign-in if saving the decision failed. */
+  async replace(key: string, previous: string, next: string): Promise<void> {
+    if (!previous || previous === next || this.origin(key) !== previous || !/^[a-f0-9]{32}$/.test(next))
+      throw new Error(changedLogin)
+    if (this.book) {
+      if (!this.book.replace) throw new Error('Change accounts on the computer running Codex.')
+      await this.book.replace(key, previous, next)
+    }
+    this.bindings.set(key, next)
   }
 
   async check(backend: Backend, expected?: string, folder?: string): Promise<AgentLogin> {

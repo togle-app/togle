@@ -112,6 +112,8 @@ typedef struct {
 TogleTerminalScroll togle_terminal_scroll(const TogleTerminal *terminal);
 void togle_terminal_scroll_to(TogleTerminal *terminal, uint64_t first);
 void togle_terminal_scroll_to_end(TogleTerminal *terminal);
+bool togle_terminal_wants_wheel(const TogleTerminal *terminal);
+size_t togle_terminal_wheel(TogleTerminal *terminal, bool up, uint16_t col, uint16_t row, uint8_t *out, size_t capacity);
 
 // ── Selecting. Cells count from the top left of what shows. ──
 

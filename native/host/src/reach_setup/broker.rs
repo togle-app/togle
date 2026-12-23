@@ -22,6 +22,8 @@ pub struct Broker(Arc<AtomicBool>);
 
 type Respond = dyn Fn(&Path, &Roster, &str, &str, Value) -> Result<Vec<Value>> + Send + Sync;
 
+/// The folder in which paired devices start work here. Unless this computer
+/// shares every project, it also limits what they see.
 pub fn shared_folder() -> Option<PathBuf> {
     let folder = std::env::var_os("TOGLE_NATIVE_SHARED_FOLDER").map(PathBuf::from)?;
     if !folder.is_absolute() {
@@ -29,6 +31,27 @@ pub fn shared_folder() -> Option<PathBuf> {
     }
     let folder = folder.canonicalize().ok()?;
     folder.is_dir().then_some(folder)
+}
+
+/// A computer shows its paired devices the agents of all its projects. A
+/// server shows them the folder that was chosen for it.
+pub(crate) fn shares_everything() -> bool {
+    #[cfg(test)]
+    if tests::EVERYTHING.get() {
+        return true;
+    }
+    match std::env::var_os("TOGLE_NATIVE_SHARE_ALL") {
+        Some(value) => value == "1",
+        None => !cfg!(debug_assertions) && std::env::var_os("TOGLE_NATIVE_HEADLESS").is_none(),
+    }
+}
+
+/// Whether paired devices may see work that happens in `place`.
+pub(crate) fn shares(folder: &Path, place: &Path) -> bool {
+    shares_everything()
+        || place
+            .canonicalize()
+            .is_ok_and(|place| place.starts_with(folder))
 }
 
 impl Broker {
@@ -234,6 +257,24 @@ fn connect(
                     if !running.load(Ordering::Acquire) {
                         return Ok(());
                     }
+                    if request["kind"] == "pair-approval" {
+                        let previous = link.joined.roster.clone();
+                        let answer = owner.as_mut().and_then(|owner| {
+                            let (relay, me) = (&mut link.relay, &link.identity);
+                            owner.admit(relay, me, &mut link.joined, &vault, &scope, &id, &request)
+                        });
+                        if let Some((mut answer, added)) = answer {
+                            stamp_device_protocol(&mut answer);
+                            link.relay.send(peer.seal(&answer, &previous, now()?)?)?;
+                            if added {
+                                link.share_roster(&previous);
+                                link.peers.clear();
+                                link.reads.retain_mut(Read::reset);
+                                link.refresh_peers()?;
+                            }
+                        }
+                        continue;
+                    }
                     if let Some((index, progress)) =
                         link.reads.iter_mut().enumerate().find_map(|(index, read)| {
                             (read.host == id && !read.expired())
@@ -420,5 +461,54 @@ impl Link {
         }
         self.refresh = Instant::now();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static EVERYTHING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// What this computer shows other devices when it shares every project.
+    pub(crate) fn sharing_everything<T>(work: impl FnOnce() -> T) -> T {
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                EVERYTHING.set(false);
+            }
+        }
+        EVERYTHING.set(true);
+        let _back = Back;
+        work()
+    }
+
+    #[test]
+    fn a_chosen_folder_limits_what_devices_see() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        let inside = shared.join("app");
+        let beside = root.path().join("shared-notes");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir(&beside).unwrap();
+        let shared = shared.canonicalize().unwrap();
+        let gone = shared.join("gone");
+        assert!(shares(&shared, &shared) && shares(&shared, &inside));
+        assert!(!shares(&shared, &beside) && !shares(&shared, &gone));
+        assert!(!shares(
+            &shared,
+            &inside.join("..").join("..").join("shared-notes")
+        ));
+        sharing_everything(|| {
+            assert!(
+                [&shared, &inside, &beside, &gone]
+                    .iter()
+                    .all(|place| shares(&shared, place))
+            );
+        });
+        assert!(!shares(&shared, &beside));
     }
 }

@@ -8,6 +8,7 @@ import { SharedUsageValue, UsageLimits } from './AgentUsage'
 import { Icon } from './Icon'
 import { QuoteFloat, useQuoteSpot } from './Quote'
 import { promptsOf, Thread, useChatResize, type Sending } from './TaskThread'
+import type { TaskReview } from './TaskReview'
 import { ThreadRail } from './ThreadRail'
 
 type Reading = {
@@ -282,19 +283,21 @@ export function followSharedConversation(key: string): void {
   if (reading) reading.scroll = { top: 0, latest: true }
 }
 
-export function SharedConversation({ device, task, taskKey, entries, agent, state, active, sending, status, dock, onQuote, online, hasEarlier, onEarlier }: {
+export function SharedConversation({ review, device, task, taskKey, entries, agent, state, progress, active, sending, status, dock, onQuote, online, hasEarlier, onEarlier }: {
   device: string
   task: string
   taskKey: string
   entries: LogEntry[]
   agent: string
   state: TaskState
+  progress?: string
   active: boolean
   sending: ReadonlyMap<number, Sending>
   status?: ReactNode
   dock?: ReactNode
   onQuote?: (text: string) => void
   online: boolean
+  review?: TaskReview
   hasEarlier?: boolean
   onEarlier?: () => Promise<void>
 }) {
@@ -374,7 +377,7 @@ export function SharedConversation({ device, task, taskKey, entries, agent, stat
           {hasEarlier && (earlierState === 'failed' || earlierState === 'request-time') && <p className="hint" role="status">
             {earlierState === 'request-time' ? REQUEST_TIME_ERROR : 'Earlier messages are unavailable. Try again.'}
           </p>}
-          <Thread entries={entries} onQuote={onQuote} agent={agent} taskKey={taskKey} state={state} active={active} sending={sending}
+          <Thread review={review} hasEarlier={hasEarlier} entries={entries} onQuote={onQuote} agent={agent} taskKey={taskKey} state={state} progress={progress} active={active && online} sending={sending}
             remote readPicture={readPicture} />
         </div>
       </div>

@@ -125,7 +125,7 @@ impl Workspace {
             if schedule.meeting.is_some()
                 || crate::local::profile(Provider::Codex, &schedule.profile).is_err()
                 || super::scheduling::validate(&mut schedule).is_err()
-                || super::scheduling::next(&schedule, at).is_err()
+                || !matches!(super::scheduling::next(&schedule, at), Ok(Some(_)))
                 || chrono::DateTime::from_timestamp(due, 0).is_none()
             {
                 result.needs_review += 1;
@@ -298,6 +298,7 @@ impl Workspace {
                 title: item.title.to_owned(),
                 notes,
                 done: item.done,
+                updated_at: None,
                 sessions: Vec::new(),
                 links_version: None,
             });
@@ -312,7 +313,7 @@ impl Workspace {
                     .path
                     .parent()
                     .context("Missing Native Dev workspace directory")?;
-                let archives = crate::acp::copied_sessions(root)?;
+                let archives = crate::cli::copied_sessions(root)?;
                 self.link_copied_chats(archives.iter().filter_map(|session| {
                     session.imported.as_ref().map(|source| (session.id, source))
                 }))?;
@@ -361,6 +362,7 @@ impl Workspace {
                     super::TaskLinks {
                         version: 1,
                         sessions: vec![session],
+                        updated_at: None,
                     },
                 );
                 changed = true;

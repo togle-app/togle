@@ -15,6 +15,8 @@ const windows = (provider, usedPercent) => [{ provider, label: 'Weekly', usedPer
 module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
   let ui, live
   const comparing = Promise.withResolvers()
+  const inboxAnswers = new Map(['I have my personal codex signin now', 'Where do I see new mail?']
+    .map(words => [words, { started: Promise.withResolvers(), finish: Promise.withResolvers() }]))
   let pendingPicture
   const prompt = 'Get updates from Codex and tell me what to do next.'
   const calls = [], changes = [], images = [], clips = [], chunks = []
@@ -34,11 +36,13 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
   const workspace = {
     async start(target,title,text,id,check) {
       check()
-      const report = handoffs.length ? {draft:'I’ll send the checklist before lunch.'} :
-        [{tenantId:'studio1',threadId:'release-17',sender:'Alex',title:'Launch checklist',next:'Send an update before lunch'}]
+      const report = title === 'Calendar check' ? {jsonrpc:'2.0',id,result:{calendarId:'calendar-1',complete:true,
+        events:[{id:'instance-1',title:'Roadmap review',start:new Date(Date.now()+3600000).toISOString(),end:new Date(Date.now()+5400000).toISOString()}]}} :
+        handoffs.length ? {draft:'I’ll send the checklist before lunch.'} :
+        {jsonrpc:'2.0',id,result:{items:[{tenantId:'studio1',threadId:'release-17',sender:'Alex',title:'Launch checklist',next:'Send an update before lunch'}]}}
       const row = session('codex:'+id,title,'Codex',JSON.stringify(report))
       sessions.push({...row,state:'idle',status:'Idle',at:Date.now()})
-      handoffs.push({target,text})
+      if (title !== 'Calendar check') handoffs.push({target,text})
       return row.id
     },
     bindWorker: async policy => policy,
@@ -58,7 +62,15 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
   }
   const provider = { id: 'ui', supportsTools: true, stream: async (input, options) => {
     calls.push(input)
-    if (input.user.includes('help choosing an existing CLI folder')) {
+    const inbox = inboxAnswers.get(input.user.split('User request\n').at(-1))
+    if (inbox) {
+      const ui = input.tools.find(t => t.name === 'togle_ui')
+      assert.equal(JSON.parse(await ui.run({action:'inspect'})).current,'todo')
+      await ui.run({action:'open',screen:'inbox'})
+      inbox.started.resolve()
+      await inbox.finish.promise
+      options.onDelta('I’m opening **Inbox**.')
+    } else if (input.user.includes('help choosing an existing CLI folder')) {
       const tool = input.tools.find(t => t.name === 'togle_ui')
       assert.equal(JSON.parse(await tool.run({action:'inspect'})).device,'desktop')
       await tool.run({action:'open',screen:'existingProfile'})
@@ -189,8 +201,57 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
       await chooseRow('Geni workspaces')
     }
     const chooseRow = label => ui.evaluate("[...document.querySelectorAll('.workspace-action .g-row b')].find(e => e.innerText === " + JSON.stringify(label) + ").click()")
-    await ui.click('.workspace-nav button', 'Agents')
+    await ui.click('.workspace-nav button', 'Tasks')
     assert.equal(await ui.evaluate("!!document.querySelector('.g-panel')"), false, 'manual control starts without mounting Geni')
+    await ui.wait("!!document.querySelector('.g-trigger .g-count')")
+    await click('Ask Geni')
+    await text('You have 1 decision waiting in Tasks. Want to review it?')
+    await ui.wait("!document.querySelector('.g-panel').hidden")
+    await ui.evaluate("[...document.querySelectorAll('.g-notices button')].find(b => b.innerText.includes('Add the status column')).click()")
+    await ui.wait("document.querySelector('.task-title h2')?.innerText==='Add the status column'")
+    await ui.wait("document.querySelector('.task-view:not(.away) [data-task-request=r1] .task-command')?.textContent==='npm run migrate'")
+    assert.equal(await ui.evaluate("document.querySelector('.workspace-nav [aria-current=page]').ariaLabel"),'Agents')
+    assert.equal(await ui.evaluate("!!document.querySelector('.tw-intro,.task-reply,.task-destination')"),false,'unlinked notice goes to the decision in Agents')
+    assert.deepEqual(await ui.calls('answerRunnerTask'), [], 'Review opens the exact request without approving it')
+    if (await ui.evaluate("!document.querySelector('.g-panel').hidden")) await click('Close Geni')
+    await ui.wait("!!document.querySelector('.g-trigger') && !document.querySelector('.g-trigger .g-count')")
+    const original = sessions[1]
+    sessions[1] = {...original, agent:'Codex · Company', state:'waiting', version:key(), requests:[{kind:'command',text:'npm run lint',id:'extra',canDecide:true}]}
+    host.notice()
+    await ui.wait("document.querySelector('.g-trigger .g-count')?.textContent==='1'")
+    await click('Ask Geni')
+    await ui.wait("document.querySelector('.g-notices')?.textContent.includes('Codex · Company needs approval')")
+    await ui.wait("document.querySelector('.g-notices')?.textContent.includes('Rebuild the pricing page')")
+    await checkLayout('pending-approval')
+    await click('Close Geni')
+    await ui.wait("!!document.querySelector('.g-trigger') && !document.querySelector('.g-trigger .g-count')")
+    await click('Ask Geni')
+    await ui.wait("document.querySelector('.g-notices')?.textContent.includes('Codex · Company needs approval')")
+    assert.equal(sessions[1].requests[0].id, 'extra', 'reading a notice never answers an approval')
+    const company = session('codex-p-' + 'c'.repeat(20) + ':01a1d400-0000-7000-8000-000000000002',
+      'Prepare the release', 'Codex · Company', 'Which profile should I use?')
+    const question = { id:'live-followup', kind:'question', codexInputId:'live-followup', codexFollowup:true,
+      offersAlways:false, questions:[{id:'followup-0', text:'Which profile should I use?', options:['Personal','Company'], free:true, secret:false}] }
+    const companyTask = {key:company.key, runner:company.runner, title:company.title, agent:company.agent, folder:'C:\\work\\api-server',
+      state:'waiting', screen:true, screenId:'company-screen', pending:[question], yolo:{enabled:false,version:'off'}}
+    await ui.evaluate("window.togleUITest.terminalTask(" + JSON.stringify(companyTask) + ",'OpenAI Codex')")
+    sessions[1] = {...company, state:'waiting', status:'Question for you', requests:[{kind:'question', text:question.questions[0].text, id:question.id, choices:question.questions[0].options}]}
+    host.notice()
+    await ui.wait("document.querySelector('.g-notices')?.textContent.includes('Codex · Company needs an answer')")
+    await checkLayout('pending-question')
+    await ui.evaluate("[...document.querySelectorAll('.g-notices button')].find(b=>b.textContent.includes('Codex · Company') && b.textContent.includes('Answer')).click()")
+    await ui.wait("document.querySelector('.task-view:not(.away) [data-task-request=live-followup] p')?.textContent==='Which profile should I use?'")
+    assert.deepEqual(await ui.calls('replyRunnerTask'), [], 'Answer takes you to the card without selecting a response')
+    await ui.wait("document.querySelector('.task-title h2')?.innerText==='Prepare the release'")
+    assert.equal(await ui.evaluate("!!document.querySelector('.task-view:not(.away) .task-terminal')"),true,'the question is beside the active agent terminal')
+    await ui.capture('geni-open-question')
+    await ui.evaluate("window.togleUITest.setTask(" + JSON.stringify(company.key) + ",{state:'idle',pending:[]})")
+    if (await ui.evaluate("document.querySelector('.g-panel').hidden")) await click('Ask Geni')
+    sessions[1] = {...original,version:key()}
+    host.notice()
+    await ui.wait("!document.querySelector('.g-notices')?.textContent.includes('Codex · Company')")
+    await click('Close Geni')
+    await ui.wait("!document.querySelector('.g-trigger .g-count')")
     await click('Ask Geni')
     await text('You have 1 decision waiting in Tasks. Want to review it?')
     assert.equal(await ui.evaluate("document.querySelectorAll('.g-trigger').length"), 0, 'one Geni surface at a time')
@@ -236,6 +297,33 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await ask('yes')
     await text('Role and its schedule removed')
     assert.equal(calls.length + changes.length, 0)
+    await ui.click('.workspace-nav button', 'Tasks')
+    await ask('I want to setup inbox and meetings tab')
+    await text('Which profile should handle Email?')
+    await ui.wait("!!document.querySelector('.inbox-page')")
+    assert.equal(await ui.evaluate("document.querySelector('.g-chat-turn:last-child .g-message:last-child').innerText.includes('Review agent call')"),false)
+    await ask('Cancel')
+    await text('I stopped here.')
+    assert.equal(calls.length + changes.length, 0)
+    for (const [words, reply] of inboxAnswers) {
+      await ui.click('.workspace-nav button', 'Tasks')
+      await ask(words)
+      await reply.started.promise
+      const moved = words.startsWith('Where')
+      await ui.click('.workspace-nav button', moved ? 'Settings' : 'Tasks')
+      host.notice()
+      reply.finish.resolve()
+      await ui.wait("document.querySelector('.g-chat-turn:last-child .g-message:last-child')?.innerText.includes('I’m opening Inbox.')")
+      if (moved) {
+        assert.equal(await ui.evaluate("document.querySelector('.workspace-nav [aria-current=page]').getAttribute('aria-label')"),'Settings')
+        await ui.click('.g-chat-turn:last-child .g-message:last-child button','Open Inbox')
+      }
+      await ui.wait("!!document.querySelector('.inbox-page')")
+      assert.equal(await ui.evaluate("document.querySelector('.g-chat-turn:last-child .g-message:last-child').innerText.includes('Open Inbox')"),false)
+    }
+    assert.equal(calls.length, 2)
+    assert.equal(handoffs.length + changes.length, 0)
+    await ui.click('.workspace-nav button', 'Tasks')
     await ask('I need help choosing an existing CLI folder')
     await text('Use Claude folder')
     await ui.wait('document.activeElement?.textContent === "Nickname or existing folder"')
@@ -359,7 +447,7 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     assert.equal(calls.length, 1)
     assert.match(calls[0].user, /new result appeared/)
     assert.equal(changes.length, 0)
-    await ui.wait('document.querySelector(".g-thread .g-message:last-child")?.innerText.includes("gpt-5.4-mini")')
+    await ui.wait('document.querySelector(".g-thread .g-chat-turn:last-child .g-message:last-child")?.innerText.includes("gpt-5.4-mini")')
     await checkLayout('analysis')
     await ask('Tell Codex to check the migration')
     await text('Review message')
@@ -379,6 +467,29 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await text('Automatic')
     await checkLayout('delegate')
     await click('Back')
+    await ui.click('.workspace-nav button', 'Settings')
+    const access = '#settings-devices .reach-geni-access'
+    const grants = async () => (await ui.calls('geni')).filter(([q]) => q.request?.change?.op === 'allow-phone')
+      .map(([q]) => q.request.change)
+    await text('Review Geni access')
+    await ui.evaluate("document.querySelector('#settings-devices .reach-geni-access').scrollIntoView({block:'center'})")
+    await ui.capture('geni-phone-access')
+    await ui.click(access + ' button', 'Review Geni access')
+    await text('Trust Pixel')
+    await text('use your AI plan')
+    assert.equal(await ui.evaluate('document.activeElement.textContent'), 'Cancel')
+    await ui.capture('geni-phone-review')
+    await ui.click(access + ' button', 'Cancel')
+    await ui.wait("!document.querySelector('#settings-devices [role=dialog]')")
+    assert.deepEqual(await grants(), [], 'chat, terminal, opening and cancelling never grant Geni')
+    await ui.click(access + ' button', 'Review Geni access')
+    await ui.click(access + ' button', 'Allow access')
+    await text('Revoke Geni access')
+    await ui.click(access + ' button', 'Revoke Geni access')
+    await text('Review Geni access')
+    assert.deepEqual(await grants(), [
+      { op: 'allow-phone', id: 'phone', allowed: true }, { op: 'allow-phone', id: 'phone', allowed: false }
+    ])
     await settings()
     await text('Phone access')
     assert.equal(await ui.evaluate("!!document.querySelector('.g-panel .g-page')"), false)
@@ -464,6 +575,25 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await area('Manage calendars')
     await ui.wait('!!document.querySelector(".cal-sheet")')
     await checkLayout('calendar-settings')
+    await ui.evaluate(`(() => {
+      const select = document.querySelector('.cal-agent-picker select')
+      select.selectedIndex = 1
+      select.dispatchEvent(new Event('change',{bubbles:true}))
+    })()`)
+    await dialog('Check calendar')
+    await ui.wait("document.querySelector('.cal-agent-feed')?.innerText.includes('Checking calendar')")
+    await host.tick()
+    await ui.wait("document.querySelector('.cal-agent-feed')?.innerText.includes('Read only')")
+    assert.ok((await host.query({op:'snapshot'})).data.events.some(e=>e.title==='Roadmap review' && e.readOnly))
+    await checkLayout('calendar-agent')
+    await dialog('Check now')
+    await ui.wait("document.querySelector('.cal-agent-feed')?.innerText.includes('Checking calendar')")
+    await host.tick()
+    await ui.wait("document.querySelector('.cal-agent-feed')?.innerText.includes('Read only')")
+    assert.equal((await host.query({op:'snapshot'})).data.events.filter(e=>e.title==='Roadmap review').length,1)
+    await dialog('Disconnect')
+    await dialog('Confirm disconnect')
+    await ui.wait("!document.querySelector('.cal-agent-feed')")
     await dialog('Done')
     const events = async () => (await host.query({op:'snapshot'})).data.events
     const beforeQuick = (await events()).length
@@ -731,6 +861,7 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await click('Ask Geni')
     await ask('Open Rebuild the pricing page')
     await ui.wait("!!document.querySelector('.task-reply textarea')")
+    assert.equal(await ui.evaluate("document.querySelector('.tw-intro h2').textContent"),'Rebuild the pricing page')
     await ui.fill('.task-reply textarea', 'Already typed')
     await click('Ask Geni')
     await ask('Return my Claude queue to Chat')

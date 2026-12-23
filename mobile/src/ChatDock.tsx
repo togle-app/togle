@@ -21,6 +21,7 @@ export const MESSAGE_LIMIT = 4_000;
 /** The message box under a conversation: Stop while nothing is written, the send arrow once something is. */
 export function ChatDock({
   agent,
+  review,
   draft,
   waiting,
   stop,
@@ -33,6 +34,7 @@ export function ChatDock({
   onSend,
 }: {
   agent: string;
+  review?: boolean;
   draft: ChatDraft;
   waiting: boolean;
   stop?: () => void;
@@ -72,6 +74,7 @@ export function ChatDock({
           style={[
             styles.box,
             styles.composer,
+            review && styles.rounded,
             { backgroundColor: colors.bg, borderColor: colors.line },
           ]}
         >
@@ -81,7 +84,7 @@ export function ChatDock({
               waiting ? `Queue a message for ${agent}` : `Message ${agent}`
             }
             testID="chat-message"
-            placeholder={waiting ? 'Queue a message' : `Message ${agent}`}
+            placeholder={waiting ? 'Queue a message' : review ? 'Reply to task' : `Message ${agent}`}
             placeholderTextColor={colors.muted}
             value={draft.text}
             onChangeText={onChange}
@@ -130,7 +133,7 @@ export function ChatDock({
                   disabled && styles.off,
                 ]}
               >
-                <Icon name="send" color={colors.bg} size={19} />
+                <Icon name={review ? "arrowUp" : "send"} color={colors.bg} size={19} />
               </Pressable>
             )}
           </Pop>
@@ -297,6 +300,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 10,
   },
+  rounded: { borderRadius: 24 },
   composer: {
     alignItems: 'flex-end',
     gap: 6,

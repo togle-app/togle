@@ -38,7 +38,12 @@ impl DesktopAlerts {
         let _ = std::thread::Builder::new()
             .name("togle-linux-notifications".into())
             .spawn(move || {
-                let _ = pollster::block_on(notifications(counts, report, ctx));
+                let _ = pollster::block_on(future::zip(
+                    notifications(counts, report.clone(), ctx.clone()),
+                    future::race(report.closed(), async {
+                        let _ = watch_motion(&ctx).await;
+                    }),
+                ));
             });
         Self {
             notify,
@@ -124,6 +129,28 @@ fn emit(actions: &Sender<Action>, ctx: &egui::Context, action: Action) {
     if actions.try_send(action).is_ok() {
         ctx.request_repaint();
     }
+}
+
+// The settings portal is optional on minimal desktops. A missing
+// notification service must not cancel motion updates, or vice versa.
+async fn watch_motion(ctx: &egui::Context) -> Result<()> {
+    use ashpd::desktop::settings::{ReducedMotion, Settings};
+    let settings = Settings::new().await?;
+    let apply = |motion| {
+        togle_native_terminal::theme::set_reduced_motion(
+            ctx,
+            motion == ReducedMotion::ReducedMotion,
+        )
+    };
+    let changes = settings.receive_reduced_motion_changed().await;
+    if let Ok(initial) = settings.reduced_motion().await {
+        apply(initial);
+    }
+    let mut changes = changes?;
+    while let Some(motion) = changes.next().await {
+        apply(motion);
+    }
+    Ok(())
 }
 
 async fn notifications(

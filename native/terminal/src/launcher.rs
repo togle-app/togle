@@ -6,7 +6,15 @@ use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_session::{Action, LocalSetup, Provider, Reply, Session};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+mod agents;
+mod chrome;
+mod dev_reload;
+mod geni;
+mod new_session;
+mod shortcuts;
+mod usage;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Page {
     Agents,
     Tasks,
@@ -15,11 +23,31 @@ enum Page {
     AiConnection,
 }
 
+use togle_native_terminal::ui::SessionFilter;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SessionFilter {
-    All,
-    Waiting,
-    Working,
+enum SettingsSection {
+    Connection,
+    Devices,
+    Terminals,
+}
+
+fn settings_card(ui: &egui::Ui) -> egui::Frame {
+    let palette = togle_native_terminal::theme::palette(ui.visuals());
+    egui::Frame::NONE
+        .fill(palette.bg)
+        .stroke(egui::Stroke::new(1.0_f32, palette.line))
+        .corner_radius(14)
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 14,
+            top: 12,
+            bottom: 9,
+        })
+        .outer_margin(egui::Margin {
+            bottom: 10,
+            ..Default::default()
+        })
 }
 
 pub struct Launcher {
@@ -30,6 +58,9 @@ pub struct Launcher {
     sessions: Vec<Session>,
     active: Option<(u64, Window)>,
     filter: SessionFilter,
+    session_search: String,
+    agents: agents::AgentList,
+    usage: usage::UsagePane,
     page: Page,
     tasks: crate::tasks::TaskPanel,
     geni: crate::geni::Geni,
@@ -37,22 +68,27 @@ pub struct Launcher {
     meetings: crate::services::ServicePanel,
     preparation: crate::meetings::Preparation,
     quick_task: crate::quick_task::QuickTask,
+    shortcuts: shortcuts::Shortcuts,
     devices: crate::devices::Devices,
     paired: crate::devices::PairedSessions,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
+    #[cfg(windows)]
+    window_lifecycle: crate::tray::WindowLifecycle,
     #[cfg(target_os = "linux")]
     desktop_alerts: Option<crate::desktop_linux::DesktopAlerts>,
     #[cfg(target_os = "macos")]
     desktop_menu: Option<crate::desktop_macos::DesktopMenu>,
-    device_settings: bool,
+    settings_jump: Option<SettingsSection>,
+    reload_request: Option<PathBuf>,
+    reload_after: Option<Instant>,
+    geometry: Option<dev_reload::Geometry>,
     refreshed: Option<Instant>,
     checked_compatibility: Option<Instant>,
     setup: LocalSetup,
     local: bool,
     provider: Option<Provider>,
     custom_program: bool,
-    acp_program: bool,
     program: String,
     arguments: String,
     profile: Option<String>,
@@ -76,7 +112,7 @@ impl Launcher {
         };
         let mut geni = crate::geni::Geni::default();
         geni.set_host_update_record(update_record);
-        Ok(Self {
+        let mut window = Self {
             ghostty,
             endpoint,
             client,
@@ -84,43 +120,58 @@ impl Launcher {
             sessions: Vec::new(),
             active: None,
             filter: SessionFilter::All,
-            page: Page::Agents,
+            session_search: String::new(),
+            agents: agents::AgentList::default(),
+            usage: usage::UsagePane::default(),
+            page: Page::Tasks,
             tasks: crate::tasks::TaskPanel::default(),
             geni,
             inbox: crate::services::ServicePanel::default(),
             meetings: crate::services::ServicePanel::default(),
             preparation: crate::meetings::Preparation::default(),
             quick_task: crate::quick_task::QuickTask::default(),
+            shortcuts: shortcuts::Shortcuts::load(),
             devices: crate::devices::Devices::default(),
             paired: crate::devices::PairedSessions::default(),
             #[cfg(windows)]
             tray: None,
+            #[cfg(windows)]
+            window_lifecycle: crate::tray::WindowLifecycle::default(),
             #[cfg(target_os = "linux")]
             desktop_alerts: None,
             #[cfg(target_os = "macos")]
             desktop_menu: None,
-            device_settings: false,
+            settings_jump: None,
+            reload_request: dev_reload::request(),
+            reload_after: None,
+            geometry: None,
             refreshed: None,
             checked_compatibility: None,
             setup,
-            local: false,
+            local: true,
             provider: None,
             custom_program: false,
-            acp_program: false,
             program: String::new(),
             arguments: String::new(),
             profile: None,
             edit: None,
             folder: std::env::current_dir()?.display().to_string(),
             error: None,
-        })
+        };
+        window.restore_view();
+        Ok(window)
     }
 
     fn refresh(&mut self) -> Result<()> {
         let Reply::Sessions(sessions) = self.client.call(Action::List)? else {
             bail!("Could not read running sessions")
         };
+        if let Some((_, window)) = &mut self.active {
+            window.follow_shells(&sessions);
+        }
         self.sessions = sessions;
+        // Tasks, Quick Task and Geni use the same renamed session titles as Agents.
+        self.agents.refresh(&mut self.client, &self.sessions);
         self.refreshed = Some(Instant::now());
         Ok(())
     }
@@ -153,8 +204,20 @@ impl Launcher {
         }
     }
 
+    fn suspend_local(&mut self) {
+        if let Some((_, window)) = &mut self.active {
+            window.suspend_input();
+        }
+    }
+
     fn open(&mut self, id: u64) -> Result<()> {
         self.paired.show_local();
+        let id = self
+            .sessions
+            .iter()
+            .find(|row| row.id == id)
+            .and_then(|row| row.parent)
+            .unwrap_or(id);
         if self
             .active
             .as_ref()
@@ -167,19 +230,175 @@ impl Launcher {
         Ok(())
     }
 
+    fn continue_agent(&mut self, id: u64) -> Result<()> {
+        let Some(original) = self
+            .sessions
+            .iter()
+            .find(|row| row.id == id && row.agent_item())
+        else {
+            bail!("This agent is no longer available.");
+        };
+        let started = crate::pane_sync::continue_agent(&mut self.client, original)?;
+        self.open_resumed(&started)
+    }
+
+    fn open_resumed(&mut self, confirmed: &Session) -> Result<()> {
+        // Refresh already updates an open window's master. Dropping that
+        // window here would also drop its project shells' leases and drafts.
+        self.refresh()?;
+        if !self
+            .sessions
+            .iter()
+            .any(|row| crate::pane_sync::same_process(confirmed, row))
+        {
+            bail!("The agent terminal changed. Reopen it from Agents.");
+        }
+        self.open(confirmed.id)?;
+        let Some((_, window)) = &mut self.active else {
+            bail!("Could not open the original agent terminal.");
+        };
+        window.focus_resumed(confirmed)
+    }
+
+    fn open_task_terminal(&mut self, id: u64) -> Result<()> {
+        self.refresh()?;
+        if !self
+            .sessions
+            .iter()
+            .any(|row| row.id == id && row.agent_item())
+        {
+            bail!("The linked agent is no longer available.");
+        }
+        self.open(id)?;
+        if let Some((_, window)) = &mut self.active {
+            window.open_linked_agent()?;
+        }
+        Ok(())
+    }
+
+    fn open_scheduled_session(&mut self, link: crate::jobs::RunSession) -> Result<()> {
+        self.refresh()?;
+        if !self.sessions.iter().any(|row| link.matches(row)) {
+            bail!("This scheduled session is no longer available.");
+        }
+        self.open(link.session)?;
+        if let Some((_, window)) = &mut self.active
+            && let Some(workspace) = &mut window.workspace
+        {
+            workspace.show_chat = true;
+        }
+        Ok(())
+    }
+
+    /// Keeps the sessions current behind a page that doesn't list them.
+    fn refresh_sessions(&mut self, ctx: &egui::Context) {
+        let every = Duration::from_secs(2);
+        if self.refreshed.is_none_or(|at| at.elapsed() >= every)
+            && let Err(error) = self.refresh()
+        {
+            self.error = Some(error.to_string());
+            self.refreshed = Some(Instant::now());
+        }
+        ctx.request_repaint_after(every);
+    }
+
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        let jump = self.settings_jump.take();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("settings-sections")
+                .show(ui, |ui| {
+                    if ui.available_width() >= 630.0 {
+                        ui.columns(2, |columns| {
+                            self.show_account_settings(&mut columns[0], jump);
+                            self.show_device_settings(&mut columns[1], jump);
+                        });
+                    } else {
+                        self.show_account_settings(ui, jump);
+                        self.show_device_settings(ui, jump);
+                    }
+                });
+        });
+    }
+
+    fn show_account_settings(&mut self, ui: &mut egui::Ui, jump: Option<SettingsSection>) {
+        #[cfg(target_os = "linux")]
+        if let Some(alerts) = &mut self.desktop_alerts {
+            settings_card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.heading("Keys");
+                alerts.quick_task_settings(ui);
+            });
+        }
+        let connection = settings_card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            self.geni
+                .settings(ui, &mut self.client, &self.setup.profiles);
+            self.agents
+                .sorting_preference(ui, &mut self.client, self.geni.sorting_connection());
+        });
+        if jump == Some(SettingsSection::Connection) {
+            connection.response.scroll_to_me(Some(egui::Align::TOP));
+        }
+    }
+
+    fn show_device_settings(&mut self, ui: &mut egui::Ui, jump: Option<SettingsSection>) {
+        let devices = settings_card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            self.devices
+                .show(ui, &mut self.client, jump == Some(SettingsSection::Devices));
+        });
+        if jump == Some(SettingsSection::Devices) {
+            devices.response.scroll_to_me(Some(egui::Align::TOP));
+        }
+        settings_card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            togle_native_terminal::theme::show_appearance(ui);
+            self.shortcuts.settings(ui);
+        });
+        let show_program = jump == Some(SettingsSection::Terminals);
+        let terminals = settings_card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            self.local_terminals(ui, show_program);
+            if let Some(selection) = self.paired.standalone_terminals(ui) {
+                self.paired.choose(&mut self.client, selection);
+                if self.paired.in_use() {
+                    self.suspend_local();
+                    self.page = Page::Agents;
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        if show_program {
+            terminals.response.scroll_to_me(Some(egui::Align::TOP));
+        }
+    }
+
+    /// A fresh interactive launch can acquire its own keyboard once.
+    /// A reply to an existing conversation must leave its writer alone.
+    fn show_delivered(&mut self, id: u64, pid: u32, focus_cli: bool) -> Result<()> {
+        self.refresh()?;
+        if !self
+            .sessions
+            .iter()
+            .any(|row| row.id == id && row.pid == pid && row.parent.is_none())
+        {
+            bail!("The session changed. Check Agents before opening it again.")
+        }
+        self.open(id)?;
+        if focus_cli
+            && let Some((_, window)) = &mut self.active
+            && window.master_process() == Some((pid, false))
+        {
+            window.focus_cli();
+        }
+        Ok(())
+    }
+
     fn request(&mut self, action: Action) -> Result<()> {
         match self.client.call(action)? {
             Reply::Started(session) => {
-                self.refresh()?;
-                if !session.acp
-                    && self
-                        .active
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == session.id)
-                {
-                    self.active = None;
-                }
-                self.open(session.id)?;
+                self.show_delivered(session.id, session.pid, session.cli.is_some())?;
             }
             Reply::Profile(profile) => {
                 self.profile = Some(profile.id);
@@ -203,283 +422,79 @@ impl Launcher {
             _ => bail!("Could not read local agents and profiles"),
         }
     }
-
-    fn form(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        ui.heading("New session");
-        ui.label("Choose a device");
-        if ui.selectable_label(self.local, "This computer").clicked() {
-            self.local = true;
-        }
-        if !self.local {
-            return None;
-        }
-        ui.add_space(8.0);
-        ui.label("Project folder");
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.folder).desired_width(340.0));
-            if ui.button("Browse").clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_folder()
-            {
-                self.folder = path.display().to_string();
-            }
-        });
-        let folder = PathBuf::from(self.folder.trim());
-        if ui.button("Open project shell").clicked() {
-            return Some(Action::StartProjectShell { folder });
-        }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.strong("Agent");
-            if ui.button("Refresh installed agents").clicked() {
-                self.error = self.reload_setup().err().map(|error| error.to_string());
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for agent in &self.setup.agents {
-                let provider = agent.provider;
-                let label = provider.label();
-                let label = if agent.executable.is_some() {
-                    label.to_owned()
-                } else {
-                    format!("{label} · Setup")
-                };
-                if ui
-                    .selectable_label(self.provider == Some(provider), label)
-                    .clicked()
-                {
-                    self.provider = Some(provider);
-                    self.custom_program = false;
-                    self.profile = self
-                        .setup
-                        .profiles
-                        .iter()
-                        .find(|profile| profile.provider == provider)
-                        .map(|profile| profile.id.clone());
-                    self.edit = None;
-                    self.error = None;
-                }
-            }
-            if ui
-                .selectable_label(self.custom_program, "Other program")
-                .clicked()
-            {
-                self.custom_program = true;
-                self.provider = None;
-                self.error = None;
-            }
-        });
-        if self.custom_program {
-            ui.checkbox(&mut self.acp_program, "Agent Client Protocol");
-            ui.label("Executable");
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.program).desired_width(340.0));
-                if ui.button("Browse").clicked()
-                    && let Some(path) = rfd::FileDialog::new().pick_file()
-                {
-                    self.program = path.display().to_string();
-                }
-            });
-            ui.add(
-                egui::TextEdit::multiline(&mut self.arguments)
-                    .hint_text("Optional arguments, one per line")
-                    .desired_rows(3)
-                    .char_limit(8192),
-            );
-            let program = PathBuf::from(self.program.trim());
-            let label = if self.acp_program {
-                "Start agent"
-            } else {
-                "Run in Terminal"
-            };
-            if ui
-                .add_enabled(
-                    program.is_absolute() && folder.is_dir(),
-                    egui::Button::new(label),
-                )
-                .clicked()
-            {
-                let args = self.arguments.lines().map(str::to_owned).collect();
-                return Some(if self.acp_program {
-                    Action::StartAcp {
-                        program,
-                        args,
-                        folder,
-                    }
-                } else {
-                    Action::Start {
-                        program,
-                        args,
-                        folder,
-                    }
-                });
-            }
-            return None;
-        }
-        let provider = self.provider?;
-        let agent = self
-            .setup
-            .agents
-            .iter()
-            .find(|agent| agent.provider == provider)?;
-        if agent.executable.is_none() {
-            if agent.installing {
-                ui.label(format!("Installing {}…", provider.label()));
-                return None;
-            }
-            if let Some(error) = &agent.install_error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            if agent.can_install && ui.button(format!("Install {}", provider.label())).clicked() {
-                return Some(Action::InstallAgent { provider });
-            }
-            ui.label(format!(
-                "Install {} on this computer, then refresh.",
-                provider.label()
-            ));
-            let (label, url) = match provider {
-                Provider::Codex => (
-                    "Codex installation",
-                    "https://developers.openai.com/codex/cli/",
-                ),
-                Provider::Claude => (
-                    "Claude Code installation",
-                    "https://code.claude.com/docs/en/setup",
-                ),
-                Provider::Hermes => (
-                    "Hermes installation",
-                    "https://hermes-agent.nousresearch.com/docs/getting-started/quickstart",
-                ),
-            };
-            ui.hyperlink_to(label, url);
-            return None;
-        }
-        ui.add_space(10.0);
-        ui.strong("Profile");
-        let selected = self.setup.profiles.iter().find(|profile| {
-            profile.provider == provider && Some(&profile.id) == self.profile.as_ref()
-        });
-        let current_name = selected.map(|profile| profile.name.clone());
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("agent-profile")
-                .selected_text(current_name.as_deref().unwrap_or("Choose a profile"))
-                .show_ui(ui, |ui| {
-                    for profile in self
-                        .setup
-                        .profiles
-                        .iter()
-                        .filter(|profile| profile.provider == provider)
-                    {
-                        if ui
-                            .selectable_value(
-                                &mut self.profile,
-                                Some(profile.id.clone()),
-                                &profile.name,
-                            )
-                            .clicked()
-                        {
-                            self.edit = None;
-                            self.error = None;
-                        }
-                    }
-                });
-            if ui.button("Add profile").clicked() {
-                self.edit = Some((None, String::new()));
-            }
-            if let Some(name) = current_name
-                && ui.button("Rename").clicked()
-            {
-                self.edit = Some((self.profile.clone(), name));
-            }
-        });
-        if let Some((id, name)) = &mut self.edit {
-            let mut action = None;
-            let mut cancel = false;
-            ui.horizontal(|ui| {
-                ui.label("Profile name");
-                ui.text_edit_singleline(name);
-                if ui
-                    .add_enabled(!name.trim().is_empty(), egui::Button::new("Save"))
-                    .clicked()
-                {
-                    action = Some(Action::SaveProfile {
-                        provider,
-                        id: id.clone(),
-                        name: name.clone(),
-                    });
-                }
-                cancel = ui.button("Cancel").clicked();
-            });
-            if cancel {
-                self.edit = None;
-            }
-            return action;
-        }
-        let id = self.profile.clone()?;
-        let profile_chat = self
-            .setup
-            .agents
-            .iter()
-            .any(|agent| agent.provider == provider && agent.profile_chat);
-        let mut action = None;
-        ui.horizontal_wrapped(|ui| {
-            if provider == Provider::Codex {
-                if ui.button("Sign in with ChatGPT").clicked() {
-                    action = Some(Action::SignInCodex {
-                        id: id.clone(),
-                        device_code: false,
-                    });
-                }
-                if ui.button("Use a device code").clicked() {
-                    action = Some(Action::SignInCodex {
-                        id: id.clone(),
-                        device_code: true,
-                    });
-                }
-            } else if ui
-                .button(if provider == Provider::Hermes {
-                    "Set up Hermes"
-                } else {
-                    "Sign in to Claude"
-                })
-                .clicked()
-            {
-                action = Some(Action::SignInProfile {
-                    provider,
-                    id: id.clone(),
-                });
-            }
-            if profile_chat && ui.button("Start in Chat").clicked() {
-                action = Some(Action::LaunchProfileChat {
-                    provider,
-                    id: id.clone(),
-                    folder: folder.clone(),
-                });
-            }
-            if ui
-                .button(if profile_chat {
-                    "Start in Terminal"
-                } else {
-                    "Start session"
-                })
-                .clicked()
-            {
-                action = Some(Action::LaunchProfile {
-                    provider,
-                    id,
-                    folder,
-                });
-            }
-        });
-        action
-    }
 }
 
 impl eframe::App for Launcher {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(geometry) = self.geometry.take() {
+            geometry.apply(ctx);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        crate::desktop_motion::refresh(ctx);
+        #[cfg(windows)]
+        chrome::window_resize(ctx);
         if !self.client.update_required() {
             self.geni.refresh(ctx, &mut self.client);
+            if self.page != Page::Agents || self.covered() {
+                self.paired
+                    .finish_pending(ctx, &mut self.client, &self.ghostty);
+            }
         }
+        if self.reload_when_clean(ctx) {
+            return;
+        }
+        #[cfg(windows)]
+        let (review, quick, tray_available) = {
+            if self.tray.is_none() {
+                self.tray = crate::tray::Tray::new(ctx.clone(), frame);
+            }
+            let tray_available = self.tray.as_ref().is_some_and(crate::tray::Tray::can_hide);
+            let events = self
+                .tray
+                .as_mut()
+                .map_or_else(crate::tray::Events::default, |tray| {
+                    tray.poll(ctx, self.geni.unread())
+                });
+            let capture = self.preparation.is_recording();
+            if let Some(tray) = &mut self.tray {
+                tray.recording(capture);
+            }
+            let requested = ctx.input(|input| input.viewport().close_requested());
+            let leaving =
+                events.quit || self.window_lifecycle.confirming || (requested && !tray_available);
+            let warnings = crate::tray::QuitWarnings {
+                capture,
+                drafts: leaving && self.unfinished_area().is_some(),
+                agents: leaving
+                    && self
+                        .sessions
+                        .iter()
+                        .any(|session| session.working && !session.ended),
+            };
+            let closing = self
+                .window_lifecycle
+                .update(ctx, tray_available, events.quit, warnings);
+            match closing {
+                crate::tray::Closing::Stay => {}
+                crate::tray::Closing::Leave => {
+                    if requested {
+                        // A key held for dictation is released outside this window.
+                        let _ = self.client.call(Action::ReleaseMicrophone);
+                    }
+                    return;
+                }
+                crate::tray::Closing::StopRecording => {
+                    if self.preparation.release_microphone(&mut self.client) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        return;
+                    }
+                }
+            }
+            (events.review, events.quick, tray_available)
+        };
         if self.client.update_required() {
+            #[cfg(windows)]
+            chrome::titlebar(ctx, None, 0, tray_available, |_| {});
             self.show_protocol_update(ctx);
             return;
         }
@@ -487,14 +502,10 @@ impl eframe::App for Launcher {
             self.generation = self.client.generation();
             self.active = None;
             self.refreshed = None;
+            self.agents.reconnected();
             self.geni.host_reconnected();
             self.error = self.reload_setup().err().map(|error| error.to_string());
         }
-        #[cfg(windows)]
-        let (review, quick) = self
-            .tray
-            .get_or_insert_with(|| crate::tray::Tray::new(ctx.clone()))
-            .poll(ctx, self.geni.unread());
         #[cfg(target_os = "linux")]
         let (review, quick) = self
             .desktop_alerts
@@ -509,9 +520,15 @@ impl eframe::App for Launcher {
                 .as_mut()
                 .map_or((false, false), |menu| menu.poll(ctx, self.geni.unread()))
         };
+        let was_tasks = self.page == Page::Tasks;
+        #[cfg(any(windows, target_os = "linux"))]
+        self.notification(ctx, review);
+        #[cfg(target_os = "macos")]
         if review {
             self.geni.open = true;
         }
+        self.agents
+            .poll_group_edit(ctx, &mut self.client, &mut self.paired);
         if quick
             || ctx.input_mut(|input| {
                 input.consume_key(
@@ -525,144 +542,151 @@ impl eframe::App for Launcher {
                 self.error = self.refresh().err().map(|error| error.to_string());
             }
         }
-        if let Some(id) = self.quick_task.show(
+        if let Some(destination) = self.quick_task.show(
             ctx,
             &mut self.client,
             &self.sessions,
-            &self.setup.profiles,
+            &self.agents.names,
+            &self.setup,
             &self.folder,
         ) {
+            self.geni.reveal_destination(ctx);
             self.page = Page::Agents;
-            self.error = self
-                .refresh()
-                .and_then(|()| self.open(id))
-                .err()
-                .map(|error| error.to_string());
-        }
-        let previous = self.page;
-        egui::TopBottomPanel::top("native-navigation").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.page, Page::Tasks, "Tasks");
-                ui.selectable_value(&mut self.page, Page::Agents, "Agents");
-                ui.selectable_value(&mut self.page, Page::Inbox, "Inbox");
-                ui.selectable_value(&mut self.page, Page::Meetings, "Meetings");
-                ui.selectable_value(&mut self.page, Page::AiConnection, "Settings");
-                self.preparation.recording_indicator(ui, &mut self.client);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let unread = self.geni.unread();
-                    let label = if unread == 0 {
-                        "Ask Geni".to_owned()
-                    } else {
-                        format!("Ask Geni · {unread}")
-                    };
-                    if ui.selectable_label(self.geni.open, label).clicked() {
-                        self.geni.open = !self.geni.open;
-                        if !self.geni.open {
-                            self.geni.suppress_navigation();
-                        }
-                    }
-                });
-            });
-        });
-        if self.page != previous {
-            self.geni.suppress_navigation();
-        }
-        if let Some(destination) = self.geni.show(ctx, &mut self.client) {
             match destination {
-                crate::geni::Destination::Agents => self.page = Page::Agents,
-                crate::geni::Destination::Tasks => self.page = Page::Tasks,
-                crate::geni::Destination::Inbox => self.page = Page::Inbox,
-                crate::geni::Destination::Meetings => self.page = Page::Meetings,
-                crate::geni::Destination::AiConnection => {
-                    self.page = Page::AiConnection;
-                    self.device_settings = false;
-                }
-                crate::geni::Destination::Profiles => {
-                    self.page = Page::Agents;
-                    self.active = None;
-                    self.local = true;
-                    self.paired.show_local();
-                }
-                crate::geni::Destination::Service(service) => {
-                    if service == togle_session::Service::Calendar {
-                        self.page = Page::Meetings;
-                        self.preparation.show_agenda();
-                        self.meetings.configure(service);
-                    } else {
-                        self.page = Page::Inbox;
-                        self.inbox.configure(service);
-                    }
-                }
-                crate::geni::Destination::Scheduled => {
-                    self.page = Page::Tasks;
-                    self.tasks.open_scheduled();
-                }
-                crate::geni::Destination::Review(review) => {
-                    self.page = Page::Agents;
-                    self.geni.suppress_navigation();
+                crate::quick_task::Destination::Created { id, pid, task } => {
                     self.error = self
-                        .refresh()
-                        .and_then(|()| self.open(review.session))
+                        .open_created_task(id, pid, task)
                         .err()
                         .map(|error| error.to_string());
-                    if let Some((active, window)) = &mut self.active
-                        && *active == review.session
-                        && let Some(workspace) = &mut window.workspace
-                        && let Some(chat) = &mut workspace.codex
-                    {
-                        chat.review(review.request);
-                        workspace.show_chat = true;
-                    }
                 }
+                crate::quick_task::Destination::Local { id, pid, launched } => {
+                    self.error = self
+                        .show_delivered(id, pid, launched)
+                        .err()
+                        .map(|error| error.to_string());
+                }
+                crate::quick_task::Destination::Paired {
+                    device,
+                    task,
+                    receipt,
+                } => self.open_delivered_remote(device, task, receipt),
+            }
+            ctx.request_repaint();
+        }
+        let previous = self.page;
+        if chrome::titlebar(
+            ctx,
+            (!self.geni.open).then(|| self.geni.mark()),
+            self.geni.unread(),
+            #[cfg(windows)]
+            tray_available,
+            |ui| self.preparation.recording_indicator(ui, &mut self.client),
+        ) {
+            self.geni.open = true;
+        }
+        if self.page == Page::Agents || self.covered() {
+            self.tasks.refresh(ctx, &mut self.client);
+        }
+        let mut waiting_tasks = 0;
+        let mut waiting_agents = 0;
+        for session in self.sessions.iter().filter(|session| {
+            session.waiting > 0 && session.parent.is_none() && session.background_job.is_none()
+        }) {
+            if self.tasks.has_open_linked_task(session.id) {
+                waiting_tasks += 1;
+            } else {
+                waiting_agents += 1;
             }
         }
+        self.paired.refresh_directory(ctx, &mut self.client);
+        let shared_updates = self.inbox.group_unread(&self.paired);
+        let inbox_updates = self
+            .inbox
+            .unread_count(ctx, &mut self.client)
+            .saturating_add(shared_updates);
+        let chosen = chrome::navigation(
+            ctx,
+            &mut self.page,
+            waiting_tasks,
+            waiting_agents,
+            inbox_updates,
+            self.preparation.is_recording(),
+        );
+        if self.page != previous {
+            self.geni.reveal_destination(ctx);
+        }
+        self.show_geni(ctx, chosen);
+        self.tasks.sync_schedules(
+            ctx,
+            &mut self.client,
+            &self.paired,
+            self.page == Page::Tasks,
+        );
+        self.inbox.sync_group(
+            ctx,
+            &mut self.client,
+            &self.paired,
+            togle_session::group_reports::Page::Inbox,
+            self.page == Page::Inbox,
+        );
+        self.meetings.sync_group(
+            ctx,
+            &mut self.client,
+            &self.paired,
+            togle_session::group_reports::Page::Meetings,
+            self.page == Page::Meetings,
+        );
+        let covered = self.covered();
+        if was_tasks && (covered || self.page != Page::Tasks) {
+            self.tasks.cancel_dictation(&mut self.client);
+        }
+        if covered {
+            self.show_geni_page(ctx);
+            return;
+        }
         if self.page == Page::AiConnection {
-            egui::TopBottomPanel::top("native-settings").show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.device_settings, false, "AI connection");
-                    ui.selectable_value(&mut self.device_settings, true, "Devices");
-                });
-                #[cfg(target_os = "linux")]
-                if let Some(alerts) = &mut self.desktop_alerts {
-                    alerts.quick_task_settings(ui);
-                }
-            });
-            if self.device_settings {
-                self.devices.show(ctx, &mut self.client);
-            } else {
-                self.geni
-                    .settings(ctx, &mut self.client, &self.setup.profiles);
-            }
+            self.refresh_sessions(ctx);
+            self.show_settings(ctx);
             return;
         }
         if matches!(self.page, Page::Inbox | Page::Meetings) {
             let workers = self.setup.background_profiles();
             let calendar = self.page == Page::Meetings;
-            if calendar && self.preparation.header(ctx, &mut self.client) {
-                if let Some(id) =
-                    self.preparation
-                        .show(ctx, &mut self.client, &workers, &self.folder)
-                {
-                    self.page = Page::Agents;
-                    self.error = self
-                        .refresh()
-                        .and_then(|()| self.open(id))
-                        .err()
-                        .map(|error| error.to_string());
-                }
-                return;
-            }
-            let panel = if calendar {
-                &mut self.meetings
+            let destination = if calendar {
+                let destination = self
+                    .preparation
+                    .header(ctx, &mut self.client, &mut self.meetings)
+                    .then(|| {
+                        self.preparation
+                            .show(ctx, &mut self.client, &workers, &self.folder)
+                    })
+                    .flatten()
+                    .map(crate::services::ServiceDestination::Run);
+                self.meetings
+                    .show_calendar_settings(ctx, &mut self.client, &workers, &self.folder)
+                    .or(destination)
             } else {
-                &mut self.inbox
+                self.inbox
+                    .show_inbox(ctx, &mut self.client, &workers, &self.folder)
             };
-            match panel.show(ctx, &mut self.client, &workers, &self.folder, calendar) {
+            match destination {
+                Some(crate::services::ServiceDestination::AskGeni(suggestion)) => {
+                    self.geni.suggest_service(suggestion);
+                    ctx.request_repaint();
+                }
                 Some(crate::services::ServiceDestination::Profiles) => {
                     self.page = Page::Agents;
                     self.active = None;
                     self.local = true;
                     self.paired.show_local();
+                }
+                Some(crate::services::ServiceDestination::Task(id)) => {
+                    self.page = Page::Tasks;
+                    self.tasks.open_task(id);
+                }
+                Some(crate::services::ServiceDestination::Schedule(id)) => {
+                    self.page = Page::Tasks;
+                    self.tasks.reveal_schedule(id);
                 }
                 Some(crate::services::ServiceDestination::Run(id)) => {
                     self.page = Page::Agents;
@@ -671,10 +695,6 @@ impl eframe::App for Launcher {
                         .and_then(|()| self.open(id))
                         .err()
                         .map(|error| error.to_string());
-                }
-                Some(crate::services::ServiceDestination::Prepare(event)) => {
-                    self.preparation.open_calendar(&mut self.client, event);
-                    ctx.request_repaint();
                 }
                 None => {}
             }
@@ -687,23 +707,51 @@ impl eframe::App for Launcher {
             {
                 self.error = self.refresh().err().map(|error| error.to_string());
             }
-            if let Some(id) = self.tasks.show(
+            if let Some(target) = self.tasks.show(
                 ctx,
                 &mut self.client,
                 &self.setup.background_profiles(),
                 &self.folder,
-                &self.sessions,
+                crate::tasks::SessionSources {
+                    local: &self.sessions,
+                    names: &self.agents.names,
+                    paired: &mut self.paired,
+                },
+                self.geni.attention(),
             ) {
-                self.error = self
-                    .refresh()
-                    .and_then(|()| self.open(id))
-                    .err()
-                    .map(|error| error.to_string());
+                self.tasks.cancel_dictation(&mut self.client);
+                self.geni.reveal_destination(ctx);
+                self.error = match target {
+                    crate::tasks::AgentTarget::NewTask(prompt) => {
+                        self.quick_task.open_from_tasks(prompt, &self.setup);
+                        ctx.request_repaint();
+                        return;
+                    }
+                    crate::tasks::AgentTarget::Scheduled(link) => self
+                        .open_scheduled_session(link)
+                        .err()
+                        .map(|error| error.to_string()),
+                    crate::tasks::AgentTarget::Local(id) => self
+                        .open_task_terminal(id)
+                        .err()
+                        .map(|error| error.to_string()),
+                    crate::tasks::AgentTarget::Resumed(started) => self
+                        .open_resumed(&started)
+                        .err()
+                        .map(|error| error.to_string()),
+                    crate::tasks::AgentTarget::Shared(selection) => {
+                        self.suspend_local();
+                        self.paired.choose(&mut self.client, selection);
+                        None
+                    }
+                };
                 self.page = Page::Agents;
             }
-            return;
-        }
-        if self.paired.show(ctx, &mut self.client, &self.ghostty) {
+            if let Some(meeting) = self.tasks.take_suggested_meeting() {
+                self.preparation.select(meeting);
+                self.page = Page::Meetings;
+                ctx.request_repaint();
+            }
             return;
         }
         let interval = Duration::from_secs(1);
@@ -719,112 +767,144 @@ impl eframe::App for Launcher {
             self.refreshed = Some(Instant::now());
         }
         ctx.request_repaint_after(interval);
-        let mut open = None;
-        let mut resume = None;
-        egui::SidePanel::left("native-sessions")
-            .default_width(180.0)
+        let session_list_max = (ctx.available_rect().width() - 320.0).clamp(140.0, 560.0);
+        let palette = togle_native_terminal::theme::palette(&ctx.style().visuals);
+        let panel = egui::SidePanel::left("native-sessions")
+            .default_width(304.0_f32.min(session_list_max))
+            .width_range(140.0..=session_list_max)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(palette.surface).inner_margin(12))
             .show(ctx, |ui| {
-                if ui.button("New session").clicked() {
-                    self.geni.suppress_navigation();
+                self.agents.show(
+                    ui,
+                    &mut self.client,
+                    agents::View {
+                        rows: &self.sessions,
+                        can_start: !self.setup.background_profiles().is_empty(),
+                        paired: &mut self.paired,
+                        active: self.active.as_ref().map(|(id, _)| *id),
+                        filter: &mut self.filter,
+                        search: &mut self.session_search,
+                        usage: &mut self.usage,
+                    },
+                )
+            });
+        let right = panel.response.rect.right();
+        ctx.layer_painter(panel.response.layer_id).vline(
+            right,
+            panel.response.rect.y_range(),
+            egui::Stroke::new(1.0_f32, palette.line),
+        );
+        if let Some(next) = panel.inner {
+            use agents::Destination;
+            self.geni.reveal_destination(ctx);
+            ctx.request_repaint();
+            match next {
+                Destination::Settings => {
+                    self.page = Page::AiConnection;
+                    self.settings_jump = Some(SettingsSection::Devices);
+                    return;
+                }
+                Destination::Paired(selection) => {
+                    self.paired.choose(&mut self.client, selection);
+                    if self.paired.in_use() {
+                        self.suspend_local();
+                    }
+                }
+                Destination::New => {
+                    self.paired.show_local();
                     self.active = None;
+                    self.local = true;
                     self.error = None;
                 }
-                ui.separator();
-                let waiting = self
-                    .sessions
-                    .iter()
-                    .filter(|session| session.waiting > 0 && session.background_job.is_none())
-                    .count();
-                let working = self
-                    .sessions
-                    .iter()
-                    .filter(|session| session.working && session.background_job.is_none())
-                    .count();
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.filter, SessionFilter::All, "All");
-                    ui.selectable_value(
-                        &mut self.filter,
-                        SessionFilter::Waiting,
-                        format!("Waiting {waiting}"),
-                    );
-                    ui.selectable_value(
-                        &mut self.filter,
-                        SessionFilter::Working,
-                        format!("Working {working}"),
-                    );
-                });
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for session in self.sessions.iter().rev().filter(|session| {
-                        session.parent.is_none()
-                            && session.background_job.is_none()
-                            && match self.filter {
-                                SessionFilter::All => true,
-                                SessionFilter::Waiting => session.waiting > 0,
-                                SessionFilter::Working => session.working,
-                            }
-                    }) {
-                        let label = session
-                            .label
-                            .clone()
-                            .or_else(|| {
-                                session
-                                    .codex_profile
-                                    .as_ref()
-                                    .map(|profile| format!("Codex · {profile}"))
-                            })
-                            .unwrap_or_else(|| format!("Shell · {}", session.id));
-                        let selected = self
-                            .active
-                            .as_ref()
-                            .is_some_and(|(id, _)| *id == session.id);
-                        if ui
-                            .selectable_label(selected, label)
-                            .on_hover_text(session.folder.display().to_string())
-                            .clicked()
-                        {
-                            open = Some(session.id);
-                        }
-                        if session.waiting > 0 {
-                            ui.small("Waiting for you");
-                        } else if session.working {
-                            ui.small("Working");
-                        } else if session.can_resume {
-                            if ui.small_button("Continue").clicked() {
-                                resume = Some(if session.acp {
-                                    Action::ResumeAcp {
-                                        session: session.id,
-                                    }
-                                } else {
-                                    Action::ResumeCodex {
-                                        session: session.id,
-                                    }
-                                });
-                            }
-                        } else if session.ended {
-                            ui.small(if session.sign_in {
-                                "Sign-in ended"
-                            } else {
-                                "Session ended"
-                            });
-                        }
-                    }
-                });
-            });
-        if let Some(id) = open {
-            self.geni.suppress_navigation();
-            self.error = self.open(id).err().map(|error| error.to_string());
-        }
-        if let Some(action) = resume {
-            self.geni.suppress_navigation();
-            self.error = self.request(action).err().map(|error| error.to_string());
+                Destination::Group(picker) => self.quick_task.open_group(picker, &self.setup),
+                Destination::PairedGroup(target) => self.quick_task.open_paired_group(target),
+                Destination::QuickTask => self.quick_task.open = true,
+                Destination::Session(id) => {
+                    self.error = self.open(id).err().map(|e| e.to_string());
+                }
+                Destination::Resume(id) => {
+                    self.error = self.continue_agent(id).err().map(|e| e.to_string())
+                }
+            }
         }
         if let Some(error) = &self.error {
             egui::TopBottomPanel::bottom("native-error").show(ctx, |ui| {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             });
         }
+        match self.paired.show(
+            ctx,
+            &mut self.client,
+            &self.ghostty,
+            self.tasks.paired_tasks(),
+        ) {
+            crate::devices::PairedPage::Local => {}
+            crate::devices::PairedPage::Shared => return,
+            crate::devices::PairedPage::Task(host, id) => {
+                self.tasks.open_shared_task(host, id);
+                self.page = Page::Tasks;
+                ctx.request_repaint();
+                return;
+            }
+        }
         if let Some((_, window)) = &mut self.active {
+            if let Some(workspace) = &mut window.workspace
+                && let Some(session) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == workspace.master.id)
+            {
+                // Only a foreground view of the current master can mark its
+                // latest turn read. A maximized extra shell hides the master.
+                if let Some(version) = session.new_turn
+                    && session.pid == workspace.master.pid
+                    && (workspace.show_chat
+                        || !matches!(
+                            window.maximized,
+                            Some(crate::terminal_layout::PaneId::Shell(_))
+                        ))
+                    && ctx.input(|input| input.focused)
+                    && !self.quick_task.open
+                    && !self.geni.open
+                    && !self.agents.editing()
+                {
+                    session.new_turn = None;
+                    let _ = self.client.call(Action::AgentTurnSeen {
+                        session: session.id,
+                        pid: session.pid,
+                        version,
+                    });
+                    ctx.request_repaint();
+                }
+                workspace.heading = self.agents.heading(session);
+                workspace.heading.tasks = self.tasks.linked_to(session.id);
+            }
+            let previous = window.master_process();
             window.update(ctx, frame);
+            // Immediately reconcile the sidebar and Continue controls when
+            // this frame observes an exit or attaches a resumed process.
+            if previous != window.master_process() {
+                self.refreshed = None;
+                ctx.request_repaint();
+            }
+            if let Some(workspace) = &mut window.workspace
+                && let Some(archived) = workspace.archive_session.take()
+            {
+                self.agents
+                    .set_archived(&mut self.client, workspace.master.id, archived);
+                self.refreshed = None;
+                ctx.request_repaint();
+            }
+            if let Some(task) = window
+                .workspace
+                .as_mut()
+                .and_then(|workspace| workspace.open_task.take())
+            {
+                self.tasks.open_task(task);
+                self.page = Page::Tasks;
+                ctx.request_repaint();
+            }
         } else if let Some(action) = egui::CentralPanel::default()
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -833,6 +913,7 @@ impl eframe::App for Launcher {
             })
             .inner
         {
+            self.geni.reveal_destination(ctx);
             self.error = self.request(action).err().map(|error| error.to_string());
         }
     }

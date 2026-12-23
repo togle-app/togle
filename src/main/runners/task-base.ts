@@ -77,8 +77,11 @@ export abstract class TaskBase implements TaskHandle {
   }
 
   protected emit(event: TaskEvent): void {
-    this.past.push(event)
-    if (this.past.length > 500) this.past.shift()
+    // Live previews must never displace actual events in the replay buffer.
+    if (event.type !== 'progress') {
+      this.past.push(event)
+      if (this.past.length > 500) this.past.shift()
+    }
     for (const listener of [...this.listeners]) {
       try {
         listener(event)

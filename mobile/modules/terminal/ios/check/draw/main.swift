@@ -44,6 +44,24 @@ func terminal(_ text: String, cols: Int, rows: Int, symbols: CTFont?, light: Boo
   return screen
 }
 
+// A program has to own both the alternate screen and mouse reporting before
+// a swipe can become input. The phone uses cell coordinates from the gesture.
+do {
+  let screen = terminal("shell", cols: 52, rows: 28, symbols: nil)
+  let point: TerminalScreen.Place = (col: 11, row: 8)
+  if screen.wantsWheel || !screen.wheel(up: true, at: point).isEmpty { fail("wheel sent to a shell") }
+  screen.write("\u{1b}[?1049h")
+  if screen.wantsWheel { fail("wheel sent without mouse tracking") }
+  screen.write("\u{1b}[?1003h\u{1b}[?1006h")
+  if !screen.wantsWheel { fail("missing alternate screen wheel") }
+  for (up, button) in [(true, 64), (false, 65)] {
+    let encoded = screen.wheel(up: up, at: point)
+    if encoded != Data("\u{1b}[<\(button);12;9M".utf8) { fail("wrong wheel direction or cell") }
+  }
+  screen.write("\u{1b}[?1049l")
+  if screen.wantsWheel { fail("wheel sent after leaving the alternate screen") }
+}
+
 /// Draws the last page, and then the first one when there is a history.
 func draw(_ text: String, cols: Int, rows: Int, symbols: CTFont?, to path: String, light: Bool = false) {
   let screen = terminal(text, cols: cols, rows: rows, symbols: symbols, light: light)

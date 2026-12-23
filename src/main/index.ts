@@ -13,7 +13,8 @@ import { DictationVocabularyStore } from './dictation-vocabulary'
 import { correctSpeech, speechLesson, speechWords, withSpeechWord } from '@shared/speech-words'
 import type { DictationTarget, DictationVocabularyEdit } from '@shared/dictation'
 import { DictationTargetBridge } from './dictation-target'
-import { APP_ID, appUserModelId, sourceRoot, TOAST_ACTIVATOR } from './app-id'
+import { APP_ID, appUserModelId, sourceRoot, terminalAgents, TOAST_ACTIVATOR } from './app-id'
+import { selectTerminalAgents, terminalAgentsSelected } from './dev-agents'
 import { WindowsNotices } from './windows-notices'
 import { devNotificationArgument } from './windows-dev-notifications'
 import { applyTheme, themeColors } from './theme'
@@ -357,6 +358,8 @@ const remoteWaits = new PendingNotices(refreshNotices)
 
 const send = (channel: string, payload: unknown): void => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+  if (channel === 'runners:changed' && taskBox.isOpen && taskBox.window && !taskBox.window.isDestroyed())
+    taskBox.window.webContents.send(channel, payload)
   if (channel === 'todo:changed' || channel === 'settings:changed' || channel === 'accounts:changed' || channel === 'runners:limits') geni?.notice()
 }
 const activeProvider = (agentId?: string): LLMProvider => {
@@ -592,9 +595,9 @@ async function registerGeni(hub: RunnerHub, groups: StoredGroups, list: TodoFile
         connectTeamService,
         isolated: !!space.get(), focused: space.focused,
         profiles,
-        signin: profile => loginToProfile(profile, () => {
+        signin: profile => loginToProfile(hub, profile, () => {
           void hub.readAccount(profile.id, true).catch(() => {}).finally(() => manager.notice())
-        }),
+        }, url => shell.openExternal(url)),
         workspace, todo: list, ai: space.ai, calendar: new DesktopCalendars({ namespace: space.namespace }),
         storage: space.namespace ? privateGeniStorage(space.namespace) : undefined,
         phones: () => reach?.geniPhones() ?? [],
@@ -1613,6 +1616,24 @@ function registerIpc(): void {
       throw error
     }
     return true
+  })
+  if (devBuild) ipcMain.handle('dev:agent-homes', async (event, terminal?: unknown) => {
+    const parent = win
+    if (!parent || event.sender !== parent.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw new Error('Open Settings on this computer to change agent profiles.')
+    const data = app.getPath('userData')
+    if (typeof terminal === 'boolean' && terminal !== terminalAgentsSelected(data)) {
+      const { response } = await dialog.showMessageBox(parent, {
+        type: 'question', title: 'Agent profiles in Togle Dev',
+        message: terminal ? 'Use this computer’s terminal sessions and sign-ins?' : 'Use separate Dev profiles?',
+        detail: terminal
+          ? 'Your existing agent sessions will appear in Tasks and on paired devices with access. Signing in or out in Dev also changes your terminal sign-in. This takes effect next time Togle Dev starts.'
+          : 'After you restart Togle Dev, the default agents will use separate Dev sessions and sign-ins again. Existing conversations and sign-ins stay in their original profiles.',
+        buttons: ['Cancel', terminal ? 'Use terminal profiles' : 'Use separate profiles'], defaultId: 0, cancelId: 0, noLink: true
+      })
+      if (response === 1 && parent === win && !parent.isDestroyed()) selectTerminalAgents(data, terminal)
+    }
+    return { terminal: terminalAgents, next: terminalAgentsSelected(data) }
   })
   ipcMain.on('reach:network-online', event => {
     if (!quitting && event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame)
@@ -2637,18 +2658,40 @@ if (process.argv.includes('--togle-hook')) {
       console.warn('[Geni] Could not open encrypted agent profiles. Manual controls remain available.')
     }
     const programs = standIns ? undefined : useAgentPrograms(app.getPath('userData'))
+    const defaultAgentState = terminalAgents ? path.join(app.getPath('userData'), 'terminal-agents') : app.getPath('userData')
     runners = registerRunners({
       programs, profiles,
-      loginProfile: (profile, done) => taskBox.window?.isFocused()
-        ? taskBox.visitVerificationPage(() => loginToProfile(profile, done)) : loginToProfile(profile, done),
+      loginProfile: (profile, done, cancel, hub) => {
+        const start = () => loginToProfile(hub, profile, done, url => shell.openExternal(url), cancel)
+        return taskBox.window?.isFocused() ? taskBox.visitVerificationPage(start) : start()
+      },
+      confirmCodexSwitch: async (title, account) => {
+        const parent = win
+        if (!parent || parent.isDestroyed()) return false
+        const { response } = await dialog.showMessageBox(parent, {
+          type: 'question', title: 'Change ChatGPT account', message: 'Share this conversation with ' + account + '?',
+          detail: 'When you continue, Codex can send the history of “' + title + '”, including code and attachments, to this ChatGPT account. Only this conversation will switch. You’ll choose what to send next.',
+          buttons: ['Cancel', 'Share history and continue'], defaultId: 0, cancelId: 0, noLink: true
+        })
+        return response === 1 && parent === win && !parent.isDestroyed()
+      },
       backends: standIns,
       pilotInputTool: !app.isPackaged && process.env.TOGLE_GENUINE_QUESTION_SMOKE === '1',
       // What Claude Code's tasks need to go on while Togle is closed: its address, each task's settings and the list of tasks.
-      keep: path.join(app.getPath('userData'), 'claude'),
+      keep: path.join(defaultAgentState, 'claude'),
+      defaultAgentState,
       // The same for Codex, and for Hermes the names of its sessions: a folder of each one's name in Togle's own.
       keepIn: app.getPath('userData'),
       handle: (channel, listener) => ipcMain.handle(channel, (event, ...args) => {
-        if (['runners:install', 'runners:setup-hermes', 'runners:rename-profile'].includes(channel) && (!taskBox.isOpen || !taskBox.owns(event.sender) || event.senderFrame !== event.sender.mainFrame))
+        if (channel === 'runners:continue-codex' && (event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame))
+          throw new Error('Review the conversation in Togle on this computer.')
+        if (channel === 'runners:cancel-codex-sign-in' && (event.senderFrame !== event.sender.mainFrame ||
+            event.sender !== win?.webContents && !taskBox.owns(event.sender)))
+          throw new Error('Cancel sign-in from the conversation or New task.')
+        if (channel === 'runners:rename-profile' && (event.senderFrame !== event.sender.mainFrame ||
+            event.sender !== win?.webContents && !(taskBox.isOpen && taskBox.owns(event.sender))))
+          throw new Error('Name an account in Settings or New task.')
+        if (['runners:install', 'runners:setup-hermes'].includes(channel) && (!taskBox.isOpen || !taskBox.owns(event.sender) || event.senderFrame !== event.sender.mainFrame))
           throw new Error('Set up an agent from New task.')
         return listener(...args)
       }),

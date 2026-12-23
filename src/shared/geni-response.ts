@@ -1,3 +1,4 @@
+import { isAgentCalendar } from './geni'
 import { isTeamRole } from './geni-team'
 import { stageLabels, validAssistantName, workLabels } from './geni-presence'
 import { isAgentLogin } from './agent-account'
@@ -68,6 +69,8 @@ function memory(m: unknown): boolean {
       (r.replies === undefined || bool(r.replies)) && (r.sources === undefined || strings(r.sources)))
 }
 function snapshot(data: Row): boolean {
+  if (data.notices !== undefined && (!row(data.notices) || typeof data.notices.count !== 'number' || data.notices.count < 0 ||
+    !Number.isSafeInteger(data.notices.count) || !str(data.notices.version) || !/^[a-f0-9]{32}$/.test(data.notices.version))) return false
   if (!fields(data, 'epoch host zone') || !num(data.now) || !num(data.revision) || !bool(data.enabled) || !bool(data.paused) ||
       !num(data.reserve) || data.phones !== undefined || !opt(data, 'note historyVersion context')) return false
   if (data.draftScope !== undefined || data.setup !== undefined || data.profiles !== undefined || (data.memory !== undefined && !memory(data.memory)) ||
@@ -123,7 +126,10 @@ function snapshot(data: Row): boolean {
       (e.recap === undefined || row(e.recap) && str(e.recap.text) && num(e.recap.at)) && e.call === undefined && e.endedAt === undefined && e.callSelection === undefined &&
       (e.hasChat === undefined || bool(e.hasChat))) &&
     (data.localHidden === undefined || bool(data.localHidden)) &&
-    list(data.calendars, c => (c.id === 'google' || c.id === 'outlook') && opt(c, 'error account') &&
+    list(data.calendars, c => (isAgentCalendar(c.id) ?
+      row(c.agent) && str(c.agent.worker) && bool(c.agent.checking) && bool(c.agent.automatic) &&
+      bool(c.agent.canSchedule) && bool(c.agent.profileVerified) && (c.agent.through === undefined || num(c.agent.through)) :
+      (c.id === 'google' || c.id === 'outlook') && c.agent === undefined) && opt(c, 'error account') &&
       (c.hidden === undefined || bool(c.hidden)) && (c.verified === undefined || bool(c.verified)) &&
       (c.access === undefined || row(c.access) && str(c.access.revision) && strings(c.access.profiles))) &&
     list(data.skills, s => fields(s, 'id key name instructions') && num(s.version)) &&

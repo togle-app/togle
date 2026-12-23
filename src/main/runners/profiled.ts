@@ -74,6 +74,7 @@ export function profiled(backend: Backend, profile: AgentProfile): Backend {
     limits: backend.limits && (() => run(() => backend.limits!())),
     usage: backend.usage && (key => run(() => backend.usage!(key))),
     account: backend.account && (folder => run(() => backend.account!(folder))),
+    codexAccountLabel: backend.codexAccountLabel && (expected => run(() => backend.codexAccountLabel!(expected))),
     codexLogin: backend.codexLogin && ((signal, method) => run(() => backend.codexLogin!(signal, method))),
     claudeLogin: backend.claudeLogin && (signal => run(() => backend.claudeLogin!(signal))),
     history: backend.history && ((key, all, before) => run(() => backend.history!(key, all, before))),

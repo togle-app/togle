@@ -1,4 +1,6 @@
-// What Togle keeps off an agent's own screen: /resume and /exit. A screen in Togle is a window on a task that goes on without it,
+import { profileAgent } from './agent-account'
+
+// An attached screen stays on its assigned task. A screen in Togle is a window on a task that goes on without it,
 // so a command that puts another conversation under the task, or takes the screen out of it, is not run there. What the real
 // programs do with them (Claude Code 2.1.325, Codex 0.166, Hermes 0.22, tried on Windows, Nov 16 2026):
 // - /exit and /quit: Claude Code detaches to its list of every session on the computer (where Ctrl+X removes them); Codex closes the
@@ -16,9 +18,10 @@ export type Kept = 'exit' | 'resume'
 
 // By the agent whose screen it is: its own names for the two. Any other name, and any other agent, is let through.
 const NAMES: Readonly<Record<string, Readonly<Record<string, Kept>>>> = {
-  claude: { exit: 'exit', quit: 'exit', resume: 'resume', continue: 'resume' },
-  codex: { exit: 'exit', quit: 'exit', resume: 'resume' },
-  hermes: { exit: 'exit', quit: 'exit', resume: 'resume', sessions: 'resume' }
+  claude: { exit: 'exit', quit: 'exit', resume: 'resume', continue: 'resume', clear: 'resume', fork: 'resume', branch: 'resume' },
+  codex: { exit: 'exit', quit: 'exit', resume: 'resume', agents: 'resume', agent: 'resume', new: 'resume', clear: 'resume',
+    fork: 'resume', worktree: 'resume', subagents: 'resume', side: 'resume', btw: 'resume' },
+  hermes: { exit: 'exit', quit: 'exit', resume: 'resume', sessions: 'resume', new: 'resume', reset: 'resume', fork: 'resume' }
 }
 
 /** Whether Togle keeps commands off this agent's screen (an agent it has measured). */
@@ -33,7 +36,7 @@ const LEAVES_ON_LEFT: ReadonlySet<string> = new Set(['claude', 'codex'])
 export const leftLeaves = (runner: string): boolean => LEAVES_ON_LEFT.has(runner)
 
 /** Whether the keys are a plain Left arrow (with the terminal's cursor keys in either mode), not one with Ctrl, Alt or Shift. */
-export const isLeftArrow = (data: string): boolean => data === '\x1b[D' || data === '\x1bOD'
+export const isLeftArrow = (data: string): boolean => /^\x1b(?:O|\[(?:1(?:;1(?::[12])?)?)?)D$/.test(data)
 
 /** The empty line: to the end of it (Ctrl+E), then everything before the cursor (Ctrl+U). */
 export const CLEAR_LINE = '\x05\x15'
@@ -172,5 +175,53 @@ export class TypedLine {
   /** What the line holds, or null when that cannot be told. */
   text(): string | null {
     return this.sure ? this.line : null
+  }
+}
+
+// The phone may deliver several gestures or keystrokes in one packet. Keep mouse
+// events and bracketed pastes intact. An Enter in a paste is not a submit key.
+const INPUT = /\x1b\[200~[\s\S]*?(?:\x1b\[201~|$)|\x1b\[M[\s\S]{3}|\x1b\[[0-?]*[ -/]*[@-~]|\x1bO.|\x1b.|[^\x00-\x1f\x7f]+|[\s\S]/g
+const NAVIGATION_NOTE = { title: 'This terminal stays on this session', body: 'Choose another session in Agents.' }
+
+/** Shared by the desktop view and the host that reads keys from a phone.
+ * Programmatic replies and ordinary project shells never pass through here. */
+export class AttachedKeys {
+  private readonly line = new TypedLine()
+
+  filter(runner: string, data: string, rows: () => readonly string[], dim: (row: number, col: number) => boolean,
+    note?: (message: { title: string; body: string }) => void): string {
+    const agent = profileAgent(runner)
+    if (!hasGuard(agent)) return data
+    let result = ''
+    let visible: readonly string[] | undefined
+    for (const [key] of data.matchAll(INPUT)) {
+      if (agent === 'codex' && (key === '\x18' || key === '\x1f')) {
+        note?.(NAVIGATION_NOTE)
+        continue
+      }
+      if ((isLeftArrow(key) && leftLeaves(agent)) || key === '\x04') {
+        const empty = promptIsEmpty(visible ??= rows(), dim)
+        // ConPTY can paint a placeholder in a gray foreground without a dim
+        // attribute. Text just typed still wins over a stale placeholder.
+        const hint = agent === 'codex' && readScreen(visible).prompt === 'Ask Codex to do anything'
+        if ((empty !== false || hint) && !this.line.text()) {
+          note?.(key === '\x04' ? NAVIGATION_NOTE : LEFT_NOTE)
+          continue
+        }
+      }
+      if (key === '\r' || key === '\n') {
+        const caught = caughtOnEnter(agent, visible ??= rows(), this.line.text())
+        if (caught) {
+          this.line.feed('\x15')
+          note?.(noteFor(caught))
+          result += CLEAR_LINE
+          continue
+        }
+      }
+      // Mouse reports and terminal replies do not edit what has been typed.
+      if (!/^\x1b\[(?:<\d+;\d+;\d+[mM]|M...|\d+;\d+R|[IO])$/.test(key)) this.line.feed(key)
+      result += key
+    }
+    return result
   }
 }

@@ -1,4 +1,21 @@
 use anyhow::{Context, Result};
+use eframe::egui::{self, OutputCommand};
+
+/// egui-winit falls back to an app-only clipboard on mobile. Consume
+/// explicit Copy commands once, leaving URL and image output untouched.
+pub(super) fn take_text(ctx: &egui::Context) -> Option<String> {
+    ctx.output_mut(|out| {
+        let mut last = None;
+        out.commands.retain_mut(|command| match command {
+            OutputCommand::CopyText(text) => {
+                last = Some(std::mem::take(text));
+                false
+            }
+            _ => true,
+        });
+        last
+    })
+}
 
 #[cfg(target_os = "android")]
 pub struct Clipboard<'a>(pub &'a winit::platform::android::activity::AndroidApp);
@@ -7,47 +24,37 @@ pub struct Clipboard<'a>(pub &'a winit::platform::android::activity::AndroidApp)
 impl Clipboard<'_> {
     pub fn copy(&self, text: &str) -> Result<()> {
         use jni::objects::{JObject, JValue};
-        self.with_activity(|env, activity| {
+        let copied = crate::activity::call(self.0, |env, activity| {
             let text = JObject::from(env.new_string(text)?);
-            anyhow::ensure!(
-                env.call_method(
-                    activity,
-                    "copyTerminalText",
-                    "(Ljava/lang/String;)Z",
-                    &[JValue::Object(&text)],
-                )?
-                .z()?,
-                "Android clipboard is unavailable"
-            );
-            Ok(())
-        })
+            let values = [JValue::Object(&text)];
+            env.call_method(
+                activity,
+                "copyTerminalText",
+                "(Ljava/lang/String;)Z",
+                &values,
+            )?
+            .z()
+        });
+        anyhow::ensure!(
+            matches!(copied, Ok(true)),
+            "Android clipboard is unavailable"
+        );
+        Ok(())
     }
 
     pub fn paste(&self) -> Result<String> {
-        self.with_activity(|env, activity| {
+        let text = crate::activity::call(self.0, |env, activity| {
             let text = env
                 .call_method(activity, "pasteTerminalText", "()Ljava/lang/String;", &[])?
                 .l()?;
-            anyhow::ensure!(!text.is_null(), "The clipboard has no terminal text");
-            Ok(env.get_string(&jni::objects::JString::from(text))?.into())
-        })
-    }
-
-    fn with_activity<T>(
-        &self,
-        action: impl FnOnce(&mut jni::JNIEnv<'_>, jni::objects::JObject<'_>) -> Result<T>,
-    ) -> Result<T> {
-        // AndroidApp provides the VM and owns the global JNI reference to the Activity.
-        let vm = unsafe { jni::JavaVM::from_raw(self.0.vm_as_ptr().cast()) }
-            .context("Android VM unavailable")?;
-        let mut env = vm.attach_current_thread()?;
-        let activity = unsafe { jni::objects::JObject::from_raw(self.0.activity_as_ptr().cast()) };
-        let result = env.with_local_frame(8, |env| action(env, activity));
-        if env.exception_check()? {
-            env.exception_clear()?;
-            anyhow::bail!("Android clipboard is unavailable");
-        }
-        result
+            if text.is_null() {
+                return Ok(None);
+            }
+            let text = env.get_string(&jni::objects::JString::from(text))?.into();
+            Ok(Some(text))
+        });
+        let text = text.context("Android clipboard is unavailable")?;
+        text.context("The clipboard has no terminal text")
     }
 }
 
@@ -83,5 +90,30 @@ impl Clipboard {
         let board: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
             unsafe { msg_send![class!(UIPasteboard), generalPasteboard] };
         board.context("The system clipboard is unavailable")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_only_forwards_text_once_and_never_requests_a_browser() {
+        let ctx = egui::Context::default();
+        let frame = ctx.run(Default::default(), |ctx| {
+            assert!(take_text(ctx).is_none());
+            ctx.copy_text("https://example.org/".into());
+            assert_eq!(take_text(ctx).as_deref(), Some("https://example.org/"));
+            assert!(take_text(ctx).is_none());
+        });
+        assert!(frame.platform_output.commands.is_empty());
+        let frame = ctx.run(Default::default(), |ctx| {
+            ctx.open_url(egui::OpenUrl::new_tab("https://example.org/"));
+            assert!(take_text(ctx).is_none());
+        });
+        assert!(matches!(
+            frame.platform_output.commands.as_slice(),
+            [OutputCommand::OpenUrl(_)]
+        ));
     }
 }

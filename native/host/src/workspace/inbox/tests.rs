@@ -1,0 +1,198 @@
+use super::*;
+use crate::services::{Check, Checked};
+use togle_session::{AgentProfile, InboxUpdateRef, JobState, Provider};
+
+const TIME: i64 = 1_797_811_200;
+
+fn fixture() -> Result<(tempfile::TempDir, Workspace, u64)> {
+    let root = tempfile::tempdir()?;
+    let mut workspace = Workspace::open(root.path())?;
+    let job = workspace.connect_service(
+        AgentProfile {
+            provider: Provider::Codex,
+            id: "office".into(),
+            name: "Office".into(),
+        },
+        Service::Email,
+        root.path().to_owned(),
+        false,
+        TIME,
+    )?;
+    Ok((root, workspace, job.id))
+}
+
+fn publish(ws: &mut Workspace, job: u64, rows: &[(&str, &str)]) -> Result<()> {
+    let version = ws
+        .records
+        .jobs
+        .iter()
+        .find(|row| row.id == job)
+        .unwrap()
+        .version;
+    let (_, mut run) = ws.claim(job, version, TIME, false, None)?;
+    run.state = JobState::Finished;
+    let items = rows
+        .iter()
+        .map(|(id, next)| InboxItem {
+            title: "Status".into(),
+            sender: None,
+            due: None,
+            urgent: false,
+            next: (*next).into(),
+            draft: Some(format!("Private initial draft for {next}")),
+            thread: (!id.is_empty()).then(|| (*id).into()),
+            handled: false,
+            state_version: 0,
+        })
+        .collect();
+    ws.publish_service_check(
+        job,
+        run,
+        &Check::new(Service::Email, job, TIME)?,
+        Checked {
+            rows: ServiceRows::Inbox { items },
+            binding: Some("tenant".into()),
+        },
+        TIME,
+    )
+}
+
+fn target(ws: &Workspace, job: u64, index: Option<usize>) -> InboxTarget {
+    let report = &ws.records.reports[&job];
+    let ServiceRows::Inbox { items } = &report.rows else {
+        panic!()
+    };
+    InboxTarget {
+        job,
+        version: ws
+            .records
+            .jobs
+            .iter()
+            .find(|row| row.id == job)
+            .unwrap()
+            .version,
+        update: index.map(|index| InboxUpdateRef {
+            job,
+            checked_at: report.updated_at,
+            published_run: report.published_run,
+            index,
+            version: items[index].state_version,
+        }),
+    }
+}
+
+#[test]
+fn report_reordering_keeps_only_the_verified_threads_and_never_guesses() -> Result<()> {
+    let (_root, mut ws, job) = fixture()?;
+    publish(
+        &mut ws,
+        job,
+        &[("a", "First"), ("b", "Second"), ("", "No ID")],
+    )?;
+    let before = target(&ws, job, Some(0));
+    let first = ws.inbox_discussion(before)?;
+    let no_id = ws.inbox_discussion(target(&ws, job, Some(2)))?;
+    let source = ws.inbox_discussion(target(&ws, job, None))?;
+    assert_eq!(source.turns.len(), 3);
+    assert!(source.turns.iter().all(|row| row.role == InboxRole::Update));
+    publish(
+        &mut ws,
+        job,
+        &[("", "No ID"), ("b", "Second"), ("a", "First")],
+    )?;
+    assert!(ws.inbox_discussion(before).is_err());
+    let after = ws.inbox_discussion(target(&ws, job, Some(2)))?;
+    assert_eq!(first.channel, after.channel);
+    assert_eq!(first.turns, after.turns);
+    assert_ne!(first.revision, after.revision);
+    assert_ne!(
+        ws.inbox_discussion(target(&ws, job, Some(0)))?.channel,
+        no_id.channel
+    );
+    publish(&mut ws, job, &[("a", "Later")])?;
+    let changed = ws.inbox_discussion(target(&ws, job, Some(0)))?;
+    assert_eq!(changed.turns.len(), 4);
+    assert!(changed.turns[0].text.contains("First"));
+    assert!(changed.turns[2].text.contains("Later"));
+    Ok(())
+}
+
+#[cfg(feature = "geni-api")]
+#[test]
+fn agent_history_is_private_across_restarts_and_stale_answers_are_rejected() -> Result<()> {
+    let (root, mut ws, job) = fixture()?;
+    publish(&mut ws, job, &[("a", "First"), ("b", "Unrelated request")])?;
+    let topic = target(&ws, job, Some(0));
+    let view = ws.inbox_discussion(topic)?;
+    let question = ws.inbox_question(topic, view.revision.clone(), "Draft a reply".into(), true)?;
+    assert!(
+        question
+            .messages
+            .iter()
+            .all(|row| !row.text.contains("Unrelated request"))
+    );
+    ws.finish_inbox_question(&question, "Private reply".into(), TIME + 1)?;
+    let mut ws = Workspace::open(root.path())?;
+    let revised = ws.inbox_discussion(topic)?;
+    assert_eq!(revised.turns.last().unwrap().role, InboxRole::Draft);
+    assert_eq!(revised.turns.last().unwrap().text, "Private reply");
+    assert!(
+        ws.finish_inbox_question(&question, "Duplicate reply".into(), TIME + 2)
+            .is_err()
+    );
+    assert!(
+        ws.inbox_question(topic, view.revision, "Retry".into(), false)
+            .is_err()
+    );
+    for other in [None, Some(1)] {
+        let other = target(&ws, job, other);
+        let view = ws.inbox_discussion(other)?;
+        assert!(view.turns.iter().all(|row| row.text != "Private reply"));
+        let question = ws.inbox_question(other, view.revision, "What happened?".into(), false)?;
+        assert!(
+            question
+                .messages
+                .iter()
+                .all(|row| !row.text.contains("Private reply"))
+        );
+    }
+    let earlier = ws.inbox_question(topic, revised.revision, "Make it shorter".into(), true)?;
+    publish(&mut ws, job, &[("a", "A new request")])?;
+    assert!(
+        ws.finish_inbox_question(&earlier, "Stale reply".into(), TIME + 3)
+            .is_err()
+    );
+    let topic = target(&ws, job, Some(0));
+    let after = ws.inbox_discussion(topic)?;
+    assert!(after.turns.iter().any(|row| row.text == "Private reply"));
+    let mut schedule = ws.records.jobs[0].schedule.clone();
+    schedule.profile = "different-account".into();
+    ws.save_job(Some(job), Some(topic.version), schedule, TIME)?;
+    publish(&mut ws, job, &[("a", "First")])?;
+    let other = ws.inbox_discussion(target(&ws, job, Some(0)))?;
+    assert!(other.turns.iter().all(|row| row.text != "Private reply"));
+    assert_ne!(other.channel, view.channel);
+    Ok(())
+}
+
+#[test]
+fn an_inbox_task_is_idempotent_and_never_includes_private_drafts() -> Result<()> {
+    let (root, mut ws, job) = fixture()?;
+    publish(&mut ws, job, &[("a", "First")])?;
+    let topic = target(&ws, job, Some(0));
+    let view = ws.inbox_discussion(topic)?;
+    assert!(ws.create_inbox_task(topic, "invalid").is_err());
+    let linked = ws.create_inbox_task(topic, &view.revision)?;
+    let mut ws = Workspace::open(root.path())?;
+    assert_eq!(
+        ws.create_inbox_task(topic, &view.revision)?.task,
+        linked.task
+    );
+    let tasks = ws.tasks();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].notes, "First");
+    assert_eq!(linked.task, Some(tasks[0].id));
+    ws.remove_task(tasks[0].id, tasks[0].version, None)?;
+    assert_eq!(ws.inbox_discussion(topic)?.task, None);
+    Ok(())
+}

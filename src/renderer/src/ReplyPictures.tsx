@@ -54,7 +54,7 @@ export function AttachButton({ onFiles, disabled = false }: { onFiles: (files: F
   const input = useRef<HTMLInputElement>(null)
   return <>
     <button className="ghost small icon-only attach-files" type="button" aria-label="Attach files" title="Attach files" disabled={disabled} onClick={() => input.current?.click()}>
-      <Icon name="paperclip" size={18} />
+      <Icon name="plus" size={18} />
     </button>
     <input ref={input} type="file" multiple hidden aria-label="Choose files to attach" onChange={event => {
       onFiles(Array.from(event.currentTarget.files ?? []))

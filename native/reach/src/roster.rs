@@ -38,7 +38,7 @@ pub enum PresenceKey {
 }
 
 impl Pass {
-    fn verify(&self, owner: &DeviceKeys, now: u64) -> Result<()> {
+    pub(crate) fn verify(&self, owner: &DeviceKeys, now: u64) -> Result<()> {
         self.keys.verify_id()?;
         ensure!(
             self.v == 1
@@ -211,6 +211,46 @@ impl Roster {
         now: u64,
     ) -> Result<Pass> {
         ensure!(
+            self.trusted(&candidate.keys.device, now)
+                .is_none_or(|pass| pass.paired_by.is_none()),
+            "Remove the old membership before pairing this device again"
+        );
+        self.admit(manager, candidate, None, now)
+    }
+
+    /// Adds a device that another member invited. It leaves the group together
+    /// with that member.
+    pub(crate) fn add_invited(
+        &mut self,
+        manager: &Identity,
+        candidate: Candidate,
+        inviter: &str,
+        now: u64,
+    ) -> Result<Pass> {
+        ensure!(
+            !self.was_removed(&candidate.keys.device),
+            "Approve this previously removed device on your managing computer."
+        );
+        ensure!(
+            self.trusted(inviter, now)
+                .is_some_and(|pass| pass.role != DeviceKind::Server),
+            "Invite devices from one of your devices."
+        );
+        let parent = match self.trusted(&candidate.keys.device, now) {
+            Some(pass) => pass.paired_by.clone(),
+            None => Some(inviter.to_owned()),
+        };
+        self.admit(manager, candidate, parent, now)
+    }
+
+    fn admit(
+        &mut self,
+        manager: &Identity,
+        candidate: Candidate,
+        parent: Option<String>,
+        now: u64,
+    ) -> Result<Pass> {
+        ensure!(
             manager.public_keys() == self.owner && self.trusted(&self.owner.device, now).is_some(),
             "Pair devices on the managing computer"
         );
@@ -221,9 +261,7 @@ impl Roster {
         let id = &candidate.keys.device;
         let joined = if let Some(pass) = self.trusted(id, now) {
             ensure!(
-                pass.keys == candidate.keys
-                    && pass.role == candidate.kind
-                    && pass.paired_by.is_none(),
+                pass.keys == candidate.keys && pass.role == candidate.kind,
                 "Remove the old membership before pairing this device again"
             );
             pass.membership()
@@ -246,8 +284,9 @@ impl Roster {
             joined,
             now,
         )?;
-        if joined == 0 {
-            pass.joined_at = None;
+        if joined == 0 || parent.is_some() {
+            pass.joined_at = pass.joined_at.filter(|joined| *joined > 0);
+            pass.paired_by = parent;
             pass.signature = manager.sign_text(&unsigned_text("togle-reach-pass", &pass)?);
         }
         let mut book = self.snapshot();
@@ -332,6 +371,18 @@ impl Roster {
 
     pub fn was_removed(&self, device: &str) -> bool {
         self.removed.contains_key(device)
+    }
+
+    /// The device that added this one with its own access. The caller has a
+    /// trusted pass, which includes everyone on the way to it.
+    pub fn added_by(&self, pass: &Pass) -> Option<&Pass> {
+        self.members.get(pass.paired_by.as_ref()?)
+    }
+
+    /// Count the full group, including this machine. A phone and a
+    /// desktop can then display the same label for the same member.
+    pub fn display_names(&self, now: u64) -> togle_session::DisplayNames {
+        togle_session::DisplayNames::devices(self.devices(now).map(|p| (&p.keys.device, &p.name)))
     }
 
     pub fn devices(&self, now: u64) -> impl Iterator<Item = &Pass> {

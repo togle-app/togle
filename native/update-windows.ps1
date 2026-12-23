@@ -1,4 +1,7 @@
-function Test-TogleNativeSessionsActive([string] $Endpoint) {
+# HostInfo and List are read-only local requests. Use the existing pipe so
+# a watched build can check the running host without starting another copy.
+function Read-TogleNativeProbe([string] $Endpoint, [ValidateSet('host_info', 'list')][string] $Action) {
+    if ($Endpoint -notmatch '^[a-zA-Z0-9-]{1,180}$') { throw 'Invalid Native Dev endpoint.' }
     $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $Endpoint, 'InOut', 'Asynchronous')
     $until = [DateTime]::UtcNow.AddSeconds(2)
     try {
@@ -9,26 +12,40 @@ function Test-TogleNativeSessionsActive([string] $Endpoint) {
                 $read = $pipe.ReadAsync($bytes, $offset, $Count - $offset)
                 $remaining = [int]($until - [DateTime]::UtcNow).TotalMilliseconds
                 if ($remaining -le 0 -or !$read.Wait($remaining) -or !$read.Result) {
-                    throw 'The host did not reply to the session check.'
+                    throw 'The host did not reply to the local status check.'
                 }
                 $offset += $read.Result
             }
             ,$bytes
         }
         $pipe.Connect(250)
-        $request = [Text.Encoding]::UTF8.GetBytes('{"version":1,"action":{"action":"list"}}')
+        $request = [Text.Encoding]::UTF8.GetBytes(('{"version":1,"action":{"action":"' + $Action + '"}}'))
         $header = [BitConverter]::GetBytes([uint32]$request.Length)
         $pipe.Write($header, 0, $header.Length)
         $pipe.Write($request, 0, $request.Length)
         $pipe.Flush()
         $size = [BitConverter]::ToUInt32((Read-UpdateBytes 4), 0)
-        if ($size -eq 0 -or $size -gt 512KB) { return $false }
-        $reply = [Text.Encoding]::UTF8.GetString((Read-UpdateBytes $size)) | ConvertFrom-Json
-        return ($reply.result -eq 'sessions' -and @($reply.data | Where-Object { !$_.ended }).Count -gt 0)
+        if ($size -eq 0 -or $size -gt 512KB) { return }
+        [Text.Encoding]::UTF8.GetString((Read-UpdateBytes $size)) | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        return $false
+        return
     } finally {
         $pipe.Dispose()
+    }
+}
+
+function Test-TogleNativeSessionsActive([string] $Endpoint) {
+    $reply = Read-TogleNativeProbe $Endpoint 'list'
+    return ($reply.result -eq 'sessions' -and @($reply.data | Where-Object { !$_.ended }).Count -gt 0)
+}
+
+function Get-TogleNativeHostInfo([string] $Endpoint) {
+    $reply = Read-TogleNativeProbe $Endpoint 'host_info'
+    if ($reply.result -ceq 'host_info' -and $reply.data.revision -is [string] -and
+        $reply.data.revision.Length -gt 0 -and $reply.data.staged -is [bool] -and
+        $reply.data.protocol -is [ValueType] -and $reply.data.protocol -match '^\d{1,5}$' -and
+        $reply.data.store -is [ValueType] -and $reply.data.store -match '^\d{1,5}$') {
+        return $reply.data
     }
 }
 
@@ -374,11 +391,13 @@ function Set-TogleNativeHost {
         [Parameter(Mandatory, ParameterSetName = 'DesktopOpen')][switch] $OpenDesktop,
         [Parameter(Mandatory)][string] $Endpoint,
         [Parameter(ParameterSetName = 'Install')][switch] $Rollback,
+        [Parameter(ParameterSetName = 'Install')][switch] $PrepareReload,
         [switch] $PassThru
     )
 
     $ErrorActionPreference = 'Stop'
     if ($Endpoint -notmatch '^[a-zA-Z0-9-]{1,180}$') { throw 'Invalid Native Dev endpoint.' }
+    if ($PrepareReload -and $Rollback) { throw 'Cannot prepare a live reload during rollback.' }
     $workspace = Get-TogleNativeWorkspacePath $(if ($env:TOGLE_NATIVE_DEV_DATA) {
         $env:TOGLE_NATIVE_DEV_DATA
     } else { Join-Path $env:LOCALAPPDATA 'togle-native-dev' })
@@ -643,6 +662,9 @@ function Set-TogleNativeHost {
         }
 
         function Get-NativeStatus([string] $Client) {
+            $info = Get-TogleNativeHostInfo $Endpoint
+            if ($info) { return $info }
+            # Older protocols can still answer through their own client.
             $ErrorActionPreference = 'Continue'
             $status = & $Client $Endpoint status 2>$null
             if ($LASTEXITCODE -eq 0) { ($status | ConvertFrom-Json).data }
@@ -727,6 +749,14 @@ function Set-TogleNativeHost {
             if (!$live) { Start-NativeHost $files $false }
             return $launch
         }
+        if ($PrepareReload) {
+            # Exercise the exact installed executable before the old window is
+            # asked to close. No control requests, gate or revision record writes.
+            $format = & $files.Program $Endpoint store-format
+            if ($LASTEXITCODE -ne 0 -or $format -notmatch '^\d+$') { throw 'Unknown Native Dev store format.' }
+            if ($live -and [string]$live.store -ne $format) { throw 'Native Dev needs an explicit store migration.' }
+            return
+        }
         $canRecordFailure = $true
         if ($live.revision -eq $candidate -and !$live.staged) {
             if ($requestedDesktop) { Assert-DesktopHealth $requestedDesktop $files 'active' }
@@ -770,6 +800,7 @@ function Set-TogleNativeHost {
                     'An agent installation is running',
                     'Meeting audio is still in progress',
                     'Paired meeting audio is still in progress',
+                    'An Inbox agent is still answering',
                     'Geni is still answering'
                 )
                 if (!$waiting) { throw "Could not stop Native Dev safely. $reason" }

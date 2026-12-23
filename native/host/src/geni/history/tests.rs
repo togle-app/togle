@@ -1,0 +1,354 @@
+use super::*;
+use std::fs;
+
+fn profile(root: &std::path::Path, id: &str) -> Result<()> {
+    let home = root.join("codex").join(id);
+    fs::create_dir_all(&home)?;
+    fs::write(
+        home.join("togle-profile.json"),
+        serde_json::to_vec(&serde_json::json!({"provider":"codex","id":id,"name":id}))?,
+    )?;
+    Ok(())
+}
+
+fn open(geni: &Geni, context: &str) -> Result<View> {
+    geni.history(context, Command::Open { known: None })
+}
+
+#[test]
+fn account_bound_history_survives_host_restart_and_clears_without_replaying_pending_turns()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    for name in ["work", "personal"] {
+        profile(temp.path(), name)?;
+    }
+    let vault = Vault::new(temp.path())?;
+    let result = (|| -> Result<()> {
+        let geni = Geni::new(temp.path().into());
+        let context = geni.use_profile("work".into())?.context.unwrap();
+        let empty = open(&geni, &context)?;
+        let first = Pending::prepare(&geni, &context, &empty.at, "PRIVATE-QUESTION")?.0;
+        let other = Pending::prepare(&geni, &context, &empty.at, "PRIVATE-QUESTION")?.0;
+        assert!(open(&geni, &context)?.turns.unwrap().is_empty());
+        let single = first.record(&geni, "PRIVATE-ANSWER")?.unwrap();
+        assert!(single.revision.is_some());
+        assert!(first.record(&geni, "duplicate").is_err());
+        let second = other.record(&geni, "Another answer.")?.unwrap();
+        assert_ne!(single.id, second.id);
+        assert!(second.revision.is_none(), "another client appended first");
+        drop(geni);
+        let restarted = Geni::new(temp.path().into());
+        let both = open(&restarted, &context)?;
+        let turns = both.turns.as_ref().unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].question, "PRIVATE-QUESTION");
+        assert_eq!(turns[0].answer, "PRIVATE-ANSWER");
+        assert!(!format!("{both:?}").contains("PRIVATE"));
+        let file = fs::read_dir(temp.path())?
+            .flatten()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("geni-history-")
+            })
+            .unwrap()
+            .path();
+        assert!(!String::from_utf8_lossy(&fs::read(file)?).contains("PRIVATE"));
+        let personal = restarted.use_profile("personal".into())?.context.unwrap();
+        assert!(open(&restarted, &context).is_err());
+        assert!(open(&restarted, &personal)?.turns.unwrap().is_empty());
+        let back = restarted.use_profile("work".into())?.context.unwrap();
+        let restored = open(&restarted, &back)?;
+        assert_ne!(restored.at, both.at);
+        assert_eq!(restored.turns.unwrap()[1].id, second.id);
+        assert!(
+            restarted
+                .history(&back, Command::Clear { at: both.at })
+                .is_err()
+        );
+        let late = Pending::prepare(&restarted, &back, &restored.at, "late")?.0;
+        let cleared = restarted.history(&back, Command::Clear { at: restored.at })?;
+        assert!(cleared.turns.unwrap().is_empty());
+        assert!(late.record(&restarted, "already cleared").is_err());
+        assert!(open(&restarted, &back)?.turns.unwrap().is_empty());
+        Ok(())
+    })();
+    result.and(vault.remove_test_key())
+}
+
+#[test]
+fn retention_keeps_the_latest_complete_turns_in_an_encrypted_device_view() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    profile(temp.path(), "test")?;
+    let vault = Vault::new(temp.path())?;
+    let result = (|| -> Result<()> {
+        let geni = Geni::new(temp.path().into());
+        let context = geni.use_profile("test".into())?.context.unwrap();
+        let (mut store, _) = Store::open(&geni, &context)?;
+        store.book.turns = (0..65)
+            .map(|n| Entry {
+                id: n.to_string(),
+                at: n,
+                question: "What changed?".into(),
+                answer: "Short report.".into(),
+                model: None,
+            })
+            .collect();
+        store.save()?;
+        let saved = open(&geni, &context)?.turns.unwrap();
+        assert_eq!(saved.len(), TURN_LIMIT);
+        assert_eq!(saved.first().unwrap().at, 65 - TURN_LIMIT as u64);
+        for turn in &mut store.book.turns {
+            turn.answer = "\"".repeat(16_000);
+        }
+        store.save()?;
+        let view = open(&geni, &context)?;
+        assert!(serde_json::to_vec(&view)?.len() < 160_000);
+        let rows = view.turns.unwrap();
+        assert_eq!(rows.last().unwrap().at, 64);
+        assert!(rows.len() < TURN_LIMIT && rows.iter().all(|row| row.answer.len() == 16_000));
+        Ok(())
+    })();
+    result.and(vault.remove_test_key())
+}
+
+// Simulate the timestamps of previously delivered turns. No test clock
+// or fixture options are exposed in the production host.
+#[test]
+fn repeated_reports_require_actual_history_two_days_and_a_new_review() -> Result<()> {
+    use togle_session::{
+        memory::Command as Memory,
+        skills::{SkillCommand, SkillResult},
+    };
+    let temp = tempfile::tempdir()?;
+    profile(temp.path(), "team")?;
+    let vault = Vault::new(temp.path())?;
+    let result = (|| -> Result<()> {
+        let geni = Geni::new(temp.path().into());
+        let context = geni.use_profile("team".into())?.context.unwrap();
+        let ask = |question: &str, days: u64| -> Result<()> {
+            let mut request =
+                Pending::prepare(&geni, &context, &open(&geni, &context)?.at, question)?.0;
+            request.started -= days * 86_400_000;
+            assert!(
+                request
+                    .record(&geni, "A report from the fixture.")?
+                    .is_some()
+            );
+            Ok(())
+        };
+        let memory = |command| geni.memory(&context, command);
+        let review = |at: &str, id: &str| Memory::ReviewSkill {
+            at: at.into(),
+            id: id.into(),
+        };
+        ask("List open decisions for ‘Pricing’", 4)?;
+        ask("List open decisions for ‘Pricing’", 4)?;
+        assert!(memory(Memory::Open)?.habits.is_empty());
+        ask("List open decisions for ‘Mobile’", 4)?;
+        let repeated = memory(Memory::Open)?;
+        assert_eq!(repeated.habits.len(), 1);
+        assert!(repeated.reviewable.is_empty(), "one day is too soon");
+        let id = repeated.habits[0].id.clone();
+        assert!(memory(review(&repeated.at, &id)).is_err());
+        ask("List open decisions for 'Finance'", 1)?;
+        let offered = memory(Memory::Open)?;
+        assert_eq!(offered.reviewable, vec![id.clone()]);
+        assert!(offered.suggestion.is_none());
+        assert_eq!(offered.habits[0].count, 4);
+        assert!(!offered.habits[0].detail.contains("Finance"));
+        assert!(
+            geni.memory_for(&context, Memory::Open, false)?
+                .habits
+                .is_empty()
+        );
+        assert!(
+            geni.memory_for(&context, review(&offered.at, &id), false)
+                .is_err()
+        );
+        let muted = memory(Memory::Mute {
+            at: offered.at.clone(),
+            id: id.clone(),
+            muted: true,
+        })?;
+        assert!(muted.reviewable.is_empty());
+        assert!(memory(review(&offered.at, &id)).is_err());
+        assert!(memory(review(&muted.at, &id)).is_err());
+        ask("List open decisions for 'Support'", 0)?;
+        let available = memory(Memory::Mute {
+            at: muted.at,
+            id: id.clone(),
+            muted: false,
+        })?;
+        assert_eq!(available.habits[0].count, 4);
+        let off = memory(Memory::Learn {
+            at: available.at,
+            enabled: false,
+        })?;
+        ask("List open decisions for 'Design'", 0)?;
+        assert!(memory(review(&off.at, &id)).is_err());
+        let on = memory(Memory::Learn {
+            at: off.at,
+            enabled: true,
+        })?;
+        let draft = memory(review(&on.at, &id))?.suggestion.unwrap();
+        assert_eq!(draft.instructions, "List open decisions for {input}");
+        assert_eq!(draft.name, "List open decisions");
+        assert_eq!(draft.key, "list-open-decisions");
+        assert!(
+            matches!(geni.skills(SkillCommand::List)?,SkillResult::Catalog{skills} if skills.is_empty())
+        );
+        let file = fs::read_dir(temp.path().join("geni-memory"))?
+            .next()
+            .unwrap()?
+            .path();
+        let stored = fs::read_to_string(&file)?;
+        for word in [
+            "List open decisions",
+            "Pricing",
+            "Mobile",
+            "Finance",
+            "fixture",
+        ] {
+            assert!(!stored.contains(word));
+        }
+        let SkillResult::Catalog { skills } = geni.skills(SkillCommand::Save {
+            skill: draft,
+            at: None,
+        })?
+        else {
+            unreachable!()
+        };
+        assert!(memory(Memory::Open)?.reviewable.is_empty());
+        assert!(memory(review(&on.at, &id)).is_err());
+        geni.skills(SkillCommand::Delete {
+            at: skills[0].at.clone(),
+        })?;
+        let again = memory(Memory::Open)?;
+        assert_eq!(again.reviewable.len(), 1);
+        geni.history(
+            &context,
+            Command::Clear {
+                at: open(&geni, &context)?.at,
+            },
+        )?;
+        assert!(memory(Memory::Open)?.habits.is_empty());
+        assert!(memory(review(&again.at, &id)).is_err());
+        assert!(!fs::read_to_string(&file)?.contains("fingerprint"));
+        Ok(())
+    })();
+    result.and(vault.remove_test_key())
+}
+
+#[test]
+fn a_correction_belongs_to_one_successful_shortcut_answer_and_version() -> Result<()> {
+    use super::super::{AskMode, memory};
+    use togle_session::{
+        GeniChatMessage,
+        memory::Command as Memory,
+        skills::{SkillCommand, SkillDraft, SkillResult, SkillRevision},
+    };
+    let temp = tempfile::tempdir()?;
+    profile(temp.path(), "work")?;
+    let vault = Vault::new(temp.path())?;
+    let result = (|| -> Result<()> {
+        let geni = Geni::new(temp.path().into());
+        let active = geni.use_profile("work".into())?;
+        let context = active.context.clone().unwrap();
+        let edit = |at| -> Result<SkillRevision> {
+            let SkillResult::Catalog { skills } = geni.skills(SkillCommand::Save {
+                at,
+                skill: SkillDraft {
+                    name: "Report".into(),
+                    key: "report".into(),
+                    instructions: "Private report for {input}".into(),
+                },
+            })?
+            else {
+                unreachable!()
+            };
+            Ok(skills[0].at.clone())
+        };
+        let run = |question: &str, skill: Option<&SkillRevision>, age: u64| -> Result<String> {
+            let mut pending =
+                Pending::prepare(&geni, &context, &open(&geni, &context)?.at, question)?.0;
+            pending.started -= age;
+            let mut messages = [GeniChatMessage {
+                user: true,
+                text: question.into(),
+            }];
+            let mode = if let Some(revision) = skill {
+                geni.expand_skill(revision, &mut messages)?;
+                AskMode::Skill
+            } else {
+                AskMode::Desktop
+            };
+            let observation = memory::prepare(
+                temp.path(),
+                &active,
+                mode,
+                &mut messages,
+                memory::Source {
+                    skill,
+                    pending: Some(&pending),
+                },
+            )?;
+            assert!(pending.record(&geni, "Delivered.")?.is_some());
+            if let Some(signal) = observation {
+                signal.record(&geni)?;
+            }
+            Ok(messages[0].text.clone())
+        };
+        let summary = || geni.memory(&context, Memory::Open);
+        let first = edit(None)?;
+        run("/report original", Some(&first), 0)?;
+        run("Use bullet points", None, 0)?;
+        run("Use bullets", None, 0)?;
+        let view = summary()?;
+        assert_eq!(view.habits.len(), 2);
+        assert!(
+            view.habits
+                .iter()
+                .all(|item| item.title.starts_with("/report") && item.count == 1)
+        );
+        assert_eq!(
+            run("/report second", Some(&first), 0)?,
+            "Private report for second"
+        );
+        run("Use bullets", None, 0)?;
+        assert_eq!(
+            run("An ordinary question", None, 0)?,
+            "An ordinary question"
+        );
+        let adapted = run("/report third", Some(&first), 0)?;
+        assert!(
+            adapted.contains("Use bullet points for summaries.")
+                && adapted.ends_with("Private report for third")
+        );
+        let stored = open(&geni, &context)?.turns.unwrap();
+        assert_eq!(stored.last().unwrap().question, "/report third");
+        assert!(
+            stored
+                .iter()
+                .all(|t| !t.question.contains("Private report"))
+        );
+        run("Use paragraphs", None, 0)?;
+        assert_eq!(
+            run("/report late", Some(&first), 600_001)?,
+            "Private report for late"
+        );
+        run("Shorter", None, 0)?;
+        assert!(!summary()?.habits.iter().any(|h| h.title.contains("length")));
+        let second = edit(Some(first))?;
+        assert!(summary()?.habits.is_empty());
+        run("Shorter", None, 0)?;
+        assert!(summary()?.habits.is_empty());
+        assert_eq!(
+            run("/report after-edit", Some(&second), 0)?,
+            "Private report for after-edit"
+        );
+        Ok(())
+    })();
+    result.and(vault.remove_test_key())
+}

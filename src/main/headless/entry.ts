@@ -8,6 +8,7 @@ import { MAX_LINE } from '../channel/protocol'
 import { listTasks, startTask } from '../channel/register'
 import { ChannelServer } from '../channel/server'
 import { betaBuild, devBuild, customRelay } from '../release-channel'
+import { configureDevAgents } from '../dev-agents'
 import { hostedCloudflareRelay } from '../reach/cloudflare'
 import { Reach } from '../reach/reach'
 import { ClaudeBackend } from '../runners/claude'
@@ -66,12 +67,13 @@ async function folderAt(value: unknown): Promise<string> {
   return real
 }
 
+let terminalAgents = false
 function statusOf(host: Reach) {
   const state = host.state()
   return {
     name: state.me?.name ?? os.hostname(),
     version,
-    ...(devBuild && { devRevision: process.env.TOGLE_DEV_REVISION }),
+    ...(devBuild && { devRevision: process.env.TOGLE_DEV_REVISION, terminalAgents }),
     standing: state.standing,
     link: state.link,
     online: state.link === 'member' && state.connection === 'on',
@@ -105,7 +107,8 @@ async function serve(shutdown: AbortController): Promise<void> {
   if (!path.isAbsolute(dataFolder)) throw new Error('Togle needs an absolute path for its data folder.')
   const courier = relay()
   const storage = await hostStorage(dataFolder)
-  const { wrapCommand, ownsProcess, claudeJobs } = await isolatedAgents(dataFolder, import.meta.dirname)
+  if (devBuild) terminalAgents = configureDevAgents(dataFolder, path.join(defaultDataFolder(), 'defaults'))
+  const { wrapCommand, ownsProcess, claudeJobs } = await isolatedAgents(dataFolder, import.meta.dirname, undefined, terminalAgents)
   await checkHostIsolation(wrapCommand)
   if (signal.aborted) return
   const stopped = pendingStop(signal)
@@ -365,6 +368,7 @@ async function serve(shutdown: AbortController): Promise<void> {
     taskRecords = await hostTaskRecords(storage)
     const groups = await hostTaskGroups(storage)
     const keep = path.join(dataFolder, 'agents')
+    const defaults = terminalAgents ? path.join(keep, 'terminal-agents') : keep
     const told = () => undefined
     const programs = useAgentPrograms(keep)
     const profileRoot = await fs.realpath(dataFolder)
@@ -384,13 +388,14 @@ async function serve(shutdown: AbortController): Promise<void> {
     }
     const hostHub = hub = new RunnerHub({
       requireShellIsolation: true,
+      defaultName: runner => profiles.defaultName(runner),
       ...taskRecords,
       backends: [
-        new CodexBackend({ version, told, pilotInputTool: true, keep: path.join(keep, 'codex'), wrapCommand,
+        new CodexBackend({ version, told, pilotInputTool: true, keep: path.join(defaults, 'codex'), wrapCommand,
           accountChanged: () => { void hub?.readAccount('codex', true).catch(() => undefined) },
           serverPid: () => daemonPid(ownsProcess) }),
-        new ClaudeBackend({ told, keep: path.join(keep, 'claude'), wrapCommand, ownsProcess, jobsFolder: claudeJobs }),
-        new HermesBackend({ told, keep: path.join(keep, 'hermes'), wrapCommand }),
+        new ClaudeBackend({ told, keep: path.join(defaults, 'claude'), wrapCommand, ownsProcess, jobsFolder: claudeJobs }),
+        new HermesBackend({ told, keep: path.join(defaults, 'hermes'), wrapCommand }),
         ...savedBackends.flatMap(item => item.status === 'fulfilled' ? [item.value] : [])
       ],
       changed: () => reach?.tasksChanged(),

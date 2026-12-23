@@ -1,0 +1,259 @@
+use super::super::scripted::{Cli, Mode};
+use super::*;
+use togle_session::Quote;
+
+impl Cli {
+    fn say(&self, text: &str) -> Result<()> {
+        self.journal.send_or_wait(text.into(), None, None, false)
+    }
+
+    fn control(&self, control: TurnControl) -> Result<Option<Draft>> {
+        self.journal.control(control)
+    }
+}
+
+#[test]
+fn an_agent_at_its_prompt_gets_a_message_at_once() {
+    let cli = Cli::new(Mode::Idle);
+    assert!(!cli.journal.chat().queue.holds);
+    cli.say("Review the export").unwrap();
+    cli.until(|script| script.sent == ["Review the export"]);
+    let chat = cli.journal.chat();
+    assert!(chat.queued.is_empty() && chat.working);
+    assert_eq!(chat.messages.len(), 1);
+    assert!(!chat.messages[0].meta.delivered());
+}
+
+#[test]
+fn a_working_agent_gets_a_message_through_its_box() {
+    let cli = Cli::new(Mode::Working);
+    let text = "Use the new names.\n\nKeep the old ones as aliases.";
+    cli.say(text).unwrap();
+    cli.until(|script| script.sent == [text]);
+    assert!(cli.queued().is_empty());
+    // One or two letters could answer a question that comes up meanwhile.
+    cli.say("ok").unwrap();
+    assert_eq!(cli.queued(), ["ok"]);
+    cli.later(2);
+    assert_eq!(cli.sent().len(), 1);
+    cli.act(|script| script.mode = Mode::Idle);
+    cli.later(2);
+    cli.until(|script| script.sent.len() == 2);
+    assert_eq!(cli.sent()[1], "ok");
+}
+
+#[test]
+fn enter_never_answers_a_question_that_came_up_while_typing() {
+    let cli = Cli::new(Mode::Working);
+    cli.act(|script| script.asks_next = true);
+    let error = cli.say("Delete the old folder too").unwrap_err();
+    assert!(error.is::<super::super::messages::Typed>());
+    assert!(cli.sent().is_empty());
+    let chat = cli.journal.chat();
+    assert!(chat.queued.is_empty() && chat.messages.is_empty());
+    assert!(chat.asks.is_some());
+}
+
+#[test]
+fn a_box_that_does_not_show_the_words_gets_no_enter() {
+    let cli = Cli::new(Mode::Working);
+    cli.act(|script| script.blind = true);
+    let error = cli.say("Rename the module").unwrap_err();
+    assert!(error.is::<super::super::messages::Typed>());
+    assert!(cli.sent().is_empty());
+}
+
+#[test]
+fn messages_wait_for_an_answer_and_go_in_together() {
+    let cli = Cli::new(Mode::Working);
+    cli.act(|script| script.mode = Mode::Asking);
+    assert!(cli.journal.chat().queue.holds);
+    cli.say("First").unwrap();
+    cli.later(2);
+    assert!(cli.sent().is_empty());
+    cli.act(|script| script.mode = Mode::Idle);
+    // A new message does not overtake the ones that wait.
+    cli.say("Second").unwrap();
+    assert_eq!(cli.queued(), ["First", "Second"]);
+    // The prompt can show for a moment between two steps.
+    cli.journal.advance();
+    assert!(cli.sent().is_empty());
+    cli.later(2);
+    cli.until(|script| script.sent == ["First\n\nSecond"]);
+    assert_eq!(cli.journal.chat().messages.len(), 1);
+}
+
+#[test]
+fn stop_presses_the_key_once_and_keeps_what_waits() {
+    let cli = Cli::new(Mode::Idle);
+    assert!(cli.control(TurnControl::Stop).is_err());
+    assert_eq!(cli.see(|script| script.stops), 0);
+    cli.act(|script| {
+        script.mode = Mode::Working;
+        script.stubborn = true;
+    });
+    cli.say("ok").unwrap();
+    cli.control(TurnControl::Stop).unwrap();
+    cli.until(|script| script.stops == 1);
+    assert!(cli.journal.chat().queue.stopping);
+    // A second Escape opens another menu of the program.
+    cli.control(TurnControl::Stop).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(cli.see(|script| script.stops), 1);
+    cli.act(|script| script.mode = Mode::Idle);
+    cli.later(2);
+    let chat = cli.journal.chat();
+    assert!(chat.queue.paused && !chat.queue.stopping && cli.sent().is_empty());
+    cli.control(TurnControl::Send).unwrap();
+    cli.until(|script| script.sent == ["ok"]);
+    assert!(!cli.journal.chat().queue.paused);
+}
+
+#[test]
+fn an_interrupting_message_goes_in_first_and_alone() {
+    let cli = Cli::new(Mode::Working);
+    cli.say("ok").unwrap();
+    let journal = &cli.journal;
+    journal
+        .send_or_wait("Do this instead".into(), None, None, true)
+        .unwrap();
+    cli.until(|script| script.stops == 1 && script.mode == Mode::Idle);
+    journal.advance();
+    cli.until(|script| script.sent == ["Do this instead"]);
+    assert_eq!(cli.queued(), ["ok"]);
+    cli.act(|script| script.mode = Mode::Idle);
+    cli.later(2);
+    cli.until(|script| script.sent.len() == 2);
+}
+
+#[test]
+fn an_agent_that_does_not_stop_gets_nothing() {
+    let cli = Cli::new(Mode::Working);
+    cli.act(|script| script.stubborn = true);
+    let journal = &cli.journal;
+    journal
+        .send_or_wait("Do this instead".into(), None, None, true)
+        .unwrap();
+    cli.until(|script| script.stops == 1);
+    cli.later(9);
+    let queue = journal.chat().queue;
+    assert!(queue.paused);
+    assert!(queue.note.unwrap().contains("has not stopped yet"));
+    assert_eq!(cli.queued(), ["Do this instead"]);
+    assert!(cli.sent().is_empty());
+}
+
+#[test]
+fn someone_who_stops_the_agent_in_its_terminal_stops_the_queue() {
+    let cli = Cli::new(Mode::Working);
+    cli.say("ok").unwrap();
+    cli.escape_in_terminal();
+    cli.act(|script| script.mode = Mode::Idle);
+    cli.later(2);
+    cli.later(2);
+    assert!(cli.sent().is_empty());
+    assert!(cli.journal.chat().queue.paused);
+    // The next words let it go on.
+    cli.say("Go on").unwrap();
+    cli.later(2);
+    cli.until(|script| script.sent == ["ok\n\nGo on"]);
+}
+
+#[test]
+fn a_restarted_host_asks_before_it_sends_what_waited() {
+    let cli = Cli::new(Mode::Working);
+    cli.say("ok").unwrap();
+    let cli = cli.restarted();
+    assert_eq!(cli.queued(), ["ok"]);
+    cli.later(2);
+    assert!(cli.sent().is_empty() && cli.journal.chat().queue.paused);
+    cli.control(TurnControl::RemoveAll).unwrap();
+    assert!(cli.queued().is_empty());
+}
+
+#[test]
+fn a_waiting_message_goes_back_into_an_empty_draft() {
+    let cli = Cli::new(Mode::Working);
+    cli.act(|script| script.mode = Mode::Asking);
+    let quote = Quote::from_visible_text("Which one?");
+    let journal = &cli.journal;
+    journal
+        .send_or_wait("The blue one".into(), None, quote.clone(), false)
+        .unwrap();
+    let message = journal.chat().queued[0].id;
+    let draft = cli.control(TurnControl::Edit { message }).unwrap().unwrap();
+    assert_eq!((draft.text.as_str(), draft.quote), ("The blue one", quote));
+    assert!(cli.queued().is_empty());
+    cli.say("Another").unwrap();
+    let message = journal.chat().queued[0].id;
+    // The first one is still in the draft.
+    assert!(cli.control(TurnControl::Edit { message }).is_err());
+    cli.control(TurnControl::Remove { message }).unwrap();
+    assert!(cli.control(TurnControl::Remove { message }).is_err());
+}
+
+#[test]
+fn a_full_queue_takes_no_more() {
+    let cli = Cli::new(Mode::Working);
+    cli.act(|script| script.mode = Mode::Asking);
+    for index in 0..MOST {
+        assert!(cli.journal.chat().queue.accepts);
+        cli.say(&format!("Message {index}")).unwrap();
+    }
+    assert!(!cli.journal.chat().queue.accepts);
+    let error = cli.say("One more").unwrap_err();
+    assert_eq!(error.to_string(), PairedQueue::FULL);
+    assert_eq!(cli.queued().len(), MOST);
+}
+
+#[cfg(feature = "reach-setup")]
+#[test]
+fn another_device_hears_what_became_of_its_message() {
+    let origin = |request: &str| PairedReply {
+        device: "phone".into(),
+        membership: 1,
+        request: request.into(),
+    };
+    let cli = Cli::new(Mode::Working);
+    let journal = &cli.journal;
+    let send = |text: &str, id: &str| journal.reply(text.into(), None, origin(id), None);
+    assert!(!send("Use the new names", "a").unwrap());
+    cli.until(|script| script.sent.len() == 1);
+    cli.act(|script| script.mode = Mode::Asking);
+    assert!(send("And the docs", "b").unwrap());
+    assert!(send("Then the tests", "c").unwrap());
+    let waits = ["a", "b", "c", "d"].map(|id| journal.waits(&origin(id)));
+    assert_eq!(waits, [Some(false), Some(true), Some(true), None]);
+
+    let queue = journal.paired_queue().unwrap();
+    assert!(queue.valid() && !queue.can_send);
+    assert_eq!(queue.messages, ["And the docs", "Then the tests"]);
+    journal
+        .change_paired_queue(&queue.revision, Some(0))
+        .unwrap();
+    // It named a list that has changed since.
+    assert!(
+        journal
+            .change_paired_queue(&queue.revision, Some(0))
+            .is_err()
+    );
+    assert_eq!(cli.queued(), ["Then the tests"]);
+    assert_eq!(journal.waits(&origin("b")), None);
+
+    cli.act(|script| script.mode = Mode::Idle);
+    let queue = journal.paired_queue().unwrap();
+    assert!(queue.can_send);
+    journal.change_paired_queue(&queue.revision, None).unwrap();
+    cli.until(|script| script.sent.len() == 2);
+    assert_eq!(journal.waits(&origin("c")), Some(false));
+    assert!(journal.paired_queue().is_none());
+}
+
+#[test]
+fn an_ended_program_takes_nothing() {
+    let cli = Cli::new(Mode::Working);
+    cli.end();
+    assert!(cli.say("Too late").is_err());
+    let chat = cli.journal.chat();
+    assert!(chat.disconnected && !chat.can_interrupt && !chat.queue.accepts);
+}

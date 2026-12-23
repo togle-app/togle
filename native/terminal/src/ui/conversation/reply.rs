@@ -1,0 +1,446 @@
+//! The reply box of an agent, on a computer and on a phone. Its round button
+//! sends. While the agent works and nothing is written, it stops the agent.
+use super::{ComposerResponse, MessageAction, editor::Editor, keys};
+use crate::{
+    theme::{palette, primary},
+    ui::{
+        Density, Icon,
+        glyph::Glyph,
+        page::{Compact, Face, Words},
+        shadow::Shadow,
+        task_page::soft,
+    },
+};
+use egui::{
+    Color32, Frame, Id, Margin, Rect, Response, Sense, Shape, Spinner, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+};
+use togle_session::quote::{REPLY_LIMIT, fits_reply};
+
+/// The turn that the agent works on, when this box can end it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Turn {
+    /// Someone stopped it, and the agent has not stopped yet.
+    pub stopping: bool,
+    /// A written reply can stop it and go in at once.
+    pub interrupts: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReplyBox<'a> {
+    pub agent: &'a str,
+    pub can_attach: bool,
+    /// The reply has something besides its words.
+    pub attached: bool,
+    pub can_send: bool,
+    /// A reply waits until the agent can take it.
+    pub waits: bool,
+    pub turn: Option<Turn>,
+    /// The box stands under a task.
+    pub task: bool,
+    /// The key that a person holds to talk.
+    pub talk: Option<&'a str>,
+}
+
+struct Look {
+    radius: u8,
+    margin: Margin,
+    gap: f32,
+    /// The button before the words, and its icon.
+    attach: Vec2,
+    plus: f32,
+    round: f32,
+    arrow: f32,
+    text: f32,
+    lowest: f32,
+    tallest: f32,
+}
+
+/// What the round button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Round {
+    Send { ready: bool },
+    Stop { stopping: bool },
+}
+
+impl ReplyBox<'_> {
+    fn look(&self, density: Density) -> Look {
+        match (density, self.task) {
+            (Density::Desktop, false) => Look {
+                radius: 14,
+                margin: Margin {
+                    left: 12,
+                    right: 6,
+                    top: 6,
+                    bottom: 6,
+                },
+                gap: 8.,
+                attach: vec2(36., 28.),
+                plus: 18.,
+                round: 28.,
+                arrow: 17.,
+                text: 13.,
+                lowest: 28.,
+                tallest: 200.,
+            },
+            (Density::Desktop, true) => Look {
+                radius: 19,
+                margin: Margin::symmetric(10, 8),
+                gap: 6.,
+                attach: vec2(32., 34.),
+                plus: 18.,
+                round: 34.,
+                arrow: 17.,
+                text: 14.5,
+                lowest: 34.,
+                tallest: 200.,
+            },
+            (Density::Touch, task) => Look {
+                radius: if task { 24 } else { 10 },
+                margin: Margin {
+                    left: if self.can_attach { 5 } else { 12 },
+                    right: 5,
+                    top: 5,
+                    bottom: 5,
+                },
+                gap: 6.,
+                attach: vec2(44., 44.),
+                plus: 20.,
+                round: 44.,
+                arrow: 19.,
+                text: 16.,
+                lowest: 44.,
+                tallest: 100.,
+            },
+        }
+    }
+
+    fn hint(&self, density: Density) -> String {
+        match (density, self.task, self.waits) {
+            (Density::Touch, _, true) => "Queue a message".into(),
+            (_, true, _) => "Reply to task".into(),
+            (Density::Touch, ..) => format!("Message {}", self.agent),
+            (_, _, true) => format!("Reply: it goes in when {} finishes", self.agent),
+            _ => match self.talk {
+                Some(key) => format!("Reply, or hold {key} and talk"),
+                None => format!("Reply to {}", self.agent),
+            },
+        }
+    }
+
+    fn label(&self, density: Density) -> String {
+        match (density, self.waits) {
+            (Density::Desktop, _) => "Reply to the agent".into(),
+            (Density::Touch, true) => format!("Queue a message for {}", self.agent),
+            (Density::Touch, false) => format!("Message {}", self.agent),
+        }
+    }
+
+    /// `files` draws what goes with the words, above them.
+    pub fn show(
+        self,
+        ui: &mut Ui,
+        density: Density,
+        id: Id,
+        draft: &mut String,
+        files: impl FnOnce(&mut Ui),
+    ) -> ComposerResponse {
+        let touch = density == Density::Touch;
+        let look = self.look(density);
+        let colors = palette(ui.visuals());
+        let focused = !touch && ui.memory(|memory| memory.has_focus(id));
+        // The keys come first. The field would take them.
+        let key = focused
+            .then(|| keys::pressed(ui, id, draft.is_empty()))
+            .flatten();
+        let edge = if focused { colors.accent } else { colors.line };
+        let shadow = (!touch).then(|| self.shadow(ui));
+        let frame = Frame::new()
+            .fill(if touch { colors.bg } else { colors.surface })
+            .stroke(Stroke::new(1_f32, edge))
+            .corner_radius(look.radius)
+            .inner_margin(look.margin);
+        let mut output = frame.show(ui, |ui| {
+            files(ui);
+            self.row(ui, density, &look, id, draft, key)
+        });
+        output.inner.rect = output.response.rect;
+        if let Some(shadow) = shadow {
+            shadow(output.response.rect);
+        }
+        if !fits_reply(draft) {
+            let limit = format!(
+                "Shorten your message to {},{:03} characters to send.",
+                REPLY_LIMIT / 1000,
+                REPLY_LIMIT % 1000
+            );
+            Words::Problem.show(ui, density, limit);
+        }
+        if touch && self.turn.is_some_and(|turn| turn.stopping) {
+            Words::Note.show(ui, density, "Stopping…");
+        }
+        output.inner
+    }
+
+    /// Keeps the place under the box for its shadow, which also shows past
+    /// the edge of the dock.
+    fn shadow(&self, ui: &Ui) -> impl FnOnce(Rect) + use<> {
+        let painter = ui.ctx().layer_painter(ui.layer_id());
+        let painter = painter.with_clip_rect(ui.clip_rect().expand(28.));
+        let (radius, shadows) = if self.task {
+            let color = |alpha| Color32::from_rgba_unmultiplied(15, 30, 70, alpha);
+            let [far, near] = [(5., 24.), (1., 4.)].map(|(y, blur)| Shadow {
+                y,
+                blur,
+                spread: 0.,
+            });
+            (19., vec![(far, color(18)), (near, color(11))])
+        } else {
+            let shadow = Shadow {
+                y: 14.,
+                blur: 30.,
+                spread: -18.,
+            };
+            (14., vec![(shadow, ui.visuals().popup_shadow.color)])
+        };
+        let below = painter.add(Shape::Noop);
+        move |place| {
+            let shapes = shadows.into_iter();
+            let shapes = shapes.map(|(shadow, color)| shadow.under(place, radius, color));
+            painter.set(below, Shape::Vec(shapes.collect()));
+        }
+    }
+
+    fn row(
+        &self,
+        ui: &mut Ui,
+        density: Density,
+        look: &Look,
+        id: Id,
+        draft: &mut String,
+        key: Option<keys::Pressed>,
+    ) -> ComposerResponse {
+        let written = self.attached || !draft.trim().is_empty();
+        let ready = self.can_send && written && fits_reply(draft);
+        let round = match self.turn {
+            Some(turn) if !written => Round::Stop {
+                stopping: turn.stopping,
+            },
+            _ => Round::Send { ready },
+        };
+        let turn = self.turn.filter(|turn| turn.interrupts && written);
+        let interrupt = turn.map(|turn| self.interrupt(ui, turn));
+        let width = ui.available_width();
+        let before = if self.can_attach {
+            look.attach.x + look.gap
+        } else {
+            0.
+        };
+        let middle = interrupt.as_ref().map_or(0., |face| face.size.x + look.gap);
+        let field = (width - before - middle - look.gap - look.round).max(24.);
+        let (hint, label) = (self.hint(density), self.label(density));
+        let editor = Editor {
+            id,
+            hint: &hint,
+            label: &label,
+            size: look.text,
+            lowest: look.lowest,
+            tallest: look.tallest,
+            // A long paste stays whole. Its first part alone must never go
+            // to the agent without notice.
+            limit: usize::MAX,
+        };
+        let height = editor.height(ui, draft, field);
+        let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let foot = |left: f32, size: Vec2| {
+            let top = row.bottom() - (look.round + size.y) / 2.;
+            Rect::from_min_size(pos2(left, top), size)
+        };
+        let mut output = ComposerResponse::default();
+        if self.can_attach {
+            let place = foot(row.left(), look.attach);
+            if self.attach(ui, density, look, id.with("attach"), place) {
+                output.action = Some(MessageAction::Attach);
+            }
+        }
+        let place = Rect::from_min_size(pos2(row.left() + before, row.top()), vec2(field, height));
+        output.changed = editor.show(ui, place, draft);
+        let mut right = row.right() - look.round;
+        let place = foot(right, Vec2::splat(look.round));
+        let pressed = self.round(ui, density, look, id.with("round"), place, round);
+        let mut interrupted = false;
+        if let Some((face, turn)) = interrupt.zip(turn) {
+            right -= look.gap + face.size.x;
+            let place = foot(right, face.size);
+            let enabled = ready && !turn.stopping;
+            interrupted = face
+                .place(ui, id.with("interrupt"), place, enabled)
+                .clicked();
+        }
+        let interrupts = turn.is_some_and(|turn| !turn.stopping);
+        output.action = output.action.or(match (key, round) {
+            (Some(keys::Pressed::Recall), _) => Some(MessageAction::Recall),
+            (Some(keys::Pressed::Interrupt), _) if ready && interrupts => {
+                Some(MessageAction::Interrupt)
+            }
+            (Some(_), _) if ready => Some(MessageAction::Send),
+            _ if interrupted => Some(MessageAction::Interrupt),
+            (_, Round::Stop { .. }) if pressed => Some(MessageAction::Stop),
+            _ if pressed => Some(MessageAction::Send),
+            _ => None,
+        });
+        output
+    }
+
+    fn interrupt(&self, ui: &Ui, turn: Turn) -> Face {
+        let label = if turn.stopping {
+            "Interrupting…"
+        } else {
+            "Interrupt"
+        };
+        Face::compact(ui, label, Compact::Stop)
+            .glyph(Glyph::Stop)
+            .hint("Stops the agent and sends this now (Ctrl+Enter)")
+    }
+
+    fn attach(&self, ui: &mut Ui, density: Density, look: &Look, id: Id, place: Rect) -> bool {
+        let colors = palette(ui.visuals());
+        let response = press(ui, id, place, true, "Attach image");
+        let over = response.hovered() || response.is_pointer_button_down_on();
+        let (fill, edge, ink) = match (density, self.task) {
+            (Density::Desktop, false) => {
+                let edge = if over { colors.muted } else { colors.line };
+                (Color32::TRANSPARENT, edge, colors.ink)
+            }
+            _ if over => (colors.raised, Color32::TRANSPARENT, colors.muted),
+            _ => (Color32::TRANSPARENT, Color32::TRANSPARENT, colors.muted),
+        };
+        let edge = Stroke::new(1_f32, edge);
+        ui.painter().rect(place, 8, fill, edge, StrokeKind::Inside);
+        let icon = Rect::from_center_size(place.center(), Vec2::splat(look.plus));
+        Icon::Plus.paint(ui, icon, ink);
+        response.on_hover_text("Attach image").clicked()
+    }
+
+    /// Returns whether someone pressed it.
+    fn round(
+        &self,
+        ui: &mut Ui,
+        density: Density,
+        look: &Look,
+        id: Id,
+        place: Rect,
+        round: Round,
+    ) -> bool {
+        let (label, hint, enabled) = self.words(density, round);
+        let response = press(ui, id, place, enabled, label);
+        let over = enabled && (response.hovered() || response.is_pointer_button_down_on());
+        let colors = palette(ui.visuals());
+        let (center, radius) = (place.center(), place.width() / 2.);
+        let at = |side: f32| Rect::from_center_size(center, Vec2::splat(side));
+        match round {
+            Round::Stop { stopping } => {
+                let edge = if over && density == Density::Desktop {
+                    colors.danger
+                } else {
+                    colors.danger_soft
+                };
+                ui.painter().circle(
+                    center,
+                    radius - 0.5,
+                    colors.danger_soft,
+                    Stroke::new(1_f32, edge),
+                );
+                let (square, corner, spinner) = match density {
+                    Density::Desktop => (7., 1.5, 12.),
+                    Density::Touch => (10., 1., 20.),
+                };
+                if stopping {
+                    let place = at(spinner);
+                    let spinner = Spinner::new().size(spinner).color(colors.danger);
+                    spinner.paint_at(ui, place);
+                } else {
+                    ui.painter().rect_filled(at(square), corner, colors.danger);
+                }
+            }
+            Round::Send { ready } => {
+                let [fill, edge, ink] = self.send_colors(ui, density, ready, over);
+                ui.painter()
+                    .circle(center, radius - 0.5, fill, Stroke::new(1_f32, edge));
+                if density == Density::Touch && !self.task {
+                    Icon::Send.paint(ui, at(look.arrow), ink);
+                } else {
+                    Glyph::Up.paint(ui.painter(), at(look.arrow), ink);
+                }
+            }
+        }
+        if response.has_focus() {
+            let ring = Stroke::new(2_f32, colors.accent);
+            ui.painter().circle_stroke(center, radius + 3., ring);
+        }
+        let response = match hint {
+            Some(hint) => response.on_hover_text(hint),
+            None => response,
+        };
+        response.clicked()
+    }
+
+    /// What a screen reader says, what a resting pointer shows, and whether
+    /// the button works.
+    fn words(&self, density: Density, round: Round) -> (&'static str, Option<String>, bool) {
+        match (round, density) {
+            (Round::Stop { stopping: true }, _) => ("Stopping", None, false),
+            (Round::Stop { .. }, Density::Desktop) => {
+                let how =
+                    "Stops what the agent is doing, as Esc does on its screen (Ctrl+C in Hermes)";
+                ("Stop", Some(how.into()), true)
+            }
+            (Round::Stop { .. }, Density::Touch) => ("Stop task", None, true),
+            (Round::Send { ready }, Density::Touch) if self.waits => ("Queue message", None, ready),
+            (Round::Send { ready }, Density::Touch) => ("Send message", None, ready),
+            (Round::Send { ready }, _) if self.waits => {
+                let when = format!("It goes in when {} finishes", self.agent);
+                ("Send when it finishes", Some(when), ready)
+            }
+            (Round::Send { ready }, _) => ("Send", None, ready),
+        }
+    }
+
+    fn send_colors(&self, ui: &Ui, density: Density, ready: bool, over: bool) -> [Color32; 3] {
+        let colors = palette(ui.visuals());
+        match (density, self.task, ready) {
+            (Density::Touch, ..) => {
+                let faint = if ready { 1. } else { 0.5 };
+                let fill = colors.bg.lerp_to_gamma(colors.ink, faint);
+                [fill, fill, colors.bg]
+            }
+            (_, true, true) => [TASK_SEND, TASK_SEND, Color32::WHITE],
+            (_, true, false) => {
+                let fill = soft(colors);
+                [fill, fill, colors.muted]
+            }
+            (_, false, true) => {
+                let (fill, ink) = primary(ui.visuals(), true, over);
+                [fill, fill, ink]
+            }
+            (_, false, false) => {
+                let faint = |color| colors.surface.lerp_to_gamma(color, 0.5);
+                [colors.surface, faint(colors.line), faint(colors.ink)]
+            }
+        }
+    }
+}
+
+/// The same in both themes, as in `task-review.css`.
+const TASK_SEND: Color32 = Color32::from_rgb(0x43, 0x50, 0xcf);
+
+fn press(ui: &mut Ui, id: Id, place: Rect, enabled: bool, label: &str) -> Response {
+    let mut builder = UiBuilder::new().max_rect(place).id(id);
+    if !enabled {
+        builder = builder.disabled();
+    }
+    let ui = ui.new_child(builder);
+    let response = ui.interact(place, id.with("press"), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    response
+}

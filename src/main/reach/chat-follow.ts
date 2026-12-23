@@ -19,7 +19,7 @@ type Watch = {
   sequence: number
   revision?: string
   lease?: ReturnType<typeof setTimeout>
-  external?: true
+  pollTranscript?: true
   externalRead?: ReturnType<typeof setTimeout>
   pending?: {
     sequence: number; next: ChatFollowQuery; revision: string
@@ -85,9 +85,10 @@ export class ChatHost {
     this.checkExternalLater(watch)
   }
 
-  /** External transcripts can change without an event from a Togle-managed session. */
+  /** Other programs and active native screens can append to the transcript
+   * without changing the task state or emitting a message event. */
   private checkExternalLater(watch: Watch): void {
-    if (!watch.external || watch.busy || watch.pending || watch.dirty || watch.externalRead ||
+    if (!watch.pollTranscript || watch.busy || watch.pending || watch.dirty || watch.externalRead ||
         this.viewers.get(watch.device) !== watch) return
     watch.externalRead = setTimeout(() => {
       watch.externalRead = undefined
@@ -124,11 +125,11 @@ export class ChatHost {
     const result = await watch.read(watch.query, current)
     if (this.viewers.get(watch.device) !== watch) return
     if (!watch.allowed() || result?.report.kind !== 'session' || !result.cursor) return this.end(watch)
-    watch.external = result.external
+    watch.pollTranscript = result.pollTranscript
     const { report, cursor } = result
     const queueToken = report.queue === 'unchanged' ? watch.query.queueToken : report.queue && phoneQueueToken(report.queue)
     const revision = JSON.stringify([cursor.token, report.history?.earlier, report.livePreview, report.model, report.runner,
-      report.usage.token ?? report.usage, queueToken])
+      report.usage.token ?? report.usage, queueToken, report.progress])
     if (revision === watch.revision) return
     const next = { ...watch.query, since: cursor, usageToken: requestChatUsageToken(report.usage), queueToken, livePreview: undefined }
     const note: Update = { kind: 'chat-update', id: watch.id, sequence: ++watch.sequence, report }

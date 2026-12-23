@@ -128,6 +128,7 @@
         "type": "type",
         "text": "text",
         "content": "content",
+        "phase": "phase",
         "questions": "questions",
         "durationMs": "durationMs",
         "startedAtMs": "startedAtMs",
@@ -146,6 +147,10 @@
         "path": "path"
       },
       "values": {
+        "phase": {
+          "progress": ["commentary"],
+          "final": ["final_answer","finalAnswer"]
+        },
         "type": {
           "userMessage": ["userMessage"],
           "agentMessage": ["agentMessage"],

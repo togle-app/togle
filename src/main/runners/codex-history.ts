@@ -36,8 +36,12 @@ function stable(value: string): number {
 
 /** Requests live in agent messages independently of blocking tool requests. A reply from any client settles
  * only the question IDs it actually answered. An older turn cannot reopen a prompt. */
-export function pendingCodexQuestions(turns: unknown[]): CodexQuestion[] {
-  const active = turns.map(codexFormat.read.turn).find(turn => turn.status === 'inProgress')
+export function pendingCodexQuestions(turns: unknown[], liveCount?: number): CodexQuestion[] {
+  // A read-only app-server sees a running --no-daemon turn as interrupted.
+  // Only the live editor may vouch for that turn, and only the newest one.
+  const active = liveCount === undefined ? turns.map(codexFormat.read.turn).find(turn => turn.status === 'inProgress')
+    : codexFormat.read.turn(turns[0])
+  if (liveCount !== undefined && active?.status !== 'inProgress' && active?.status !== 'interrupted') return []
   const pending = new Map<string, CodexQuestion>()
   for (const item of list(active?.items).map(codexFormat.read.item)) {
     if (item.type === 'agentMessage' && text(item.id)) {
@@ -54,7 +58,7 @@ export function pendingCodexQuestions(turns: unknown[]): CodexQuestion[] {
       if (replies) for (const reply of replies) pending.delete(reply.questionItemId)
     }
   }
-  return [...pending.values()]
+  return liveCount === undefined || liveCount === pending.size ? [...pending.values()] : []
 }
 
 /** The words of a thought: its summary and its text, each a list of words or of parts that hold words. */
@@ -76,7 +80,7 @@ function tookOf(item: Json): number | undefined {
  * what else it did. `details`, when given, is filled with what a step holds to be opened (what a command printed, the words of a
  * thought), by the key the step carries in `more`: the item's own id.
  */
-export function codexEntries(turns: unknown[], details?: Map<string, string>): LogEntry[] {
+export function codexEntries(turns: unknown[], details?: Map<string, string>, liveQuestions?: ReadonlySet<string>): LogEntry[] {
   const entries: LogEntry[] = []
   const last = (): LogEntry | undefined => entries[entries.length - 1]
   // Of what was printed its end is kept, of how a file changed its start.
@@ -103,8 +107,18 @@ export function codexEntries(turns: unknown[], details?: Map<string, string>): L
           break
         }
         case 'agentMessage': {
-          const words = codexReply(item)
-          if (words) entries.push({ id, at, kind: 'agent', text: chatReply(words) })
+          let words = codexReply(item)
+          // The CLI also renders structured questions as markdown. Suppress
+          // only the exact generated copy while its answer card is on screen.
+          if (liveQuestions?.size && list(item.questions).length) {
+            const blocks = list(item.questions).map(codexFormat.read.question).map(q =>
+              [text(q.title), ...list(q.options).map(option => '- ' + text(option))].join('\n'))
+            if (words === blocks.join('\n\n')) {
+              words = blocks.filter((_, i) => !liveQuestions.has(JSON.stringify(['request_user_input_async', key, i]))).join('\n\n')
+            }
+          }
+          if (words) entries.push({ id, at, kind: 'agent', text: chatReply(words),
+            ...(item.phase === 'progress' && !list(item.questions).length ? { phase: 'progress' as const } : {}) })
           break
         }
         case 'commandExecution': {

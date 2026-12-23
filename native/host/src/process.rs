@@ -1,3 +1,4 @@
+mod attached;
 use crate::renderer::Renderer;
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -12,12 +13,26 @@ use togle_session::{OUTPUT_BYTES, Output, Provider, Screen, Session};
 #[derive(Default)]
 struct Transcript {
     bytes: VecDeque<u8>,
+    updated: Option<std::time::SystemTime>,
     next: u64,
+    revision: u64,
+    pending_input: bool,
+    manual_edit: bool,
+    /// How often a person pressed Escape or Ctrl+C.
+    interrupts: u64,
     exit_code: Option<u32>,
 }
 
 impl Transcript {
-    fn append(&mut self, bytes: &[u8]) {
+    fn append(&mut self, bytes: &[u8], renderer: Option<&Renderer>) {
+        // Queue the terminal update before publishing its revision. A snapshot
+        // requested for this revision must include these exact bytes.
+        if let Some(renderer) = renderer {
+            renderer.feed(bytes);
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.pending_input = false;
+        self.updated = Some(std::time::SystemTime::now());
         self.bytes.extend(bytes);
         self.next += bytes.len() as u64;
         let excess = self.bytes.len().saturating_sub(OUTPUT_BYTES);
@@ -45,10 +60,158 @@ impl Transcript {
 pub struct Process {
     pub session: Session,
     pub profile_home: Option<PathBuf>,
+    attached: Mutex<attached::Keys>,
     transcript: Arc<Mutex<Transcript>>,
     live: Arc<Mutex<Option<LiveProcess>>>,
     input: Option<mpsc::SyncSender<Vec<u8>>>,
     renderer: Option<Renderer>,
+}
+
+/// The agent and Terminal share one PTY. This handle cannot launch a shell or
+/// reconnect to a different process if the session is closed.
+pub(crate) struct AgentPort {
+    input: mpsc::SyncSender<Vec<u8>>,
+    transcript: Arc<Mutex<Transcript>>,
+    live: std::sync::Weak<dyn Program>,
+    renderer: Option<Renderer>,
+}
+
+trait Program: Send + Sync {
+    /// Keeps the program from closing meanwhile. None if it already ended.
+    fn hold(&self) -> Option<Box<dyn Held + '_>>;
+}
+
+trait Held {}
+impl<T> Held for T {}
+
+impl Program for Mutex<Option<LiveProcess>> {
+    fn hold(&self) -> Option<Box<dyn Held + '_>> {
+        let live = self.lock().unwrap();
+        live.is_some().then(|| Box::new(live) as Box<dyn Held>)
+    }
+}
+
+impl Process {
+    pub(crate) fn agent_port(&self) -> Result<AgentPort> {
+        Ok(AgentPort {
+            input: self.input.as_ref().context("Session is stopping")?.clone(),
+            transcript: self.transcript.clone(),
+            live: Arc::downgrade(&self.live) as _,
+            renderer: self.renderer.clone(),
+        })
+    }
+}
+
+impl AgentPort {
+    pub(crate) fn ended(&self) -> bool {
+        self.transcript.lock().unwrap().exit_code.is_some()
+    }
+
+    pub(crate) fn successful_exit_tail(&self) -> Option<Vec<u8>> {
+        let transcript = self.transcript.lock().unwrap();
+        (transcript.exit_code == Some(0)).then(|| {
+            let start = transcript.bytes.len().saturating_sub(4096);
+            transcript.bytes.range(start..).copied().collect()
+        })
+    }
+
+    pub(crate) fn activity(&self) -> (u64, u64) {
+        let transcript = self.transcript.lock().unwrap();
+        let at = transcript
+            .updated
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+            .unwrap_or_default();
+        (transcript.revision, at)
+    }
+
+    pub(crate) fn interrupts(&self) -> u64 {
+        self.transcript.lock().unwrap().interrupts
+    }
+
+    pub(crate) fn frame(&self, observed: u64) -> Option<(togle_session::Frame, bool)> {
+        let transcript = self.transcript.lock().unwrap();
+        if observed != transcript.revision || transcript.pending_input {
+            return None;
+        }
+        let editing = transcript.manual_edit;
+        drop(transcript);
+        let frame = self.renderer.as_ref()?.snapshot(None, 0).ok()?.frame?;
+        (self.transcript.lock().unwrap().revision == observed).then_some((frame, editing))
+    }
+
+    /// Only paste into the same unmodified prompt that was inspected. False
+    /// means that no input was queued. The caller must validate a fresh
+    /// screen before considering any further action.
+    pub(crate) fn paste_if_current(&self, observed: u64, bytes: Vec<u8>) -> Result<bool> {
+        let live = self.live.upgrade().context("The session ended")?;
+        let _open = live.hold().context("The session ended")?;
+        let mut output = self.transcript.lock().unwrap();
+        if output.revision != observed || output.pending_input {
+            return Ok(false);
+        }
+        self.input.try_send(bytes).map_err(|_| {
+            anyhow::anyhow!("Terminal input is busy. Check the session and try again.")
+        })?;
+        output.pending_input = true;
+        Ok(true)
+    }
+}
+
+/// The screen of a pretend agent. A test draws it.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Stage {
+    screen: Arc<Mutex<togle_session::Frame>>,
+    transcript: Arc<Mutex<Transcript>>,
+    live: Arc<Mutex<bool>>,
+}
+
+#[cfg(test)]
+impl Program for Mutex<bool> {
+    fn hold(&self) -> Option<Box<dyn Held + '_>> {
+        let live = self.lock().unwrap();
+        (*live).then(|| Box::new(live) as Box<dyn Held>)
+    }
+}
+
+#[cfg(test)]
+impl Stage {
+    /// Also returns everything that is typed into it.
+    pub(crate) fn new(first: togle_session::Frame) -> (Self, AgentPort, mpsc::Receiver<Vec<u8>>) {
+        let screen = Arc::new(Mutex::new(first));
+        let transcript = Arc::new(Mutex::new(Transcript::default()));
+        let live = Arc::new(Mutex::new(true));
+        let (input, typed) = mpsc::sync_channel(32);
+        let port = AgentPort {
+            input,
+            transcript: transcript.clone(),
+            live: Arc::downgrade(&live) as _,
+            renderer: Some(Renderer::drawn(screen.clone())),
+        };
+        let stage = Self {
+            screen,
+            transcript,
+            live,
+        };
+        (stage, port, typed)
+    }
+
+    pub(crate) fn show(&self, frame: togle_session::Frame) {
+        let mut transcript = self.transcript.lock().unwrap();
+        *self.screen.lock().unwrap() = frame;
+        transcript.append(&[], None);
+    }
+
+    /// A person pressed Escape in the terminal.
+    pub(crate) fn interrupted(&self) {
+        self.transcript.lock().unwrap().interrupts += 1;
+    }
+
+    pub(crate) fn end(&self) {
+        *self.live.lock().unwrap() = false;
+        self.transcript.lock().unwrap().exit_code = Some(0);
+    }
 }
 
 struct LiveProcess {
@@ -56,6 +219,76 @@ struct LiveProcess {
     job: std::os::windows::io::OwnedHandle,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
+}
+
+/// PowerShell renders verbatim paths as provider-qualified prompts. Use the
+/// ordinary drive path for the child only if it resolves to the same folder.
+/// The saved identity, grant checks, UNC paths and long paths stay unchanged.
+#[cfg(windows)]
+fn windows_working_directory(folder: &std::path::Path) -> &std::path::Path {
+    use std::path::{Component, Path, Prefix};
+    let Some(short) = folder
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map(Path::new)
+    else {
+        return folder;
+    };
+    if matches!(short.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+        && short.is_absolute()
+        && short.as_os_str().len() < 248
+        && short
+            .canonicalize()
+            .is_ok_and(|resolved| resolved == folder)
+    {
+        return short;
+    }
+    folder
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn paired_project_uses_the_same_directory_with_a_standard_shell_prompt() {
+    let parent = tempfile::tempdir().unwrap();
+    let folder = parent.path().join("Project with spaces");
+    std::fs::create_dir(&folder).unwrap();
+    let original = folder.canonicalize().unwrap();
+    let cwd = windows_working_directory(&original);
+    assert_eq!(cwd.canonicalize().unwrap(), original);
+    assert!(!cwd.to_string_lossy().starts_with(r"\\?\"));
+    for name in [
+        r"\\?\UNC\server\folder",
+        r"\\?\GLOBALROOT\Device\volume",
+        r"relative\path",
+    ] {
+        let path = std::path::Path::new(name);
+        assert_eq!(windows_working_directory(path), path);
+    }
+}
+
+// portable-pty overlays Windows registry settings on top of the host's
+// environment. That can restore a provider home or key the host explicitly
+// removed, even for an isolated session. Use the actual parent environment,
+// then apply the selected profile below.
+#[cfg(windows)]
+fn inherit_windows_environment(command: &mut CommandBuilder) {
+    command.env_clear();
+    for (name, value) in std::env::vars_os() {
+        command.env(name, value);
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn a_terminal_does_not_restore_overrides_missing_from_the_parent() {
+    let mut command = CommandBuilder::new("unused.exe");
+    let key = "TOGLE_TEST_REGISTRY_ONLY_API_KEY";
+    command.env(key, "registry value");
+    command.env("HERMES_HOME", "registry profile");
+    inherit_windows_environment(&mut command);
+    for name in [key, "HERMES_HOME", "PATH", "TEMP"] {
+        assert_eq!(command.get_env(name), std::env::var_os(name).as_deref());
+    }
 }
 
 impl Process {
@@ -87,13 +320,18 @@ impl Process {
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
         let mut command = CommandBuilder::new(program);
+        #[cfg(windows)]
+        inherit_windows_environment(&mut command);
         command.args(args);
+        #[cfg(windows)]
+        command.cwd(windows_working_directory(&folder));
+        #[cfg(not(windows))]
         command.cwd(&folder);
-        if let Some((provider, home)) = profile {
-            for name in crate::local::ambient_credentials() {
-                command.env_remove(name);
+        for (name, value) in crate::local::environment(profile)? {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
             }
-            command.env(provider.home_variable(), home);
         }
         command.env("TERM", "xterm-256color");
         let mut child = pair.slave.spawn_command(command)?;
@@ -107,7 +345,7 @@ impl Process {
         let job = match child
             .as_raw_handle()
             .context("Missing terminal process handle")
-            .and_then(process_job)
+            .and_then(|handle| process_job(handle, profile.map(|(provider, _)| provider)))
         {
             Ok(job) => job,
             Err(error) => {
@@ -123,7 +361,10 @@ impl Process {
             job,
         };
         let live = Arc::new(Mutex::new(Some(live)));
-        let transcript = Arc::new(Mutex::new(Transcript::default()));
+        let transcript = Arc::new(Mutex::new(Transcript {
+            updated: Some(std::time::SystemTime::now()),
+            ..Transcript::default()
+        }));
         let output = Arc::clone(&transcript);
         let screen = renderer.clone();
         #[cfg(windows)]
@@ -138,10 +379,7 @@ impl Process {
                 let reply = prefix == b"\x1b[6n";
                 let _ = cursor_request.send(reply);
                 if !reply {
-                    output.lock().unwrap().append(&prefix);
-                    if let Some(screen) = &screen {
-                        screen.feed(&prefix);
-                    }
+                    output.lock().unwrap().append(&prefix, screen.as_ref());
                 }
             }
             let mut bytes = [0u8; 4096];
@@ -149,10 +387,10 @@ impl Process {
                 match reader.read(&mut bytes) {
                     Ok(0) => break,
                     Ok(count) => {
-                        output.lock().unwrap().append(&bytes[..count]);
-                        if let Some(screen) = &screen {
-                            screen.feed(&bytes[..count]);
-                        }
+                        output
+                            .lock()
+                            .unwrap()
+                            .append(&bytes[..count], screen.as_ref());
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -202,7 +440,9 @@ impl Process {
             };
             // Close the PTY before joining its reader so final output precedes exit.
             let _ = read.join();
-            output.lock().unwrap().exit_code = Some(code);
+            let mut output = output.lock().unwrap();
+            output.exit_code = Some(code);
+            output.updated = Some(std::time::SystemTime::now());
         });
         Ok(Self {
             session: Session {
@@ -215,18 +455,33 @@ impl Process {
                 label: None,
                 sign_in: false,
                 waiting: 0,
+                new_turn: None,
                 working: false,
                 background_job: None,
                 can_resume: false,
-                acp: false,
+                legacy_chat: false,
+                cli: None,
+                updated_at: 0,
                 imported: None,
+                outside: None,
             },
+            attached: Mutex::default(),
             profile_home: profile.map(|(_, home)| home.to_owned()),
             transcript,
             live,
             input: Some(input),
             renderer,
         })
+    }
+
+    pub(crate) fn updated_millis(&self) -> u64 {
+        self.transcript
+            .lock()
+            .unwrap()
+            .updated
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+            .unwrap_or_default()
     }
 
     pub fn read(&self, after: u64) -> Result<Output> {
@@ -247,8 +502,36 @@ impl Process {
         Ok(Some(screen))
     }
 
-    pub fn send(&self, bytes: Vec<u8>) -> Result<()> {
+    pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {
         anyhow::ensure!(self.live.lock().unwrap().is_some(), "Session ended");
+        if let Some(profile) = self
+            .session
+            .cli
+            .as_ref()
+            .filter(|_| self.session.agent_item())
+        {
+            let mut keys = self.attached.lock().unwrap();
+            let mut next = keys.clone();
+            let filtered = next.filter(profile.provider, &bytes, || {
+                self.screen(None, 0).ok().flatten()?.frame
+            });
+            // Commit the line only after the PTY accepted the write. On a
+            // full queue the same sequence can safely be tried again.
+            if !filtered.bytes.is_empty() {
+                self.enqueue(filtered.bytes, filtered.editing)?;
+            }
+            *keys = next;
+            return Ok(filtered.notice);
+        }
+        let submitted = matches!(bytes.last(), Some(b'\r' | b'\n' | 3));
+        self.enqueue(bytes, Some(!submitted))?;
+        Ok(None)
+    }
+
+    fn enqueue(&self, bytes: Vec<u8>, editing: Option<bool>) -> Result<()> {
+        // A longer sequence that starts with Escape is another key.
+        let interrupts = bytes == b"\x1b" || bytes.contains(&3);
+        let mut output = self.transcript.lock().unwrap();
         self.input
             .as_ref()
             .context("Session is stopping")?
@@ -258,7 +541,16 @@ impl Process {
                 mpsc::TrySendError::Disconnected(_) => {
                     anyhow::anyhow!("Terminal stopped accepting input")
                 }
-            })
+            })?;
+        output.revision = output.revision.wrapping_add(1);
+        output.pending_input = true;
+        if interrupts {
+            output.interrupts = output.interrupts.wrapping_add(1);
+        }
+        if let Some(editing) = editing {
+            output.manual_edit = editing;
+        }
+        Ok(())
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
@@ -267,10 +559,12 @@ impl Process {
         let live = live.as_ref().context("Session ended")?;
         if let Some(renderer) = &self.renderer {
             anyhow::ensure!(
-                u32::from(cols) * u32::from(rows) <= 4_800,
+                u32::from(cols) * u32::from(rows) <= togle_session::TERMINAL_CELLS,
                 "Terminal grid is too large"
             );
+            let mut output = self.transcript.lock().unwrap();
             renderer.resize(cols, rows)?;
+            output.revision = output.revision.wrapping_add(1);
         }
         live.master.resize(grid(cols, rows))
     }
@@ -337,6 +631,7 @@ impl LiveProcess {
 #[cfg(windows)]
 pub(crate) fn process_job(
     process: std::os::windows::io::RawHandle,
+    provider: Option<Provider>,
 ) -> Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::System::JobObjects::*;
@@ -349,6 +644,12 @@ pub(crate) fn process_job(
     let job = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // The installed Hermes CLI explicitly detaches its own per-profile
+    // gateway on Windows. Keep the terminal and ordinary children in this
+    // job. Only an explicit CREATE_BREAKAWAY_FROM_JOB request can leave it.
+    if provider == Some(Provider::Hermes) {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    }
     let configured = unsafe {
         SetInformationJobObject(
             raw,

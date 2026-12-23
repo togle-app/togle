@@ -12,27 +12,36 @@ plugins {
 }
 
 layout.buildDirectory.set(file(providers.gradleProperty('togleBuildDir').get()))
+def packageId = providers.gradleProperty('togleApplicationId').get()
+def workspaceClient = packageId != 'app.togle.native.dev.replay'
+def shippingPackage = packageId in ['app.togle.mobile', 'app.togle.mobile.production']
 
 android {
     namespace 'app.togle.devhost'
     compileSdk 36
 
     defaultConfig {
-        applicationId providers.gradleProperty('togleApplicationId').get()
+        applicationId packageId
         minSdk 28
-        targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        targetSdk = shippingPackage ? 36 : 35
+        versionCode = shippingPackage ? providers.gradleProperty('togleVersionCode').get().toInteger() : 1
+        versionName = shippingPackage ? providers.gradleProperty('togleVersionName').get() : '0.1.0'
     }
 
     sourceSets.main {
         manifest.srcFile providers.gradleProperty('togleManifest').get()
         jniLibs.srcDirs = [providers.gradleProperty('togleLibraries').get()]
         java.srcDirs += file('../vendor/accesskit-android/java')
+        if (workspaceClient) {
+            java.srcDirs += file('src/workspace/java')
+        }
+        if (packageId == 'app.togle.mobile') {
+            java.srcDirs += file('src/betaMigration/java')
+        }
     }
 
     packaging.jniLibs {
-        useLegacyPackaging = true
+        useLegacyPackaging = !shippingPackage
         keepDebugSymbols.add('**/*.so')
     }
 }
@@ -40,6 +49,14 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.1'
     implementation 'androidx.games:games-activity:4.4.0'
+    if (workspaceClient) {
+        implementation 'androidx.camera:camera-camera2:1.6.0'
+        implementation 'androidx.camera:camera-lifecycle:1.6.0'
+        implementation 'androidx.camera:camera-view:1.6.0'
+    }
+    if (packageId == 'app.togle.mobile') {
+        implementation 'androidx.datastore:datastore-preferences-proto:1.2.1'
+    }
 }
 
 abstract class GameTextInputLogs implements AsmClassVisitorFactory<InstrumentationParameters.None> {

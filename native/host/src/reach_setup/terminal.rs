@@ -1,6 +1,6 @@
 use super::reports::{Peer, in_scope, read_id};
-use crate::codex::{Codex, RemoteYolo};
 use crate::server::SessionState;
+use crate::terminal_ansi::ansi;
 use anyhow::{Context, Result, ensure};
 use base64::{
     Engine,
@@ -8,11 +8,12 @@ use base64::{
 };
 use flate2::{Compression, write::DeflateEncoder};
 use serde_json::{Value, json};
-use std::sync::Arc;
-use std::{collections::BTreeMap, fmt::Write as _, io::Write as _, path::Path};
+use std::{collections::BTreeMap, io::Write as _, path::Path};
 use togle_native_reach::DeviceKind;
-use togle_session::{Frame, INPUT_BYTES, Rgb, SharedTerminalPane};
-use unicode_width::UnicodeWidthStr;
+use togle_session::{INPUT_BYTES, SharedTerminalPane};
+
+mod edit;
+pub(crate) use edit::Edit as PaneEdit;
 
 const LEASE: u64 = 24_000;
 
@@ -32,13 +33,8 @@ pub struct Terminals {
     leases: BTreeMap<String, Lease>,
 }
 
-pub struct TerminalAccess<'a> {
-    pub input: bool,
-    pub yolo: bool,
-    pub agents: &'a BTreeMap<u64, Codex>,
-}
-
 struct Lease {
+    review: Option<edit::Review>,
     peer: String,
     connection: String,
     revision: u64,
@@ -47,15 +43,6 @@ struct Lease {
     primary: u64,
     sequence: u64,
     compressed: bool,
-    yolo: Option<Arc<RemoteYolo>>,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        if let Some(yolo) = &self.yolo {
-            yolo.sustain(false);
-        }
-    }
 }
 
 impl Terminals {
@@ -69,33 +56,12 @@ impl Terminals {
         self.leases.retain(|_, lease| lease.peer != device);
     }
 
-    pub fn release_yolo(&mut self, session: u64) {
-        for lease in self
-            .leases
-            .values_mut()
-            .filter(|lease| lease.session == session)
-        {
-            if let Some(grant) = lease.yolo.take() {
-                grant.sustain(false);
-            }
-        }
-    }
-
-    pub fn requested_primary(note: &Value, now: u64) -> Option<u64> {
-        let id = note["id"].as_str()?;
-        let at = note["at"].as_u64()?;
-        let request = &note["request"];
-        (valid_id(id) && fresh(at, now) && request["op"] == "open" && request["shell"].is_null())
-            .then(|| read_id(request, "task"))
-            .flatten()
-    }
-
     pub fn request(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
         root: &Path,
         peer: &Peer<'_>,
-        access: TerminalAccess<'_>,
+        input: bool,
         note: Value,
     ) -> Result<Vec<Value>> {
         let id = note["id"]
@@ -111,7 +77,7 @@ impl Terminals {
             .context("Missing terminal operation")?;
         self.leases
             .retain(|_, lease| lease.until > peer.now && lease.revision == peer.book.revision());
-        if !access.input || !fresh(at, peer.now) {
+        if !input || !fresh(at, peer.now) {
             self.clear(&peer.pass.keys.device);
             return Ok(vec![
                 json!({"kind": "terminal-response", "id": id, "error": "Terminal access is unavailable."}),
@@ -134,7 +100,7 @@ impl Terminals {
         let result = if operation == "open" {
             self.open(sessions, root, peer, request)
         } else {
-            self.update(sessions, root, peer, operation, request, &access)
+            self.update(sessions, root, peer, operation, request)
         };
         let mut frame = match result {
             Ok(frame) => frame,
@@ -155,19 +121,17 @@ impl Terminals {
                 return Ok(vec![response]);
             }
         };
-        if access.yolo
-            && let Some(lease) = frame["lease"].as_str().and_then(|key| self.leases.get(key))
-            && lease.session == lease.primary
-            && let Some(agent) = access.agents.get(&lease.session)
-        {
-            let (state, controlled) = agent.remote_yolo_status(lease.yolo.as_ref());
-            frame["nativeYolo"] = json!({"state": state, "controlled": controlled});
-        }
         if peer.pass.role == DeviceKind::Computer
             && let Some(lease) = frame["lease"].as_str().and_then(|key| self.leases.get(key))
             && lease.session == lease.primary
         {
             frame["desktopPanes"] = json!(panes(sessions, lease.primary));
+        }
+        if let Some(lease) = frame["lease"]
+            .as_str()
+            .and_then(|key| self.leases.get_mut(key))
+        {
+            lease.offer(sessions, &mut frame)?;
         }
         let mut response = Vec::new();
         if !matches!(operation, "open" | "history") && frame["reset"] == true {
@@ -187,7 +151,7 @@ impl Terminals {
         let primary = read_id(request, "task").context("Invalid primary session")?;
         let session = match request["shell"].as_str() {
             None => primary,
-            Some(shell) => pane_session(shell).context("Invalid split")?,
+            Some(shell) => pane_session(sessions, shell).context("Invalid split")?,
         };
         let state = scoped(sessions, root, primary, session)?;
         if peer.pass.role == DeviceKind::Phone {
@@ -207,6 +171,7 @@ impl Terminals {
         self.leases.insert(
             id,
             Lease {
+                review: None,
                 peer: peer.pass.keys.device.clone(),
                 connection: peer.connection.to_owned(),
                 revision: peer.book.revision(),
@@ -215,7 +180,6 @@ impl Terminals {
                 primary,
                 sequence: 0,
                 compressed,
-                yolo: None,
             },
         );
         Ok(frame)
@@ -228,7 +192,6 @@ impl Terminals {
         peer: &Peer<'_>,
         operation: &str,
         request: &Value,
-        access: &TerminalAccess<'_>,
     ) -> Result<Value> {
         let id = request["lease"]
             .as_str()
@@ -240,25 +203,12 @@ impl Terminals {
             .filter(|lease| owns(lease, peer))
             .context("The terminal was disconnected.")?;
         let state = scoped(sessions, root, lease.primary, lease.session)?;
-        if operation == "yolo" {
-            ensure!(
-                access.yolo && lease.session == lease.primary && state.owner.is_none(),
-                "This phone cannot control YOLO for that session"
-            );
-            let agent = access
-                .agents
-                .get(&lease.session)
-                .context("This terminal has no YOLO setting")?;
-            let enabled = request["enabled"]
-                .as_bool()
-                .context("Missing YOLO decision")?;
-            let version = request["version"]
-                .as_u64()
-                .context("Missing YOLO version")?;
-            lease.yolo = agent.set_remote_yolo(lease.yolo.as_ref(), enabled, version)?;
-        } else if let Some(yolo) = &lease.yolo {
-            yolo.sustain(access.yolo && request["keepYolo"] == true);
+        // A stopped master stays visible beside its surviving shells, but it
+        // cannot receive keys or be used to authorize any new CLI action.
+        if operation == "sync" {
+            ensure!(!state.process.ended(), "This agent session ended");
         }
+        ensure!(operation != "yolo", "This terminal has no YOLO setting");
         if operation == "history" {
             let rows = request["rows"]
                 .as_u64()
@@ -270,6 +220,7 @@ impl Terminals {
         let after = request["from"]
             .as_u64()
             .context("Invalid terminal position")?;
+        let mut notice = None;
         if operation == "sync" {
             let input = request["input"]
                 .as_str()
@@ -287,30 +238,55 @@ impl Terminals {
                 "Invalid terminal input length"
             );
             // Advance before the delayed screen read. A lost response cannot repeat the keys.
-            state.process.send(input.as_bytes().to_vec())?;
+            notice = state.process.send(input.as_bytes().to_vec())?;
             lease.sequence = next;
         } else {
             ensure!(
-                matches!(operation, "watch" | "keep" | "read" | "yolo"),
+                matches!(operation, "watch" | "keep" | "read"),
                 "Unknown terminal operation"
             );
         }
         lease.until = peer.now.saturating_add(LEASE);
-        screen(state, id, Some(after), 0, lease.compressed)
+        let mut frame = screen(state, id, Some(after), 0, lease.compressed)?;
+        if let Some(note) = notice {
+            frame["inputNotice"] = json!(note);
+        }
+        Ok(frame)
     }
+}
+
+/// Keep a stopped CLI visible until its last project shell closes. The
+/// process table retains its exact record for as long as a shell needs it.
+pub(super) fn retained_master(
+    sessions: &BTreeMap<u64, SessionState>,
+    master: &togle_session::Session,
+) -> bool {
+    master.cli.is_some()
+        && master.agent_item()
+        && sessions.values().any(|state| {
+            state.pane_key.is_some()
+                && state.process.session.shell_of(master)
+                && !state.process.ended()
+        })
 }
 
 pub(super) fn panes(
     sessions: &BTreeMap<u64, SessionState>,
     primary: u64,
 ) -> Vec<SharedTerminalPane> {
+    let Some(master) = sessions.get(&primary) else {
+        return Vec::new();
+    };
     sessions
-        .iter()
-        .filter_map(|(id, state)| {
+        .values()
+        .filter_map(|state| {
+            let key = state.pane_key.as_ref()?;
             let row = &state.process.session;
-            (row.parent == Some(primary) && !state.process.ended()).then(|| SharedTerminalPane {
-                id: pane_key(*id),
-                label: row.label.clone().unwrap_or_else(|| "Project shell".into()),
+            (row.shell_of(&master.process.session) && !state.process.ended()).then(|| {
+                SharedTerminalPane {
+                    id: key.clone(),
+                    label: row.label.clone().unwrap_or_else(|| "Project shell".into()),
+                }
             })
         })
         .collect()
@@ -336,12 +312,15 @@ fn scoped<'a>(
     let pane = sessions.get(&session).ok_or(ClosedPane)?;
     ensure!(
         in_scope(&parent.process.session, root)
-            && (primary == session
-                || (pane.process.session.parent == Some(primary)
-                    && pane.process.session.folder == parent.process.session.folder)),
+            && (primary == session || pane.process.session.shell_of(&parent.process.session)),
         "This terminal is outside the shared folder"
     );
-    ensure!(!pane.process.ended(), ClosedPane);
+    if pane.process.ended() {
+        ensure!(
+            primary == session && retained_master(sessions, &parent.process.session),
+            ClosedPane
+        );
+    }
     Ok(pane)
 }
 
@@ -385,67 +364,34 @@ fn screen(
     Ok(response)
 }
 
-fn ansi(frame: Frame) -> Result<String> {
-    let mut text = String::from("\x1b[0m\x1b[?25l\x1b[2J");
-    let mut previous = None;
-    for (row, cells) in frame.rows.into_iter().enumerate() {
-        write!(text, "\x1b[{};1H", row + 1)?;
-        let mut skip = 0usize;
-        for cell in cells {
-            if skip > 0 && cell.text.is_empty() {
-                skip -= 1;
-                continue;
-            }
-            let color = (cell.foreground, cell.background);
-            if previous != Some(color) {
-                let (Rgb(r, g, b), Rgb(br, bg, bb)) = color;
-                write!(text, "\x1b[38;2;{r};{g};{b};48;2;{br};{bg};{bb}m")?;
-                previous = Some(color);
-            }
-            let glyph: String = cell.text.chars().filter(|ch| !ch.is_control()).collect();
-            if glyph.is_empty() {
-                text.push(' ');
-                skip = 0;
-            } else {
-                text.push_str(&glyph);
-                skip = glyph.width().saturating_sub(1);
-            }
-            ensure!(
-                text.len() <= 384 * 1024,
-                "This terminal screen is too large"
-            );
-        }
-    }
-    text.push_str("\x1b[0m");
-    if let Some((x, y)) = frame.cursor {
-        write!(
-            text,
-            "\x1b[{};{}H\x1b[?25h",
-            u32::from(y) + 1,
-            u32::from(x) + 1
-        )?;
-    }
-    Ok(text)
-}
-
 fn valid_id(s: &str) -> bool {
     s.len() == 22
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-pub fn pane_key(id: u64) -> String {
-    format!(
-        "pane/{}",
-        URL_SAFE_NO_PAD.encode(u128::from(id).to_be_bytes())
-    )
+/// The host can reuse numeric session IDs after a restart. Issue a separate
+/// opaque key for the lifetime of each child PTY and none for its parent.
+pub fn pane_key() -> Result<String> {
+    let mut key = [0u8; 16];
+    getrandom::fill(&mut key).map_err(|_| anyhow::anyhow!("Cannot identify the new terminal"))?;
+    Ok(format!("pane/{}", URL_SAFE_NO_PAD.encode(key)))
 }
 
-fn pane_session(id: &str) -> Option<u64> {
-    let raw: [u8; 16] = URL_SAFE_NO_PAD
-        .decode(id.strip_prefix("pane/")?)
-        .ok()?
-        .try_into()
-        .ok()?;
-    u64::try_from(u128::from_be_bytes(raw)).ok()
+fn pane_session(sessions: &BTreeMap<u64, SessionState>, key: &str) -> Option<u64> {
+    sessions
+        .iter()
+        .find_map(|(id, state)| (state.pane_key.as_deref() == Some(key)).then_some(*id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restarting_a_host_cannot_reassign_a_shell_tab() {
+        let a = pane_key().unwrap();
+        assert_ne!(a, pane_key().unwrap());
+        assert_eq!(a.len(), 27);
+    }
 }

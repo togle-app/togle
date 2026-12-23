@@ -2,6 +2,8 @@ import React from 'react';
 import { Linking, Text, TextInput } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { Agents } from '../src/Agents';
+import { usageSummary } from '../../src/shared/usage-display';
+import { agentIconName, agentName } from '../src/icons';
 import { config } from '../src/config.generated';
 import type { Device, Task } from '../src/device-client';
 import type { PhoneReport } from '../src/phone-report';
@@ -60,7 +62,7 @@ test('a computer with one folder lists its sessions without a folder line, and a
   const { tree, words } = await show([
     device([task('a', 'website', 'working'), task('b', 'website', 'idle')]),
   ]);
-  expect(words()).toContain('1 agent across 1 device');
+  expect(words()).toContain('2 sessions · 1 device online');
   expect(words()).toContain('Codex · website');
   expect(words()).not.toContain('website');
   await Renderer.act(() => tree.unmount());
@@ -122,6 +124,7 @@ test('a filter can load matching earlier sessions even when none are visible yet
     await press('Waiting 0');
     expect(words()).not.toContain('Task current');
     expect(words()).not.toContain('No agents waiting');
+    expect(words()).toContain('1+ sessions · 1 device online');
     expect(words()).toContain('Show earlier sessions');
     await press('Show earlier sessions');
     expect(words()).toContain('Couldn’t load earlier sessions. Try again.');
@@ -302,6 +305,60 @@ test('an older host keeps its upgrade notice visible in a filtered list', async 
   expect(words().flat()).not.toContain('Update required');
   expect(words()).not.toContain('Linux beta releases');
   await Renderer.act(() => tree.unmount());
+});
+
+test('a profile keeps its own name and the CLI icon on every usage row', () => {
+  expect(agentIconName('Account 2', 'codex-p-01234567890123456789')).toBe('codex');
+  expect(agentIconName('Codex · Account 2')).toBe('Codex');
+  expect(agentIconName('codex-account2')).toBe('codex');
+  expect(agentIconName('Personal', 'codex-account2')).toBe('codex');
+  expect(agentIconName('Claude Code · Team')).toBe('Claude Code');
+  expect(agentIconName('Codex Tools')).toBe('Codex Tools');
+  expect(agentName('Codex · Account 2')).toBe('Codex · Account 2');
+});
+
+test('usage summaries expose the exact readings, separate costs and limit details on demand', async () => {
+  const tokens = '2,107,312,406 tokens · Last 7 days';
+  const sources = ['Anthropic API · ≈ $96.90', 'ChatGPT subscription · 373,310,049 tokens'];
+  expect(usageSummary(['1,234 tokens'])).toBe('1,234 tokens');
+  expect(usageSummary(['552,659,529 tokens · Last 7 days'])).toBe('553M tokens · Last 7 days');
+  const load = jest.fn().mockResolvedValue({ kind: 'usage', agents: [
+    { runner: 'codex', name: 'Codex', usage: { readings: [tokens], limits: [] } },
+    { runner: 'hermes', name: 'Hermes', usage: { readings: sources, limits: [{ label: 'ChatGPT weekly', usedPercent: 42 }] } },
+  ] });
+  const { tree, press, words } = await show([{ ...device([]), phoneReports: true, agentUsage: true }], load);
+  try {
+    await press('Agent usage');
+    expect(words()).toEqual(expect.arrayContaining(['2.11B tokens · Last 7 days', '2 readings', '42%', 'Weekly']));
+    expect(words()).not.toContain(tokens);
+    expect(words()).not.toContain(sources[0]);
+    await press('Codex usage on Work laptop');
+    await press('Hermes account limits on Work laptop');
+    expect(words()).toEqual(expect.arrayContaining([tokens, ...sources]));
+    await press('Hermes account limits on Work laptop');
+    expect(words()).not.toContain(sources[1]);
+    expect(words()).toContain(tokens);
+  } finally { await Renderer.act(() => tree.unmount()); }
+});
+
+test('a profile with only its weekly limit shows what is left and the local reset time on tap', async () => {
+  const resetsAt = Date.now() + 36 * 3600000;
+  const load = jest.fn().mockResolvedValue({ kind: 'usage', agents: [{
+    runner: 'codex-p-01234567890123456789', name: 'Codex · Account 2',
+    usage: { readings: [], limits: [{ label: 'weekly', usedPercent: 77, resetsAt }] },
+  }] });
+  const {tree, press, words} = await show([{ ...device([]), phoneReports: true, agentUsage: true }], load);
+  try {
+    await press('Agent usage');
+    expect(words()).toEqual(expect.arrayContaining(['Limit used', 'Weekly', '77%']));
+    expect(words()).not.toContain('Not reported');
+    const details = '23% left · Resets ' + new Intl.DateTimeFormat(undefined, {
+      month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    }).format(resetsAt);
+    expect(words()).not.toContain(details);
+    await press('Codex · Account 2 account limits on Work laptop');
+    expect(words()).toContain(details);
+  } finally { await Renderer.act(() => tree.unmount()); }
 });
 
 test('usage distinguishes a failed read from a successful report and can be retried', async () => {

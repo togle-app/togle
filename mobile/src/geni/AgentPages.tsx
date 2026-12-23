@@ -325,7 +325,7 @@ function Decision({ decision: d, epoch }: { decision: GeniDecision; epoch: strin
       {changed ? <>
         <Tip warn>The session changed since this review opened.</Tip>
         <Button title="Review latest session" onPress={() => client.replace({page: 'session', id: session.id})} />
-      </> : !view.connection.tools ? <Button title="Continue in Agents" onPress={() => open(session)} /> : (
+      </> : !view.connection.tools ? <Button title="Continue in Tasks" onPress={() => open(session)} /> : (
         <Button title={title} primary disabled={state.busy || ('text' in d && !text.trim())} onPress={apply} />
       )}
       <Button title={keep ? 'Keep both' : 'Cancel'} onPress={client.back} link />
@@ -343,7 +343,7 @@ function TodoReview({ change, epoch }: {change: GeniTodo; epoch: string}) {
     change.action === 'edit' ? 'Edit task' : change.done ? 'Mark done' : 'Reopen task';
   const apply = async () => {
     if (change.action === 'add') {
-      if (!addTodo(text.trim())) { client.error('Open To-do and check your list on this phone.'); return; }
+      if (!addTodo(text.trim())) { client.error('Open Tasks and check your list on this phone.'); return; }
       client.tell('Added to To-do on this phone.');
     } else if (!await client.change({op: 'todo', change: change.action === 'edit' ? {...change, text: text.trim()} : change}, epoch)) return;
     client.home();

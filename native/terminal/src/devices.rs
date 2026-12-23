@@ -3,45 +3,55 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::agent_setup::AgentSetup;
+use togle_native_terminal::{agent_setup::AgentSetup, ui as shared};
 use togle_session::{
-    Action, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup, DeviceInvitation, DeviceSetup,
-    ManageDevices, PairedChat, PairedChatAction, PairedChatMessage, PairedDraftEdit,
-    PairedDraftRequest, PairedHost, Reply, SecretText, SharedSession, WorkspaceView,
+    Action, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup, PairedChat, PairedChatAction,
+    PairedChatMessage, PairedDraftEdit, PairedDraftRequest, PairedHost, Reply, SharedSession,
 };
 
+mod catalog;
+pub(crate) use catalog::UsageAccess;
 mod chat;
+mod directory;
+pub(crate) use directory::Selection as PairedSelection;
+mod dev_reload;
+mod invitation;
+mod project_tasks;
+pub(crate) use dev_reload::PairedView;
+mod scope;
+pub(crate) use scope::{FilteredFolds, Scope};
+mod settings_roster;
+mod setup;
+pub(crate) use setup::Devices;
 mod terminal;
+mod terminal_views;
 
 use chat::{ChatControls, LocalChat};
+pub(crate) use project_tasks::{News, PairedTasks, TaskReference};
 
 const CHAT_REFRESH: Duration = Duration::from_secs(5);
 const CHAT_ACCESS_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Default)]
-pub struct Devices {
-    status: Option<DeviceSetup>,
-    checked: Option<Instant>,
-    email: String,
-    code: String,
-    invitation: String,
-    name: String,
-    code_sent: bool,
-    error: Option<String>,
-    removing: Option<String>,
-    recovery: String,
-    recovery_copied: bool,
+pub(crate) enum PairedPage {
+    Local,
+    Shared,
+    Task(String, u64),
 }
 
 #[derive(Default)]
 pub struct PairedSessions {
-    hosts: Vec<PairedHost>,
+    catalog: catalog::Catalog,
+    computer: Option<String>,
+    resume: Option<(PairedView, Instant)>,
+    listed: Option<Instant>,
     checked: Option<Instant>,
     device: Option<String>,
     sessions: Vec<SharedSession>,
     selected: Option<(String, String)>,
     chat: ChatControls,
     terminals: terminal::Terminals,
+    layouts: terminal_views::Layouts,
+    departing: Option<terminal_views::Departing>,
     show_terminal: bool,
     reset_terminal: bool,
     drafts: BTreeMap<(String, String), LocalChat>,
@@ -54,17 +64,97 @@ pub struct PairedSessions {
     setup: Option<DeviceAgentSetup>,
     setup_form: AgentSetup,
     started: Option<String>,
+    goal_terminal: Option<bool>,
 }
 
 impl PairedSessions {
+    pub fn reveal(&mut self, client: &mut Client, device: String, task: String) {
+        self.reset_view();
+        self.checked = None;
+        self.device = Some(device);
+        self.started = Some(task);
+        self.read(client);
+    }
+
+    pub fn reveal_master(
+        &mut self,
+        client: &mut Client,
+        device: String,
+        session: u64,
+        terminal: bool,
+    ) {
+        self.reveal(client, device, session.to_string());
+        self.goal_terminal = Some(terminal);
+    }
+
+    fn setup_in_progress(&self) -> bool {
+        self.new_session && (self.setup_form.has_unsaved_profile() || self.ticket.is_some())
+    }
+
+    fn finishing_input(&self) -> bool {
+        self.departing.is_some() || self.terminals.input_pending() || self.chat.sending
+    }
+
+    pub fn has_unfinished_input(&self) -> bool {
+        let unfinished = LocalChat::unsaved;
+        self.finishing_input()
+            || self.setup_in_progress()
+            || unfinished(&self.chat.local)
+            || self.drafts.values().any(unfinished)
+    }
+
+    /// A hidden draft belongs only to its original device and conversation.
+    /// Never request terminal input or send a draft just to reveal it.
+    pub(crate) fn reveal_edit(&mut self, client: &mut Client) {
+        if self.departing.is_some()
+            || self.terminals.input_pending()
+            || self.new_session
+            || self.chat.sending
+        {
+            return;
+        }
+        if self.chat.local.unsaved() {
+            self.show_terminal = false;
+            return;
+        }
+        if self.ticket.is_some() {
+            return;
+        }
+        let Some((device, key)) = self.pending_draft(Instant::now()) else {
+            return;
+        };
+        self.choose(client, PairedSelection::Open(device.clone(), key.clone()));
+        if self.device.as_ref() == Some(&device)
+            && self.selected.as_ref().is_some_and(|row| row.0 == key)
+        {
+            self.show_terminal = false;
+        }
+    }
+
+    fn pending_draft(&self, now: Instant) -> Option<(String, String)> {
+        self.drafts.iter().find_map(|((device, key), draft)| {
+            if !draft.unsaved() {
+                return None;
+            }
+            let current = self.catalog.entries.get(device)?.current(now)?;
+            current
+                .rows
+                .iter()
+                .any(|row| row.key == *key && row.can_read)
+                .then(|| (device.clone(), key.clone()))
+        })
+    }
+
     pub fn show_local(&mut self) {
         self.reset_view();
         self.device = None;
     }
 
     fn reset_view(&mut self) {
-        self.sessions.clear();
+        self.resume = None;
+        self.listed = None;
         self.reset_chat();
+        self.sessions.clear();
         self.selected = None;
         self.ticket = None;
         self.notice = None;
@@ -73,14 +163,16 @@ impl PairedSessions {
         self.setup = None;
         self.setup_form = AgentSetup::default();
         self.started = None;
+        self.goal_terminal = None;
     }
 
     fn clear_chat(&mut self) {
-        self.chat.view = PairedChat::default();
+        self.chat.withdraw();
         self.chat_confirmed = None;
     }
 
     fn reset_chat(&mut self) {
+        self.leave_terminal_view();
         if let Some(local) = self.chat.leave()
             && let (Some(device), Some((task, _))) = (&self.device, &self.selected)
         {
@@ -109,6 +201,18 @@ impl PairedSessions {
             && self.selected.is_some()
             && now.duration_since(requested) < CHAT_ACCESS_TIMEOUT
         {
+            if let Some((task, _)) = &self.selected
+                && let Some(row) = self.sessions.iter_mut().find(|row| &row.key == task)
+            {
+                if let Some(terminal) = view.terminal {
+                    row.terminal = terminal;
+                }
+                if let Some(state) = &view.state {
+                    row.state.clone_from(state);
+                    row.waiting = state == "waiting" || !view.pending.is_empty();
+                }
+                row.can_send = view.can_send;
+            }
             self.chat.confirm(view);
             self.chat_confirmed = Some(requested);
             self.ticket = None;
@@ -135,6 +239,7 @@ impl PairedSessions {
         if let Some(remaining) = self.chat_access_remaining(Instant::now()) {
             ctx.request_repaint_after(remaining);
         }
+        self.poll_earlier(ctx, client);
         if self.ticket.is_some() {
             return;
         }
@@ -168,12 +273,55 @@ impl PairedSessions {
         );
     }
 
+    fn read_earlier(&mut self, client: &mut Client) {
+        let (Some(device), Some((task, _))) = (&self.device, &self.selected) else {
+            return;
+        };
+        let Some(before) = self.chat.earlier_than() else {
+            return;
+        };
+        let reply = client.call(Action::StartEarlierPairedChat {
+            device: device.clone(),
+            task: task.clone(),
+            before: before.to_owned(),
+        });
+        self.chat.earlier_asked(match reply {
+            Ok(Reply::DeviceReadTicket(ticket)) => Some(ticket),
+            _ => None,
+        });
+    }
+
+    fn poll_earlier(&mut self, ctx: &egui::Context, client: &mut Client) {
+        let Some(ticket) = self.chat.earlier_ticket() else {
+            return;
+        };
+        match client.call(Action::DeviceRead { ticket }) {
+            Ok(Reply::DeviceReadPending) => {
+                ctx.request_repaint_after(Duration::from_millis(350));
+            }
+            Ok(Reply::PairedChatPage(page)) => self.chat.earlier_answered(Some(page)),
+            _ => self.chat.earlier_answered(None),
+        }
+    }
+
     fn chat_action(&mut self, client: &mut Client, request: PairedChatAction) {
         let (Some(device), Some((task, _))) = (&self.device, &self.selected) else {
             return;
         };
-        let is_reply = matches!(request, PairedChatAction::Send { .. });
-        if is_reply {
+        if self.chat.sending {
+            return;
+        }
+        // It takes the place of a refresh that happens to run. The next one
+        // follows its answer.
+        if let PairedChatAction::Send { text, quote } = &request {
+            if text != &self.chat.local.draft
+                || quote != &self.chat.local.quote
+                || (quote.is_some()
+                    && (!client.supports_chat_quotes() || !self.chat.view.accepts_quotes))
+            {
+                self.chat.notice = Some("Check the current draft before sending.".into());
+                return;
+            }
             if self.chat.waiting_for_receipt()
                 || self.chat.draft_unsaved()
                 || self.chat.local.changed_scope
@@ -196,7 +344,7 @@ impl PairedSessions {
                         self.chat.check_send = true;
                         self.chat.notice = Some(match result {
                             Ok(Reply::Error(error)) => error,
-                            _ => "The host did not confirm this send. Refresh Chat to check its receipt.".into(),
+                            _ => "The computer did not confirm this message. Check the conversation before sending it again.".into(),
                         });
                         self.read(client);
                     }
@@ -207,19 +355,19 @@ impl PairedSessions {
         match client.call(Action::StartDeviceChatAction {
             device: device.clone(),
             task: task.clone(),
-            request,
+            request: request.clone(),
         }) {
             Ok(Reply::DeviceChatTicket { ticket, message_id }) => {
                 self.ticket = Some(ticket);
-                self.chat.submitted(is_reply, message_id);
+                self.chat.started(&request, message_id);
             }
             Ok(Reply::Error(error)) => self.chat.notice = Some(error),
             _ => {
-                self.chat.submitted(is_reply, None);
+                self.chat.started(&request, None);
                 self.chat_action_finished(
                     client,
                     Some(
-                        "The host did not confirm this action. Refresh Chat before trying again."
+                        "The computer did not confirm this action. Check the conversation before trying again."
                             .into(),
                     ),
                 );
@@ -255,7 +403,7 @@ impl PairedSessions {
             result => {
                 self.chat.notice = Some(match result {
                     Ok(Reply::Error(error)) => error,
-                    _ => "Could not confirm the saved draft. Refresh Chat to check the current draft.".into(),
+                    _ => "Could not confirm the saved draft. Check it before sending.".into(),
                 });
                 self.chat_requested = None;
             }
@@ -295,85 +443,57 @@ impl PairedSessions {
         self.ticket = None;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, client: &mut Client, ghostty: &Path) -> bool {
-        if std::mem::take(&mut self.reset_terminal) {
-            self.terminals.close(client);
-        }
-        let interval = Duration::from_secs(5);
-        if self.checked.is_none_or(|at| at.elapsed() >= interval) {
-            self.checked = Some(Instant::now());
-            if let Ok(Reply::DeviceSetup(status)) = client.call(Action::DeviceSetup)
-                && status.available
-            {
-                self.hosts = status.hosts;
-                if self
-                    .device
-                    .as_ref()
-                    .is_some_and(|id| !self.hosts.iter().any(|host| host.device == *id))
-                {
-                    self.show_local();
-                }
-            } else {
-                self.clear_chat();
-            }
-        }
-        ctx.request_repaint_after(interval);
-        if self.hosts.is_empty() {
-            return false;
-        }
-        let active_name = self
-            .hosts
-            .iter()
-            .find(|host| Some(&host.device) == self.device.as_ref())
-            .map_or("This computer", |host| &host.name);
-        let mut device = self.device.clone();
-        egui::TopBottomPanel::top("workspace-device").show(ctx, |ui| {
-            egui::ComboBox::from_id_salt("workspace-device-picker")
-                .selected_text(active_name)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut device, None, "This computer");
-                    for host in &self.hosts {
-                        ui.selectable_value(&mut device, Some(host.device.clone()), &host.name);
-                    }
-                });
-        });
-        if self.device != device {
-            self.reset_view();
-            self.device = device;
-            self.read(client);
-        }
-        if self.device.is_none() {
-            return false;
-        }
+    fn poll_request(&mut self, ctx: &egui::Context, client: &mut Client) {
         if let Some(ticket) = self.ticket {
             match client.call(Action::DeviceRead { ticket }) {
                 Ok(Reply::DeviceReadPending) => {
                     ctx.request_repaint_after(Duration::from_millis(350));
                 }
                 Ok(Reply::DeviceSessions(sessions)) => {
-                    self.sessions = sessions;
+                    self.received_list(sessions, false, None, None, None);
                     self.ticket = None;
                 }
                 Ok(Reply::PairedSessions {
                     sessions,
                     can_setup,
+                    can_usage,
+                    services,
+                    group_access,
                 }) => {
-                    self.sessions = sessions;
-                    self.can_setup = can_setup;
+                    self.received_list(sessions, can_setup, can_usage, group_access, services);
                     self.ticket = None;
+                    let goal = self.goal_terminal.take();
                     if let Some(id) = self.started.take()
-                        && let Some(row) = self
-                            .sessions
-                            .iter()
-                            .find(|row| row.key == id && row.can_read)
+                        && let Some(row) = self.sessions.iter().find(|row| {
+                            row.key == id
+                                && (row.terminal || row.can_read)
+                                && (goal.is_none()
+                                    || togle_native_terminal::ui::provider_for(&row.agent)
+                                        .is_some())
+                        })
                     {
+                        let terminal = row.terminal && goal.unwrap_or(true);
+                        if goal.is_some() && terminal {
+                            for ((device, _, task), layout) in &mut self.layouts {
+                                if self.device.as_ref() == Some(device) && task == &id {
+                                    layout.focus_master();
+                                }
+                            }
+                        }
                         self.select((row.key.clone(), row.title.clone()));
-                        self.read(client);
+                        self.show_terminal = terminal;
+                        if !terminal {
+                            self.read(client);
+                        }
+                    } else if goal.is_some() {
+                        self.notice =
+                            Some("This agent is no longer shared. Refresh the goal.".into());
                     }
                 }
                 Ok(Reply::DeviceAgentResult(result)) => {
                     self.ticket = None;
                     match result {
+                        DeviceAgentResult::Arranged => self.read(client),
                         DeviceAgentResult::Setup(setup) => {
                             self.setup = Some(setup);
                             self.setup_form.inventory_received();
@@ -404,6 +524,7 @@ impl PairedSessions {
                     let messages = messages
                         .into_iter()
                         .map(|message| PairedChatMessage {
+                            meta: Default::default(),
                             user: message.user,
                             text: message.text,
                             cursor: None,
@@ -425,7 +546,7 @@ impl PairedSessions {
                 _ if self.chat.sending => self.chat_action_finished(
                     client,
                     Some(
-                        "The host did not confirm this action. Refresh Chat before trying again."
+                        "The computer did not confirm this action. Check the conversation before trying again."
                             .into(),
                     ),
                 ),
@@ -433,6 +554,116 @@ impl PairedSessions {
                 _ => self.read_error("The device connection was interrupted".into()),
             }
         }
+    }
+
+    /// The conversation with the chosen agent. Returns whether someone asked
+    /// for the agent's own screen.
+    fn chat_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        client: &mut Client,
+        review: Option<&mut project_tasks::Conversation<'_>>,
+    ) -> bool {
+        let Some((key, _)) = &self.selected else {
+            return false;
+        };
+        let row = self.sessions.iter().find(|row| row.key == *key);
+        let Some(row) = row.filter(|row| row.can_read) else {
+            return false;
+        };
+        let provider = togle_native_terminal::ui::provider_for(&row.agent);
+        let agent = provider.map_or(row.agent.as_str(), |provider| provider.label());
+        let host = self.device.as_ref().and_then(|id| self.catalog.name(id));
+        let before = self.chat.local.draft.clone();
+        let before_quote = self.chat.local.quote.clone();
+        let unsaved = self.chat.draft_unsaved();
+        let report = match (&self.notice, self.chat_confirmed) {
+            (Some(problem), _) => chat::Report::Unavailable(problem),
+            (None, Some(_)) => chat::Report::Current,
+            (None, None) => chat::Report::Reading,
+        };
+        let pane = chat::ChatPane {
+            chat: &mut self.chat,
+            agent,
+            device: host.unwrap_or("the paired device"),
+            report,
+            terminal: row.terminal,
+            quotes: client.supports_chat_quotes(),
+        };
+        let pressed = ui
+            .push_id((&self.device, key), |ui| pane.show(ui, review))
+            .inner;
+        let retry = std::mem::take(&mut self.chat.retry_draft);
+        if retry
+            || (!unsaved
+                && (before != self.chat.local.draft || before_quote != self.chat.local.quote)
+                && !self.chat.local.changed_scope)
+        {
+            self.edit_draft(
+                client,
+                PairedDraftEdit::Save {
+                    text: self.chat.local.draft.clone(),
+                    quote: self.chat.local.quote.clone(),
+                },
+            );
+        }
+        if let Some(id) = self.chat.clear_reply.take() {
+            self.edit_draft(client, PairedDraftEdit::Clear { id });
+        }
+        if pressed.refresh {
+            self.notice = None;
+            self.read(client);
+        }
+        if pressed.earlier {
+            self.read_earlier(client);
+            ui.ctx().request_repaint();
+        }
+        if let Some(request) = pressed.action {
+            self.chat_action(client, request);
+            ui.ctx().request_repaint();
+        }
+        pressed.terminal
+    }
+
+    /// A request made on Agents can still be in flight after navigation.
+    /// Complete it and drain committed keys without opening another terminal.
+    pub fn finish_pending(&mut self, ctx: &egui::Context, client: &mut Client, ghostty: &Path) {
+        if !self.reset_terminal
+            && self.departing.is_none()
+            && self.ticket.is_none()
+            && !self.terminals.input_pending()
+        {
+            return;
+        }
+        self.refresh_directory(ctx, client);
+        self.poll_request(ctx, client);
+        self.switch_terminal_view(client);
+        self.finish_departure(ctx, client, ghostty);
+        if self.terminals.input_pending()
+            && let (Some(device), Some((task, _))) = (&self.device, &self.selected)
+        {
+            self.terminals
+                .update(ctx, client, ghostty, device, task, false);
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut Client,
+        ghostty: &Path,
+        tasks: &mut PairedTasks,
+    ) -> PairedPage {
+        self.switch_terminal_view(client);
+        self.finish_departure(ctx, client, ghostty);
+        if self.device.is_none() {
+            return PairedPage::Local;
+        }
+        let mut destination = PairedPage::Shared;
+        if self.selected.is_some() {
+            tasks.refresh(ctx, client);
+        }
+        self.poll_request(ctx, client);
         if self.selected.as_ref().is_some_and(|(task, _)| {
             self.sessions
                 .iter()
@@ -440,70 +671,8 @@ impl PairedSessions {
         }) {
             self.refresh_chat(ctx, client);
         }
-        egui::SidePanel::left("paired-sessions")
-            .default_width(180.0)
-            .show(ctx, |ui| {
-                if self.can_setup
-                    && ui
-                        .add_enabled(self.ticket.is_none(), egui::Button::new("New session"))
-                        .clicked()
-                {
-                    self.new_session = true;
-                    self.reset_chat();
-                    self.selected = None;
-                    self.setup_request(client, DeviceAgentRequest::Inventory);
-                }
-                if ui
-                    .add_enabled(self.ticket.is_none(), egui::Button::new("Refresh sessions"))
-                    .clicked()
-                {
-                    self.reset_view();
-                    self.read(client);
-                }
-                let mut selection = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for row in &self.sessions {
-                        ui.push_id(&row.key, |ui| {
-                            let active = self
-                                .selected
-                                .as_ref()
-                                .is_some_and(|(key, _)| key == &row.key);
-                            if ui
-                                .add_enabled(
-                                    self.ticket.is_none() && (row.can_read || row.terminal),
-                                    egui::Button::selectable(active, &row.title),
-                                )
-                                .on_hover_text(&row.folder)
-                                .clicked()
-                                && !active
-                            {
-                                selection = Some((row.key.clone(), row.title.clone()));
-                            }
-                            if !row.state.is_empty() {
-                                ui.small(&row.state);
-                            }
-                        });
-                    }
-                });
-                if let Some(selection) = selection {
-                    self.new_session = false;
-                    self.select(selection);
-                    if self.sessions.iter().any(|row| {
-                        self.selected
-                            .as_ref()
-                            .is_some_and(|(key, _)| row.key == *key)
-                            && row.can_read
-                    }) {
-                        self.read(client);
-                    } else {
-                        self.show_terminal = true;
-                    }
-                }
-            });
-        if std::mem::take(&mut self.reset_terminal) {
-            self.terminals.close(client);
-        }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        self.switch_terminal_view(client);
+        shared::agent_pane(ctx).show(ctx, |ui| {
             if self.new_session
                 && let Some(setup) = &self.setup
             {
@@ -514,437 +683,97 @@ impl PairedSessions {
                     self.setup_request(client, request);
                 }
             }
-            if let Some((task, title)) = &self.selected {
-                ui.heading(title);
+            if let Some((task, _)) = &self.selected {
                 let row = self.sessions.iter().find(|row| row.key == *task);
+                if let Some(row) = row
+                    && let Some(entry) = self
+                        .device
+                        .as_ref()
+                        .and_then(|id| self.catalog.entries.get(id))
+                {
+                    let mut heading = crate::session_header::Heading::paired(
+                        row,
+                        &entry.host,
+                        &togle_native_terminal::ui::SessionNames::paired(&self.sessions),
+                    );
+                    heading.tasks = tasks.linked_to(&entry.host, &row.key);
+                    if let Some(id) = heading.show(ui) {
+                        destination = PairedPage::Task(entry.host.device.clone(), id);
+                    }
+                }
                 let can_read = row.is_some_and(|row| row.can_read);
                 let can_open_terminal = row.is_some_and(|row| row.terminal);
+                if self.show_terminal && !can_open_terminal {
+                    self.terminals.close(client);
+                    self.show_terminal = false;
+                    self.notice = Some("Terminal is no longer available on this device.".into());
+                }
                 if can_read && can_open_terminal {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.show_terminal, false, "Chat");
                         ui.selectable_value(&mut self.show_terminal, true, "Terminal");
                     });
                 }
-                if can_open_terminal && let Some(device) = &self.device {
+                if self.show_terminal && self.departing.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Finishing the previous terminal request…");
+                    });
+                    return;
+                }
+                if can_open_terminal
+                    && self.departing.is_none()
+                    && let Some(device) = &self.device
+                {
                     self.terminals
                         .update(ctx, client, ghostty, device, task, self.show_terminal);
                 }
                 if self.show_terminal {
-                    self.terminals.show(ui);
+                    self.terminals.show(
+                        ui,
+                        row.and_then(|r| togle_native_terminal::ui::provider_for(&r.agent)),
+                    );
                     return;
                 }
-                if ui
-                    .add_enabled(self.ticket.is_none(), egui::Button::new("Refresh Chat"))
-                    .clicked()
-                {
-                    self.read(client);
+                if can_read {
+                    if self.chat_body(ui, client, None) && can_open_terminal {
+                        self.show_terminal = true;
+                        ui.ctx().request_repaint();
+                    }
+                    return;
                 }
             }
             if let Some(notice) = &self.notice {
                 ui.colored_label(ui.visuals().error_fg_color, notice);
-            } else if self.ticket.is_some() && self.chat_confirmed.is_none() {
+            } else if self.ticket.is_some() {
                 ui.spinner();
-            } else if self.selected.is_some()
-                && self.chat.view.messages.is_empty()
-                && self.chat.view.pending.is_empty()
-            {
-                ui.label("No messages shared yet.");
-            } else if !self.new_session && self.sessions.is_empty() {
-                ui.label("No shared sessions.");
-            } else if !self.new_session && self.selected.is_none() {
-                ui.label("Choose a shared conversation.");
-            }
-            if let Some(notice) = &self.chat.notice {
-                ui.colored_label(ui.visuals().error_fg_color, notice);
-            }
-            if let Some(error) = &self.chat.view.draft_error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            if let Some((key, _)) = &self.selected {
-                let before = self.chat.local.draft.clone();
-                let unsaved = self.chat.draft_unsaved();
-                self.chat.draft_recovery(ui);
-                let request = ui
-                    .push_id((&self.device, key), |ui| {
-                        self.chat
-                            .show(ui, self.ticket.is_some(), self.chat_confirmed.is_some())
-                    })
-                    .inner;
-                let retry = std::mem::take(&mut self.chat.retry_draft);
-                if retry
-                    || (!unsaved
-                        && before != self.chat.local.draft
-                        && !self.chat.local.changed_scope)
-                {
-                    self.edit_draft(
-                        client,
-                        PairedDraftEdit::Save {
-                            text: self.chat.local.draft.clone(),
-                        },
-                    );
+            } else if !self.new_session && (self.sessions.is_empty() || self.selected.is_none()) {
+                let empty = self.sessions.is_empty();
+                shared::StartPane {
+                    listed: shared::Listed::Agents,
+                    title: if empty {
+                        "No shared sessions"
+                    } else {
+                        "Choose an agent session"
+                    },
+                    text: if empty {
+                        "Sessions that this computer shares appear here."
+                    } else {
+                        "Select a session to open its conversation."
+                    },
+                    action: None,
                 }
-                if let Some(id) = self.chat.clear_reply.take() {
-                    self.edit_draft(client, PairedDraftEdit::Clear { id });
-                }
-                if let Some(request) = request {
-                    self.chat_action(client, request);
-                    ctx.request_repaint();
-                }
+                .show(ui);
             }
         });
-        true
+        destination
     }
-}
-
-impl Devices {
-    pub fn show(&mut self, ctx: &egui::Context, client: &mut Client) {
-        let interval = Duration::from_secs(1);
-        ctx.request_repaint_after(interval);
-        if self.checked.is_none_or(|at| at.elapsed() >= interval) {
-            self.checked = Some(Instant::now());
-            self.call(client, Action::DeviceSetup);
-        }
-        let mut action = None;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Paired devices");
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            let Some(status) = &self.status else {
-                return;
-            };
-            if !status.available {
-                ui.label("The account service and relay are unavailable in this Dev host.");
-                return;
-            }
-            if let Some(notice) = &status.notice {
-                ui.label(notice);
-            }
-            if status.busy {
-                ui.spinner();
-                ui.label("Working on device setup…");
-                return;
-            }
-            if let Some(email) = &status.email {
-                ui.label(email);
-            } else {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.email).hint_text("Togle account email"),
-                );
-                if ui
-                    .add_enabled(
-                        !self.email.trim().is_empty(),
-                        egui::Button::new("Send sign-in code"),
-                    )
-                    .clicked()
-                {
-                    self.code_sent = true;
-                    action = Some(Action::SendDeviceCode {
-                        email: self.email.trim().into(),
-                    });
-                }
-                if self.code_sent {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.code)
-                            .hint_text("Code from email")
-                            .password(true),
-                    );
-                    if ui
-                        .add_enabled(!self.code.trim().is_empty(), egui::Button::new("Sign in"))
-                        .clicked()
-                    {
-                        action = Some(Action::VerifyDeviceCode {
-                            email: self.email.trim().into(),
-                            code: SecretText(std::mem::take(&mut self.code)),
-                        });
-                    }
-                }
-                return;
-            }
-            if !status.paired && !status.membership_saved {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.name).hint_text("Name for this computer"),
-                );
-                if ui
-                    .add_enabled(
-                        !self.name.trim().is_empty(),
-                        egui::Button::new("Create device group"),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::CreateDeviceGroup {
-                        name: self.name.clone(),
-                    });
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.invitation)
-                        .hint_text("Invitation from your managing computer")
-                        .password(true),
-                );
-                if ui
-                    .add_enabled(
-                        !self.name.trim().is_empty() && !self.invitation.trim().is_empty(),
-                        egui::Button::new("Join device group"),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::JoinDeviceGroup {
-                        invitation: SecretText(std::mem::take(&mut self.invitation)),
-                        name: self.name.clone(),
-                        replace: false,
-                    });
-                }
-                ui.collapsing("Recover a device group", |ui| {
-                    ui.label("This replaces the managing computer. Pair your other devices again from here.");
-                    ui.add(egui::TextEdit::singleline(&mut self.recovery)
-                        .hint_text("Saved recovery key").password(true).char_limit(128));
-                    if ui.add_enabled(!self.name.trim().is_empty() && !self.recovery.trim().is_empty(),
-                        egui::Button::new("Replace managing computer")).clicked()
-                    {
-                        action = Some(Action::RecoverDeviceGroup {
-                            name: self.name.clone(),
-                            recovery: SecretText(std::mem::take(&mut self.recovery)),
-                        });
-                    }
-                });
-            } else {
-                ui.collapsing("Pair with a replacement computer", |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Name for this computer").char_limit(60));
-                    ui.add(egui::TextEdit::singleline(&mut self.invitation)
-                        .hint_text("Invitation from the replacement computer").password(true).char_limit(1200));
-                    if ui.add_enabled(!self.name.trim().is_empty() && !self.invitation.trim().is_empty(),
-                        egui::Button::new("Pair with replacement")).clicked()
-                    {
-                        action = Some(Action::JoinDeviceGroup {
-                            invitation: SecretText(std::mem::take(&mut self.invitation)),
-                            name: self.name.clone(),
-                            replace: true,
-                        });
-                    }
-                });
-                if let Some(manager) = &status.manager {
-                    let request = match &manager.invite {
-                        Some(DeviceInvitation::Share { code, .. }) => {
-                            ui.label("Paste the invitation on the device you want to pair.");
-                            if ui.button("Copy invitation").clicked() {
-                                ui.ctx().copy_text(code.0.clone());
-                            }
-                            ui.button("Cancel invitation")
-                                .clicked()
-                                .then_some(ManageDevices::Cancel)
-                        }
-                        Some(DeviceInvitation::Review {
-                            device, name, role, ..
-                        }) => {
-                            ui.strong(name);
-                            ui.weak(role);
-                            let mut request = None;
-                            ui.horizontal(|ui| {
-                                if ui.button("Add device").clicked() {
-                                    request = Some(ManageDevices::Approve {
-                                        device: device.clone(),
-                                    });
-                                }
-                                if ui.button("Decline").clicked() {
-                                    request = Some(ManageDevices::Cancel);
-                                }
-                            });
-                            request
-                        }
-                        Some(DeviceInvitation::Enrolling { name, .. }) => {
-                            ui.label(format!("Waiting for {name} to finish pairing…"));
-                            ui.button("Close invitation")
-                                .clicked()
-                                .then_some(ManageDevices::Cancel)
-                        }
-                        None => ui
-                            .add_enabled(manager.online, egui::Button::new("Invite a device"))
-                            .on_disabled_hover_text("Connecting the managing computer")
-                            .clicked()
-                            .then_some(ManageDevices::Invite),
-                    };
-                    if let Some(request) = request {
-                        action = Some(Action::ManageDevices { request });
-                    }
-                    if manager.online && manager.invite.is_none() {
-                        if ui.button("Copy recovery key").clicked() {
-                            action = Some(Action::DeviceRecoveryKey);
-                        }
-                        if self.recovery_copied {
-                            ui.label("Recovery key copied. Save it somewhere private.");
-                        }
-                        ui.collapsing("Remove a paired device", |ui| {
-                            for (id, name) in status
-                                .phones
-                                .iter()
-                                .map(|device| (&device.device, &device.name))
-                                .chain(
-                                    status
-                                        .hosts
-                                        .iter()
-                                        .map(|device| (&device.device, &device.name)),
-                                )
-                            {
-                                ui.push_id(id, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(name);
-                                        if remove_device_button(ui, &mut self.removing, id) {
-                                            action = Some(Action::ManageDevices {
-                                                request: ManageDevices::Remove {
-                                                    device: id.clone(),
-                                                },
-                                            });
-                                        }
-                                    })
-                                });
-                            }
-                        });
-                    }
-                }
-                for phone in &status.phones {
-                    ui.collapsing(&phone.name, |ui| {
-                        let mut enabled = phone.chat;
-                        if ui
-                            .checkbox(&mut enabled, "Allow Chat and approvals")
-                            .changed()
-                        {
-                            action = Some(Action::SetDeviceChat {
-                                device: phone.device.clone(),
-                                enabled,
-                            });
-                        }
-                        let mut terminal = phone.terminal;
-                        if ui
-                            .add_enabled(
-                                phone.chat,
-                                egui::Checkbox::new(&mut terminal, "Allow Terminal"),
-                            )
-                            .changed()
-                        {
-                            action = Some(Action::SetDeviceTerminal {
-                                device: phone.device.clone(),
-                                enabled: terminal,
-                            });
-                        }
-                        for (view, label, mut enabled) in [
-                            (
-                                WorkspaceView::Tasks,
-                                "Share project Tasks",
-                                phone.project_tasks,
-                            ),
-                            (WorkspaceView::Inbox, "Share project Inbox", phone.inbox),
-                            (
-                                WorkspaceView::Calendar,
-                                "Share project calendar",
-                                phone.calendar,
-                            ),
-                            (
-                                WorkspaceView::AgentSetup,
-                                "Allow agent setup in the shared project",
-                                phone.can_start_here,
-                            ),
-                        ] {
-                            if ui.checkbox(&mut enabled, label).changed() {
-                                action = Some(Action::SetDeviceWorkspace {
-                                    device: phone.device.clone(),
-                                    view,
-                                    enabled,
-                                });
-                            }
-                        }
-                        if phone.terminal {
-                            let mut yolo = phone.yolo;
-                            if ui.checkbox(&mut yolo, "Allow session YOLO").changed() {
-                                action = Some(Action::SetDeviceYolo {
-                                    device: phone.device.clone(),
-                                    enabled: yolo,
-                                });
-                            }
-                        }
-                    });
-                }
-                if status.shared_project {
-                    for host in status.hosts.iter().filter(|host| !host.server) {
-                        ui.collapsing(&host.name, |ui| {
-                            if let Some(mut enabled) = host.chat_access
-                                && ui.checkbox(&mut enabled, "Allow Chat and approvals").changed()
-                            {
-                                action = Some(Action::SetDeviceChat { device: host.device.clone(), enabled });
-                            }
-                            let mut enabled = host.can_start_here;
-                            if ui
-                                .checkbox(&mut enabled, "Allow agent setup in the shared project")
-                                .changed()
-                            {
-                                action = Some(Action::SetDeviceWorkspace {
-                                    device: host.device.clone(),
-                                    view: WorkspaceView::AgentSetup,
-                                    enabled,
-                                });
-                            }
-                            if let Some(mut enabled) = host.terminal_access
-                                && ui.add_enabled(host.chat_access == Some(true), egui::Checkbox::new(&mut enabled, "Allow Terminal")).changed()
-                            {
-                                action = Some(Action::SetDeviceTerminal { device: host.device.clone(), enabled });
-                            }
-                        });
-                    }
-                }
-            }
-        });
-        if let Some(action) = action {
-            if matches!(action, Action::DeviceRecoveryKey) {
-                self.error = match client.call(action) {
-                    Ok(Reply::DeviceRecoveryKey(key)) => {
-                        ctx.copy_text(key.0.clone());
-                        self.recovery_copied = true;
-                        None
-                    }
-                    Ok(Reply::Error(error)) => Some(error),
-                    _ => Some("Could not copy the recovery key".into()),
-                };
-            } else {
-                self.call(client, action);
-            }
-            ctx.request_repaint();
-        }
-    }
-
-    fn call(&mut self, client: &mut Client, action: Action) {
-        let refresh = matches!(action, Action::DeviceSetup);
-        match client.call(action) {
-            Ok(Reply::DeviceSetup(state)) => {
-                self.status = Some(state);
-                if !refresh {
-                    self.error = None;
-                }
-            }
-            Ok(Reply::Error(error)) => self.error = Some(error),
-            _ => self.error = Some("Could not check device setup".into()),
-        }
-    }
-}
-
-fn remove_device_button(ui: &mut egui::Ui, removing: &mut Option<String>, device: &str) -> bool {
-    if removing.as_deref() != Some(device) {
-        if ui.button("Remove…").clicked() {
-            *removing = Some(device.into());
-        }
-        return false;
-    }
-    if ui.button("Confirm removal").clicked() {
-        *removing = None;
-        return true;
-    }
-    if ui.button("Cancel").clicked() {
-        *removing = None;
-    }
-    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use togle_session::SecretText;
 
     #[test]
     fn paired_drafts_follow_the_device_and_conversation_without_cached_reports() {
@@ -993,6 +822,7 @@ mod tests {
         };
         let snapshot = || PairedChat {
             messages: vec![PairedChatMessage {
+                meta: Default::default(),
                 user: true,
                 text: "Shared draft".into(),
                 cursor: None,

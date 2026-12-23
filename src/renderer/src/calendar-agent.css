@@ -1,0 +1,10 @@
+.cal-more-profiles { margin-bottom:10px; font-size:13px; }
+.cal-agent-picker { display:flex; gap:10px; flex-direction:column; align-items:flex-start; padding:2px 0 16px; }
+.cal-agent-picker label { display:grid; gap:6px; width:100%; min-width:0; }
+.cal-agent-picker select { max-width:100%; }
+.cal-agent-feed { display:grid; justify-items:start; gap:7px; padding:6px 0; overflow-wrap:anywhere; }
+.cal-agent-feed label { display:flex; gap:8px; align-items:center; }
+.cal-agent-feed .agent-mark { white-space:normal; }
+.cal-agent-feed .g-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0; }
+.cal-provider .cal-agent-feed p[role=alert] { margin:0; }
+.cal-dot[data-provider^=agent-] { --provider-color:var(--togle); }

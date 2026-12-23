@@ -8,6 +8,7 @@ import type { SessionAccounts } from './signins'
 
 export interface ProfileData {
   profiles: AgentProfile[]
+  defaultNames?: Partial<Record<ProfileAgent, string>>
   origins: Record<string, string>
   projects: Record<string, string>
 }
@@ -21,6 +22,9 @@ function validProfiles(saved: ProfileData): boolean {
     typeof data === 'object' && !Array.isArray(data) && Object.entries(data).every(([id, value]) =>
       /^[a-f0-9]{64}$/.test(id) && typeof value === 'string' && valid(value))
   const agents = saved.profiles
+  const names = saved.defaultNames
+  if (names !== undefined && (!names || typeof names !== 'object' || Array.isArray(names) ||
+    !Object.entries(names).every(([agent, name]) => (agent === 'claude' || agent === 'codex') && validProfileName(name)))) return false
   return Array.isArray(agents) && agents.length <= 20 && agents.every(profile =>
     profile && typeof profile.id === 'string' && isProfile(profile.id) && profileAgent(profile.id) === profile.agent &&
     typeof profile.name === 'string' && !!profile.name.trim() && profile.name.length <= 50 &&
@@ -45,6 +49,28 @@ export class RunnerProfiles implements SessionAccounts {
     this.data = saved ?? { profiles: [], origins: {}, projects: {} }
   }
   get list(): readonly AgentProfile[] { return this.data.profiles }
+  get defaultNames(): Readonly<ProfileData['defaultNames']> { return this.data.defaultNames }
+
+  /** The ordinary CLI home has no separate profile object or sign-in. */
+  defaultName(runner: string): string | undefined {
+    if (runner !== 'codex' && runner !== 'claude') return
+    const saved = this.data.defaultNames?.[runner]
+    if (saved) return saved
+    const others = this.list.filter(p => p.agent === runner)
+    if (!others.length) return
+    // Older installations could already have an extra profile named Default.
+    let name = 'Default'
+    for (let i = 1; others.some(p => p.name.toLowerCase() === name.toLowerCase()); i++) name = 'Default ' + i
+    return name
+  }
+
+  private checkName(agent: ProfileAgent, name: string, except?: string): void {
+    if (!validProfileName(name)) throw new Error('Enter a short account name.')
+    const key = name.trim().toLowerCase()
+    if ((except !== agent && (this.defaultName(agent) ?? 'Default').toLowerCase() === key) ||
+        this.list.some(p => p.id !== except && p.agent === agent && p.name.toLowerCase() === key))
+      throw new Error('This account name is taken. Choose another.')
+  }
   register(changed: (profile: AgentProfile, add: boolean, allowed: () => boolean) => Promise<void>, removable?: (id: string) => boolean): void {
     this.changed = changed
     this.removable = removable
@@ -64,6 +90,19 @@ export class RunnerProfiles implements SessionAccounts {
     this.persistTask()
   }
 
+  async replace(key: string, previous: string, next: string): Promise<void> {
+    const id = keyOf(key)
+    if (this.pending || !previous || this.data.origins[id] !== previous || !/^[a-f0-9]{32}$/.test(next))
+      throw new Error('The saved account changed. Review the conversation again.')
+    this.pending = true
+    try {
+      await this.write({ ...this.data, origins: { ...this.data.origins, [id]: next } })
+      this.data.origins[id] = next
+    } catch {
+      throw new Error('Togle couldn’t save the account change. The conversation is still paused.')
+    } finally { this.pending = false }
+  }
+
   preferred(folder: string, agent: string): string | undefined {
     return this.data.projects[keyOf(JSON.stringify([canonical(folder), agent]))]
   }
@@ -77,8 +116,7 @@ export class RunnerProfiles implements SessionAccounts {
     if (!this.changed || this.pending) throw new Error('Wait for the profile list to be ready.')
     if (agent !== 'codex' && agent !== 'claude' || !validProfileName(name)) throw new Error('Choose an agent and a short profile name.')
     if (this.list.length >= 20) throw new Error('Remove a profile before adding another.')
-    if (this.list.some(p => p.agent === agent && p.name.toLowerCase() === name.trim().toLowerCase()))
-      throw new Error('This profile name is taken. Choose another.')
+    this.checkName(agent, name)
     this.pending = true
     try {
       const id = agent + '-p-' + randomBytes(10).toString('hex')
@@ -114,21 +152,23 @@ export class RunnerProfiles implements SessionAccounts {
 
   async rename(id: string, name: string, allowed = () => true): Promise<void> {
     const profile = this.list.find(p => p.id === id)
-    if (!profile || this.pending || !allowed()) throw new Error('Select the profile again.')
-    if (!validProfileName(name)) throw new Error('Enter a short account name.')
+    const agent = profile?.agent ?? id
+    if ((agent !== 'codex' && agent !== 'claude') || this.pending || !allowed()) throw new Error('Select the profile again.')
+    this.checkName(agent, name, id)
     const label = name.trim()
-    if (this.list.some(p => p !== profile && p.agent === profile.agent && p.name.toLowerCase() === label.toLowerCase()))
-      throw new Error('This profile name is taken. Choose another.')
     this.pending = true
     try {
-      const profiles = this.list.map(p => p === profile ? { ...profile, name: label } : p)
-      await this.write({ ...this.data, profiles })
+      const changed = profile
+        ? { profiles: this.list.map(p => p === profile ? { ...p, name: label } : p) }
+        : { defaultNames: { ...this.data.defaultNames, [agent]: label } }
+      await this.write({ ...this.data, ...changed })
       if (!allowed()) {
         await this.write(this.data)
         throw new Error('Access changed.')
       }
       // Keep the live backend, session bindings and directory untouched.
-      profile.name = label
+      if (profile) profile.name = label
+      else this.data.defaultNames = changed.defaultNames
     } finally { this.pending = false }
   }
 

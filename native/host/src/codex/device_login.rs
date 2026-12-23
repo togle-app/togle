@@ -2,7 +2,6 @@ use super::{AccountBinding, Profiles, UnixStream, connect, write};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::io::ErrorKind;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
@@ -32,8 +31,8 @@ impl Profiles {
         crate::local::profile(Provider::Codex, &profile)?;
         let program = crate::local::executable(Provider::Codex)
             .context("Install Codex on this device first")?;
-        let home = super::profile_home(&profile)?;
-        let (socket, server) = self.server(&program, &home)?;
+        let account = crate::local::account(Provider::Codex, &profile)?;
+        let (socket, server) = self.server(&program, &account)?;
         let canceled = Arc::new(AtomicBool::new(false));
         let stop = canceled.clone();
         let (send, updates) = sync_channel(4);
@@ -48,7 +47,7 @@ impl Profiles {
                     code,
                 };
                 let result = connect(&socket, &server).and_then(|wire| {
-                    login(wire, &home, &stop, expires, |code| {
+                    login(wire, &account, &stop, expires, |code| {
                         let _ = send.try_send(state(DeviceSignInState::Waiting, Some(code)));
                     })
                 });
@@ -143,7 +142,7 @@ impl Drop for Login {
 
 fn login(
     mut wire: WebSocket<UnixStream>,
-    home: &Path,
+    owner: &crate::local::Account,
     canceled: &AtomicBool,
     expires: Instant,
     challenge: impl FnOnce(SecretText),
@@ -172,7 +171,7 @@ fn login(
             binding.can_resume(),
             "This profile uses a different sign-in method"
         );
-        binding.verify_profile(home)?;
+        binding.verify_profile(owner)?;
         return Ok(true);
     }
     ensure!(!canceled.load(Ordering::Acquire), "Sign-in canceled");
@@ -205,7 +204,7 @@ fn login(
                 let binding = AccountBinding::read(&account)?
                     .filter(AccountBinding::can_resume)
                     .context("Could not verify this Codex sign-in")?;
-                binding.verify_profile(home)?;
+                binding.verify_profile(owner)?;
                 return Ok(true);
             }
         }
@@ -393,7 +392,7 @@ mod tests {
         let canceled = AtomicBool::new(false);
         let authenticated = login(
             wire,
-            home.path(),
+            &crate::local::Account::own(Provider::Codex, home.path()),
             &canceled,
             Instant::now() + Duration::from_secs(4),
             |code| {

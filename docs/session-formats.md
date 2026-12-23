@@ -10,6 +10,19 @@ Each provider's TypeScript module sits next to its JSON file and uses the shared
 - [Codex](../src/main/runners/session-formats/codex.json) describes threads, turns, live notifications, Chat items, attachments, usage records and flags that require a human response. Live and saved agent messages share one text reader.
 - [Hermes](../src/main/runners/session-formats/hermes.json) describes the session listing, exported messages, tool categories and status prefixes in the window title. A symbol in ordinary output does not change session status.
 
+## Progress and final answers
+
+The host uses [chatHistory](../src/main/runners/history-turns.ts) to separate the current update from durable messages. The native transcript stays intact. Mark an assistant row with `phase: 'progress'` when the provider identifies work in progress. Use `pending` when a later block can still identify a tool call. Ordinary replies retain their original IDs. Live adapters publish a `progress` event for updates and a `message` event for the answer.
+
+| Source | Evidence of progress | Completion |
+| --- | --- | --- |
+| Codex | The item phase is `commentary`. | `final_answer` carries a reply. Structured questions keep their own request IDs. |
+| Claude Code | A tool block or `tool_use` stop reason also covers text delivered in a preceding block. | `end_turn` or a settled text-only response confirms the reply. |
+| Hermes | An assistant row includes tool calls or a tool-call finish reason. | The reply comes from a text response after the tools. |
+| Added ACP agents | Public message chunks are provisional. A tool call, permission request or new message ID ends an update. | A successfully completed prompt commits its remaining text once. |
+
+Use provider metadata to classify a message. Keep thoughts, unknown block types and terminal output out of the status line. A terminal that supplies no structured messages can still indicate that the task is working or waiting.
+
 ## Example of a format update
 
 If a provider starts writing visible reply fragments as `{"type":"answer_fragment","payload":{"body":"Done"}}`, update its text block record. In Codex this is `records.contentPart`. Keep the previous field paths and names.

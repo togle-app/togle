@@ -20,6 +20,10 @@ struct Preview {
 }
 
 impl Screenshot {
+    pub fn has_unfinished_input(&self) -> bool {
+        self.pending.is_some() || self.preview.is_some()
+    }
+
     pub fn start(&mut self) -> Result<()> {
         if self.pending.is_some() || self.preview.is_some() {
             return Ok(());

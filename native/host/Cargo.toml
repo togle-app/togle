@@ -6,16 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-geni-api = ["dep:keyring", "dep:ureq"]
+geni-api = ["togle-session/schedule-time", "dep:aes-gcm", "dep:keyring", "dep:ureq", "dep:zeroize"]
 agent-install = ["dep:ureq"]
 voice = ["voice-transcription", "dep:aes-gcm", "dep:cpal", "dep:zeroize"]
 voice-transcription = ["geni-api", "tungstenite/native-tls"]
-reach-setup = ["dep:aes-gcm", "dep:flate2", "dep:hmac", "dep:image", "dep:keyring", "dep:regex", "dep:togle-native-reach", "dep:unicode-width", "dep:zeroize"]
+reach-setup = ["dep:aes-gcm", "dep:flate2", "dep:hmac", "dep:image", "dep:keyring", "dep:togle-native-reach", "dep:zeroize"]
 
 [dependencies]
-agent-client-protocol = { version = "=5.9.0", features = ["process"] }
-async-channel = "2"
-async-io = "2"
 aes-gcm = { version = "=0.10.3", features = ["zeroize"], optional = true }
 anyhow = "1"
 base64 = "0.23"
@@ -23,16 +20,15 @@ chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
 cpal = { version = "=0.17.3", optional = true }
 flate2 = { version = "1", optional = true }
-futures-lite = "2"
 iana-time-zone = "0.1"
 getrandom = "0.4"
 hmac = { version = "=0.12.1", optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"], optional = true }
 interprocess = "=2.4.11"
 portable-pty = "=0.9.0"
-pollster = "0.4"
-regex = { version = "1", optional = true }
+regex = "1"
 rsa = { version = "=0.9.10", features = ["sha2"] }
+rusqlite = { version = "=0.38.0", default-features = false, features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -42,7 +38,7 @@ togle-native-ghostty = { path = "../ghostty" }
 togle-native-reach = { path = "../reach", features = ["local-dev"], optional = true }
 togle-session = { path = "../session" }
 ureq = { version = "=3.6.0", default-features = false, features = ["native-tls", "json"], optional = true }
-unicode-width = { version = "0.2", optional = true }
+unicode-width = "0.2"
 zeroize = { version = "1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -58,5 +54,5 @@ unicode-normalization = "=0.1.25"
 [target.'cfg(windows)'.dependencies]
 widestring = "1"
 uds_windows = "=1.1.0"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_Threading"] }
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"], optional = true }

@@ -9,6 +9,13 @@
 #[cfg(target_arch = "wasm32")]
 use std::any::Any;
 
+/// Opt in to receiving unmodified Ctrl+C/X keypresses instead of clipboard
+/// commands. Store this marker as temporary widget data under the focused
+/// widget's ID and remove it when ordinary clipboard handling is desired.
+/// Dedicated clipboard keys, platform Command and Shift shortcuts are unchanged.
+#[derive(Clone, Copy, Debug)]
+pub struct RawControlKeys;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu"))]
 pub use crate::native::winit_integration::UserEvent;

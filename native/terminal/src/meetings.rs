@@ -1,23 +1,38 @@
+use crate::services::{CalendarSelection, ServicePanel};
+use chrono::DateTime;
+use chrono_tz::Tz;
 use eframe::egui;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
+use togle_native_terminal::theme;
 use togle_session::{
     Action, AgentProfile, JobRun, Meeting, MeetingAudio, MeetingCalendar, MeetingSource,
     MeetingSourceId, Reply,
 };
 
+struct PreparedWith {
+    job: u64,
+    profile: String,
+    folder: PathBuf,
+}
+
 #[derive(Default)]
 pub struct Preparation {
     meetings: Vec<Meeting>,
     selected: Option<u64>,
+    shared: Option<crate::services::SharedEvent>,
+    search: String,
+    searching: bool,
+    timezone: Option<Tz>,
     new_title: Option<String>,
     sources: Vec<MeetingSource>,
     selected_sources: Option<BTreeSet<MeetingSourceId>>,
     refreshed: Option<Instant>,
     profile: String,
     run: Option<JobRun>,
+    prepared_with: Option<PreparedWith>,
     error: Option<String>,
     ask: bool,
     question: String,
@@ -29,14 +44,49 @@ pub struct Preparation {
     recording_polled: Option<Instant>,
     audio: Option<(u64, MeetingAudio)>,
     show_audio: bool,
+    recap_draft: Option<RecapDraft>,
+}
+
+struct RecapDraft {
+    version: u64,
+    text: String,
+    follow_ups: String,
 }
 
 impl Preparation {
+    pub fn has_unfinished_input(&self) -> bool {
+        self.new_title.is_some()
+            || self.selected_sources.is_some()
+            || self.ask
+            || self.pending.is_some()
+            || self.recap_draft.is_some()
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording
+            .as_ref()
+            .is_some_and(|(_, audio)| audio.capturing)
+    }
+
+    /// Ends the recording. False leaves it running, so the window must stay.
+    pub fn release_microphone(&mut self, client: &mut Client) -> bool {
+        let stopped = matches!(client.call(Action::ReleaseMicrophone), Ok(Reply::Ok));
+        if stopped {
+            self.recording = None;
+        } else {
+            self.error = Some("Could not stop the microphone. Use Stop mic, then close.".into());
+        }
+        self.refreshed = None;
+        stopped
+    }
+
     pub fn show_agenda(&mut self) {
         self.selected = None;
+        self.shared = None;
         self.new_title = None;
         self.selected_sources = None;
         self.ask = false;
+        self.recap_draft = None;
     }
 
     pub fn recording_indicator(&mut self, ui: &mut egui::Ui, client: &mut Client) {
@@ -92,7 +142,212 @@ impl Preparation {
         );
     }
 
-    pub fn header(&mut self, ctx: &egui::Context, client: &mut Client) -> bool {
+    pub fn header(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut Client,
+        calendar: &mut ServicePanel,
+    ) -> bool {
+        self.refresh(ctx, client);
+        calendar.refresh_calendar(ctx, client);
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|event| !calendar.current_shared(event))
+        {
+            self.shared = None;
+        }
+        if ctx.available_rect().width() >= 680.0 {
+            let colors = theme::palette(&ctx.style().visuals);
+            let workspace = ctx.available_rect();
+            let width = (workspace.width() * 0.30).clamp(292.0, 340.0);
+            let panel = egui::SidePanel::left("meeting-browser")
+                .exact_width(width)
+                .show_separator_line(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(colors.surface)
+                        .inner_margin(egui::Margin::symmetric(12, 14)),
+                )
+                .show(ctx, |ui| self.agenda(ui, calendar));
+            let right = panel.response.rect.right() - 0.5;
+            ctx.layer_painter(panel.response.layer_id)
+                .with_clip_rect(workspace)
+                .line_segment(
+                    [
+                        egui::pos2(right, workspace.top()),
+                        egui::pos2(right, workspace.bottom()),
+                    ],
+                    egui::Stroke::new(1.0_f32, colors.line),
+                );
+            self.open_selection(client, ctx, panel.inner);
+            return self.display_selection(ctx, client, calendar);
+        }
+
+        if self.in_agenda() {
+            let selected = egui::CentralPanel::default()
+                .show(ctx, |ui| self.agenda(ui, calendar))
+                .inner;
+            self.open_selection(client, ctx, selected);
+            return false;
+        }
+
+        egui::TopBottomPanel::top("meeting-preparation").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Agenda").clicked() {
+                    self.show_agenda();
+                }
+                if ui.button("New meeting").clicked() {
+                    self.new_meeting();
+                }
+                if ui.button("Calendars").clicked() {
+                    calendar.open_calendar_settings();
+                }
+            });
+            self.show_error(ui);
+        });
+        self.display_selection(ctx, client, calendar)
+    }
+
+    fn display_selection(
+        &self,
+        ctx: &egui::Context,
+        client: &mut Client,
+        calendar: &mut ServicePanel,
+    ) -> bool {
+        if let Some(event) = &self.shared {
+            calendar.shared_detail(ctx, client, event);
+            false
+        } else {
+            true
+        }
+    }
+
+    fn open_selection(
+        &mut self,
+        client: &mut Client,
+        ctx: &egui::Context,
+        selection: Option<CalendarSelection>,
+    ) {
+        match selection {
+            Some(CalendarSelection::Shared(event)) => {
+                if self.has_unfinished_input() {
+                    self.error =
+                        Some("Finish the current meeting edits to open a shared brief.".into());
+                } else {
+                    self.error = None;
+                    self.show_agenda();
+                    self.shared = Some(event);
+                }
+            }
+            Some(CalendarSelection::Saved(id)) => self.select(id),
+            Some(CalendarSelection::Event(event)) => self.open_calendar(client, event),
+            None => return,
+        }
+        ctx.request_repaint();
+    }
+
+    fn agenda(
+        &mut self,
+        ui: &mut egui::Ui,
+        calendar: &mut ServicePanel,
+    ) -> Option<CalendarSelection> {
+        let search_id = ui.id().with("meeting-search-input");
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Meetings").font(theme::display(18.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let new_meeting = ui.button("+ New").on_hover_text("New meeting");
+                new_meeting.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New meeting")
+                });
+                if new_meeting.clicked() {
+                    self.new_meeting();
+                }
+                let search = togle_native_terminal::ui::ToolbarIcon::search(
+                    ui,
+                    togle_native_terminal::ui::Density::Desktop,
+                    self.searching,
+                    "Search meetings",
+                );
+                if search.clicked() {
+                    self.searching = !self.searching;
+                    self.search.clear();
+                    if self.searching {
+                        ui.memory_mut(|memory| memory.request_focus(search_id));
+                    }
+                }
+            });
+        });
+        ui.add_space(14.0);
+        if self.searching {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .id(search_id)
+                    .desired_width(ui.available_width())
+                    .char_limit(180)
+                    .hint_text("Search meetings"),
+            );
+            ui.add_space(7.0);
+        }
+        egui::TopBottomPanel::bottom("meetings-calendar-footer")
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                top: 9,
+                ..egui::Margin::ZERO
+            }))
+            .show_inside(ui, |ui| {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new("Calendars").frame(false))
+                        .clicked()
+                    {
+                        calendar.open_calendar_settings();
+                    }
+                    calendar.show_scope_dots(ui);
+                });
+            });
+        self.show_error(ui);
+        calendar.show_agenda(
+            ui,
+            &self.meetings,
+            self.selected,
+            self.shared.as_ref(),
+            &self.search,
+        )
+    }
+
+    fn in_agenda(&self) -> bool {
+        self.selected.is_none() && self.new_title.is_none() && self.shared.is_none()
+    }
+
+    fn new_meeting(&mut self) {
+        self.show_agenda();
+        self.new_title = Some(String::new());
+    }
+
+    pub fn select(&mut self, id: u64) {
+        self.shared = None;
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            self.new_title = None;
+            self.selected_sources = None;
+            self.refreshed = None;
+            self.run = None;
+            self.prepared_with = None;
+            self.question.clear();
+            self.share_sources = false;
+            self.recap_draft = None;
+        }
+    }
+
+    fn show_error(&self, ui: &mut egui::Ui) {
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+    }
+
+    fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
         let interval = Duration::from_secs(1);
         ctx.request_repaint_after(interval);
         if self.refreshed.is_none_or(|last| last.elapsed() >= interval) {
@@ -116,67 +371,32 @@ impl Preparation {
                 .iter()
                 .find(|meeting| Some(meeting.id) == self.selected)
                 .and_then(|meeting| meeting.preparation_job);
-            if let Some(id) = job
+            self.prepared_with = None;
+            if (job.is_some()
+                || (self.timezone.is_none()
+                    && self
+                        .meetings
+                        .iter()
+                        .any(|meeting| meeting.starts_at.is_some())))
                 && let Ok(Reply::ScheduledJobs(jobs)) = client.call(Action::ScheduledJobs)
             {
-                self.run = jobs
-                    .jobs
-                    .into_iter()
-                    .find(|job| job.id == id)
-                    .and_then(|job| job.latest);
+                self.timezone = Some(jobs.timezone.parse().unwrap_or(chrono_tz::UTC));
+                if let Some(id) = job {
+                    let current = jobs
+                        .jobs
+                        .into_iter()
+                        .find(|job| job.id == id && job.schedule.meeting == self.selected);
+                    self.run = current.and_then(|job| {
+                        self.prepared_with = Some(PreparedWith {
+                            job: id,
+                            profile: job.schedule.profile,
+                            folder: job.schedule.folder,
+                        });
+                        job.latest
+                    });
+                }
             }
         }
-        egui::TopBottomPanel::top("meeting-preparation").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(
-                        self.selected.is_none() && self.new_title.is_none(),
-                        "Agenda",
-                    )
-                    .clicked()
-                {
-                    self.show_agenda();
-                }
-                if ui.button("New meeting").clicked() {
-                    self.selected = None;
-                    self.selected_sources = None;
-                    self.new_title = Some(String::new());
-                    self.ask = false;
-                }
-                if !self.meetings.is_empty() {
-                    egui::ComboBox::from_id_salt("meeting-list")
-                        .selected_text(
-                            self.meetings
-                                .iter()
-                                .find(|meeting| Some(meeting.id) == self.selected)
-                                .map_or("Prepared meetings", |meeting| meeting.title.as_str()),
-                        )
-                        .show_ui(ui, |ui| {
-                            for meeting in &self.meetings {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.selected,
-                                        Some(meeting.id),
-                                        &meeting.title,
-                                    )
-                                    .clicked()
-                                {
-                                    self.new_title = None;
-                                    self.selected_sources = None;
-                                    self.refreshed = None;
-                                    self.run = None;
-                                    self.question.clear();
-                                    self.share_sources = false;
-                                }
-                            }
-                        });
-                }
-            });
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-        });
-        self.selected.is_some() || self.new_title.is_some()
     }
 
     pub fn show(
@@ -211,6 +431,12 @@ impl Preparation {
                 }
                 return;
             }
+            if self.in_agenda() {
+                ui.centered_and_justified(|ui| {
+                    ui.weak("Select a meeting");
+                });
+                return;
+            }
             let Some(meeting) = self
                 .meetings
                 .iter()
@@ -218,7 +444,18 @@ impl Preparation {
             else {
                 return;
             };
-            ui.heading(&meeting.title);
+            ui.label(egui::RichText::new(&meeting.title).font(theme::display(24.0)));
+            let zone = self.timezone.unwrap_or(chrono_tz::UTC);
+            let calendar = meeting_origin(meeting);
+            if let Some(starts) = meeting.starts_at.and_then(|at| DateTime::from_timestamp(at, 0)) {
+                ui.weak(format!(
+                    "{calendar} · {}",
+                    starts.with_timezone(&zone).format("%b %-d, %Y · %-I:%M %p %Z"),
+                ));
+            } else {
+                ui.weak(calendar);
+            }
+            ui.add_space(6.0);
             let audio = self.audio.as_ref()
                 .filter(|(id, audio)| *id == meeting.id && audio.available)
                 .map(|(_, audio)| audio);
@@ -280,6 +517,15 @@ impl Preparation {
                             }
                         }
                     });
+                }
+            }
+            if !self.ask && client.supports_task_suggestions() {
+                let ready = audio.is_some_and(MeetingAudio::can_review_recap);
+                if let Some(save) = show_recap(ui, meeting, ready, &mut self.recap_draft) {
+                    action = Some(save);
+                }
+                if self.recap_draft.is_some() {
+                    return;
                 }
             }
             if ui.selectable_label(self.ask, "Ask Geni").clicked() {
@@ -438,11 +684,22 @@ impl Preparation {
             });
             if meeting.calendar.is_some() && meeting.preparation_current {
                 let mut allow = meeting.device_preparation;
-                if ui.checkbox(&mut allow, "Allow paired devices to prepare this meeting")
-                    .on_hover_text("Reuses the selected sources and agent profile. Review the new preparation here before sharing it.")
+                let target = self.prepared_with.as_ref().filter(|target| Some(target.job) == meeting.preparation_job);
+                let saved = target.and_then(|target| agents.iter().find(|a| a.schedule_key() == target.profile));
+                let running = self.run.as_ref().is_some_and(|run| run.state.active());
+                if ui.add_enabled(allow || (saved.is_some() && !running),
+                    egui::Checkbox::new(&mut allow, "Allow paired devices to prepare this meeting"))
                     .changed()
                 {
                     action = Some(Action::AllowDevicePreparation { id: meeting.id, version: meeting.version, allow });
+                }
+                if let (Some(target),Some(saved))=(target,saved) {
+                    ui.weak(format!("Requests run here with {} in {}. Review each brief here before sharing it.", saved.label(),target.folder.display()));
+                    if !self.profile.is_empty() && self.profile != target.profile {
+                        ui.weak("Prepare again to use the new profile. You can then allow paired requests again.");
+                    }
+                } else {
+                    ui.weak("The saved profile is unavailable. Prepare again to choose another profile.");
                 }
             }
             if let Some(answer) = &meeting.preparation {
@@ -520,7 +777,7 @@ impl Preparation {
         self.refreshed = None;
     }
 
-    fn poll_geni(&mut self, client: &mut Client) {
+    pub(crate) fn poll_geni(&mut self, client: &mut Client) {
         let Some((id, ticket)) = self.pending else {
             return;
         };
@@ -542,12 +799,16 @@ impl Preparation {
     }
 
     fn save(&mut self, client: &mut Client, action: Action) {
+        let saving_recap = matches!(action, Action::SaveMeetingRecap { .. });
         self.error = match client.call(action) {
             Ok(Reply::Meeting(meeting)) => {
-                self.selected = Some(meeting.id);
+                self.select(meeting.id);
                 self.new_title = None;
                 self.selected_sources = None;
                 self.run = None;
+                if saving_recap {
+                    self.recap_draft = None;
+                }
                 None
             }
             Ok(Reply::JobRun(run)) => {
@@ -558,5 +819,132 @@ impl Preparation {
             _ => Some("Could not update the meeting.".into()),
         };
         self.refreshed = None;
+    }
+}
+
+fn show_recap(
+    ui: &mut egui::Ui,
+    meeting: &Meeting,
+    ready: bool,
+    draft: &mut Option<RecapDraft>,
+) -> Option<Action> {
+    let Some(editor) = draft.as_mut() else {
+        if let Some(recap) = &meeting.recap {
+            ui.collapsing("Meeting recap", |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("recap-reading")
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        ui.label(&recap.text);
+                        if !recap.follow_ups.is_empty() {
+                            ui.strong("Suggested tasks");
+                            for follow_up in &recap.follow_ups {
+                                ui.label(follow_up);
+                            }
+                        }
+                    });
+            });
+        }
+        if ready
+            && ui
+                .button(if meeting.recap.is_some() {
+                    "Edit recap"
+                } else {
+                    "Review recap"
+                })
+                .clicked()
+        {
+            *draft = Some(RecapDraft {
+                version: meeting.version,
+                text: meeting
+                    .recap
+                    .as_ref()
+                    .map_or_else(String::new, |recap| recap.text.clone()),
+                follow_ups: meeting
+                    .recap
+                    .as_ref()
+                    .map_or_else(String::new, |recap| recap.follow_ups.join("\n")),
+            });
+        }
+        return None;
+    };
+    let mut cancel = false;
+    let mut action = None;
+    ui.group(|ui| {
+        ui.heading("Review meeting recap");
+        ui.label("Recap");
+        egui::ScrollArea::vertical()
+            .id_salt("recap-text")
+            .max_height(120.0)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut editor.text)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(4)
+                        .char_limit(6_000),
+                );
+            });
+        ui.label("Suggested tasks · one per line");
+        egui::ScrollArea::vertical()
+            .id_salt("recap-follow-ups")
+            .max_height(92.0)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut editor.follow_ups)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3)
+                        .char_limit(6_020),
+                );
+            });
+        let lines: Vec<_> = editor
+            .follow_ups
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let valid = lines.len() <= 20 && lines.iter().all(|line| line.chars().count() <= 300);
+        let current = editor.version == meeting.version;
+        if !current {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "This meeting changed. Reopen the recap to review the latest notes.",
+            );
+        } else if !valid {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Add up to 20 follow-ups of 300 characters each.",
+            );
+        } else if !ready {
+            ui.weak("Finish recording before saving the recap.");
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    ready && current && valid && !editor.text.trim().is_empty(),
+                    egui::Button::new("Save recap"),
+                )
+                .clicked()
+            {
+                action = Some(Action::SaveMeetingRecap {
+                    id: meeting.id,
+                    version: editor.version,
+                    text: editor.text.clone(),
+                    follow_ups: lines.iter().map(|line| (*line).to_owned()).collect(),
+                });
+            }
+            cancel = ui.button("Cancel").clicked();
+        });
+    });
+    if cancel {
+        *draft = None;
+    }
+    action
+}
+
+fn meeting_origin(meeting: &Meeting) -> &'static str {
+    if meeting.calendar.is_some() {
+        "Calendar event"
+    } else {
+        "Local meeting"
     }
 }

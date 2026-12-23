@@ -20,15 +20,18 @@ pub use identity::{DeviceKeys, Identity, RelayHello, RelayProof, verify_relay_pr
 pub use noise::{EncryptedBox, PeerChannel, PeerContext, PendingHandshake};
 pub use pairing::{
     Candidate, InviteExchange, InviteProgress, JoinExchange, JoinProgress, JoinedDevice,
-    RosterUpdate,
+    OpenInvitation, RosterUpdate,
 };
 pub use peer::{PeerExchange, PeerMessage};
 pub use permissions::{Action, Current, DeviceGrant, DeviceKind, PhoneAccess};
 pub use protocol::{DeviceUpdateRequired, check_device_protocol, stamp_device_protocol};
 pub use reader::{
-    ChatAttachment, DeviceAction, DeviceChat, DevicePane, DevicePicture, DevicePrompt,
-    DeviceReader, DeviceReplyState, DeviceRequest, DeviceTask, DeviceTasks, PictureFormat,
-    PictureReply, PictureSubmission, ProjectEvent, ProjectInboxItem, ProjectPrepare, ProjectTasks,
+    ChatAttachment, ChatLine, DeviceAction, DeviceChat, DeviceInvite, DevicePane, DevicePermission,
+    DevicePicture, DevicePrompt, DeviceReader, DeviceReplyReceipt, DeviceReplyState, DeviceRequest,
+    DeviceReview, DeviceTask, DeviceTasks, InviteStep, NotShared, PictureFormat, PictureReply,
+    PictureSubmission, ProjectCalendar, ProjectEvent, ProjectInbox, ProjectInboxAgent,
+    ProjectInboxItem, ProjectPrepare, ProjectSchedule, ProjectTasks, Refused, inbox_suggestion_key,
+    rests, session_rows,
 };
 pub use relay::{
     Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization, RelayEndpoint,

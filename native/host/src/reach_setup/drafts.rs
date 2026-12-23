@@ -19,6 +19,11 @@ pub(super) struct PeerBinding {
 }
 
 impl PeerBinding {
+    pub(super) fn project_tasks_scope(&self) -> Result<String> {
+        let scope = serde_json::to_vec(&("paired-project-tasks", self))?;
+        Ok(format!("{:x}", Sha256::digest(scope)))
+    }
+
     pub fn matches(&self, roster: &Roster, local: &str, account: &str, at: u64) -> bool {
         self.account == account
             && self.owner == roster.owner().device
@@ -66,6 +71,8 @@ struct Store {
 pub(super) struct Entry {
     version: u64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<togle_session::Quote>,
     pub pending: Option<PairedDraftReply>,
 }
 
@@ -83,7 +90,7 @@ impl Store {
             .revision
             .checked_add(1)
             .context("Paired draft revision exhausted")?;
-        if next.text.is_empty() && next.pending.is_none() {
+        if next.text.is_empty() && next.quote.is_none() && next.pending.is_none() {
             self.entries.remove(scope);
             next.version = 0;
         } else {
@@ -102,6 +109,7 @@ impl Entry {
             conversation,
             version: self.version,
             text: self.text,
+            quote: self.quote,
             pending: self.pending,
         }
     }
@@ -118,7 +126,7 @@ pub(super) fn edit(
     with_store(root, &scope, |store, mut entry| {
         ensure!(
             entry.version == version,
-            "This draft changed in another window. Refresh Chat before saving."
+            "This draft changed in another window. Check it and save again."
         );
         change(&mut entry)?;
         Ok((
@@ -239,6 +247,33 @@ mod tests {
         ] {
             assert_ne!(scope, different.scope("41", "codex", &thread).unwrap());
         }
+    }
+
+    #[test]
+    fn a_quote_is_a_draft_even_before_typing_and_survives_a_restart() {
+        let mut store = Store::new();
+        let quote = togle_session::Quote::from_visible_text("A visible line").unwrap();
+        let entry = store
+            .write(
+                "scope",
+                Entry {
+                    quote: Some(quote.clone()),
+                    ..Entry::default()
+                },
+            )
+            .unwrap();
+        assert_ne!(entry.version, 0);
+        let mut reopened: Store =
+            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(reopened.entries["scope"].quote.as_ref(), Some(&quote));
+        assert_eq!(
+            reopened.write("scope", Entry::default()).unwrap().version,
+            0
+        );
+        assert!(reopened.entries.is_empty());
+        let old: Entry =
+            serde_json::from_str(r#"{"version":12,"text":"legacy","pending":null}"#).unwrap();
+        assert!(old.quote.is_none());
     }
 
     #[test]

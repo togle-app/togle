@@ -6,9 +6,13 @@ download.
 
 ## Promote a build
 
-Everyday testing happens on `build` with [Togle Dev](development.md). It uses Fast Refresh and SSH and has no release feed. Promote a reviewed commit to `beta` for a signed `X.Y.Z-beta.N` prerelease, then to `main` with version `X.Y.Z` for a stable release. Keep both package version files in sync. Build from the corresponding branch at the intended commit. The desktop and Linux release scripts reject a mismatched version, branch or channel.
+Everyday testing happens on `build` with [Togle Dev](development.md). The `dev:all` command starts the Rust desktop, mobile and headless workflow. The Electron and Expo workflow is available through `dev:legacy:all`. Promote a reviewed commit to `beta` for a signed `X.Y.Z-beta.N` prerelease, then to `main` with version `X.Y.Z` for a stable release. Keep both package version files in sync. Build from the corresponding branch at the intended commit. The desktop and Linux release scripts reject a mismatched version, branch or channel.
 
 Keep the shipping Beta mobile ID `app.togle.mobile`. Provision separate store registrations, provisioning profiles and credentials for `app.togle.mobile.production` before the first production build. Android and iOS Dev use `app.togle.mobile.dev` with release updates disabled.
+
+For an opt-in Android Native Beta build, sign the exact `Togle-Native-<beta-version>-<abi>.apk` and include it in the same signed release manifest as the Expo APK. The Expo updater selects `Togle-Android-<beta-version>.apk`. Keep it available for Android API 24–27 until their Native compatibility is verified.
+
+Rehearse an in-place return to Expo with the same app ID and signing identity, and an Expo build whose version code is greater than the installed Native version. Confirm that Expo can reopen the preserved device records before switching the update feed. [Android version codes](https://developer.android.com/studio/publish/versioning)
 
 ## Update channels
 
@@ -115,6 +119,21 @@ used the regular install identity and keep that behavior when their install scri
    ```sh
    curl -fsSL https://togle.app/beta/install.sh | TOGLE_INSTALL_DRY_RUN=1 sh
    ```
+
+## Native desktop previews
+
+Generate the Native preview installers for a specific tested tag with the public release key.
+
+```sh
+node scripts/release-key.mjs native-windows-installer togle-release.pub <output-folder> <tag>
+node scripts/release-key.mjs native-linux-installer togle-release.pub <output-folder> <tag>
+```
+
+The scripts select the signed `Togle-Native-<version>-<platform>-<arch>-desktop` archives from that release. Include each tested archive and its detached signature in the release assets and bind the archives in the signed update manifest. Windows installs the Preview launcher in `%LOCALAPPDATA%\togle-native-preview` and uses a separate workspace. Linux adds a **Togle Native Dev** entry to the applications menu. Use `TOGLE_INSTALL_DRY_RUN=1` to verify downloads, then use a disposable workspace for first-install, upgrade, and rollback checks. [Native packaging](../native/README.md)
+
+The opt-in Native Mac build accepts an explicit Beta or stable channel. Package it after notarization and stapling, and use the signed updater only with a trusted Native app of that channel. Verify first installation, legacy workspace recovery, and release account services before replacing Electron. [Native Mac packaging](../native/README.md#open-native-dev)
+
+For a headless Native preview, generate `install-native-linux-host.sh` with `node scripts/release-key.mjs native-linux-host-installer togle-release.pub <output-folder> <tag>`. Include the signed Native host archive and update manifest. The installer starts a systemd user service with its own preview workspace. [Native host packaging](../native/README.md#open-a-local-dev-session)
 
 ## What runs where
 

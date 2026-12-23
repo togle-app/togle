@@ -7,7 +7,9 @@ import UIKit
 final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIKeyInput,
   UIEditMenuInteractionDelegate
 {
+  var onRequestInput: (() -> Void)?
   var onInput: ((Data) -> Void)?
+  var onWheel: ((Data) -> Void)?
   var onGrid: ((_ cols: Int, _ rows: Int) -> Void)?
   var onTextSize: ((_ step: Int) -> Void)?
   var onModifiersUsed: (() -> Void)?
@@ -20,7 +22,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
   /// Ctrl and Alt held in the app's row of keys. The next key uses them up.
   var modifiers: UInt32 = 0
 
-  /// Whether keys go to the terminal. While it is off, the view only shows and no keyboard opens.
+  /// Only the app can enable input. A tap requests focus without sending a key.
   var typing = false {
     didSet {
       guard typing != oldValue else { return }
@@ -50,6 +52,8 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
   private var reach = CGSize.zero
   private lazy var editMenu = UIEditMenuInteraction(delegate: self)
   private lazy var gripPan = UIPanGestureRecognizer(target: self, action: #selector(gripMoved))
+  private lazy var wheelPan = UIPanGestureRecognizer(target: self, action: #selector(turnedWheel))
+  private var wheelOrigin: TerminalScreen.Place = (0, 0)
 
   /// Copied text that may run as commands. It waits for the person's yes.
   private var unsafePaste: String?
@@ -63,6 +67,8 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     delegate = self
     contentInsetAdjustmentBehavior = .never
     alwaysBounceVertical = true
+    alwaysBounceHorizontal = false
+    showsHorizontalScrollIndicator = false
     canvas.paint = { [weak self] context, size in self?.paint(in: context, size: size) }
     canvas.words = { [weak self] in self?.terminal.words }
     addSubview(canvas)
@@ -76,11 +82,18 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     addSubview(toEnd)
 
     addInteraction(editMenu)
-    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+    let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+    tap.delegate = self
+    addGestureRecognizer(tap)
     addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(pressed)))
     addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
     gripPan.delegate = self
     addGestureRecognizer(gripPan)
+    wheelPan.delegate = self
+    wheelPan.maximumNumberOfTouches = 1
+    wheelPan.allowedScrollTypesMask = .all
+    addGestureRecognizer(wheelPan)
+    panGestureRecognizer.require(toFail: wheelPan)
   }
 
   @available(*, unavailable)
@@ -336,6 +349,13 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
   }
 
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+    if recognizer === wheelPan {
+      guard !selecting, terminal.cols > 0, terminal.rows > 0, terminal.wantsWheel else { return false }
+      // A keyboard may cover rows. Let the scroll view reveal those before asking the program to scroll.
+      let velocity = wheelPan.velocity(in: canvas)
+      return abs(velocity.y) > abs(velocity.x) &&
+        (velocity.y > 0 ? contentOffset.y <= 0 : contentOffset.y >= endOffset - 0.5)
+    }
     guard recognizer === gripPan else { return super.gestureRecognizerShouldBegin(recognizer) }
     guard let start = handle(.start)?.knob, let end = handle(.end)?.knob else { return false }
     let touch = recognizer.location(in: canvas)
@@ -343,6 +363,21 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     let toEnd = hypot(touch.x - end.x, touch.y - end.y)
     grip = toEnd <= toStart ? .end : .start
     return min(toStart, toEnd) < 30
+  }
+
+  @objc private func turnedWheel(_ pan: UIPanGestureRecognizer) {
+    guard !selecting, terminal.wantsWheel, pan.state == .began || pan.state == .changed else { return }
+    if pan.state == .began { wheelOrigin = place(at: pan.location(in: canvas)) }
+    let distance = pan.translation(in: canvas).y
+    let notch = max(22, terminal.cell.height)
+    let ticks = Int(distance / notch)
+    guard ticks != 0 else { return }
+    pan.setTranslation(CGPoint(x: 0, y: distance - CGFloat(ticks) * notch), in: canvas)
+    let press = terminal.wheel(up: ticks > 0, at: wheelOrigin)
+    guard !press.isEmpty, String(data: press, encoding: .utf8) != nil else { return }
+    var batch = Data()
+    for _ in 0..<min(8, abs(ticks)) { batch.append(press) }
+    onWheel?(batch)
   }
 
   /// A finger on a selection's handle moves the handle. Neither this page nor one around it moves then.
@@ -424,11 +459,18 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
 
   // MARK: - Touch and keys
 
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    // The jump button has its own action. It should never start a typing session.
+    touch.view?.isDescendant(of: toEnd) != true
+  }
+
   @objc private func tapped() {
     if selecting {
       clearSelection()
     } else if typing {
       becomeFirstResponder()
+    } else {
+      onRequestInput?()
     }
   }
 

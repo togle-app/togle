@@ -1,4 +1,4 @@
-import { GENI_RESERVES, geniDate, geniJobTitle, type GeniCommand, type GeniProposal, type GeniSnapshot } from './geni'
+import { isAgentCalendar, GENI_RESERVES, geniDate, geniJobTitle, type GeniCommand, type GeniProposal, type GeniSnapshot } from './geni'
 import type { GeniPage } from './geni-client'
 import { operationTitle } from './geni-operations'
 
@@ -82,8 +82,15 @@ export function commonReview(view: GeniSnapshot, p: GeniNative): CommonReview | 
     }
     case 'calendar.connect':
     case 'calendar.disconnect': return page({ page: 'calendars' }, 'Choose a calendar and confirm on this desktop.')
-    case 'calendar.sync': return f.provider === 'google' || f.provider === 'outlook' ?
-      change({ op: 'sync', calendar: f.provider }, f.provider === 'google' ? 'Google Calendar' : 'Outlook Calendar') : missing
+    case 'calendar.sync': {
+      if (isAgentCalendar(f.provider)) {
+        const current = view.calendars.find(c => c.id === f.provider && c.agent)
+        return current ? change({op:'sync',calendar:current.id},
+          (current.account || 'Agent calendar') + ' · Read only. Uses this profile’s allowance.') : missing
+      }
+      return f.provider === 'google' || f.provider === 'outlook' ?
+        change({ op: 'sync', calendar: f.provider }, f.provider === 'google' ? 'Google Calendar' : 'Outlook Calendar') : missing
+    }
     case 'events.open': return { title, route: { kind: 'meeting' } }
     case 'event.edit':
     case 'event.cancel':

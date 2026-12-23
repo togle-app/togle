@@ -1,0 +1,113 @@
+{
+  "now": 1767225600001,
+  "scope": "native-dev|https://account.example.invalid|wss://relay.example.invalid/v1",
+  "account": "fixture-account",
+  "identity": {
+    "device": "e6uWXUr1d_Ptm05yqB6fLA",
+    "sign": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+    "agree": "rAGyIJ6GNU-4UyN7XeD0-rE8f8v0M6YcAZNpYX_s8Qs",
+    "signKey": "MC4CAQAwBQYDK2VwBCIEIAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD",
+    "agreeKey": "MC4CAQAwBQYDK2VuBCIEIAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+  },
+  "membership": {
+    "standing": "member",
+    "book": {
+      "v": 1,
+      "owner": "55kTqijxpD4ua20-uA36_A",
+      "members": [
+        {
+          "device": "55kTqijxpD4ua20-uA36_A",
+          "sign": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+          "agree": "zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk",
+          "name": "Fixture manager",
+          "role": "computer",
+          "v": 1,
+          "issuedAt": 1767225600000,
+          "expiresAt": 1767830400000,
+          "issuer": "55kTqijxpD4ua20-uA36_A",
+          "signature": "C7VEJCDFUajIKbfoY-NoqoaGEkadm9Ycggt0ckZex2vAg6Ve8rlZMBuSZCTw0oEk8j7ysM2Z_-6BzuINrJdhCg"
+        },
+        {
+          "device": "e6uWXUr1d_Ptm05yqB6fLA",
+          "sign": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+          "agree": "rAGyIJ6GNU-4UyN7XeD0-rE8f8v0M6YcAZNpYX_s8Qs",
+          "name": "Fixture phone",
+          "role": "phone",
+          "v": 1,
+          "issuedAt": 1767225600000,
+          "expiresAt": 1767830400000,
+          "issuer": "55kTqijxpD4ua20-uA36_A",
+          "signature": "5ibjXRKNl8el-y9kKrRiQBB-xBDuv_tTE4le_LYcHNn7dpgwObZLUh5nf3rC4OPaWEHqjgZQVs0LNcxfURnRAw"
+        }
+      ],
+      "removed": [
+        {
+          "device": "rUZ7hDEHDAGjioXOegDgIg",
+          "by": "55kTqijxpD4ua20-uA36_A",
+          "at": 1767225600000,
+          "signature": "kp4xfKXyGeakJQlOgCfNYlryTDjC09_Fw7ysE-OyNXe7PmU1wlSLN9ZKO10E5NXE45H1w7u0JVBM317vGX1cDA"
+        }
+      ]
+    },
+    "relayPass": {
+      "account": "fixture-account",
+      "pass": "eyJkZXZpY2UiOiJlNnVXWFVyMWRfUHRtMDV5cUI2ZkxBIiwic2lnbiI6IjdVa294aWpSd3NicTZRTTRrRm1WWVNsWkp6cGNZX2syTnNGR0ZLeUhOOUUiLCJhZ3JlZSI6InJBR3lJSjZHTlUtNFV5TjdYZUQwLXJFOGY4djBNNlljQVpOcFlYX3M4UXMiLCJraW5kIjoicGhvbmUiLCJhY2NvdW50IjoiZml4dHVyZS1hY2NvdW50Iiwib3duZXIiOiI1NWtUcWlqeHBENHVhMjAtdUEzNl9BIiwiaXNzdWVkQXQiOjE3NjcyMjU2MDAwMDAsImV4cGlyZXNBdCI6MTc2NzgzMDQwMDAwMH0.x_uSOa16vEwxSe8Dx9sFrZ6A4mlXzII5RU_qQNk1StUt2kTNh-NjZnSzJCipLF8DJ_TuhLKWG_1heRcuLOSEBw"
+    }
+  },
+  "wrongRole": {
+    "standing": "member",
+    "book": {
+      "v": 1,
+      "owner": "55kTqijxpD4ua20-uA36_A",
+      "members": [
+        {
+          "device": "55kTqijxpD4ua20-uA36_A",
+          "sign": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+          "agree": "zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk",
+          "name": "Fixture manager",
+          "role": "computer",
+          "v": 1,
+          "issuedAt": 1767225600000,
+          "expiresAt": 1767830400000,
+          "issuer": "55kTqijxpD4ua20-uA36_A",
+          "signature": "C7VEJCDFUajIKbfoY-NoqoaGEkadm9Ycggt0ckZex2vAg6Ve8rlZMBuSZCTw0oEk8j7ysM2Z_-6BzuINrJdhCg"
+        },
+        {
+          "device": "e6uWXUr1d_Ptm05yqB6fLA",
+          "sign": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+          "agree": "rAGyIJ6GNU-4UyN7XeD0-rE8f8v0M6YcAZNpYX_s8Qs",
+          "name": "Fixture phone",
+          "role": "server",
+          "v": 1,
+          "issuedAt": 1767225600000,
+          "expiresAt": 1767830400000,
+          "issuer": "55kTqijxpD4ua20-uA36_A",
+          "signature": "N-TEIoV1XXGlaepopDDiDbf-l2mKhDWgcoodONux-9i_W9sQ8IBF7ysafgQwscPuQED-FawNrd3gPSkyhh_lDQ"
+        }
+      ],
+      "removed": [
+        {
+          "device": "rUZ7hDEHDAGjioXOegDgIg",
+          "by": "55kTqijxpD4ua20-uA36_A",
+          "at": 1767225600000,
+          "signature": "kp4xfKXyGeakJQlOgCfNYlryTDjC09_Fw7ysE-OyNXe7PmU1wlSLN9ZKO10E5NXE45H1w7u0JVBM317vGX1cDA"
+        }
+      ]
+    },
+    "relayPass": {
+      "account": "fixture-account",
+      "pass": "eyJkZXZpY2UiOiJlNnVXWFVyMWRfUHRtMDV5cUI2ZkxBIiwic2lnbiI6IjdVa294aWpSd3NicTZRTTRrRm1WWVNsWkp6cGNZX2syTnNGR0ZLeUhOOUUiLCJhZ3JlZSI6InJBR3lJSjZHTlUtNFV5TjdYZUQwLXJFOGY4djBNNlljQVpOcFlYX3M4UXMiLCJraW5kIjoic2VydmVyIiwiYWNjb3VudCI6ImZpeHR1cmUtYWNjb3VudCIsIm93bmVyIjoiNTVrVHFpanhwRDR1YTIwLXVBMzZfQSIsImlzc3VlZEF0IjoxNzY3MjI1NjAwMDAwLCJleHBpcmVzQXQiOjE3Njc4MzA0MDAwMDB9.8TWD9hBqiBNhTetj6vjmtKZji9NrTImK41VOcrpMJp45tr6N-CggtJM53Wr6uKa3oWlDTbSaWHnAWLPty9phCw"
+    }
+  },
+  "removed": "rUZ7hDEHDAGjioXOegDgIg",
+  "revoked": {
+    "device": "e6uWXUr1d_Ptm05yqB6fLA",
+    "by": "55kTqijxpD4ua20-uA36_A",
+    "at": 1767225600001,
+    "signature": "emC3n0W0b3H12eJjugN_x5_HDt4lh_1P6XLxO_ExRdEhIZpPQAzbuSlToN92D1oUrvKG4XQng0Ssl7FKVjzGDA"
+  },
+  "mismatchedRelayPass": {
+    "account": "fixture-account",
+    "pass": "eyJkZXZpY2UiOiJlNnVXWFVyMWRfUHRtMDV5cUI2ZkxBIiwic2lnbiI6IjdVa294aWpSd3NicTZRTTRrRm1WWVNsWkp6cGNZX2syTnNGR0ZLeUhOOUUiLCJhZ3JlZSI6InJBR3lJSjZHTlUtNFV5TjdYZUQwLXJFOGY4djBNNlljQVpOcFlYX3M4UXMiLCJraW5kIjoicGhvbmUiLCJhY2NvdW50IjoiZml4dHVyZS1hY2NvdW50Iiwib3duZXIiOiI1NWtUcWlqeHBENHVhMjAtdUEzNl9BIiwiaXNzdWVkQXQiOjE3NjcyMjU2MDAwMDEsImV4cGlyZXNBdCI6MTc2NzgzMDQwMDAwMX0.5KUC7YhfUpGfhzwXvOPTRxgsiT6-LrTTCt_HvMq0_N1E9b8De5eAvbwppsVTarhuJvWFspdcf7wzWBlqh0-rDA"
+  }
+}

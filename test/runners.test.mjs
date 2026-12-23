@@ -95,6 +95,44 @@ const codex = (env = {}, options = {}) => {
 const strip = (text) => text.replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
 const screenText = (backend, task) => strip(backend.chunks.filter((chunk) => chunk.key === `codex:${task.id}`).map((chunk) => chunk.data).join('')).replace(/\s+/g, ' ')
 
+test('desktop Codex opens the saved thread and a second profile starts in its own primary terminal', { timeout: 35_000 }, async t => {
+  const folder = scratch()
+  const profile = { id: 'codex-p-' + 'd'.repeat(20), name: 'Account 2', agent: 'codex', directory: scratch() }
+  // Deliberately reuse the native ID across accounts to catch routing by ID alone.
+  const id = '01a1d400-0000-7000-8000-000000000001'
+  const chunks = []
+  const told = chunk => chunks.push(chunk)
+  const make = (home, name, output, saved = false) => codex({
+    FAKE_DAEMON_FAILS: 'shared server unavailable', CODEX_HOME: home, FAKE_HOME: home, FAKE_PROFILE: name,
+    ...(saved ? { FAKE_SAVED_CODEX: JSON.stringify({ id, folder, updatedAt: Math.floor(Date.now() / 1000) }) } : {})
+  }, { backend: { isolated: true, directTerminal: true, told: output } })
+  const first = make(scratch(), 'default', told, true)
+  const second = make(profile.directory, 'second', T.profileOutput(profile.id, told))
+  const hub = new T.RunnerHub({ backends: [first, T.profiled(second, profile)], changed() {}, shellOutput: told })
+  t.after(() => hub.dispose())
+  const saved = await hub.open('codex:' + id)
+  const started = await hub.start({ runner: profile.id, folder, prompt: 'Check the folder' })
+  assert.equal(started.key, profile.id + ':' + id)
+  for (const [view, name] of [[saved, 'default'], [started, 'second']]) {
+    assert.equal(view.screen, true)
+    assert.equal(view.terminal, true)
+    assert.equal(view.folderTerminal, undefined)
+    assert.equal(view.job, id)
+    assert.ok(view.screenId)
+    const marker = 'CODEX ' + name + ' ' + id
+    await until(() => strip(hub.terminalRead(view.key).text).includes(marker), marker)
+    await until(() => chunks.some(c => c.key === view.key && c.screen === view.screenId), 'output for ' + view.key)
+    assert.equal((await hub.open(view.key)).screenId, view.screenId)
+  }
+  assert.notEqual(saved.screenId, started.screenId)
+  assert.ok(!existsSync(first.daemonFile) && !existsSync(second.daemonFile))
+  await until(() => strip(hub.terminalRead(started.key).text).includes('Received Check the folder'), 'the first prompt')
+  assert.ok(!strip(hub.terminalRead(saved.key).text).includes('Check the folder'))
+  await hub.send(saved.key, 'Continue the saved task')
+  await until(() => strip(hub.terminalRead(saved.key).text).includes('Received Continue the saved task'), 'the saved session reply')
+  assert.ok(!strip(hub.terminalRead(started.key).text).includes('Continue the saved task'))
+})
+
 /** Another client of the shared server, as a second window of Codex is: it speaks to the server's own port. */
 async function otherClient(daemonFile) {
   const { port } = JSON.parse(readFileSync(daemonFile, 'utf8'))
@@ -176,6 +214,159 @@ test('the real process list holds this test and its parent, and a program and wh
 
 // ---- Codex ----
 
+for (const browser of [false, true]) test('a logout and different sign-in in another Codex terminal · ' + (browser ? 'pending browser' : 'idle chat'), { timeout: 30_000 }, async t => {
+  const handlers = new Map()
+  const backend = codex({ FAKE_DEVICE_LOGIN: 'switch', ...(browser ? { FAKE_ABANDONED_BROWSER: '1' } : {}) },
+    { backend: { accountChanged: () => { void hub.readAccount('codex', true) } } })
+  const hub = T.registerRunners({
+    handle: (channel, handler) => handlers.set(channel, handler), send() {}, titles: new Map(), version: '1',
+    backends: [backend],
+    loginProfile: (profile, done, cancel, selected) => T.loginToProfile(selected, profile, done, async () => {}, cancel)
+  })
+  t.after(() => hub.dispose())
+  const { key } = await hub.start({ runner: 'codex', folder: scratch(), prompt: 'Check this folder' })
+  await until(() => hub.managedView(key)?.state === 'idle', 'the first turn to finish')
+  const old = hub.managedView(key).origin
+  assert.ok(old)
+  const terminal = await otherClient(backend.daemonFile)
+  t.after(() => terminal.close())
+  assert.deepEqual((await terminal.call('account/logout')).result, {})
+  await until(() => hub.currentLogin('codex')?.state === 'signed-out', 'the terminal logout')
+  assert.equal(hub.managedView(key).accountChanged, true)
+  if (browser) {
+    await handlers.get('runners:sign-in')('codex', { profile: 'default' })
+    assert.equal((await handlers.get('runners:status')())[0].signingIn, true)
+  }
+  // The terminal sends a completion for its own login but no account/updated
+  // event after logging in, and there is no failed turn.
+  assert.ok((await terminal.call('account/login/start', { type: 'chatgptDeviceCode' })).result.loginId)
+  const next = await until(() => hub.currentLogin('codex')?.tag, 'the terminal sign-in')
+  assert.notEqual(old, next)
+  assert.equal(hub.managedView(key).accountChanged, true)
+  await assert.rejects(hub.send(key, 'blocked'), /account changed/)
+  assert.equal(await hub.continueCodexSession(key, next, async () => true), true)
+  assert.equal(hub.managedView(key).origin, next)
+  assert.equal(hub.managedView(key).accountChanged, undefined)
+  assert.deepEqual((await hub.detail(key, 'report')).log.filter(row => row.kind === 'you').map(row => row.text), ['Check this folder'])
+  if (browser) {
+    await until(() => hub.idleForRestart(), 'an abandoned browser attempt to be retired')
+    await terminal.call('account/logout')
+    await until(() => hub.currentLogin('codex')?.state === 'signed-out', 'another logout')
+    const [status] = await handlers.get('runners:status')()
+    assert.equal(status.signingIn, undefined)
+    assert.equal(status.signInFailed, undefined)
+  }
+})
+
+test('a browser launch failure is private and retrying an isolated Codex profile leaves the default account alone', { timeout: 30_000 }, async t => {
+  const folder = scratch()
+  const profile = { id:'codex-p-' + 'd'.repeat(20), name:'Second', agent:'codex', directory:folder }
+  const shared = codex({ FAKE_DEVICE_LOGIN:'same' }, { backend:{ isolated:true } })
+  const separate = T.profiled(codex({ FAKE_DEVICE_LOGIN:'switch', CODEX_HOME:folder }, { backend:{ isolated:true } }), profile)
+  const hub = new T.RunnerHub({ backends:[shared, separate], changed() {} })
+  t.after(() => hub.dispose())
+  const first = await hub.readAccount('codex', true)
+  const {key} = await hub.start({runner:profile.id, folder, prompt:'First signed-out task'})
+  await until(() => hub.managedView(key)?.signedOut, 'profile to need a login')
+  assert.equal(hub.managedView(key).origin, first.tag)
+  await assert.rejects(T.loginToProfile(hub, profile, () => assert.fail('no browser opened'),
+    async url => { throw new Error('sensitive browser error ' + url) }), error => {
+      assert.match(error.message, /Could not open Codex sign-in/)
+      assert.doesNotMatch(error.message, /sensitive|authorize|code_challenge/)
+      return true
+    })
+  const done = Promise.withResolvers()
+  await T.loginToProfile(hub, profile, done.resolve, async url => { assert.ok(T.codexCallback(url)) })
+  assert.equal(await done.promise, true)
+  const next = hub.currentLogin(profile.id).tag
+  assert.ok(next && next !== first.tag)
+  assert.equal(await hub.continueCodexSession(key, next, async (_, name) => name === 'personal@example.test'), true)
+  assert.equal(hub.managedView(key).origin, next)
+  assert.deepEqual(await hub.readAccount('codex', true), first)
+  assert.equal(hub.idleForRestart(), true)
+})
+
+for (const mode of ['same', 'switch', 'history', 'failed']) test('desktop ChatGPT browser login on the task server · ' + mode, { timeout: 30_000 }, async t => {
+  const folder = scratch()
+  const saved = { id: 'a1234567-1234-4000-8000-112233445566', folder, updatedAt: Math.floor(Date.now() / 1000) }
+  const handlers = new Map(), urls = [], confirmations = []
+  let hub, disk, consent = false
+  const profiles = new T.RunnerProfiles(folder, null, data => { disk = structuredClone(data) })
+  const backend = codex({ FAKE_DEVICE_LOGIN: mode, ...(mode === 'history' ? { FAKE_SAVED_CODEX: JSON.stringify(saved) } : {}) },
+    { backend: { accountChanged: () => { void hub.readAccount('codex', true) } } })
+  hub = T.registerRunners({
+    handle: (channel, handler) => handlers.set(channel, handler), send() {}, titles: new Map(), version: '1',
+    backends: [backend], profiles,
+    loginProfile: (profile, done, cancel, selected) => T.loginToProfile(selected, profile, done, async url => { urls.push(url) }, cancel),
+    confirmCodexSwitch: async (title, account) => { confirmations.push([title, account]); return consent }
+  })
+  t.after(() => hub.dispose())
+  const status = async () => (await handlers.get('runners:status')())[0]
+  const start = () => handlers.get('runners:sign-in')('codex', { profile: 'default' })
+  let key
+  if (mode === 'history') {
+    key = 'codex:' + saved.id
+    profiles.remember(key, 'a'.repeat(32))
+  } else if (mode !== 'failed') {
+    key = (await hub.start({runner:'codex', folder, prompt:'First signed-out task'})).key
+    await until(() => hub.managedView(key)?.signedOut, 'sign-out on the running task')
+  }
+  const old = profiles.get(key || 'unused')
+  profiles.remember('codex:another', 'a'.repeat(32))
+  assert.equal((await handlers.get('runners:status')(folder, 'codex'))[0].login.state, 'signed-out')
+  assert.equal(await start(), 'codex')
+  assert.equal(T.codexCallback(urls[0])?.port, 1455)
+  assert.equal(urls.length, 1)
+  if (mode === 'failed') {
+    await until(async () => (await status()).signInFailed, 'a visible failure')
+    assert.equal((await status()).signingIn, undefined)
+    assert.doesNotMatch(JSON.stringify(await status()), /sensitive|authUrl|loginId/)
+    await start()
+    await handlers.get('runners:cancel-codex-sign-in')('codex')
+    await until(() => hub.idleForRestart(), 'cancel releases the login')
+    assert.equal((await status()).signingIn, undefined)
+    assert.equal((await status()).signInFailed, undefined)
+    return
+  }
+  // No second CLI, manual account probe, or restart after browser approval.
+  const target = await until(async () => (await status()).login?.tag, 'confirmed app-server sign-in')
+  const task = async () => (await hub.detail(key, 'report')).task
+  const words = async () => (await hub.detail(key, 'report')).log.filter(row => row.kind === 'you').map(row => row.text)
+  const before = mode === 'history' ? [] : ['First signed-out task']
+  assert.deepEqual(await words(), before)
+  if (mode === 'same') {
+    assert.equal(target, old)
+    assert.equal((await task()).accountChanged, undefined)
+    assert.deepEqual(confirmations, [])
+  } else {
+    assert.notEqual(target, old)
+    assert.equal((await task()).accountChanged, true)
+    if (mode === 'history') await assert.rejects(hub.open(key), /account changed/)
+    else await assert.rejects(hub.send(key, 'Do not send this'), /account changed/)
+    const change = handlers.get('runners:continue-codex')
+    assert.equal(await change(key, target), false)
+    assert.equal(profiles.get(key), old)
+    assert.equal((await task()).mine, mode !== 'history')
+    assert.equal(confirmations[0][1], 'personal@example.test')
+    consent = true
+    assert.equal(await change(key, target), true)
+    assert.equal(profiles.get(key), target)
+    assert.equal(profiles.get('codex:another'), 'a'.repeat(32))
+    assert.equal(new T.RunnerProfiles(folder, disk, () => {}).get(key), target)
+    await assert.rejects(hub.sendFromPhone(key, 'Reviewed on the old account', undefined, old), /account changed/)
+    await assert.rejects(change(key, target), /account changed/)
+    assert.doesNotMatch(JSON.stringify([disk, await hub.detail(key), await status()]), /@example|code_challenge|authUrl|loginId/)
+  }
+  assert.equal((await task()).key, key)
+  assert.equal((await task()).mine, true)
+  assert.equal((await task()).signedOut, undefined)
+  assert.equal((await task()).accountChanged, undefined)
+  assert.deepEqual(await words(), before, 'neither login nor confirmation sends a turn')
+  await hub.send(key, 'Reviewed next message')
+  await until(async () => (await hub.detail(key, 'report')).log.some(row => row.kind === 'agent'), 'same thread to answer')
+  assert.deepEqual(await words(), [...before, 'Reviewed next message'])
+})
+
 for (const mode of ['signed-out', 'same', 'switch', 'terminal']) test('Codex logs in on its shared server after a failed turn · ' + mode, { timeout: 30_000 }, async t => {
   const backend = codex({ FAKE_DEVICE_LOGIN: mode })
   const hub = new T.RunnerHub({ backends: [backend], changed() {} })
@@ -213,6 +404,23 @@ for (const mode of ['signed-out', 'same', 'switch', 'terminal']) test('Codex log
     assert.equal(await hub.sendFromPhone(key, 'Reviewed retry', undefined, current.tag), 'sent')
     await until(async () => (await report()).log.some(row => row.kind === 'agent'), 'Codex to answer on the original thread')
   }
+})
+
+test('live Codex uses the same phase mapping as saved turns', { timeout: 30_000 }, async () => {
+  const backend = codex()
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: 'say ok' })
+    const events = watch(task)
+    await until(() => events.some(event => event.type === 'turn-ended'), 'the setup turn')
+    events.length = 0
+    await task.send('show updates')
+    await until(() => events.some(event => event.type === 'turn-ended'), 'the final answer')
+    assert.deepEqual(events.filter(event => event.type === 'progress' || event.type === 'message'), [
+      { type: 'progress', text: 'First update' },
+      { type: 'progress', text: 'Last update' },
+      { type: 'message', text: 'Final response' }
+    ])
+  } finally { await backend.close() }
 })
 
 test('Codex starts a task with its own approval policy, names it, and answers a plain turn', { timeout: 30_000 }, async () => {
@@ -732,6 +940,45 @@ test('a task opens as Codex’s own screen, which can be closed and opened again
   }
 })
 
+test('a Codex phone client has its own grid and draft on the same thread, and closes with the task', { timeout: 30_000 }, async () => {
+  const backend = codex()
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: 'say ok' })
+    const desktop = task.terminal
+    const id = task.screen.screenId
+    desktop.resize(141, 37)
+    const room = { cols: 52, rows: 28 }
+    await assert.rejects(task.screen.phoneScreen(() => { throw new Error('revoked') }, room), /revoked/)
+    const phone = await task.screen.phoneScreen(() => {}, room)
+    await until(() => phone.read().text.includes('FAKE CODEX SCREEN ' + task.id), 'the same thread on the phone')
+    assert.deepEqual(phone.size(), room)
+    assert.deepEqual(desktop.size(), { cols: 141, rows: 37 })
+    assert.equal(task.screen.screenId, id)
+    assert.equal(task.terminal, desktop)
+    desktop.resize(72, 36)
+    assert.deepEqual(phone.size(), room)
+    phone.write('from phone\r')
+    await until(() => phone.read().text.includes('typed: from phone'), 'the phone input')
+    assert.ok(!desktop.read().text.includes('from phone'))
+    await phone.close()
+    assert.equal(task.terminal, desktop)
+    assert.ok(desktop.program)
+    const second = await task.screen.phoneScreen(() => {}, room)
+    await task.screen.hide()
+    await until(() => !second.program && !desktop.program, 'both clients to close')
+    assert.equal(task.terminal, undefined)
+  } finally { await backend.close() }
+})
+
+test('a draining Codex server explains the temporary block and the same conversation can reconnect', { timeout: 30_000 }, async () => {
+  const backend = codex({ FAKE_DRAINING: '1' })
+  try {
+    await assert.rejects(backend.resume('old1'), /Codex is finishing running work.*conversation is saved/)
+    const task = await backend.resume('old1')
+    assert.equal(task.id, 'old1')
+  } finally { await backend.close() }
+})
+
 test('a screen that could not open says why, and the task goes on', { timeout: 30_000 }, async () => {
   const backend = codex({ FAKE_SCREEN_FAILS: 'failed to connect to the shared server' })
   try {
@@ -1069,6 +1316,26 @@ test('a Hermes command waits as a request, and only allow once lets it run', { t
   } finally {
     await backend.close()
   }
+})
+
+test('an added ACP agent updates status across tools and permissions and sends only its last answer', { timeout: 30_000 }, async () => {
+  const backend = T.addedBackend({ id: 'acp-example', name: 'Example', command: `"${process.execPath}" "${fakeHermes}" acp` }, '9.9.9')
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: 'say ok', asks: true })
+    const events = watch(task)
+    await until(() => events.some(e => e.type === 'turn-ended'), 'the initial turn')
+    events.length = 0
+    await task.send('check progress')
+    const request = await until(() => task.pending[0], 'the approval request')
+    const messages = type => events.filter(e => e.type === type).map(e => e.text)
+    assert.deepEqual(messages('progress'), ['Reviewing files', 'Running the checks'])
+    assert.deepEqual(messages('message'), [])
+    assert.doesNotMatch(JSON.stringify(events), /private thinking/)
+    task.answer(request.id, 'allow-once')
+    await until(() => events.some(e => e.type === 'turn-ended'), 'the end of the turn')
+    assert.deepEqual(messages('message'), ['Everything passed.'])
+    assert.equal(task.state, 'idle')
+  } finally { await backend.close() }
 })
 
 test('an added agent speaks ACP as Hermes does, started by the command given, under its own name', { timeout: 30_000 }, async () => {

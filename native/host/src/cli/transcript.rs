@@ -1,0 +1,363 @@
+//! Follow records from the same CLI that owns the master PTY. The reader
+//! cannot launch a CLI, write to a provider file, paste input or answer a
+//! request. Nothing is published until the original session is verified.
+use super::{AgentPort, Archive, Launch, Provider, ResumeRecord, Session, State};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::mpsc::{Receiver, TryRecvError, sync_channel},
+    time::{Duration, Instant},
+};
+
+pub(super) mod claude;
+mod hermes;
+mod jsonl;
+mod merge;
+mod owner;
+mod part;
+#[cfg(feature = "geni-api")]
+pub(super) mod review;
+#[cfg(test)]
+mod tests;
+mod turn;
+mod work;
+pub(super) use hermes::{database as hermes_database, identify as hermes_thread};
+pub(super) use jsonl::{codex_ends, codex_request};
+use merge::Message;
+pub(super) use merge::Progress;
+pub(super) use owner::thread as codex_thread;
+pub(crate) use part::Older;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Cursor {
+    key: String,
+    offset: u64,
+    anchor: String,
+    skip: bool,
+    paginated: bool,
+    #[cfg(feature = "geni-api")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<review::End>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hermes_id: Option<String>,
+}
+
+impl Cursor {
+    fn bind(&mut self, source: &ResumeRecord) -> Result<()> {
+        // UI preferences may change at exit. They are checked on every read
+        // but should not invalidate the record boundary of the original file.
+        let material = serde_json::to_vec(&(
+            source.binding.provider,
+            &source.binding.id,
+            &source.folder,
+            &source.thread,
+        ))?;
+        let key = format!("{:x}", Sha256::digest(material));
+        ensure!(
+            self.key.is_empty() || self.key == key,
+            "The original conversation changed"
+        );
+        self.key = key;
+        Ok(())
+    }
+}
+
+impl Archive {
+    pub(super) fn original_hermes_thread(&self, source: &ResumeRecord) -> Result<String> {
+        hermes::verify(source, &self.progress.cursor)
+    }
+    // The first part of a staged Electron rollout is already present in
+    // the imported archive. Native checkpoints need their public rows
+    // restored from the beginning, after the verified metadata record.
+    pub(super) fn load_codex_history(
+        &mut self,
+        file: &std::path::Path,
+        offset: u64,
+        paginated: bool,
+        delivered: Vec<crate::codex::DeliveredImages>,
+    ) -> Result<()> {
+        let source = self
+            .resume
+            .as_ref()
+            .context("Missing Codex session")?
+            .clone();
+        let mut stream = std::fs::File::open(file)?;
+        let length = stream.metadata()?.len();
+        ensure!(offset <= length, "The saved Codex session was shortened");
+        let mut cursor = Cursor {
+            paginated,
+            offset,
+            anchor: jsonl::anchor(&mut stream, offset)?,
+            ..Default::default()
+        };
+        cursor.bind(&source)?;
+        // Use the same public-message parser as live sessions. Input paths,
+        // tool payloads and system messages stay out of the recovered chat.
+        let mut read = Read {
+            source,
+            cursor,
+            messages: Vec::new(),
+            more: false,
+            until: None,
+        };
+        let mut pictures = std::collections::BTreeMap::new();
+        while read.cursor.offset < length {
+            let previous = read.cursor.offset;
+            jsonl::append(&mut read, &mut stream)?;
+            for message in &read.messages {
+                if message.user
+                    && let Some(id) = &message.source_id
+                    && let Some(row) = delivered.iter().find(|row| &row.message == id)
+                {
+                    pictures.insert(message.card_id(), row.images.clone());
+                }
+            }
+            self.merge(std::mem::take(&mut read.messages));
+            ensure!(
+                read.cursor.offset > previous && read.cursor.offset <= length,
+                "The saved Codex session changed or has an incomplete record"
+            );
+        }
+        for card in &mut self.messages {
+            if card.user
+                && let Some(images) = pictures.remove(&card.id)
+            {
+                card.images = images;
+            }
+        }
+        self.progress.cursor = read.cursor;
+        Ok(())
+    }
+
+    // A copied Claude transcript was already imported and matched by UUID.
+    // Start at the end of that copy before Claude can append to the file.
+    pub(super) fn continue_copy(&mut self, record: ResumeRecord) -> Result<()> {
+        if let Some(old) = self.resume.as_ref() {
+            ensure!(
+                old.same_thread(&record),
+                "The original Claude thread changed"
+            );
+        }
+        if self.progress.cursor.key.is_empty() {
+            let mut file = std::fs::File::open(record.file()?)?;
+            let offset = file.metadata()?.len();
+            self.progress.cursor.bind(&record)?;
+            self.progress.cursor.offset = offset;
+            self.progress.cursor.anchor = jsonl::anchor(&mut file, offset)?;
+        }
+        self.resume = Some(record);
+        Ok(())
+    }
+}
+
+pub(super) fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+struct Read {
+    source: ResumeRecord,
+    cursor: Cursor,
+    messages: Vec<Message>,
+    more: bool,
+    /// Leave out the records that begin here or later.
+    until: Option<u64>,
+}
+
+impl Read {
+    fn next(session: &Session, source: ResumeRecord, mut cursor: Cursor) -> Result<Self> {
+        if cursor.key.is_empty() {
+            source.verify(session)?;
+        } else {
+            source.check(session)?;
+        }
+        cursor.bind(&source)?;
+        let mut read = Self {
+            source,
+            cursor,
+            messages: Vec::new(),
+            more: false,
+            until: None,
+        };
+        match read.source.binding.provider {
+            Provider::Hermes => hermes::read(&mut read)?,
+            Provider::Claude | Provider::Codex => jsonl::read(&mut read)?,
+        }
+        read.source.check(session)?;
+        Ok(read)
+    }
+}
+
+impl Launch {
+    fn active(&self, pid: u32) -> Option<ResumeRecord> {
+        match self {
+            Self::Codex(launch) => launch.active(pid),
+            Self::Hermes(launch) => launch.active(),
+        }
+    }
+
+    fn at_exit(&self, port: &AgentPort) -> Option<ResumeRecord> {
+        let tail = port.successful_exit_tail()?;
+        match self {
+            Self::Codex(launch) => launch.resolve(&tail, port.activity().1),
+            Self::Hermes(launch) => launch.resolve(&tail),
+        }
+    }
+}
+
+impl ResumeRecord {
+    fn same_thread(&self, other: &Self) -> bool {
+        self.folder == other.folder
+            && self.binding.id == other.binding.id
+            && self.binding.provider == other.binding.provider
+            && (self.thread == other.thread
+                || (self.binding.provider == Provider::Hermes
+                    && other.thread.starts_with("local-")
+                    && other.thread.len() == 22
+                    && self.thread.starts_with(&other.thread)))
+            && self.rollout == other.rollout
+            && self.original_header == other.original_header
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Follower {
+    pending: Option<Receiver<Result<Read>>>,
+    last: Option<(Instant, u64)>,
+    finished: bool,
+    #[cfg(feature = "geni-api")]
+    verified: bool,
+    pub(super) line: Option<String>,
+}
+
+impl State {
+    pub(super) fn follow(&mut self, port: &AgentPort, revision: u64) {
+        if self.follow.finished || port.ended() {
+            return;
+        }
+        if let Some(reader) = self.follow.pending.as_ref() {
+            let result = match reader.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => None,
+                Ok(result) => result.ok(),
+            };
+            self.follow.pending = None;
+            if let Some(read) = result
+                && !port.ended()
+            {
+                let more = read.more;
+                if self.accept(read).is_ok() {
+                    if more {
+                        self.follow.last = None;
+                    }
+                    #[cfg(feature = "geni-api")]
+                    {
+                        self.follow.verified = !more;
+                    }
+                }
+            }
+        }
+        if let Some((last, previous)) = self.follow.last {
+            let busy = previous != revision
+                || self.last_sent == Some(revision)
+                || self.status == super::prompt::Prompt::Working;
+            let interval = if busy {
+                Duration::from_millis(400)
+            } else {
+                Duration::from_secs(3)
+            };
+            if last.elapsed() < interval {
+                return;
+            }
+        }
+        let known = self.archive.resume.clone();
+        if known.is_none() && self.launch.is_none() {
+            return;
+        }
+        let launch = self.launch.clone();
+        let cursor = self.archive.progress.cursor.clone();
+        let session = self.archive.session.clone();
+        let (tx, rx) = sync_channel(1);
+        self.follow.last = Some((Instant::now(), revision));
+        #[cfg(feature = "geni-api")]
+        {
+            self.follow.verified = false;
+        }
+        // Slow disks, a busy SQLite store and writer-lock lookup must not
+        // block terminal keystrokes, shell switching or draft updates.
+        let task = std::thread::Builder::new()
+            .name("togle-cli-history".into())
+            .spawn(move || {
+                let record = known.or_else(|| launch?.active(session.pid));
+                let result = record
+                    .context("No verified conversation yet")
+                    .and_then(|record| Read::next(&session, record, cursor));
+                let _ = tx.send(result);
+            });
+        if task.is_ok() {
+            self.follow.pending = Some(rx);
+        }
+    }
+
+    fn accept(&mut self, read: Read) -> Result<()> {
+        let current = self.archive.resume.as_ref();
+        ensure!(
+            current.is_none_or(|known| known.same_thread(&read.source)),
+            "Unexpected CLI thread"
+        );
+        if current == Some(&read.source) && read.messages.is_empty() {
+            // Pure tool output or a heartbeat does not dirty the saved chat.
+            // Restarting from the previous checkpoint will skip it again.
+            self.archive.progress.cursor = read.cursor;
+            return Ok(());
+        }
+        let mut next = self.archive.clone();
+        next.resume = Some(read.source);
+        let update = next.merge(read.messages);
+        next.progress.cursor = read.cursor;
+        self.replace(next)?;
+        update.apply(&mut self.follow.line);
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self, port: &AgentPort) {
+        if self.follow.finished || !port.ended() {
+            return;
+        }
+        self.follow.finished = true;
+        self.follow.line = None;
+        self.follow.pending = None;
+        // The verified, full ID takes precedence over an abbreviated exit
+        // summary. Recheck preferences at exit only for that very same ID.
+        let mut source = self.archive.resume.clone();
+        if let Some(mut resolved) = self.launch.take().and_then(|launch| launch.at_exit(port))
+            && source
+                .as_ref()
+                .is_none_or(|record| record.same_thread(&resolved))
+        {
+            if let Some(record) = &source {
+                resolved.thread.clone_from(&record.thread);
+            }
+            source = Some(resolved);
+        }
+        let Some(source) = source else { return };
+        // A short-lived CLI can finish before the first poll. Read its last
+        // complete records exactly once even if no Chat tab was ever open.
+        if let Ok(read) = Read::next(
+            &self.archive.session,
+            source.clone(),
+            self.archive.progress.cursor.clone(),
+        ) {
+            let _ = self.accept(read);
+        } else if self.archive.resume.as_ref() != Some(&source) {
+            // Keep a confirmed exit handoff even on versions without a
+            // supported transcript, or if the provider database is busy.
+            let mut next = self.archive.clone();
+            next.resume = Some(source);
+            let _ = self.replace(next);
+        }
+    }
+}

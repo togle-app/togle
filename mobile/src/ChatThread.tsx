@@ -8,6 +8,7 @@ import type { ChatAttachment } from '../../src/shared/remote-attachments';
 import { ChatText } from './ChatText';
 import { Icon, DeliveryTicks } from './icons';
 import { Appear } from './motion';
+import { StickyTurn, type TurnPin } from './StickyTurn';
 import type { PhoneActivity, PhoneReceipt } from './phone-report';
 import { activityKey, type SentMessage } from './sent';
 import { Button, useTheme } from './ui';
@@ -139,41 +140,39 @@ function YouCard({
   const { colors, s } = useTheme();
   const time = timeOf(at);
   const uncertain = delivery === 'failed' && checkTerminal(problem);
+  const [showQuote, setShowQuote] = useState(false);
   return (
     <View
       testID="chat-prompt"
-      accessibilityHint={time || undefined}
-      accessibilityLabel={delivery === 'delivered' ? remoteDeliveryLabel.delivered : undefined}
       style={[
         styles.prompt,
-        { backgroundColor: uncertain ? colors.surface : colors.tint },
-        delivery === 'failed' && { borderWidth: 1, borderColor: uncertain ? colors.wait : colors.danger },
+        delivery === 'failed' && styles.failed,
+        { backgroundColor: uncertain ? colors.surface : colors.tint, borderColor: colors.line,
+          borderLeftColor: uncertain ? colors.wait : delivery === 'failed' ? colors.danger : colors.accent },
       ]}
     >
-      {(queued || delivery === 'sending' || delivery === 'sent' || delivery === 'failed') && (
-        <View style={styles.meta}>
-          {!!time && <Text style={s.meta}>{time}</Text>}
-          <View style={styles.receipt}>
-            {delivery === 'failed' ? (
-              <Text
-                accessibilityLiveRegion="polite"
-                style={[s.small, { color: uncertain ? colors.wait : colors.danger }]}
-              >
-                {remoteDeliveryLabel.unconfirmed}
-              </Text>
-            ) : (
-              queued ? <Text style={s.meta}>Queued</Text> : <DeliveryTicks state={delivery} />
-            )}
-          </View>
+      <View style={styles.meta}>
+        <Text style={[s.small, { color: uncertain ? colors.wait : colors.accent }]}>You</Text>
+        {!!time && <Text style={s.meta}>{time}</Text>}
+        <View style={styles.receipt}>
+          {delivery === 'failed' ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[s.small, { color: uncertain ? colors.wait : colors.danger }]}
+            >
+              {remoteDeliveryLabel.unconfirmed}
+            </Text>
+          ) : (
+            queued ? <Text style={s.meta}>Queued</Text> : <DeliveryTicks state={delivery} />
+          )}
         </View>
-      )}
+      </View>
       {!!quote && (
-        <Text
-          selectable
-          style={[s.secondary, styles.quoted, { borderColor: colors.line }]}
-        >
-          {quote}
-        </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={showQuote ? 'Collapse quoted text' : 'Show quoted text'}
+          accessibilityState={{ expanded: showQuote }} onPress={() => setShowQuote(value => !value)}>
+          <Text selectable={showQuote} numberOfLines={showQuote ? undefined : 2}
+            style={[s.meta, styles.quoted, { borderColor: colors.line }]}>{quote}</Text>
+        </Pressable>
       )}
       {!!text && <ChatText text={text} prompt />}
       {!!attachments?.length && (
@@ -276,7 +275,7 @@ const Message = memo(function HostMessage({ entry, agent, answer, onQuote, openP
     );
   }
   return (
-    <View testID="chat-agent" style={styles.reply} accessibilityHint={agent}>
+    <View testID="chat-agent" style={[styles.reply,{backgroundColor:colors.raised}]} accessibilityHint={agent}>
       <ChatText text={entry.text} />
       {!!answer && (
         <Pressable accessibilityRole="button" accessibilityLabel="Message options"
@@ -293,6 +292,7 @@ const Message = memo(function HostMessage({ entry, agent, answer, onQuote, openP
 });
 
 type HistoryProps = {
+  pin?: TurnPin;
   activity: PhoneActivity[];
   answers: Answer[];
   agent?: string;
@@ -303,10 +303,12 @@ type ThreadItem = {
   key: string;
   yours: boolean;
   moves: boolean;
+  heading?: { summary: string; delivery: PhoneReceipt | 'sending' };
   node: React.ReactNode;
 };
 
 const History = memo(function HostConversation({
+  pin,
   activity,
   answers,
   agent,
@@ -320,6 +322,7 @@ const History = memo(function HostConversation({
     for (const answer of receipts.get(position) ?? []) {
       items.push({
         key: 'answer:' + answer.request,
+        heading: { summary: answer.choice, delivery: answer.phase === 'sending' ? 'sending' : 'sent' },
         yours: true,
         moves: true,
         node: (
@@ -359,21 +362,27 @@ const History = memo(function HostConversation({
       while (activity[end]?.kind === 'agent' && !receipts.has(end)) end++;
       answer = activity.slice(index, end).map(part => part.text).join('\n\n');
     }
+    const message = <Message entry={entry} agent={agent} answer={answer} onQuote={onQuote}
+      openPicture={openPicture} inlinePictures={entry.attachments?.length ? inlinePictures : undefined} />;
     items.push({
       key: entry.id === undefined ? 'at:' + index : activityKey(entry),
       yours: entry.kind === 'you',
       moves: entry.kind !== 'you',
-      node: <Message entry={entry} agent={agent} answer={answer} onQuote={onQuote}
-        openPicture={openPicture} inlinePictures={entry.attachments?.length ? inlinePictures : undefined} />,
+      heading: entry.kind === 'you' && !entry.queued ? {
+        summary: (splitQuote(entry.text)?.reply ?? entry.text).replace(/\s+/g, ' ').trim() || entry.attachments?.[0]?.name || '',
+        delivery: entry.delivery ?? 'sent',
+      } : undefined,
+      node: message,
     });
   });
   addActivity();
   addAnswers(activity.length);
-  return <ThreadRows items={items} hasActivity={activity.length > 0} />;
+  return <ThreadRows pin={pin} items={items} hasActivity={activity.length > 0} />;
 });
 
 /** Keep host rows independent of the composer and of retry handlers for messages from this phone. */
 export function ChatThread({
+  pin,
   activity,
   answers,
   agent,
@@ -394,8 +403,11 @@ export function ChatThread({
   useEffect(() => {
     if (!loadPicture) setPicture(undefined);
   }, [loadPicture]);
-  const outgoing = (sent ?? []).map(message => ({
+  const outgoing: ThreadItem[] = (sent ?? []).map(message => ({
     key: 'sent:' + message.id,
+    heading: message.phase === 'sending' || message.phase === 'sent'
+      ? { summary: message.text.replace(/\s+/g, ' ').trim(), delivery: message.phase }
+      : undefined,
     yours: true,
     moves: true,
     node: (
@@ -418,8 +430,8 @@ export function ChatThread({
     activity.length > 0 || answers.some(answer => answer.phase !== 'failed');
   return (
     <>
-      <History activity={activity} answers={answers} agent={agent} onQuote={onQuote} openPicture={loadPicture ? setPicture : undefined} inlinePictures={inline} />
-      <ThreadRows items={outgoing} followsHistory={hasHistory} />
+      <History pin={pin} activity={activity} answers={answers} agent={agent} onQuote={onQuote} openPicture={loadPicture ? setPicture : undefined} inlinePictures={inline} />
+      <ThreadRows pin={pin} items={outgoing} followsHistory={hasHistory} />
       {picture?.picture && loadPicture && (
         <PicturePreview key={picture.picture} name={picture.name} id={picture.picture}
           preview={inline?.get(picture.picture) ?? undefined}
@@ -480,11 +492,13 @@ function PicturePreview({ name, id, preview, pending, loadPicture, close }: {
 }
 
 function ThreadRows({
+  pin,
   items,
   hasActivity = false,
   followsHistory = false,
 }: {
   items: ThreadItem[];
+  pin?: TurnPin;
   hasActivity?: boolean;
   followsHistory?: boolean;
 }) {
@@ -511,37 +525,39 @@ function ThreadRows({
     for (const key of [...decided.keys()])
       if (!shown.has(key)) decided.delete(key);
   });
-  return (
-    <>
-      {items.map((item, index) => {
-        const turn = item.yours && (followsHistory || index > 0) && (
-          <View style={styles.turn} />
-        );
-        return settles(item) ? (
-          <Appear key={item.key} rise={item.yours ? 14 : 6}>
-            {turn}
-            {item.node}
-          </Appear>
-        ) : (
-          <React.Fragment key={item.key}>
-            {turn}
-            {item.node}
-          </React.Fragment>
-        );
-      })}
-    </>
-  );
+  const row = (item: ThreadItem) => settles(item)
+    ? <Appear key={item.key} rise={item.yours ? 14 : 6}>{item.node}</Appear>
+    : <React.Fragment key={item.key}>{item.node}</React.Fragment>;
+  const content: React.ReactNode[] = [];
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.yours && (followsHistory || index > 0))
+      content.push(<View key={'space:' + item.key} style={styles.turn} />);
+    if (!pin || !item.heading) {
+      content.push(row(item));
+      continue;
+    }
+    const replies: React.ReactNode[] = [];
+    while (index + 1 < items.length && !items[index + 1].yours) replies.push(row(items[++index]));
+    content.push(
+      <StickyTurn key={item.key} pin={pin} heading={row(item)} summary={item.heading.summary}
+        receipt={<DeliveryTicks state={item.heading.delivery} />}>
+        {replies}
+      </StickyTurn>,
+    );
+  }
+  return <>{content}</>;
 }
 
 const styles = StyleSheet.create({
+  failed: { borderWidth: 1, borderLeftWidth: 3 },
   prompt: {
     alignSelf: 'flex-end',
-    maxWidth: '87%',
-    borderRadius: 16,
-    borderBottomRightRadius: 4,
+    maxWidth: '93%',
+    borderRadius: 18,
     gap: 4,
     paddingVertical: 9,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
   },
   meta: {
     flexDirection: 'row',
@@ -555,8 +571,9 @@ const styles = StyleSheet.create({
   attachments: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 },
   pictureThumb: { width: 192, maxWidth: '100%', height: 112, borderWidth: 1, borderRadius: 7, overflow: 'hidden' },
   pictureThumbImage: { width: '100%', height: '100%' },
-  reply: { gap: 6, paddingTop: 12, paddingBottom: 6, paddingRight: 32 },
-  more: { position: 'absolute', top: 4, right: -7, width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  reply: { alignSelf: 'flex-start', maxWidth: '96%', borderRadius: 18, gap: 6,
+    paddingVertical: 11, paddingLeft: 13, paddingRight: 38 },
+  more: { position: 'absolute', top: 2, right: 0, width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   replyActions: { alignSelf: 'flex-end', borderRadius: 10, borderWidth: 1, paddingHorizontal: 12,
     flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginRight: -30 },
   replyAction: { minWidth: 48, minHeight: 40, alignItems: 'center', justifyContent: 'center' },

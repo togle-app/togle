@@ -10,7 +10,7 @@ export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/share
 
 export type Request = RemoteRequest;
 
-export type Task = Pick<RemoteTask, 'state' | 'setup' | 'waitingOn' | 'background' | 'panes' | 'yolo'> & {
+export type Task = Pick<RemoteTask, 'state' | 'setup' | 'turnOver' | 'waitingOn' | 'waitingFor' | 'background' | 'panes' | 'yolo'> & {
   key: string;
   title: string;
   agent: string;

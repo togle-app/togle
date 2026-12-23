@@ -1,0 +1,248 @@
+//! The owning agent is fixed for the lifetime of this PTY. Intercept keys at
+//! the host so a phone, desktop or a change of input owner sees the same line.
+//! Project shells, sign-in PTYs and Chat delivery never use this path.
+mod encoding;
+mod line;
+mod screen;
+#[cfg(test)]
+mod tests;
+
+use line::Line;
+use screen::Editor;
+use togle_session::{Frame, Provider};
+
+const CLEAR_LINE: &[u8] = b"\x05\x15"; // End, then erase back to the start.
+const NAVIGATION: &str =
+    "This terminal stays on its agent session. Choose another session in Agents.";
+
+const FINISH: &[&str] = &["exit", "quit"];
+const CHANGE: &[&str] = &["resume", "fork"];
+const CLAUDE: &[&str] = &["continue", "clear", "branch"];
+const CODEX: &[&str] = &[
+    "agents",
+    "agent",
+    "new",
+    "clear",
+    "worktree",
+    "subagents",
+    "side",
+    "btw",
+];
+const HERMES: &[&str] = &["sessions", "new", "reset"];
+
+fn possible_name(word: &[u8]) -> bool {
+    [FINISH, CHANGE, CLAUDE, CODEX, HERMES]
+        .into_iter()
+        .flatten()
+        .any(|name| name.as_bytes().starts_with(word))
+}
+
+fn blocked(provider: Provider, text: &str) -> Option<String> {
+    let word = text.split_whitespace().next()?.strip_prefix('/')?;
+    if word.len() > 12 {
+        return None;
+    }
+    let name = word.to_ascii_lowercase();
+    let commands = match provider {
+        Provider::Claude => CLAUDE,
+        Provider::Codex => CODEX,
+        Provider::Hermes => HERMES,
+    };
+    if FINISH.contains(&name.as_str()) {
+        Some(format!(
+            "/{name} would close this session. Use Finish session on the host."
+        ))
+    } else if CHANGE.contains(&name.as_str()) || commands.contains(&name.as_str()) {
+        Some(format!(
+            "/{name} would change this conversation. Choose another session in Agents."
+        ))
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Keys {
+    line: Line,
+    paste: bool,
+    partial: Vec<u8>,
+    forwarded_escape: bool,
+    // The CLI can still show the last character for several input packets
+    // after we deleted it. Do not let Ctrl+D or Left act on an empty editor.
+    cleared: bool,
+}
+
+pub(super) struct Filtered {
+    pub bytes: Vec<u8>,
+    pub notice: Option<String>,
+    pub editing: Option<bool>,
+}
+
+impl Keys {
+    pub fn filter(
+        &mut self,
+        provider: Provider,
+        bytes: &[u8],
+        read: impl FnOnce() -> Option<Frame>,
+    ) -> Filtered {
+        let view = std::cell::LazyCell::new(|| {
+            read()
+                .as_ref()
+                .map(|frame| Editor::read(frame, provider))
+                .unwrap_or_default()
+        });
+        let mut output = Filtered {
+            bytes: Vec::with_capacity(bytes.len()),
+            notice: None,
+            editing: None,
+        };
+        let mut prefix = std::mem::take(&mut self.partial);
+        let mut skip = usize::from(std::mem::take(&mut self.forwarded_escape));
+        let mut rest = if prefix.is_empty() {
+            bytes
+        } else {
+            prefix.extend_from_slice(bytes);
+            &prefix
+        };
+        let mut fresh = self.line.empty() && !self.paste;
+        let mut line_start = 0;
+        while !rest.is_empty() {
+            let Some(len) = key_length(rest) else {
+                // A lone Escape must interrupt immediately. Keep the prefix
+                // only for recognizing a split cursor key or paste marker.
+                if rest == b"\x1b" {
+                    output.bytes.push(27);
+                }
+                self.forwarded_escape = skip != 0 || rest == b"\x1b";
+                self.partial.extend_from_slice(rest);
+                break;
+            };
+            let (key, remaining) = rest.split_at(len);
+            rest = remaining;
+            let forward = &key[skip..];
+            skip = 0;
+            // Only the classifier sees canonical keys. 'forward' still
+            // points to the caller's report, even if it spans two reads.
+            let decoded = if self.paste {
+                None
+            } else {
+                encoding::editor_key(key).map(|b| [b])
+            };
+            let key = decoded.as_ref().map_or(key, |byte| byte.as_slice());
+            match key {
+                b"\x1b[201~" => self.paste = false,
+                _ if self.paste => {
+                    self.cleared = false;
+                    for byte in key {
+                        self.line.push(*byte);
+                    }
+                    output.editing = Some(true);
+                }
+                b"\x1b[200~" => self.paste = true,
+                b"\x18" | b"\x1f" if provider == Provider::Codex => {
+                    output.notice = Some(NAVIGATION.to_owned());
+                    continue;
+                }
+                b"\x04" if self.line.empty() && (self.cleared || view.empty()) => {
+                    output.notice = Some(NAVIGATION.to_owned());
+                    continue;
+                }
+                _ if plain_left(key)
+                    && provider != Provider::Hermes
+                    && self.line.empty()
+                    && (self.cleared || view.empty()) =>
+                {
+                    output.notice = Some(NAVIGATION.to_owned());
+                    continue;
+                }
+                b"\r" | b"\n" => {
+                    let caught = [
+                        &view.prompt[..],
+                        self.line.text(),
+                        view.highlighted.as_deref().unwrap_or_default(),
+                    ]
+                    .into_iter()
+                    .find_map(|line| blocked(provider, line));
+                    self.line = Line::default();
+                    self.cleared = true;
+                    output.editing = Some(false);
+                    if let Some(note) = caught {
+                        // Do not leave a second Enter (CRLF, phone key burst)
+                        // to submit an approval or a blank line afterwards.
+                        if fresh && !view.prompt.starts_with('/') {
+                            output.bytes.truncate(line_start);
+                        } else {
+                            output.bytes.extend_from_slice(CLEAR_LINE);
+                        }
+                        output.notice = Some(note);
+                        break;
+                    }
+                    line_start = output.bytes.len() + forward.len();
+                    fresh = true;
+                }
+                b"\x03" if self.line.empty() && view.idle => {
+                    output.notice = Some(
+                        "The agent is idle. Use Finish session on the host to close it.".into(),
+                    );
+                    continue;
+                }
+                b"\x03" => {
+                    self.line = Line::default();
+                    self.cleared = true;
+                    output.editing = Some(false);
+                    line_start = output.bytes.len() + forward.len();
+                    fresh = true;
+                }
+                // The editor itself now owns a recalled or completed line.
+                b"\x1b[A" | b"\x1bOA" | b"\x1b[B" | b"\x1bOB" | b"\x10" | b"\x0e" | b"\x12"
+                | b"\t" => self.cleared = false,
+                _ if plain_left(key) => self.line.left(),
+                [byte @ (0x20..=0x7e | 0x80..=0xff)] => {
+                    self.cleared = false;
+                    self.line.push(*byte);
+                    output.editing = Some(true);
+                }
+                _ => {
+                    if self.line.edit(key) {
+                        output.editing = Some(!self.line.empty());
+                        if self.line.empty() {
+                            self.cleared = true;
+                            line_start = output.bytes.len() + forward.len();
+                            fresh = true;
+                        }
+                    }
+                }
+            }
+            output.bytes.extend_from_slice(forward);
+        }
+        output
+    }
+}
+
+fn plain_left(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"\x1bOD" | b"\x1b[D" | b"\x1b[1D" | b"\x1b[1;1D" | b"\x1b[1;1:1D" | b"\x1b[1;1:2D"
+    )
+}
+
+// Consume one byte or escape sequence. Mouse reports, cursor-position
+// replies and focus events are forwarded intact without changing the line.
+fn key_length(bytes: &[u8]) -> Option<usize> {
+    match bytes {
+        [27] | [27, b'O'] => None,
+        [27, b'O', 0x20..=0x7e, ..] => Some(3),
+        [27, b'[', b'M', ..] => (bytes.len() >= 6).then_some(6),
+        [27, b'[', tail @ ..] => {
+            for (index, byte) in tail.iter().take(64).enumerate() {
+                match byte {
+                    0x40..=0x7e => return Some(index + 3),
+                    0x20..=0x3f => {}
+                    _ => return Some(index + 2),
+                }
+            }
+            (tail.len() >= 64).then_some(66)
+        }
+        _ => Some(1),
+    }
+}

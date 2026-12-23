@@ -19,6 +19,12 @@ test('live Codex follow-ups stay open individually and Terminal answers read as 
   const turn = { id: 'turn', status: 'inProgress', items: [request] }
   const pending = () => T.pendingCodexQuestions([turn])
   const [server, phone] = pending()
+  request.text = 'Which VPS?\n\nWhich phone?\n- Android\n- iPhone'
+  assert.equal(T.codexEntries([turn], undefined, new Set([server.id, phone.id])).length, 0)
+  assert.equal(T.codexEntries([turn], undefined, new Set([phone.id]))[0].text, 'Which VPS?')
+  assert.equal(T.codexEntries([turn])[0].text, request.text, 'the original text remains in history')
+  request.text = 'A separate update about the phone.'
+  assert.equal(T.codexEntries([turn], undefined, new Set([phone.id]))[0].text, request.text)
   assert.deepEqual(server, { id: '["request_user_input_async","call_123",0]', title: 'Which VPS?', options: [] })
   assert.deepEqual(phone.options, ['Android', 'iPhone'])
   turn.items.push({ type: 'commandExecution', command: 'work continues' })
@@ -38,7 +44,13 @@ test('live Codex follow-ups stay open individually and Terminal answers read as 
   const entries = T.codexEntries([{ ...turn, items: [user('<send_user_message_question_reply>' + JSON.stringify(combined) + '</send_user_message_question_reply>')] }])
   assert.equal(entries.length, 2)
   assert.notEqual(entries[0].id, entries[1].id)
+  turn.status = 'interrupted'
+  assert.deepEqual(pending(), [], 'history alone cannot resurrect a stale request')
+  assert.deepEqual(T.pendingCodexQuestions([turn], 1), [phone], 'the live editor confirms the outstanding question')
+  assert.deepEqual(T.pendingCodexQuestions([turn], 2), [], 'the saved turn has to match the live count')
+  assert.deepEqual(T.pendingCodexQuestions([{ status: 'inProgress', items: [] }, turn], 1), [], 'older prompts stay closed')
   turn.status = 'completed'
+  assert.deepEqual(T.pendingCodexQuestions([turn], 1), [])
   assert.deepEqual(pending(), [], 'completed turns do not reopen their questions')
   turn.status = 'inProgress'
   turn.items.push(user('Here is another task'))

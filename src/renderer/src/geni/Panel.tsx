@@ -1,10 +1,12 @@
+import { chatTurns } from '@shared/chat-turns'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type GeniMessage, type GeniProposal, GENI_TEXT_LIMIT } from '@shared/geni'
+import { chatNotices, type ChatNotice } from '@shared/geni-notices'
 import { shortcutItems } from '@shared/geni-client'
 import { assistantName, workModel } from '@shared/geni-presence'
 import { progressRows } from '@shared/geni-logic'
 import { proposalLabel } from '@shared/geni-review'
-import { places } from '@shared/geni-navigation'
+import { messageDestination, places } from '@shared/geni-navigation'
 import { calendarLabel, clock } from '@shared/calendar'
 import { authorizedSources, meetingSources, sourceCount, sourceFilterFor, type SourceFilter, type MeetingSource } from '@shared/meeting-sources'
 import { SourcesSheet } from '../MeetingSources'
@@ -15,12 +17,14 @@ import { useAccounts, useKeyConnectionsRead } from '../Accounts'
 import { Markdown } from '../Markdown'
 import { isQuestion, useGeni } from './desktop'
 import { Copy, GeniMark, Links, ToolButton } from './Common'
+import { NoticeList } from './NoticeList'
 import { SuggestedReply } from './Live'
 
 function ChatRow({ row }: { row: GeniMessage }) {
   const { client, openTask, view, state, nav } = useGeni()
   const mine = row.role === 'user'
   const readOnly = !!view?.paused
+  const target = !readOnly && messageDestination(row)
   const service = !readOnly && serviceReport(row.serviceRun, view!)
   const report = !readOnly && progressRows(row, view!.sessions)
   const [all, expand] = useState(false)
@@ -84,8 +88,9 @@ function ChatRow({ row }: { row: GeniMessage }) {
         nav.follow({page:'inbox',member:member.id,thread:run.findings?.find(f => f.thread)?.thread})
       }}>Chat with {member.role} agent</button>
     })()}
-    {!readOnly && row.place && <button className="link" onClick={() => client.show(row.place!)}>
-      Open {places[row.place]} <Icon name="geniExternal" size={13} /></button>}
+    {target && target.screen !== nav.visible && <button type="button" className="link" disabled={state.offline || state.busy}
+      onClick={() => client.show(target.screen, row.epoch === view?.epoch ? target.draft : undefined)}>
+      Open {places[target.screen]} <Icon name="geniExternal" size={13} /></button>}
     {!readOnly && (!row.goalId || row.goalId === view?.goal?.id) && !!row.proposals?.length &&
       <div className="g-actions">{row.proposals.map((p, i) => {
         const target = row.goalId && p.kind === 'session' && view?.sessions.find(s => s.id === p.decision.id)
@@ -122,15 +127,18 @@ function Conversation({live=false}: {live?:boolean}) {
   const { state } = useGeni()
   if (!live && !state.messages.length && !state.pending) return null
   const rows = live ? state.messages.filter(m => m.phase === 'live') : state.messages
+  const turns = chatTurns(rows, row => row.role === 'user')
   return <div className="g-thread" role="log" aria-label={live ? 'Meeting conversation' : 'Conversation'}>
     {live && <LiveIntro before={state.messages.filter(m => !m.phase)} />}
-    {rows.map(m => <ChatRow key={m.id} row={m} />)}
-    {state.pending && <>
+    {turns.map(turn => <div className="g-chat-turn" key={turn[0].id}>
+      {turn.map(m => <ChatRow key={m.id} row={m} />)}
+    </div>)}
+    {state.pending && <div className="g-chat-turn">
       <article className="g-message mine"><p className="g-body">{state.pending.text}</p></article>
       {state.pending.answer && <article className="g-message"><div role="status" className="g-body g-response">
         <Markdown text={state.pending.answer} streaming />
       </div></article>}
-    </>}
+    </div>}
   </div>
 }
 
@@ -379,10 +387,23 @@ function Offline() {
   return <ConnectAI/>
 }
 
+function Notices({ rows }: { rows: ChatNotice[] }) {
+  const { client, openTask } = useGeni()
+  const review = (row: ChatNotice) => {
+    if (row.kind === 'session') {
+      const { id, requests } = row.session
+      openTask(id, requests.length ? { view: 'cards', request: requests[0].id } : undefined)
+    } else if (row.kind === 'insight') client.insight(row.item)
+    else client.push({ page: row.kind })
+  }
+  return <NoticeList rows={rows} review={review} />
+}
+
 export function Panel() {
   const { open, state, client, status, view, setOpen, auto, now, nav } = useGeni()
   const name = assistantName(view)
   const display = state.offline ? 'offline' : status
+  const notices = display === 'online' && state.mode === 'agents' && view ? chatNotices(view) : []
   const live = display === 'online' && state.mode === 'meeting' && !!state.live
   const meetingTitle = live && (view?.events.find(e => e.id === state.event)?.title || 'Quick meeting')
   const scroller = useRef<HTMLDivElement>(null)
@@ -396,6 +417,13 @@ export function Panel() {
     const box = scroller.current
     if (box && open && following.current) box.scrollTop = box.scrollHeight
   }, [thread, last?.id, state.pending, report?.status, open])
+  useEffect(() => {
+    if (!open || !notices.length || !view?.notices?.count) return
+    const read = () => { if (!document.hidden) void client.readNotices() }
+    read()
+    document.addEventListener('visibilitychange', read)
+    return () => document.removeEventListener('visibilitychange', read)
+  }, [open, notices.length, client, view?.notices?.version, view?.notices?.count])
   const current = view?.spaces?.find(s => s.current)
   const context = state.mode === 'meeting' ? state.live ? 'Live meeting' : state.after ? 'Meeting notes' : 'Meetings' : current?.name
   return <aside className={'g-panel' + (live ? ' g-live-panel' : '')} aria-label={live ? name + ' live' : 'Ask ' + name} hidden={!open} id="geni-panel" onKeyDown={e => {
@@ -424,6 +452,7 @@ export function Panel() {
         {open && auto && state.live && state.mode === 'meeting' && <SuggestedReply />}
       </>}
     </div>
+    {notices.length > 0 && <Notices rows={notices} />}
     {(state.error || state.notice) && <div className="g-flash g-line" role={state.error ? 'alert' : 'status'} data-error={!!state.error}>
       <span className="g-grow">{state.error || state.notice}</span>
       <ToolButton title="Dismiss notice" icon="close" onClick={() => client.error()} />

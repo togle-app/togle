@@ -178,8 +178,10 @@ export interface TogleApi {
 
 
 
-  /** The coding agents on this PC (Codex, Claude Code), and whether each is installed. */
-  runnerStatus(folder?: string, preflight?: boolean): Promise<RunnerStatus[]>
+  /** Local agents and installation status. A runner ID requests an uncached
+   * account check for just that profile. */
+  runnerStatus(folder?: string, preflight?: boolean | string): Promise<RunnerStatus[]>
+  devAgentHomes(terminal?: boolean): Promise<{ terminal: boolean; next: boolean }>
   runnerUsage(runner: string, sessionId?: string): Promise<import('./runner-usage').RunnerUsage>
   runnerLimits(runner: string): Promise<import('./runner-usage').UsageWindow[]>
   onRunnerLimitsChanged(cb: (event: { runner: string; windows: import('./runner-usage').UsageWindow[] }) => void): Unsubscribe
@@ -193,7 +195,9 @@ export interface TogleApi {
   /** The ways to sign in to an agent that would not start a task until the person does, as it offered them (none when it did not ask). */
   agentSignInChoices(runner: string): Promise<SignInChoice[]>
   /** Signs in to an agent one of those ways: the agent does it itself, in its own page, and this answers when the person is done there. */
-  signInAgent(runner: string, method: string | { profile: 'add' | 'resume' | 'default' }): Promise<void | string>
+  signInAgent(runner: string, method: string | { profile: 'add'; name?: string } | { profile: 'resume' | 'default' }): Promise<void | string>
+  cancelCodexSignIn(runner: string): Promise<void>
+  continueCodexSession(key: string, expectedLogin: string): Promise<boolean>
   /**
    * Changes the command of an agent that was added, and nothing else (its name and how it runs stay). Its tasks that run stop.
    * Answers with every agent as it is now.

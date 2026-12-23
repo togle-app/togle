@@ -117,6 +117,8 @@ class AcpTask extends TaskBase {
   private open = 0
   /** What the agent has said since it last did something else: one message. */
   private words = ''
+  private messageId = ''
+  private preview?: ReturnType<typeof setTimeout>
   /** Commands in progress: tool call id to the command. */
   private readonly commands = new Map<string, string>()
   /** Edits in progress: tool call id to files. */
@@ -211,6 +213,7 @@ class AcpTask extends TaskBase {
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.finishText('discard')
     this.cancelRequests()
     if (this.open) this.server.peer.notify('session/cancel', { sessionId: this.id })
     this.setBase('stopped')
@@ -222,6 +225,7 @@ class AcpTask extends TaskBase {
   }
 
   async close(): Promise<void> {
+    this.finishText('discard')
     this.cancelRequests()
     this.server.tasks.delete(this.id ?? '')
     this.emit({ type: 'ended', reason: 'closed' })
@@ -229,6 +233,7 @@ class AcpTask extends TaskBase {
 
   gone(): void {
     this.dead = true
+    this.finishText('discard')
     this.cancelRequests()
     this.setBase('failed')
     this.emit({ type: 'ended', reason: 'crashed' })
@@ -236,17 +241,35 @@ class AcpTask extends TaskBase {
 
   // ---- What the agent says ----
 
-  private flush(): void {
+  /** ACP only confirms the reply when the prompt finishes. A tool, question or
+   * new message ID means the preceding text was an update during the turn. */
+  private finishText(type: 'progress' | 'message' | 'discard'): void {
+    clearTimeout(this.preview)
+    this.preview = undefined
     const said = this.words.trim()
     this.words = ''
-    if (said) this.emit({ type: 'message', text: said })
+    this.messageId = ''
+    if (said && type !== 'discard') this.emit({ type, text: said })
+  }
+
+  private chunk(update: Record<string, unknown>): void {
+    const content = rec(update.content)
+    if (this.stopped || !this.open || content.type !== 'text' || !text(content.text)) return
+    const id = text(update.messageId)
+    if (id && this.messageId && id !== this.messageId) this.finishText('progress')
+    if (id) this.messageId = id
+    this.words += text(content.text)
+    if (!this.preview) this.preview = setTimeout(() => {
+      this.preview = undefined
+      if (this.words.trim()) this.emit({ type: 'progress', text: this.words })
+    }, 250)
   }
 
   private turnEnded(result: Record<string, unknown>): void {
-    this.flush()
     this.open = Math.max(0, this.open - 1)
     const reason = text(result.stopReason)
     const outcome = reason === 'cancelled' ? 'interrupted' : reason === 'end_turn' || !reason ? 'completed' : 'failed'
+    this.finishText(outcome === 'completed' && !this.stopped ? 'message' : 'discard')
     const why = `${this.server.name} stopped the turn (${reason}).`
     this.emit({ type: 'turn-ended', outcome, error: outcome === 'failed' ? why : null })
     if (outcome === 'failed') this.emit({ type: 'error', message: why })
@@ -256,7 +279,7 @@ class AcpTask extends TaskBase {
   private turnFailed(error: unknown): void {
     if (this.dead) return
     const spoke = this.words.trim()
-    this.flush()
+    this.finishText('discard')
     this.open = Math.max(0, this.open - 1)
     const why = error instanceof RpcError ? error.message : error instanceof Error ? error.message : String(error)
     // An agent may tell why in words (a model that refused the request) before it answers with a plain error.
@@ -293,10 +316,10 @@ class AcpTask extends TaskBase {
     if (this.replaying) return
     switch (text(update.sessionUpdate)) {
       case 'agent_message_chunk':
-        this.words += text(rec(update.content).text)
+        this.chunk(update)
         break
       case 'tool_call':
-        this.flush()
+        this.finishText('progress')
         this.toolStarted(update)
         break
       case 'tool_call_update':
@@ -342,6 +365,7 @@ class AcpTask extends TaskBase {
 
   /** A command or an edit that needs the person's word. */
   async asked(params: Record<string, unknown>, rpcId: Id): Promise<unknown> {
+    this.finishText('progress')
     const call = rec(params.toolCall)
     const options = list(params.options).map(rec)
     const edit = EDIT_KINDS.has(text(call.kind))

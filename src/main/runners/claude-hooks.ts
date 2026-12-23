@@ -144,6 +144,14 @@ export class HookServer {
     return { key: id, settings }
   }
 
+  /** A callback owned by a live terminal. No persistent settings or recovery file. */
+  async transient(target: HookTarget) {
+    const port = await this.listen()
+    const key = randomBytes(16).toString('hex')
+    this.targets.set(key, target)
+    return { url: `http://127.0.0.1:${port}/hook/${this.secret}/${key}/permission`, detach: () => this.detach(key) }
+  }
+
   /** The task that hears what this key's address is asked, from now on: what is asked meanwhile goes to the one before. */
   retarget(key: string, target: HookTarget): void {
     if (this.targets.has(key)) this.targets.set(key, target)
@@ -161,6 +169,8 @@ export class HookServer {
   }
 
   async close(): Promise<void> {
+    // A terminal can be closed before its loopback listener finishes binding.
+    if (!this.server && this.starting) await this.starting.catch(() => undefined)
     const server = this.server
     this.server = null
     this.starting = null

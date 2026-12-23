@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { taskAssignment } from '@shared/task-list'
 import type { TodoItem } from '@shared/todo'
 import { linkSource, linkedTodo, taskLinks, type WorkRef } from '@shared/work'
 import { Icon } from './Icon'
@@ -39,11 +40,12 @@ export function LinkTask({source, create=true}: {source: WorkRef; create?: boole
       todo:item ? {line:item.line,text:item.text} : undefined},view.epoch,true)
     if (result) setChoose(false)
   }
-  const available = view.todos.filter(t => !t.done && t.text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const candidates = view.todos.filter(item => !item.done && (source.kind !== 'session' || !taskAssignment(item,view.work?.links)))
+  const available = candidates.filter(item => item.text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
   const off = state.busy || state.offline || view.paused
   return <>
     {create && <button type="button" disabled={off} className="small" onClick={() => void link()}>{source.kind === 'followup' ? 'Add to Tasks' : 'Make task'}</button>}
-    {view.todos.some(row => !row.done) && <button type="button" className="small" disabled={off} aria-expanded={choose}
+    {candidates.length>0 && <button type="button" className="small" disabled={off} aria-expanded={choose}
       onClick={() => setChoose(!choose)}>Link to task</button>}
     {choose && <div className="inbox-link-menu" role="group" aria-label="Link to a task" onKeyDown={e => {
       if (e.key === 'Escape') {e.preventDefault();e.stopPropagation();setChoose(false)}

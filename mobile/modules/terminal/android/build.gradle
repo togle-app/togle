@@ -44,6 +44,12 @@ def fetchEngine = tasks.register('fetchEngine', FetchEngine) {
   directory = engine
 }
 
+// LDPlayer 9 uses Android 9. Only opt in on Dev app builds, never when packaging a release.
+def devEngine = rootProject.file('../../dist-dev/tools/terminal-android-28/libghostty-vt.a')
+def devTasks = gradle.startParameter.taskNames
+def useDevEngine = System.getenv('TOGLE_RELEASE_CHANNEL') == 'dev' && !devTasks.empty &&
+  devTasks.every { it.tokenize(':').last() in ['assembleDebug', 'assembleDevelopment'] } && devEngine.isFile()
+
 android {
   namespace 'app.togle.terminal'
   defaultConfig {
@@ -56,6 +62,7 @@ android {
     externalNativeBuild {
       cmake {
         arguments '-DANDROID_STL=c++_static', "-DENGINE=${engine.get().asFile.absolutePath.replace('\\', '/')}"
+        if (useDevEngine) arguments "-DDEV_X86_ENGINE=${devEngine.absolutePath.replace('\\', '/')}"
       }
     }
   }

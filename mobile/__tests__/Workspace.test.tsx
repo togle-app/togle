@@ -8,8 +8,13 @@ import { Agents as AgentsView } from '../src/Agents';
 import { createPhoneClient, type PhoneChatAction, type PhoneReply, type PhoneState } from '../src/device-client';
 import type { PhoneQuery, PhoneReport } from '../src/phone-report';
 
+let mockTodos: {id:string;session:string;title:string;done:boolean}[] = [];
+const mockWrite = jest.fn();
 jest.mock('../src/account', () => ({
-  deviceStore: () => ({ read: async () => null, write: async () => {} }),
+  deviceStore: () => ({
+    read: async (key:string) => key==='personal-todos-v1' ? mockTodos : null,
+    write: mockWrite,
+  }),
   tokenFor: async () => 'test-token',
 }));
 jest.mock('../src/config.generated', () => ({
@@ -61,7 +66,79 @@ const state: PhoneState = {
   ],
 };
 
-test('opens a To-do reply in Agents and keeps the list filter and usage fold', async () => {
+function saveTasks(...devices:PhoneState['devices']) {
+  mockTodos = devices.flatMap(host=>host.tasks.map(task=>({
+    id:host.device+'-'+task.key,session:'remote:'+host.device+':'+task.key,title:task.title,done:false,
+  })));
+}
+beforeEach(()=>{
+  mockWrite.mockReset();
+  saveTasks(state.devices[0]);
+});
+
+test('only saved tasks open chat, and a local assignment stays with the selected computer', async()=>{
+  const host = state.devices[0];
+  const session = {...host.tasks[0],state:'working' as const,pending:[],title:'Check invoices'};
+  const second = {...host,device:'second',name:'Home computer',tasks:[session]};
+  const connected = {...state,devices:[host,second]};
+  saveTasks(host);
+  jest.mocked(createPhoneClient).mockImplementation(({onChange})=>{
+    onChange(connected);
+    return {ready:Promise.resolve(),joinInvitation:jest.fn(),cancelPair:jest.fn(),answer:jest.fn(),
+      chat:jest.fn(),readReport:jest.fn(),close:jest.fn()};
+  });
+  let tree!:Renderer.ReactTestRenderer;
+  await Renderer.act(async()=>{tree=Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro"/>);});
+  const target = (label:string)=>tree.root.findAll(node=>node.props.accessibilityLabel===label &&
+    typeof node.props.onPress==='function')[0];
+  const press = (label:string)=>Renderer.act(async()=>{
+    const button=target(label) ?? tree.root.findAll(node=>typeof node.props.onPress==='function' &&
+      node.findAllByType(Text).some(child=>child.props.children===label))[0];
+    expect(button).toBeDefined();
+    await button.props.onPress();
+  });
+  const agent = ()=>Renderer.act(async()=>tree.root.findByType(AgentsView).props.onOpen(second,session));
+  try {
+    expect(target('Open Review a release')).toBeDefined();
+    expect(target('Open Check invoices')).toBeUndefined();
+    await press('Agents');
+    await agent();
+    expect(target('Open task')).toBeUndefined();
+    await press('Tasks');
+    expect(tree.root.findAllByProps({testID:'task-review-header'})).toHaveLength(0);
+    expect(target('Open Check invoices')).toBeUndefined();
+    await press('Agents');
+    await agent();
+    await press('Session details');
+    await press('Make task');
+    expect(mockWrite).toHaveBeenLastCalledWith('personal-todos-v1',[
+      expect.objectContaining({title:'Check invoices',session:'remote:second:session',done:false}),mockTodos[0],
+    ]);
+    const view=()=>tree.root.findByType(SessionView);
+    expect(view().props.host.device).toBe('second');
+    expect(view().props.terminalShown).toBe(false);
+    expect(target('YOLO mode')).toBeUndefined();
+    const heading=tree.root.findAllByProps({testID:'task-review-heading'})[0];
+    expect(heading.findAllByType(Text).map(node=>node.props.children)).toEqual(
+      expect.arrayContaining(['Check invoices','Working','Home computer','Codex']));
+    const fixed=heading.findAll(node=>typeof node.type==='string' && node.props.testID==='working-dots')[0];
+    expect(fixed.children).toHaveLength(12);
+    expect(fixed.props.style).not.toHaveProperty('transform');
+    await press('Mark as done');
+    expect(view().props.review.row.item.done).toBe(true);
+    await press('Undo');
+    expect(view().props.review.row.item.done).toBe(false);
+    await press('Open agent');
+    expect(view().props.terminalShown).toBe(true);
+    expect(view().props.host.device).toBe('second');
+    await press('Open task');
+    await press('Back to Tasks');
+    await press('Open Review a release');
+    expect(view().props.host.device).toBe('host');
+  } finally {await Renderer.act(()=>tree.unmount());}
+});
+
+test('opens a task reply and preserves the device filter, usage fold and session across tabs', async () => {
   const answer = jest.fn().mockResolvedValue(undefined);
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     onChange(state);
@@ -100,24 +177,101 @@ test('opens a To-do reply in Agents and keeps the list filter and usage fold', a
     });
 
   expect(createPhoneClient).toHaveBeenCalled();
+  expect(button('Agents')).toBeDefined();
+  await press('Agents');
   expect(button('Agent usage')?.props.accessibilityState.expanded).toBe(false);
   await press('Agent usage');
   await press('Waiting 1');
   await press('Tasks');
-  await press('Reply to Review a release');
-  expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
-  expect(button('Back to Agents')).toBeDefined();
+  await press('Open Review a release');
+  expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
+  expect(button('Back to Tasks')).toBeDefined();
 
+  await press('Inbox');
   await press('Tasks');
-  await press('Agents');
   await press('Stable');
   expect(answer).toHaveBeenCalledWith('host', 'session', 'question', 1);
-  await press('Back to Agents');
+  await press('Back to Tasks');
+  await press('Agents');
   expect(button('Agent usage')?.props.accessibilityState.expanded).toBe(true);
   expect(button('Waiting 1')?.props.accessibilityState.selected).toBe(true);
   await press('Tasks');
-  expect(button('Reply to Review a release')).toBeUndefined();
+  expect(button('Open Review a release')).toBeDefined();
+  expect(tree.root.findByType(AgentsView).props.active).toBe(false);
   await Renderer.act(() => tree.unmount());
+});
+
+test('Tasks filters by device and project, Agents combines permitted usage, and switching tabs keeps both lists', async () => {
+  const source = (device:string, name:string, title:string, at:number) => ({
+    ...state.devices[0], device, name, phoneReports:true, agentUsage:true,
+    tasks:[{...state.devices[0].tasks[0], key:'same-id', title, pending:[], state:'working' as const,
+      folder:device==='a'?'Website':'website', updatedAt:at}],
+  });
+  const first = source('a','Laptop','Read tests',100);
+  const second = source('b','Server','Publish branch',200);
+  const extra = {...source('c','Home','Check a ticket',20), agentUsage:false};
+  extra.tasks[0].folder='notes';
+  saveTasks(first,second,extra);
+  let update!:(value:PhoneState)=>void;
+  const readReport = jest.fn(async (host:string,query:PhoneQuery) => {
+    if (query.kind!=='usage') throw new Error('Unavailable in fixture');
+    const total = host==='a'?120:host==='b'?340:9999;
+    return {kind:'usage' as const,agents:[{runner:host==='b'?'codex-p-01234567890123456789':'codex',name:'Codex',
+      usage:{readings:[String(total)+' tokens · Last 7 days'],limits:[],measured:{kind:'tokens' as const,period:'7d' as const,total}}}]};
+  });
+  jest.mocked(createPhoneClient).mockImplementation(({onChange})=>{
+    update=onChange;
+    onChange({...state,devices:[first,second,extra]});
+    return {ready:Promise.resolve(),joinInvitation:jest.fn(),cancelPair:jest.fn(),
+      answer:jest.fn(),chat:jest.fn(),readReport,close:jest.fn()};
+  });
+  let tree!:Renderer.ReactTestRenderer;
+  await Renderer.act(async()=>{tree=Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro"/>);});
+  const press = (label:string) => Renderer.act(async()=>{
+    const button=tree.root.findAll(node=>typeof node.props.onPress==='function' && node.props.accessibilityLabel===label)[0];
+    expect(button).toBeDefined();
+    await button.props.onPress();
+  });
+  const visible = () => tree.root.findAllByType(Text).map(t=>t.props.children);
+  const titles = () => tree.root.findAll(node=>node.props.testID==='task-group-Important')[0]
+    .findAllByType(Text).map(t=>t.props.children).filter(x=>['Read tests','Publish branch','Check a ticket'].includes(x));
+  try {
+    expect(titles()).toEqual(['Publish branch','Read tests','Check a ticket']);
+    const streamed = {...first,tasks:[{...first.tasks[0],line:'Checking files',updatedAt:500}]};
+    await Renderer.act(async()=>update({...state,devices:[streamed,second,extra]}));
+    expect(titles()[0]).toBe('Publish branch');
+    const completed = {...streamed,tasks:[{...streamed.tasks[0],state:'idle' as const}]};
+    await Renderer.act(async()=>update({...state,devices:[completed,second,extra]}));
+    expect(titles()[0]).toBe('Read tests');
+    expect(visible()).toContain('Ready for review');
+    await press('Filter tasks');
+    await press('website');
+    expect(titles()).toEqual(['Read tests','Publish branch']);
+    await press('Filter tasks');
+    await press('Server');
+    expect(titles()).toEqual(['Publish branch']);
+    await press('Open Publish branch');
+    expect(tree.root.findByType(SessionView).props.host.device).toBe('b');
+    await press('Back to Tasks');
+    expect(titles()).toEqual(['Publish branch']);
+    await press('Agents');
+    await press('Agent usage');
+    const totals = () => tree.root.findAllByProps({testID:'combined-usage'})[0].findAllByType(Text).map(t=>t.props.children);
+    expect(totals()).toContain('460 tokens');
+    expect(readReport.mock.calls.filter(([,q])=>q.kind==='usage').map(([id])=>id).sort()).toEqual(['a','b']);
+    await press('By agent');
+    expect(visible()).toContain('2 devices');
+    expect(visible().filter(text=>text==='460 tokens')).toHaveLength(2);
+    await Renderer.act(async()=>update({...state,devices:[completed,{...second,online:false},extra]}));
+    expect(totals()).toContain('120 tokens');
+    await Renderer.act(async()=>update({...state,devices:[{...completed,agentUsage:false},{...second,online:false},extra]}));
+    expect(tree.root.findAllByProps({testID:'combined-usage'})).toHaveLength(0);
+    await press('Tasks');
+    expect(titles()).toEqual(['Publish branch']);
+    expect(visible()).toContain('Offline');
+  } finally {
+    await Renderer.act(()=>tree.unmount());
+  }
 });
 
 test('reconciles sessions while visible and on resume, and stops when remote access changes', async () => {
@@ -305,12 +459,12 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     const shows = (words: string) =>
       tree.root.findAllByType(Text).some(node => node.props.children === words);
 
-    await press('Review a release');
+    await press('Open Review a release');
     await Renderer.act(async () =>
       draft().props.onChangeText('Check both routes'),
     );
+    await press('Inbox');
     await press('Tasks');
-    await press('Agents');
     expect(draft().props.value).toBe('Check both routes');
 
     // Pressed: the message is in the conversation with a clock and the box is empty, while the computer has not
@@ -330,8 +484,8 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     expect(said('Check both routes')).toBe(1);
 
     // It is still there after a look at another tab, and Try again sends the very same message.
+    await press('Inbox');
     await press('Tasks');
-    await press('Agents');
     expect(shows('Delivery unconfirmed')).toBe(true);
     conversation.activity = [];
     Object.assign(conversation, {
@@ -494,7 +648,7 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
         .findAllByType(Text)
         .some(node => [node.props.children].flat().join('') === words);
     await press('Tasks');
-    await press('Reply to Review a release');
+    await press('Open Review a release');
     expect(readReport).toHaveBeenCalledTimes(1);
     expect(readReport).toHaveBeenLastCalledWith('host', {
       kind: 'session',
@@ -502,13 +656,13 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
       view: 'chat',
     });
     expect(said('Both releases build.')).toBe(true);
-    await press('Back to Agents');
+    await press('Back to Tasks');
     expect(said('Both releases build.')).toBe(false);
 
-    await press('Review a release');
+    await press('Open Review a release');
     expect(said('Both releases build.')).toBe(true);
     expect(readReport).toHaveBeenCalledTimes(1);
-    await press('Back to Agents');
+    await press('Back to Tasks');
     await Renderer.act(async () => jest.advanceTimersByTime(1_000));
 
     // After the cache window, the conversation stays visible while the next read is pending.
@@ -516,7 +670,7 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
       () => new Promise(resolve => (arrive = resolve)),
     );
     const reads = readReport.mock.calls.length;
-    await press('Review a release');
+    await press('Open Review a release');
     expect(said('Both releases build.')).toBe(true);
     expect(
       tree.root.findAll(
@@ -602,6 +756,7 @@ test('queued reads follow the open chat through navigation and backgrounding', a
   const original = state.devices[0];
   const tasks = ['first', 'second', 'left', 'open'].map(key => ({ ...original.tasks[0], key, title: key }));
   const host = { ...original, phoneReports: true, tasks };
+  saveTasks(host);
   const replies = new Map<string, () => void>();
   const readReport = jest.fn((_device: string, query: PhoneQuery) => new Promise<PhoneReport>(resolve => {
     if (query.kind === 'session') {
@@ -707,13 +862,13 @@ test('what a computer stops sharing is not kept for the next visit', async () =>
         .findAllByType(Text)
         .some(node => [node.props.children].flat().join('') === words);
     await Renderer.act(async () => tree.root.findByType(AgentsView).props.onPeek(host, host.tasks[0]));
-    await press('Review a release');
+    await press('Open Review a release');
     // The page joins the read that was started for it. A real computer answers a second read of the same kind,
     // asked while the first is on its way, with nothing: the page then said "Could not load the conversation."
     expect(readReport).toHaveBeenCalledTimes(1);
     expect(said('Both releases build.')).toBe(false);
     expect(said('Could not load the conversation.')).toBe(false);
-    await press('Back to Agents');
+    await press('Back to Tasks');
     // The computer stops sharing what its sessions say, then shares again, and the next read does not come back.
     await Renderer.act(async () =>
       update({ ...state, devices: [{ ...host, phoneReports: false }] }),
@@ -721,7 +876,7 @@ test('what a computer stops sharing is not kept for the next visit', async () =>
     await Renderer.act(async () => finishPrefetch(conversation));
     readReport.mockImplementation(() => new Promise(() => {}));
     await Renderer.act(async () => update({ ...state, devices: [host] }));
-    await press('Review a release');
+    await press('Open Review a release');
     expect(said('Both releases build.')).toBe(false);
   } finally {
     await Renderer.act(() => tree.unmount());
@@ -874,7 +1029,7 @@ test('pairs with a scanned or pasted invitation and waits for computer approval'
   }
 });
 
-test('the session switches between Chat and a single same-folder pane, with explicit YOLO confirmation', async () => {
+test('Open agent preserves the exact terminal and pane across Tasks and Agents, with explicit YOLO confirmation', async () => {
   const stop = jest.fn();
   const watchTerminal = jest.fn(() => stop);
   const chat = jest.fn().mockResolvedValue({});
@@ -907,7 +1062,9 @@ test('the session switches between Chat and a single same-folder pane, with expl
     tree.root.findAllByType(ScrollView).forEach(node => node.props.horizontal && node.props.onLayout?.({ nativeEvent: { layout: { width: 400 } } }));
   });
   const openTerminal = async () => {
-    await press('Terminal');
+    await press('Open agent');
+    expect(named('Back to Agents').length).toBeGreaterThan(0);
+    expect(tree.root.findByType(SessionView).props.terminalShown).toBe(true);
     await layOut();
     await Renderer.act(async () => terminals()[0].props.onGrid({ nativeEvent: { cols: terminals()[0].props.cols, rows: 40 } }));
   };
@@ -917,17 +1074,22 @@ test('the session switches between Chat and a single same-folder pane, with expl
       tree = Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro" />);
     });
     await press('Tasks');
-    await press('Reply to Review a release');
+    await press('Open Review a release');
     expect(named('Close the terminal')).toHaveLength(0);
     await openTerminal();
     expect(watchTerminal).toHaveBeenCalledWith('host', 'session', { cols: terminals()[0].props.cols, rows: 40 }, expect.anything());
-    // Chat is one press away, and so is the list.
-    await press('Chat');
-    expect(stop).toHaveBeenCalledTimes(1);
+    // Chat covers the terminal without closing its screen or its subscription.
+    const original = terminals()[0];
+    await press('Open task');
+    expect(stop).not.toHaveBeenCalled();
+    expect(terminals()[0]).toBe(original);
+    expect(terminals()[0].props.typing).toBe(false);
     expect(named('Close the terminal')).toHaveLength(0);
-    expect(named('Back to Agents').length).toBeGreaterThan(0);
+    expect(named('Back to Tasks').length).toBeGreaterThan(0);
 
     await openTerminal();
+    expect(terminals()[0]).toBe(original);
+    expect(watchTerminal).toHaveBeenCalledTimes(1);
     const layoutTab = async () => {
       await layOut();
       expect(terminals()).toHaveLength(1);
@@ -956,9 +1118,24 @@ test('the session switches between Chat and a single same-folder pane, with expl
     expect(named('Close pane')).toHaveLength(0);
     await press('Terminal 2');
     await layoutTab();
-    await press('Chat');
+    const shellView = terminals()[0];
+    const opens = watchTerminal.mock.calls.length;
+    await press('Open task');
     await openTerminal();
+    expect(terminals()[0]).toBe(shellView);
+    expect(watchTerminal).toHaveBeenCalledTimes(opens);
     expect(watchTerminal).toHaveBeenLastCalledWith('host', 'session', expect.anything(), expect.anything(), pane);
+    const messages = chat.mock.calls.length;
+    // A shell exiting on either device returns to the attached agent, without a second close.
+    await Renderer.act(async () => update(withScreen(true)));
+    await layoutTab();
+    expect(named('Terminal 2')).toHaveLength(0);
+    expect(named('Close pane')).toHaveLength(0);
+    expect(watchTerminal).toHaveBeenLastCalledWith('host', 'session', expect.anything(), expect.anything());
+    expect(chat).toHaveBeenCalledTimes(messages);
+    await press('Add terminal');
+    await Renderer.act(async () => update(withScreen(true, [pane])));
+    await layoutTab();
     await press('Close pane');
     expect(chat).toHaveBeenLastCalledWith('host', 'session', { what: 'change-pane', token: 'panes-1', close: pane });
     await Renderer.act(async () => update(withScreen(true)));
@@ -966,12 +1143,12 @@ test('the session switches between Chat and a single same-folder pane, with expl
     expect(watchTerminal).toHaveBeenLastCalledWith('host', 'session', expect.anything(), expect.anything());
     await Renderer.act(async () => update(withScreen(false)));
     expect(terminals()).toHaveLength(0);
-    await press('Terminal');
+    expect(named('Back to Agents').length).toBeGreaterThan(0);
     expect(tree.root.findAllByType(Text).some(node => String(node.props.children).includes('Settings → Devices'))).toBe(true);
-    await press('Done');
+    await press('Open task');
     mockShowsTerminals = false;
     await Renderer.act(async () => update(withScreen(true)));
-    await press('Terminal');
+    await press('Open agent');
     expect(terminals()).toHaveLength(0);
     expect(tree.root.findAllByType(Text).some(node => String(node.props.children).includes('Update Togle'))).toBe(true);
   } finally {

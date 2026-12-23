@@ -29,7 +29,7 @@ const chunk = 72 * 1024
 const maxParts = 48
 const tooLarge = 'This desktop has too much data for one phone request. Narrow the request or use Geni on the desktop.'
 const lost = 'Connection to this Geni ended. Reconnect before continuing.'
-const denied = 'Allow this phone under Geni settings on the desktop.'
+const denied = 'Allow this phone in Settings → Devices → Review Geni access on the desktop.'
 const unconfirmed = 'The desktop didn’t confirm this change. Check Activity before trying again.'
 type Subscription = { n: string; sequence: number; allowed?: boolean; pending: Set<string> }
 
@@ -51,9 +51,9 @@ export class GeniLinkHost {
   }
 
   private allowed(device: string) { return this.authorised(device) && this.service?.canUse(device) === true }
-  private status(device: string, w: Subscription, content: boolean): void {
+  private status(device: string, w: Subscription, content: boolean, requested = false): void {
     const allowed = this.allowed(device)
-    if (w.allowed === allowed && (!content || !allowed)) return
+    if (!requested && w.allowed === allowed && (!content || !allowed)) return
     w.allowed = allowed
     const sequence = ++w.sequence
     void this.send(device, { kind: 'geni-state', n: w.n, allowed, sequence, ...(allowed && this.service?.badge ? { badge: this.service.badge(device) } : {}) }).catch(() => {
@@ -70,7 +70,9 @@ export class GeniLinkHost {
     if (!requestIsFresh(at, this.now(), fresh)) return fail(REQUEST_TIME_ERROR)
     if (note.kind === 'geni-watch') {
       const previous = this.watchers.get(device)
-      if (previous?.n === n) { this.status(device, previous, true); return }
+      // A manual check needs an answer even if access is still off. Ordinary
+      // workspace activity remains invisible to a phone without permission.
+      if (previous?.n === n) { this.status(device, previous, true, true); return }
       const w: Subscription = { n, sequence: 0, pending: new Set() }
       this.watchers.set(device, w)
       this.status(device, w, true)

@@ -12,7 +12,7 @@ async function show() {
   let tree!: Renderer.ReactTestRenderer;
   await Renderer.act(async () => {
     tree = Renderer.create(
-      <Todo userId="account" waiting={[]} onOpen={jest.fn()} />,
+      <Todo userId="account" onOpen={jest.fn()} />,
     );
   });
   const words = () =>
@@ -60,6 +60,9 @@ test('search, filters and folding leave the local list and the task draft alone'
   const findSearch = () => tree.root.findAllByType(TextInput).find(n=>n.props.accessibilityLabel==='Search tasks')!;
   try {
     await Renderer.act(()=>field().props.onChangeText('Draft for next week'));
+    expect(box('Publish docs')).toBeUndefined();
+    await press('Resolved · 1');
+    expect(box('Publish docs')).toBeDefined();
     await press('Resolved · 1');
     expect(box('Publish docs')).toBeUndefined();
     await press('Search tasks');
@@ -100,6 +103,8 @@ test('a to-do is on the list at the press, and what follows is written after it 
 
   // Ticked while the first write is still on its way: shown at once, written once the first is done.
   await Renderer.act(async () => box('Send the notes').props.onPress());
+  expect(box('Send the notes')).toBeUndefined();
+  await press('Resolved · 1');
   expect(box('Send the notes').props.accessibilityState.checked).toBe(true);
   expect(mockStore.write).toHaveBeenCalledTimes(1);
   await Renderer.act(async () => done[0]());
@@ -156,6 +161,8 @@ test('a newer edit is saved in the background even if the preceding write fails'
   await press('Add');
   await Renderer.act(async () => box('Send the notes').props.onPress());
   await Renderer.act(async () => fail(new Error('no room')));
+  expect(box('Send the notes')).toBeUndefined();
+  await press('Resolved · 1');
   expect(box('Send the notes').props.accessibilityState.checked).toBe(true);
   expect(mockStore.write).toHaveBeenCalledTimes(2);
   expect(mockStore.write.mock.calls[1][1]).toEqual([

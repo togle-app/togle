@@ -12,7 +12,7 @@ import { sessionStatus } from '../../src/shared/session-status';
 import type { TerminalViewer } from '../device-core/terminal-watch';
 import { ApprovalCard, useApproval } from './Approval';
 import type { Device, PhoneChatAction, Task } from './device-client';
-import { agentName } from './icons';
+import { agentIconName, agentName } from './icons';
 import { TerminalPage, type TerminalScreen, type TerminalTab } from './TerminalPage';
 import { useLate } from './ui';
 
@@ -23,10 +23,9 @@ type Watch = (
 ) => (() => void) | undefined;
 
 const CLOSED = 'This terminal is closed.';
-// How many columns the width holds: in readable text, and at each step of a pinch.
+// The phone proposes its own grid. Older hosts may reply with their existing size.
 const READABLE_COLUMN = 8;
 const FEWEST_READABLE = 52;
-const STEPS = [24, 32, 40, 52, 64, 80, 100, 120, 160, 200];
 
 /** The session owns the header. Only the selected pane receives terminal data. */
 export function LiveTerminal({
@@ -37,6 +36,7 @@ export function LiveTerminal({
   onDecide,
   onClose,
   navigation,
+  visible = true,
 }: {
   host: Device;
   /** Missing while the computer is away, and once the session is no longer shared. */
@@ -46,6 +46,7 @@ export function LiveTerminal({
   /** Takes a decision to the computer. Missing where this phone may not decide. */
   onDecide?(action: PhoneChatAction): Promise<unknown>;
   onClose(): void;
+  visible?: boolean;
   navigation?: {
     active: string;
     onOpen(key: string): void;
@@ -57,30 +58,17 @@ export function LiveTerminal({
     Math.floor(width / READABLE_COLUMN),
   );
   const { feed, link, again } = useLiveScreen(watch, readable);
-  const [chosen, setChosen] = useState<number>();
-  const across = Math.min(feed.cols, chosen ?? readable);
   const approval = useApproval(host, task, onDecide);
   // While the computer is away it lists no sessions. The title stays.
   const [folder] = useState(task?.folder);
   const slow = useLate(link === 'opening' || link === 'waiting', 700);
 
-  function changeTextSize(step: 1 | -1) {
-    // Larger text is fewer columns.
-    const steps = [...STEPS.filter(cols => cols < feed.cols), feed.cols];
-    const next =
-      step > 0
-        ? steps.filter(cols => cols < across).pop()
-        : steps.find(cols => cols > across);
-    if (next) setChosen(next);
-  }
-
   const name = agentName(agent);
   const { state, label } = sessionStatus(task, host.online);
-  const waits = task?.state === 'waiting' && !approval.review;
   const panes = task?.panes;
   const open = navigation?.active ?? task?.key ?? 'agent';
   const tabs: TerminalTab[] = [{
-    id: task?.key ?? 'agent', label: panes?.mainShell ? 'Shell' : name,
+    id: task?.key ?? 'agent', label: panes?.mainShell ? 'Shell' : agentIconName(name),
     agent: panes?.mainShell ? undefined : agent,
     title: folder ? name + ' · ' + folder : name,
     state: state === 'watching' ? 'working' : state, note: label + ' · ' + host.name,
@@ -118,13 +106,14 @@ export function LiveTerminal({
   const editable = !!onDecide && !!panes && !change && !!navigation && host.online;
   return (
     <TerminalPage
+      visible={visible}
       embedded={!!navigation}
       tabs={tabs}
       open={open}
       onAdd={editable && tabs.length < MAX_TERMINAL_PANES ? () => edit() : undefined}
       onRemove={editable && panes?.keys.includes(open) ? () => edit(open) : undefined}
-      feed={feed}
-      across={across}
+      feed={visible ? feed : { ...feed, input: undefined }}
+      approvalId={open === tabs[0].id ? approval.request?.approval : undefined}
       card={
         approval.request && (
           <ApprovalCard
@@ -148,25 +137,19 @@ export function LiveTerminal({
                   ? `Opening the terminal on ${host.name}…`
                   : `Reconnecting to ${host.name}…`,
             }
-          : waits
-          ? {
-              text: `${name} is waiting for an answer.`,
-              action: { title: 'Open Chat', run: onClose },
-            }
           : undefined
       }
       onOpen={navigation?.onOpen ?? (() => {})}
       onChat={onClose}
       onClose={onClose}
-      onTextSize={changeTextSize}
     />
   );
 }
 
 /** Joins what the computer sends to the view that shows it. */
 function useLiveScreen(watch: Watch, cols: number) {
-  // Nobody knows the terminal's size yet, so the view first takes as many rows as fit. A screen that is closed on the
-  // computer opens in that size. Any other size is another screen here.
+  // Measure a readable grid before subscribing. The host may supply additional
+  // rows for wrapped content. Only a real grid change needs a fresh native view.
   const [screen, setScreen] = useState<{
     turn: number;
     cols: number;

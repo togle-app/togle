@@ -2,6 +2,7 @@ import React, {createContext, useContext, useEffect, useState} from 'react';
 import {Text, TextInput, View} from 'react-native';
 import type {GeniUI} from '../../src/shared/geni-client';
 import {linkedTodo, linkSource, type WorkDestination, type WorkRef} from '../../src/shared/work';
+import {taskAssignment} from '../../src/shared/task-list';
 import type {TodoItem} from '../../src/shared/todo';
 import {Button, Sheet, useTheme} from './ui';
 import type {DesktopLink} from './geni/GeniTab';
@@ -57,7 +58,8 @@ export function LinkTask({source, create=true}:{source:WorkRef;create?:boolean})
   const ticket = task?.text.match(/\b[A-Z][A-Z0-9_]*-\d+\b/)?.[0];
   if (task) return <Chip label={'View task'+(ticket ? ' · '+ticket : '')}
     onPress={() => work.follow({page:'tasks',workId:task.workId || task.task})}/>;
-  const available = view.todos.filter(item => !item.done && item.text.toLowerCase().includes(search.trim().toLowerCase()));
+  const candidates = view.todos.filter(item => !item.done && (source.kind !== 'session' || !taskAssignment(item,view.work?.links)));
+  const available = candidates.filter(item => item.text.toLowerCase().includes(search.trim().toLowerCase()));
   const disabled = state.busy || view.paused;
   async function link(item?:TodoItem) {
     if (!view || !record || !work?.link) return;
@@ -66,7 +68,7 @@ export function LinkTask({source, create=true}:{source:WorkRef;create?:boolean})
   }
   return <>
     {create && <Chip label={source.kind === 'followup' ? 'Add to Tasks' : 'Make task'} disabled={disabled} onPress={() => void link()}/>}
-    {view.todos.some(t => !t.done) && <Chip label="Link to task" disabled={disabled} onPress={() => setChoose(true)}/>}
+    {candidates.length>0 && <Chip label="Link to task" disabled={disabled} onPress={() => setChoose(true)}/>}
     {choose && <Sheet onClose={() => setChoose(false)}>
       <Text style={s.title}>Link to task</Text>
       <TextInput style={s.field} placeholderTextColor={colors.muted} accessibilityLabel="Search tasks" placeholder="Search tasks"

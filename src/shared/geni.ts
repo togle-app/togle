@@ -178,13 +178,25 @@ export interface GeniRun {
 }
 export type GeniSkill = { id: string; version: number; name: string; key: string; instructions: string }
 export type GeniCalendar = 'google' | 'outlook'
-export type GeniCalendarInfo = { id: GeniCalendar; connected: boolean; configured: boolean; account?: string; verified?: boolean; hidden?: boolean; access?: { revision: string; profiles: string[] }; syncedAt?: number; error?: string }
+export type AgentCalendarId = `agent-${string}`
+export type CalendarSource = GeniCalendar | AgentCalendarId
+export const isAgentCalendar = (id: unknown): id is AgentCalendarId =>
+  typeof id === 'string' && /^agent-[a-f0-9]{24}$/.test(id)
+export type AgentCalendarInfo = {
+  worker: string
+  checking: boolean
+  automatic: boolean
+  canSchedule: boolean
+  profileVerified: boolean
+  through?: number
+}
+export type GeniCalendarInfo = { id: CalendarSource; agent?: AgentCalendarInfo; connected: boolean; configured: boolean; account?: string; verified?: boolean; hidden?: boolean; access?: { revision: string; profiles: string[] }; syncedAt?: number; error?: string }
 export type GeniEventDraft = {
   title: string
   start?: number
   minutes: number
   guests: string[]
-  calendar: 'local' | GeniCalendar
+  calendar: 'local' | CalendarSource
 }
 export type GeniEvent = GeniEventDraft & {
   /** A saved preparation conversation in the current account. */
@@ -303,6 +315,8 @@ export interface GeniSnapshot {
   /** Opaque for this host and sign-in. Binds passive reads during account switches. */
   context?: string
   historyVersion?: string
+  /** Unread in this workspace. Older hosts only provide the underlying insights. */
+  notices?: { count: number; version: string }
   now: number
   zone: string
   host: string
@@ -421,6 +435,7 @@ export type GeniCommand =
   | { op: 'reserve'; percent: number }
   | { op: 'dismiss'; id: string }
   | { op: 'seen'; id: string }
+  | { op: 'read-notices'; version: string }
   | { op: 'session'; decision: GeniDecision }
   | { op: 'answers'; decisions: GeniDecision[] }
   | { op: 'todo'; change: GeniTodo }
@@ -434,7 +449,7 @@ export type GeniCommand =
   | { op: 'calendar-visibility'; calendar: GeniEventDraft['calendar']; hidden: boolean }
   | { op: 'clear'; event?: string; mode?: GeniMode }
   | { op: 'cancel'; id: string }
-  | { op: 'sync'; calendar: GeniCalendar }
+  | { op: 'sync'; calendar: CalendarSource }
 
 export type GeniDesktopCommand =
   | { op: 'assignment'; action: 'focus' | 'close' }
@@ -456,7 +471,9 @@ export type GeniOwnerCommand =
   | { op: 'allow-phone'; id: string; allowed: boolean }
   | { op: 'worker'; worker: WorkerPolicy }
   | { op: 'meeting-recap'; id: string; version: number; call: string; text: string; followUps: string[] }
-  | { op: 'calendar-access'; calendar: GeniCalendar; revision: string; profiles: string[] }
+  | { op: 'calendar-agent'; action: 'connect'; worker: string; scope: string }
+  | { op: 'calendar-agent'; action: 'disconnect' | 'manual' | 'automatic'; calendar: AgentCalendarId }
+  | { op: 'calendar-access'; calendar: CalendarSource; revision: string; profiles: string[] }
   | { op: 'calendar'; calendar: GeniCalendar; action: 'connect' | 'disconnect' | 'cancel'; clientId?: string; clientSecret?: string }
 
 export type GeniWrite = { id: string; epoch: string; change: GeniCommand | GeniOwnerCommand }
@@ -481,6 +498,7 @@ export const GENI_LOCAL = 'local'
 export const GENI_RESERVES = [5, 10, 20, 30] as const
 export const GENI_CALL_KINDS = { release: 'Release readiness', inbox: 'Company inbox', custom: 'Custom task' } as const
 export const GENI_CALENDARS = { local: 'Togle', google: 'Google Calendar', outlook: 'Outlook Calendar' } as const
+export const calendarName = (id: GeniEventDraft['calendar']) => isAgentCalendar(id) ? 'Agent calendar' : GENI_CALENDARS[id]
 export const GENI_WEEKDAYS = [1, 2, 3, 4, 5]
 export const GENI_YOLO_MS = 10 * 60_000
 export const GENI_SOURCE_LIMIT = 12

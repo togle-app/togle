@@ -1,10 +1,14 @@
+import { serviceRequest, type ServiceCheck } from '@shared/agent-request'
+import { calendarSource, calendarWorker, checkError, checkRange, checkTimeout, dueCalendar, finishCalendar,
+  pendingCalendar, type AgentCalendar } from './agent-calendar'
+import { calendarReply, inboxReply, InvalidCheck } from './agent-reply'
 import { teamInstructions, teamCall, type TeamAgent } from '@shared/geni-team'
 import { finishDiscussion, instructions as discuss, nativeIdentity, receiveReport, startDiscussion, type Question } from './work'
 import { setupSkill } from './skills'
 import { learnRun, scheduleReviewed } from './learning'
 import { geniError, geniJobTitle, geniShort, geniWorkerName, type GeniCall, type GeniEvidence, type GeniFinding,
   type GeniJob, type GeniResult, type GeniSession, type GeniSnapshot } from '@shared/geni'
-import { callInstructions, routeCall, recurringAt } from '@shared/geni-logic'
+import { callInstructions, capacities, routeCall, recurringAt } from '@shared/geni-logic'
 import { RemoteStartUnconfirmed } from '../reach/start-receipts'
 import { recordActivity, type GeniData, type GeniStore, type RunRecord, type Schedule } from './store'
 import { asData, digest, newId, type Check, type GeniWorkspace } from './workspace'
@@ -12,6 +16,14 @@ import { checkCall, requireThat } from './validation'
 
 type Snapshot = Pick<GeniSnapshot, 'sessions' | 'workers' | 'reserve' | 'now' | 'connection' | 'events' | 'assistant'> &
   Partial<Pick<GeniSnapshot, 'todos' | 'team'>>
+type CalendarReview = { link: AgentCalendar; automatic: boolean }
+type Dispatch = {
+  scheduled?: Schedule
+  verifyTodo?: (view: Snapshot) => void
+  discussion?: { member: TeamAgent; question: Question }
+  manualJob?: string
+  calendar?: CalendarReview
+}
 export type JobHost = {
   store: GeniStore
   workspace: Pick<GeniWorkspace, 'start' | 'checkStart' | 'evidence' | 'refreshUsage'>
@@ -21,6 +33,15 @@ export type JobHost = {
   reason(): string | undefined
   account?(): string
 }
+// Legacy work without a binding keeps its previous visibility. Profile-backed
+// results require both the owning Geni account and the exact current CLI scope.
+export function reportAllowed(data: GeniData, account: string | undefined, run: RunRecord, workers: Snapshot['workers']) {
+  if (!run.teamId && !run.rpc) return true
+  if (account !== run.account || !workers.some(w => w.id === run.worker && w.scope === run.scope &&
+    !w.accountChanged && w.login?.state !== 'signed-out')) return false
+  return !run.teamId || !!account && !!data.teams?.[account]?.some(m => m.id === run.teamId && m.scope === run.scope)
+}
+
 const MAX_DELAY = 60_000
 const MINUTE = 60_000
 const running = (run: RunRecord) => ['sending', 'working', 'waiting'].includes(run.status)
@@ -49,13 +70,14 @@ const clean = (value: unknown, size: number) => typeof value === 'string' ?
   geniShort(asData(value, size * 2).replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/ig, '[email]'), size) : ''
 
 /** Worker output is evidence only. No tool, URL or action is executed from a report. */
-export function readResult(run: Pick<RunRecord, 'kind' | 'sources' | 'teamId'>, evidence: GeniEvidence, identities?: Map<GeniFinding,string>):
-  { result: string; findings?: GeniFinding[]; reviewedService?: boolean } {
-  if (evidence.kind !== 'agent') return { result: 'No final reply was shared. Check the session.' }
+export function readResult(run: Pick<RunRecord, 'kind' | 'sources' | 'teamId' | 'rpc'> & {id?:string}, evidence: GeniEvidence, identities?: Map<GeniFinding,string>):
+  { result: string; findings?: GeniFinding[]; reviewedService?: boolean; invalid?: true; retryable?: boolean } {
+  if (evidence.kind !== 'agent') return { result: 'No final reply was shared. Check the session.', ...(run.rpc ? { invalid:true } : {}) }
   if (run.kind === 'custom') return { result: geniShort(evidence.text, 1600) }
   const mail = run.kind === 'inbox'
   try {
-    const data: unknown = JSON.parse(evidence.text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))
+    // Legacy arrays are accepted only for work already dispatched by older versions.
+    const data: unknown = run.rpc ? inboxReply(run.id!, evidence) : JSON.parse(evidence.text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))
     if (Array.isArray(data)) {
       const findings: GeniFinding[] = []
       for (const item of data.slice(0, mail ? 5 : 3)) {
@@ -79,7 +101,11 @@ export function readResult(run: Pick<RunRecord, 'kind' | 'sources' | 'teamId'>, 
       findings.sort((a, b) => Number(b.urgent) - Number(a.urgent))
       if (findings.length) return { ...service, result: findings.map(f => f.title).join(' · '), findings }
     }
-  } catch { /* Some workers answer in prose. Never retain an unstructured inbox dump. */ }
+  } catch (error) {
+    if (error instanceof InvalidCheck) return { result: error.message, invalid: true, retryable: error.retryable }
+    // Some older workers answer in prose. Never retain an unstructured inbox dump.
+  }
+  if (run.rpc) return { result: 'No usable inbox report was returned. Check the MCP sign-in.', invalid: true }
   if (run.teamId) return { result: 'No structured report. Check the service sign-in in this CLI profile and try again.' }
   return { result: mail ? 'No structured inbox summary was returned. Check access on the work agent.' : geniShort(evidence.text, 900) }
 }
@@ -101,7 +127,17 @@ export function skipDue(state: GeniData, now: number, reason: string): void {
   }
 }
 
-function reviewed(call: GeniCall, view: Snapshot, scheduled: boolean) {
+function reviewed(call: GeniCall, view: Snapshot, scheduled: boolean, calendar?: CalendarReview) {
+  if (calendar) {
+    const worker = calendarWorker(calendar.link,view.workers)
+    requireThat(worker?.online && worker.start && worker.id === call.target, 'Review the calendar profile and its working folder.')
+    const choice = capacities(view).find(c => c.worker === worker)
+    requireThat(choice && !choice.limited, 'This profile is at its reserve or plan limit.')
+    requireThat(!calendar.automatic || choice.automatic &&
+      !view.team?.some(m => m.worker === worker.id && m.scope === worker.scope && m.billing === 'api'),
+      'Automatic checks need a current subscription allowance.')
+    return { sources: [], route: { choice, reason: undefined } }
+  }
   if (call.team) {
     const member = view.team?.find(m => m.id === call.team!.id && m.role === call.team!.role)
     requireThat(member && member.worker === call.target && member.scope === call.scopes?.[call.target],
@@ -164,7 +200,7 @@ export class GeniJobs {
     verifyTodo?: (view: Snapshot) => void): Promise<GeniResult> {
     checkCall(call)
     requireThat(!edit || call.timing !== 'now', 'Choose a future time.')
-    if (call.timing === 'now') return this.dispatch(call, check, owner, undefined, verifyTodo)
+    if (call.timing === 'now') return this.dispatch(call, check, owner, {verifyTodo})
     await this.host.workspace.refreshUsage()
     const view = await this.host.view()
     const { route } = reviewed(call, view, false)
@@ -235,7 +271,7 @@ export class GeniJobs {
       try {
         requireThat(this.host.now() - job.due <= MAX_DELAY, 'The desktop was asleep or unavailable at the scheduled time.')
         const check = this.host.check(job.owner)
-        await this.dispatch(job.call, check, job.owner, job)
+        await this.dispatch(job.call, check, job.owner, {scheduled:job})
       } catch (error) {
         await store.update(data => {
           const current = data.jobs.find(row => row.id === job.id)
@@ -250,7 +286,7 @@ export class GeniJobs {
   }
 
   chat(member: TeamAgent, question: Question, check: Check, owner?: string) {
-    return this.dispatch(teamCall(member),check,owner,undefined,undefined,{member,question})
+    return this.dispatch(teamCall(member),check,owner,{discussion:{member,question}})
   }
 
   /** A manual check records a run for the reviewed job without advancing
@@ -271,22 +307,58 @@ export class GeniJobs {
     requireThat(call.sources.every(s => call.sourceVersions?.[s]), 'Review the current sources before running this job.')
     const guard = () => { check(); authorized(); requireThat(current(),'The schedule changed. Review the job again.') }
     guard()
-    return this.dispatch(call,guard,owner,undefined,undefined,undefined,id)
+    return this.dispatch(call,guard,owner,{manualJob:id})
   }
 
-  private async dispatch(call: GeniCall, check: Check, owner?: string, scheduled?: Schedule,
-    verifyTodo?: (view: Snapshot) => void, discussion?: { member: TeamAgent; question: Question }, manualJob?: string): Promise<GeniResult> {
+  async calendar(link: AgentCalendar, check: Check, owner?: string, automatic = false): Promise<GeniResult> {
+    const {store} = this.host
+    const guard = () => {
+      check()
+      const current = calendarSource(store.data,link.account,link.id)
+      requireThat(this.host.account?.() === link.account && current && (!automatic || current.automatic),
+        'Review this calendar connection again.')
+    }
+    guard()
+    const call: GeniCall = {kind:'inbox', target:link.worker, scopes:{[link.worker]:link.scope}, sources:[], timing:'now'}
+    try {
+      return await this.dispatch(call, guard, owner, {calendar:{link,automatic}})
+    } catch (error) {
+      await store.update(data => {
+        const current = calendarSource(data, link.account, link.id)
+        if (!current || current.run || current.attempted !== link.attempted) return
+        current.attempted = this.host.now()
+        current.error = checkError(error)
+      })
+      throw error
+    }
+  }
+
+  async monitor(account: string) {
+    for (const link of this.host.store.data.agentCalendars ?? []) {
+      if (link.account !== account || !dueCalendar(link,this.host.now()) || this.checking.has(link.id)) continue
+      this.checking.add(link.id)
+      try { await this.calendar(link,this.host.check(),undefined,true) }
+      catch { /* the failed check is shown in Calendars */ }
+      finally { this.checking.delete(link.id) }
+    }
+  }
+
+  private async dispatch(call: GeniCall, check: Check, owner?: string,
+    {scheduled, verifyTodo, discussion, manualJob, calendar}: Dispatch = {}): Promise<GeniResult> {
     const { store, workspace } = this.host
     check()
     await workspace.refreshUsage(true)
     const view = await this.host.view()
     check()
-    const { sources } = reviewed(call, view, !!scheduled)
+    const { sources } = reviewed(call, view, !!scheduled, calendar)
     verifyTodo?.(view)
     const id = newId()
-    const key = discussion ? digest('discussion',id) : taskKey(call)
+    const rpc: ServiceCheck | undefined = calendar ? checkRange(calendar.link,view.now) :
+      !discussion && call.kind === 'inbox' ? {method:'inbox.list'} : undefined
+    const key = calendar ? digest('calendar',calendar.link.id) : discussion ? digest('discussion',id) :
+      rpc ? digest('inbox',this.host.account?.(),taskKey(call)) : taskKey(call)
     const input = inputId(sources)
-    const title = geniJobTitle(call)
+    const title = calendar ? 'Calendar check' : geniJobTitle(call)
     // Atomically claim a scheduled occurrence or reuse an existing dispatch.
     const claim = await store.update(data => {
       check()
@@ -296,7 +368,13 @@ export class GeniJobs {
         requireThat(job && !job.paused && !job.finished && job.version === scheduled.version, 'Schedule changed.')
         requireThat(at - job.due <= MAX_DELAY, 'The worker was unavailable at the scheduled time.')
       }
-      const existing = alreadyStarted(data.runs, key, input, call, view, !!manualJob)
+      const link = calendar && calendarSource(data,calendar.link.account,calendar.link.id)
+      if (calendar) {
+        requireThat(link, 'This calendar was disconnected.')
+        if (link.run) return { message:'This calendar check is already running.', reused:true }
+        requireThat(!calendar.automatic || dueCalendar(link,at), 'Calendar check no longer due.')
+      }
+      const existing = !calendar && alreadyStarted(data.runs, key, input, call, view, !!manualJob)
       if (existing) {
         if (existing.status === 'unknown') throw new Error('The last delivery is unconfirmed. Check the worker and mark the report reviewed first.')
         if (job) consume(job, at, { at, status: 'reused', detail: 'Existing check on ' + existing.host, run: existing.id })
@@ -305,14 +383,19 @@ export class GeniJobs {
         return { message: running(existing) ? 'This check is already running.' : 'Reused the recent report.', id: existing.id,
           session: existing.session, reused: true }
       }
-      const { route } = reviewed(call, withPending(view, data.runs), !!scheduled)
+      const { route } = reviewed(call, withPending(view, data.runs), !!scheduled, calendar)
       requireThat(route.choice && !route.reason, route.reason)
       requireThat(data.runs.filter(running).length < 40, 'Review active calls before starting another.')
       const worker = route.choice.worker
       const run: RunRecord = { id, key, input, account: this.host.account?.(), scope: worker.scope, at, owner, title, agent: worker.name, worker: worker.id, host: worker.host,
-        teamId: call.team?.id,
+        teamId: call.team?.id, rpc,
         status: 'sending', job: job?.id ?? manualJob, kind: call.kind, sources: call.sources,
         completeTitle: call.kind === 'custom' && title === call.instructions?.trim() || undefined }
+      if (link) {
+        link.run = id
+        link.attempted = at
+        delete link.error
+      }
       if (discussion) startDiscussion(data,run,discussion.question)
       data.runs.unshift(run)
       if (job) consume(job, at, { at, status: 'pending', detail: 'Confirming delivery', run: id })
@@ -333,14 +416,16 @@ export class GeniJobs {
       // source versions and the current account budget just before dispatch.
       const latest = await this.host.view()
       verifyTodo?.(latest)
-      const current = reviewed(call, withPending(latest, store.data.runs, id), !!scheduled)
+      const current = reviewed(call, withPending(latest, store.data.runs, id), !!scheduled, calendar)
       requireThat(inputId(current.sources) === input, 'A source changed while preparing the call.')
       requireThat(!current.route.reason && current.route.choice?.worker.id === worker.id, current.route.reason || 'The recommended agent changed. Review the call again.')
       guard()
       attempted = true
       const instructions = discussion ? discuss(store.data,this.host.account!(),discussion.question,discussion.member) :
-        call.team ? teamInstructions(call.team.role, setupSkill(call.team.role).review!) : callInstructions(call, sources)
-      session = await workspace.start(worker, title, instructions, id, guard, view.assistant, !!verifyTodo || !!call.team, !!call.team)
+        rpc?.method === 'calendar.list' ? serviceRequest(id, rpc) :
+        call.team ? teamInstructions(call.team.role, setupSkill(call.team.role).review!, id) : callInstructions(call, sources, id)
+      const background = call.kind === 'inbox'
+      session = await workspace.start(worker, title, instructions, id, guard, view.assistant, !!verifyTodo || background, background)
     } catch (error) {
       const unknown = error instanceof RemoteStartUnconfirmed
       const detail = unknown ? 'Waiting for the host to confirm delivery. Check the worker before retrying.' : privateError(error)
@@ -350,6 +435,11 @@ export class GeniJobs {
         run.result = detail
         run.ended = this.host.now()
         if (!attempted) run.seen = true
+        if (calendar && !pendingCalendar(data,run)) run.seen = true
+        if (calendar && !unknown) {
+          run.result = checkError(error)
+          finishCalendar(data,run)
+        }
         if (discussion && !unknown) finishDiscussion(data,run,run.ended)
         const job = data.jobs.find(j => j.last?.run === id)
         if (job) { job.misses = (job.misses ?? 0) + 1; job.last = { at: run.ended, status: 'skipped', detail, run: id } }
@@ -360,11 +450,17 @@ export class GeniJobs {
     await store.update(data => {
       const run = data.runs.find(r => r.id === id)!
       run.session = session
+      if (calendar && !pendingCalendar(data,run)) {
+        run.status = 'stopped'
+        run.seen = true
+        return
+      }
       run.status = 'working'
       const job = data.jobs.find(j => j.last?.run === id)
       if (job) { delete job.misses; job.last = { at: run.at, status: 'started', detail: geniWorkerName(worker), run: id } }
-      recordActivity(data, this.host.now(), 'Delegated ' + title, geniWorkerName(worker), { run: id, session })
+      if (!calendar) recordActivity(data, this.host.now(), 'Delegated ' + title, geniWorkerName(worker), { run: id, session })
     })
+    if (calendar) return {message: 'Checking the calendar on ' + geniWorkerName(worker) + '.'}
     return { message: 'Started on ' + geniWorkerName(worker) + '.', id, session }
   }
 
@@ -382,9 +478,24 @@ export class GeniJobs {
     const { workspace, store } = this.host
     const now = this.host.now()
     const worker = view.workers.find(w => w.id === run.worker)
-    const valid = () => !run.teamId || this.host.account?.() === run.account && worker && worker.scope === run.scope &&
-      !worker.accountChanged && worker.login?.state !== 'signed-out' &&
-      store.data.teams?.[run.account!]?.some(m => m.id === run.teamId && m.scope === run.scope)
+    const calendar = run.rpc?.method === 'calendar.list' ? run.rpc : undefined
+    const current = calendar && pendingCalendar(store.data,run)
+    if (calendar && (!current || this.host.account?.() !== run.account)) return
+    if (current && now - run.at >= checkTimeout) {
+      await store.update(data => {
+        const saved = data.runs.find(r => r.id === run.id)
+        const link = saved && pendingCalendar(data,saved)
+        if (!link || !saved) return
+        link.automatic = false
+        saved.status = 'failed'
+        saved.ended = now
+        saved.result = 'The calendar check timed out. Check the agent before retrying.'
+        finishCalendar(data,saved)
+      })
+      return
+    }
+    const valid = (workers = view.workers) => (!calendar || !!pendingCalendar(store.data,run)) &&
+      reportAllowed(store.data, this.host.account?.(), run, workers)
     if (!valid()) return
     if (run.status === 'unknown') {
       if (!worker?.online || !this.canProbe(run.id, 60_000)) return
@@ -392,7 +503,7 @@ export class GeniJobs {
       if (!session) return
       await store.update(data => {
         const saved = data.runs.find(r => r.id === run.id)
-        if (!saved || saved.status !== 'unknown') return
+        if (!saved || saved.status !== 'unknown' || !valid()) return
         saved.status = 'working'
         saved.session = session
         saved.result = undefined
@@ -408,11 +519,29 @@ export class GeniJobs {
     const sources = run.sources.map(id => view.sessions.find(s => s.id === id))
     const stale = run.sources.length > 0 && (sources.some(s => !s) || inputId(sources as GeniSession[]) !== run.input)
     const identities = new Map<GeniFinding,string>()
-    const update = async (patch: Partial<RunRecord>, answer?: GeniEvidence) => {
+    const update = async (patch: Partial<RunRecord>, {answer, page, stopChecks}: {
+      answer?: GeniEvidence; page?: ReturnType<typeof calendarReply>; stopChecks?: boolean
+    } = {}) => {
       await store.update(data => {
         const saved = data.runs.find(r => r.id === run.id)
         if (!saved || saved.status !== run.status || !valid()) return
         Object.assign(saved, patch)
+        if (stopChecks) {
+          const link = pendingCalendar(data, saved)
+          if (link) link.automatic = false
+          // Only pause the schedule that actually produced this reply. A
+          // manual check or a new schedule must not change an unrelated job.
+          const job = data.jobs.find(j => j.id === saved.job && j.last?.run === saved.id)
+          if (job && !job.paused && !job.finished && saved.key === digest('inbox',saved.account,taskKey(job.call))) {
+            job.paused = true
+            ++job.version
+            recordActivity(data, now, 'Schedule paused', 'Review the MCP connection before resuming.', {run:saved.id})
+          }
+        }
+        if (calendar) {
+          if (patch.ended) finishCalendar(data, saved, page)
+          return
+        }
         if (patch.ended && saved.discussion) finishDiscussion(data,saved,now,answer)
         else if (patch.status === 'done' && saved.teamId) receiveReport(data,saved,now,identities)
         if (patch.status === 'done' && !saved.teamId) learnRun(data, saved, now)
@@ -434,18 +563,31 @@ export class GeniJobs {
     }
     if (!this.canProbe(run.id, 5_000)) return
     const check = this.host.check()
-    const evidence = await workspace.evidence(session, 10_000)
+    const evidence = await workspace.evidence(session, calendar ? 24_001 : 10_000)
     check()
     // A saved native history can lag the status event by a few seconds.
     if (evidence.kind !== 'agent' && now - Math.max(session.at, run.at) < 30_000) return
-    if (run.teamId) {
+    if (run.teamId || run.rpc) {
       const latest = await this.host.view()
       check()
-      if (!latest.workers.some(w => w.id === run.worker && w.scope === run.scope && !w.accountChanged && w.login?.state !== 'signed-out')) return
+      if (!valid(latest.workers)) return
     }
-    const result = run.discussion ? {result:'Private reply in Inbox.'} : readResult(run, evidence, identities)
-    await update({ ...result, stale, status: 'done', ended: now, workerVersion: session.version,
-      hasReply: evidence.kind === 'agent' && !!evidence.text.trim() }, evidence)
+    if (calendar) {
+      let page: ReturnType<typeof calendarReply>
+      try { page = calendarReply(run.id,calendar,evidence) }
+      catch (error) {
+        await update({status:'failed', result:checkError(error), ended:now},
+          {stopChecks: !(error instanceof InvalidCheck && error.retryable)})
+        this.lastLookup.delete(run.id)
+        return
+      }
+      await update({status:'done', ended:now}, {page})
+      this.lastLookup.delete(run.id)
+      return
+    }
+    const { invalid, retryable, ...result } = run.discussion ? {result:'Private reply in Inbox.', invalid:false} : readResult(run, evidence, identities)
+    await update({ ...result, stale, status: invalid ? 'failed' : 'done', ended: now, workerVersion: session.version,
+      hasReply: evidence.kind === 'agent' && !!evidence.text.trim() }, {answer:evidence, stopChecks:!!invalid && !retryable})
     this.lastLookup.delete(run.id)
   }
 

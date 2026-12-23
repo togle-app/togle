@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { GENI_LOCAL, type GeniResult, type GeniSnapshot, type WorkerPolicy } from '@shared/geni'
+import { GENI_LOCAL, type GeniResult, type GeniSnapshot, type GeniWorker, type WorkerPolicy } from '@shared/geni'
 import { teamSkills, type TeamRole, type TeamSave, type TeamAgent } from '@shared/geni-team'
 import { runsInTerminal } from '@shared/runner'
 import { isProfile, type AgentProfile } from '@shared/agent-account'
@@ -29,6 +29,38 @@ export function removeRole(store: GeniStore, account: string, id: string, now: n
   })
 }
 
+/** Resolve a profile under the same worker, folder and sign-in grants for
+ * both Inbox and Calendar. The caller commits the policy with its binding. */
+export async function prepareProfile(worker: GeniWorker, view: GeniSnapshot, account: string, store: GeniStore,
+  workspace: GeniWorkspace, check: Check, folderChoice?: string, prepareFolder = false) {
+  const local = worker.device === GENI_LOCAL
+  const stale = 'The profile changed. Choose it again.'
+  const before = store.data.policies.find(p => p.id === worker.id)
+  requireThat(before?.pool !== 'geni' || before.manager === account, 'Review the shared sign-in in Worker access first.')
+  requireThat(!folderChoice || local && !worker.folder, 'Review the current working folder in Worker access.')
+  let folder = worker.folder || folderChoice
+  if (!folder && local && prepareFolder) {
+    folder = path.join(app.getPath('userData'), 'team-work', digest(account, worker.id))
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+  }
+  requireThat(folder, 'Choose a working folder on the desktop that runs this profile.')
+  check()
+  const policy: WorkerPolicy = await workspace.bindWorker({
+    ...before, id: worker.id, folder, auto: worker.auto, mailbox: worker.mailbox, login: worker.login?.tag,
+    teamOnly: !worker.folder || before?.teamOnly
+  }, worker)
+  const policies = store.data.policies.filter(p => p.id !== worker.id).concat(policy)
+  const selected = async () => {
+    const current = (await workspace.workers(view.sessions, policies)).find(w => w.id === worker.id)
+    check()
+    requireThat(current?.start && current.online && !current.accountChanged && current.scope &&
+      current.login?.tag === worker.login?.tag && current.folder === policy.folder, stale)
+    return current.scope
+  }
+  const scope = await selected()
+  return { before, policy, scope, selected }
+}
+
 /** Keep connections and credentials inside the selected CLI profile. Only the
  * owner can prepare a working directory or authorize a connector installation. */
 export async function saveRole(c: TeamSave, view: GeniSnapshot, account: string, store: GeniStore,
@@ -51,29 +83,7 @@ export async function saveRole(c: TeamSave, view: GeniSnapshot, account: string,
   const matches = (m: TeamAgent) => m.role === c.role && m.worker === c.worker
   const previous = store.data.teams?.[account]?.find(matches)
   requireThat(previous?.id === c.previous, 'The team changed. Open it again.')
-  const before = store.data.policies.find(p => p.id === worker.id)
-  requireThat(before?.pool !== 'geni' || before.manager === account, 'Review the shared sign-in in Worker access first.')
-  requireThat(!c.folder || local && !worker.folder, 'Review the current working folder in Worker access.')
-  let folder = worker.folder || c.folder
-  if (!folder && local && (c.auto || prepareFolder)) {
-    folder = path.join(app.getPath('userData'), 'team-work', digest(account, worker.id))
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-  }
-  requireThat(folder, 'Choose a working folder on the desktop that runs this profile.')
-  check()
-  const policy: WorkerPolicy = await workspace.bindWorker({
-    ...before, id: worker.id, folder, auto: worker.auto, mailbox: worker.mailbox, login: worker.login?.tag,
-    teamOnly: !worker.folder || before?.teamOnly
-  }, worker)
-  const policies = store.data.policies.filter(p => p.id !== worker.id).concat(policy)
-  const selected = async () => {
-    const current = (await workspace.workers(view.sessions, policies)).find(w => w.id === c.worker)
-    check()
-    requireThat(current?.start && current.online && !current.accountChanged && current.scope &&
-      current.login?.tag === worker.login?.tag && current.folder === policy.folder, stale)
-    return current.scope
-  }
-  const scope = await selected()
+  const { before, policy, scope, selected } = await prepareProfile(worker, view, account, store, workspace, check, c.folder, c.auto || prepareFolder)
   if (c.connector === 'managed' && profile && connect) {
     await connect(profile, c.role, check)
     requireThat(await selected() === scope, stale)

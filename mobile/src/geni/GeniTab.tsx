@@ -1,12 +1,14 @@
+import { useTurnScroll } from '../StickyTurn';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ActivityIndicator, BackHandler, Keyboard, Pressable, ScrollView, StyleSheet, Text, View,
+  ActivityIndicator, Animated, AppState, BackHandler, Keyboard, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { deviceStore } from '../account';
 import type { Device, PhoneClient, Task } from '../device-client';
 import { Icon } from '../icons';
 import { Button, useGutter, useKeyboardSpace, useTheme } from '../ui';
 import { GENI_LOCAL, type GeniSession } from '../../../src/shared/geni';
+import { chatNotices, type ChatNotice } from '../../../src/shared/geni-notices';
 import { assistantName, assistantStatus } from '../../../src/shared/geni-presence';
 import { GeniClient, displayState, otherNotices, type GeniPage } from '../../../src/shared/geni-client';
 import { Card, GeniContext, GeniMark, Item, g, type PhoneActions, type Status } from './Common';
@@ -65,7 +67,20 @@ export function GeniTab(props: Props) {
   const [chooser, showChooser] = useState(false);
   const [entered, enter] = useState(false);
   const [warning, warn] = useState('');
+  const [checking, check] = useState<{revisions: string; expired?: boolean}>();
   const only = available.length === 1 ? available[0].device : undefined;
+  const online = computers.filter(d => d.online && !d.updateRequired);
+  const denied = online.filter(d => d.geni && !d.geni.allowed);
+  const needChat = denied.some(d => !d.canAct || (d.phoneAccessViaManager && d.phoneAccessViaManager !== 'chat'));
+  const revisions = JSON.stringify(online.filter(d => !usable(d)).map(d => [d.device, d.geni?.revision]));
+  const waiting = !!checking && checking.revisions === revisions && !checking.expired;
+  useEffect(() => {
+    if (!checking) return;
+    if (!active || checking.revisions !== revisions) { check(undefined); return; }
+    if (checking.expired) return;
+    const timer = setTimeout(() => check({revisions, expired: true}), 8000);
+    return () => clearTimeout(timer);
+  }, [active, checking, revisions]);
 
   useEffect(() => {
     if (active || props.workTab) enter(true);
@@ -91,7 +106,9 @@ export function GeniTab(props: Props) {
 
   const host = phone?.queryGeni && available.find(device => device.device === selected);
   const picking = !host || chooser;
-  const previous = computers.find(device => device.device === selected);
+  const subtitle = !phone || !computers.length ? 'No desktop connected' : host ? host.name :
+    available.length ? 'Choose a desktop' : denied.length ? 'Desktop connected · Access needed' :
+    online.length ? 'Checking desktop access' : computers.some(d => d.updateRequired) ? 'Update required' : 'Desktop offline';
   useEffect(() => {
     const idle = phone?.queryGeni && selected === '' && only ? available.find(item => item.device === only) : host;
     const badge = idle?.geni?.badge;
@@ -135,8 +152,8 @@ export function GeniTab(props: Props) {
               <View style={g.leading}>
                 <Text accessibilityRole="header" style={[s.h2, styles.headline]} numberOfLines={1}>Ask {selectedName}</Text>
                 <View style={styles.name}>
-                  <View style={[styles.dot, {backgroundColor: host ? colors.good : colors.muted}]} />
-                  <Text style={[s.small, styles.short]} numberOfLines={1}>{phone && previous ? previous.name : 'No desktop connected'}</Text>
+                  <View style={[styles.dot, {backgroundColor: phone && online.length ? colors.good : colors.muted}]} />
+                  <Text style={[s.small, styles.short]} numberOfLines={1}>{subtitle}</Text>
                 </View>
               </View>
             </View>
@@ -145,14 +162,14 @@ export function GeniTab(props: Props) {
             contentContainerStyle={[styles.page, {paddingHorizontal: gutter}]}>
               {host && <Button title={'Back to ' + selectedName} link onPress={() => showChooser(false)} />}
               {phone && computers.length ? <>
-                <Text style={s.h2}>Choose a desktop</Text>
+                <Text style={s.h2}>{!available.length && denied.length ? 'Allow Ask Geni on your desktop' : 'Choose a desktop'}</Text>
                 <Text style={s.secondary}>{host
-                  ? 'Switching desktops clears unsent drafts. Your Agents list stays the same.'
+                  ? 'Switching desktops clears unsent drafts. Your task list stays the same.'
                   : 'Geni runs on one desktop at a time. Choose where to manage agents and prepare meetings.'}</Text>
                 <Card>
                   {computers.map((device, index) => {
                     const canUse = usable(device) && !!phone.queryGeni;
-                    const detail = !device.online ? 'Offline' : !phone.queryGeni || device.updateRequired ? 'Update Togle' :
+                    const detail = !phone.queryGeni || device.updateRequired ? 'Update Togle' : !device.online ? 'Offline' :
                       canUse ? device.geni?.badge?.status === 'paused' ? 'Paused' : 'Available' :
                       device.geni ? 'Phone access is off' : 'Waiting for Geni or a desktop update';
                     return <Item key={device.device} icon="laptop" title={device.name} selected={selected === device.device}
@@ -160,11 +177,15 @@ export function GeniTab(props: Props) {
                   })}
                 </Card>
                 {available.length !== computers.length && <>
-                  {computers.some(d => d.online && d.geni && !d.geni.allowed) &&
-                    <Text style={s.secondary}>On the desktop, allow actions and replies in Devices. In Settings → Assistant settings, allow this phone under Phone access.</Text>}
-                  <Button title="Check again" onPress={() => {
+                  {denied.length > 0 && <>
+                    <Text style={s.secondary}>On {denied.length === 1 ? denied[0].name : 'the desktop you want to use'}, open Settings → Devices. Find this phone and select This computer if a host menu appears.</Text>
+                    <Text style={s.secondary}>{needChat ? 'Turn on Allow control for Chat first. ' : ''}Choose Review Geni access, then Allow access for your workspace. This permission is separate from Chat and Terminal.</Text>
+                  </>}
+                  {checking?.expired && <Text accessibilityRole="alert" style={s.secondary}>No new access status yet. Check that Togle is open on your desktop.</Text>}
+                  <Button title={waiting ? 'Checking access…' : 'Check again'} disabled={waiting} onPress={() => {
+                    if (online.some(d => !usable(d))) check({revisions});
                     phone.refreshSessions?.();
-                    computers.filter(d => d.online && !usable(d)).forEach(d => phone.refreshGeni?.(d.device));
+                    online.filter(d => !usable(d)).forEach(d => phone.refreshGeni?.(d.device));
                   }} />
                 </>}
               </> : <>
@@ -200,6 +221,7 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
   const revision = host.geni?.revision;
   const [seeking, seek] = useState<{row: GeniSession; source: string; page: GeniPage}>();
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const {pin, scrollProps} = useTurnScroll([device, mode, event].join('/'));
   const currentSurface = useRef<{client: GeniClient; tab: string} | undefined>(undefined);
   const page = client.page;
   const home = page.page === 'home';
@@ -207,6 +229,12 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
   const elsewhere = otherNotices(view);
   const showBack = !home || (mode === 'meeting' && !!event);
   const canChat = status === 'online';
+  const notices = canChat && home && mode === 'agents' && view ? chatNotices(view) : [];
+  const review = (row: ChatNotice) => {
+    if (row.kind === 'session') open(row.session);
+    else if (row.kind === 'insight') client.insight(row.item);
+    else client.push({page: row.kind});
+  };
   const alternate = devices.find(d => d.device !== device && usable(d) && d.geni?.badge?.status === 'online');
   const name = assistantName(view);
   const now = view && !state.offline ? assistantStatus(view) : undefined;
@@ -215,6 +243,13 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
     return () => onName('Geni');
   }, [onName, name]);
   const [pausing, pause] = useState(false);
+  useEffect(() => {
+    if (!active || !notices.length || !view?.notices?.count) return;
+    const read = () => { if (AppState.currentState === 'active') void client.readNotices(); };
+    read();
+    const subscription = AppState.addEventListener('change', read);
+    return () => subscription.remove();
+  }, [active, notices.length, client, view?.notices?.version, view?.notices?.count]);
   useEffect(() => {
     if (!host.geni?.badge && view) onStatus(status, 0);
   }, [onStatus, host.geni?.badge, status, view]);
@@ -271,7 +306,7 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
     const task = source?.tasks.find(item => item.key === row.key);
     if (source && task) { seek(undefined); openSession(source, task); return; }
     if (!source?.online || !source.moreSessions || !phone.loadMoreSessions) {
-      client.error('This session isn’t shared with Agents on this phone. Open it on ' + row.host + '.');
+      client.error('This session isn’t shared with this phone. Open it on ' + row.host + '.');
       return;
     }
     seek({row, source: source.device, page});
@@ -312,7 +347,7 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
     }
     if (!origin?.online || !origin.moreSessions || !phone.loadMoreSessions) {
       seek(undefined);
-      client.error('This session isn’t shared with Agents on this phone. Open it on ' + seeking.row.host + '.');
+      client.error('This session isn’t shared with this phone. Open it on ' + seeking.row.host + '.');
       return;
     }
     // Reach publishes a new device list after each successful page. Do not
@@ -379,7 +414,8 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
       </View> :
         !view ? <ActivityIndicator style={s.grow} /> : (
           <GeniContext.Provider value={{client, state, view, open, agents, todo, addTodo}}>
-            <ScrollView ref={scroll} style={s.grow} keyboardShouldPersistTaps="handled"
+            <Animated.ScrollView ref={scroll} style={s.grow} keyboardShouldPersistTaps="handled"
+              {...scrollProps}
               contentContainerStyle={[styles.page, home && status === 'online' && styles.home, { paddingHorizontal: gutter }]}>
               {status === 'paused' ? (
                   <>
@@ -391,7 +427,7 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
                       : view.events.filter(e => e.hasChat).map(e => <Item key={e.id} icon="calendar" title={e.title} onPress={() => client.meeting(e.id)} />))}
                     {!state.messages.length && <Text style={s.secondary}>No saved messages in this conversation.</Text>}
                     <Text style={s.meta}>{name} is paused</Text>
-                    <Chat />
+                    <Chat pin={pin} />
                   </>
                 ) : status === 'offline' ? (
                   <View style={g.stack}>
@@ -405,10 +441,23 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
                 ) : (
                   <>
                     {!state.messages.length && !state.pending && <Text style={s.secondary}>{mode === 'meeting' ? 'What would you like to know about this meeting?' : greeting(view,true)}</Text>}
-                    <Chat />
+                    <Chat pin={pin} />
                   </>
                 )}
-            </ScrollView>
+            </Animated.ScrollView>
+            {notices.length > 0 && <ScrollView style={[styles.notices, {marginHorizontal: gutter, borderColor: colors.line}]}
+              keyboardShouldPersistTaps="handled" accessibilityLabel="Needs your attention">
+              {notices.map(row => <Pressable key={row.id} accessibilityRole="button"
+                accessibilityLabel={[row.action, row.title, row.detail].join(', ')}
+                onPress={() => review(row)} style={styles.notice}>
+                <View style={[styles.dot, {backgroundColor: colors.wait}]} />
+                <View style={s.grow}>
+                  <Text style={s.text} numberOfLines={2}>{row.title}</Text>
+                  <Text style={s.small} numberOfLines={1}>{row.detail}</Text>
+                </View>
+                <Text style={[s.secondary, {color: colors.accent}]}>{row.action}</Text>
+              </Pressable>)}
+            </ScrollView>}
             {canChat && <Composer />}
           </GeniContext.Provider>
         )}
@@ -418,7 +467,7 @@ function Connected({ phone, devices, host, active, workTab, onLink, onStatus, on
 
 export type DesktopLink = {client: GeniClient; device: string; open(row: GeniSession): void};
 
-/** Mounted by the real To-do or Agents tab. Both share the chat's selected
+/** Tasks, Agents and Meetings share the chat's selected
  * desktop, current revision and request guards. */
 export function PhoneWork({link, agenda, agents, todo, addTodo, openAccount, openSettings}: {
   link: DesktopLink; agenda?: boolean;
@@ -466,5 +515,7 @@ const styles = StyleSheet.create({
   title: { flexDirection: 'row', gap: 5, alignItems: 'center' },
   name: { flexDirection: 'row', maxWidth: '100%', gap: 4, alignItems: 'center' },
   short: { flexShrink: 1 },
+  notices: {flexGrow: 0, maxHeight: '28%', borderTopWidth: StyleSheet.hairlineWidth},
+  notice: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, minHeight: 48},
   flash: { paddingVertical: 9 },
 });

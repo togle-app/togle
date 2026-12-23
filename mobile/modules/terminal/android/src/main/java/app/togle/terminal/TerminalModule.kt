@@ -24,6 +24,7 @@ class TerminalModule : Module() {
 
     // The app must not open the view where the engine does not run.
     Constant("available") { GhosttyVt.available }
+    Constant("tapToType") { true }
 
     // Recorded terminals to try the view with. Only development builds carry any.
     Constant("recordings") { assets?.list(RECORDINGS)?.map { it.removeSuffix(".json") }.orEmpty() }
@@ -33,7 +34,7 @@ class TerminalModule : Module() {
     }
 
     View(TerminalHost::class) {
-      Events("onInput", "onGrid", "onTextSize", "onModifiersUsed", "onUnsafePaste")
+      Events("onRequestInput", "onInput", "onGrid", "onTextSize", "onModifiersUsed", "onUnsafePaste")
 
       Prop("cols") { view: TerminalHost, cols: Int -> view.terminal.wantedCols = cols }
       Prop("rows") { view: TerminalHost, rows: Int? -> view.terminal.wantedRows = rows }
@@ -123,9 +124,10 @@ class TerminalTheme : Record {
 
 /** The view the app places on its page. */
 class TerminalHost(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
-  private val onInput by EventDispatcher<Map<String, String>>()
+  private val onInput by EventDispatcher<Map<String, Any>>()
   private val onGrid by EventDispatcher<Map<String, Int>>()
   private val onTextSize by EventDispatcher<Map<String, Int>>()
+  private val onRequestInput by EventDispatcher()
   private val onModifiersUsed by EventDispatcher()
   private val onUnsafePaste by EventDispatcher()
 
@@ -134,8 +136,12 @@ class TerminalHost(context: Context, appContext: AppContext) : ExpoView(context,
       // A key can be more than text: base64 keeps every byte on its way to the computer.
       onInput(mapOf("data" to Base64.encodeToString(bytes, Base64.NO_WRAP), "text" to String(bytes, Charsets.UTF_8)))
     }
+    view.onWheel = { bytes ->
+      onInput(mapOf("data" to Base64.encodeToString(bytes, Base64.NO_WRAP), "text" to String(bytes, Charsets.UTF_8), "wheel" to true))
+    }
     view.onGrid = { cols, rows -> onGrid(mapOf("cols" to cols, "rows" to rows)) }
     view.onTextSize = { step -> onTextSize(mapOf("step" to step)) }
+    view.onRequestInput = { onRequestInput(emptyMap()) }
     view.onModifiersUsed = { onModifiersUsed(emptyMap()) }
     view.onUnsafePaste = { onUnsafePaste(emptyMap()) }
   }

@@ -456,13 +456,13 @@ export class GeniWorkspace {
       case 'reply': {
         const item = session.requests.find(q => q.id === d.request)
         if (!local || !item?.canAnswer) return stale()
-        this.hub.reply(key, d.request, d.text)
+        await this.hub.reply(key, d.request, d.text)
         return 'Answered a question'
       }
       case 'choose': {
         const item = session.requests.find(q => q.id === d.request)
         if (!item?.choices?.[d.choice]) return stale()
-        if (local) this.hub.replyChoice(key, d.request, d.choice)
+        if (local) await this.hub.replyChoice(key, d.request, d.choice)
         else await remote({ what: 'reply-choice', task: key, request: d.request, choice: d.choice })
         return 'Answered a question'
       }

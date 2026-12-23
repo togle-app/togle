@@ -12,6 +12,44 @@ pub(crate) struct SharedImage {
     pub bytes: Vec<u8>,
 }
 
+/// Read only a reviewed local selection. Neither paths nor the original filename
+/// travel to a paired computer. Bound the read even if the file grows.
+#[cfg(feature = "reach-setup")]
+pub(crate) fn selected(source: &Path) -> Result<SharedImage> {
+    ensure!(
+        source.is_absolute() && source.symlink_metadata()?.is_file(),
+        "Choose a local PNG or JPEG file"
+    );
+    let input = File::open(source)?;
+    let metadata = input.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= MAX_BYTES,
+        "Choose a PNG or JPEG up to 8 MB"
+    );
+    let mut bytes = Vec::new();
+    input.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == metadata.len(),
+        "The selected file changed"
+    );
+    let content_type = validated_type(&bytes)?;
+    Ok(SharedImage {
+        content_type,
+        bytes,
+    })
+}
+
+#[cfg(feature = "reach-setup")]
+impl SharedImage {
+    pub(crate) fn name(&self) -> &'static str {
+        if self.content_type == "image/png" {
+            "Image.png"
+        } else {
+            "Image.jpg"
+        }
+    }
+}
+
 #[cfg(feature = "reach-setup")]
 pub(crate) fn read_shared(source: &Path) -> Result<SharedImage> {
     read_shared_in(&dev_home()?.join("attachments"), source)

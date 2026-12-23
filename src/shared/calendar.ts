@@ -1,4 +1,4 @@
-import { GENI_CALENDARS, type GeniEvent, type GeniEventDraft, type GeniSnapshot } from './geni'
+import { calendarName, isAgentCalendar, type GeniEvent, type GeniEventDraft, type GeniSnapshot } from './geni'
 import { conflicts, fromLocalFields, localFields } from './geni-logic'
 import type { SourceFilter } from './meeting-sources'
 
@@ -32,8 +32,22 @@ export function range(row:Pick<GeniEventDraft,'start'|'minutes'>,{zone}:TimeView
 export function calendarLabel(id: CalendarId, view?: Pick<GeniSnapshot,'calendars'>, host = 'This device') {
   if (id === 'local') return 'Togle · '+host
   const account = view?.calendars.find(c => c.id === id)?.account
-  return [GENI_CALENDARS[id],account].filter(Boolean).join(' · ')
+  return [calendarName(id),account].filter(Boolean).join(' · ')
 }
+/** An empty local agenda cannot establish that the provider is empty.
+ * Both clients use the host's zone, including on a different local day. */
+export function calendarNotice(view: Pick<GeniSnapshot,'calendars'|'zone'|'now'>, day?: string) {
+  const visible = view.calendars.filter(c => !c.hidden)
+  if (visible.some(c => c.agent?.checking)) return 'Checking calendar…'
+  if (visible.some(c => c.agent && (!c.connected || !c.syncedAt || !c.agent.through) || c.connected && c.error))
+    return 'Some meetings may be missing. Review calendar sync.'
+  if (day && visible.some(c => c.agent?.through && c.syncedAt &&
+    (day < dayOf(c.syncedAt,view.zone) || day >= dayOf(c.agent.through,view.zone))))
+    return 'The last agent check did not cover this entire day.'
+  if (visible.some(c => c.agent && c.syncedAt && view.now - c.syncedAt > 60 * 60_000))
+    return 'The agent calendar may be out of date. Check it again in Calendars.'
+}
+
 export function visibleEvents(view:GeniSnapshot) {
   return view.events.filter(e => e.calendar === 'local' ? !view.localHidden : !view.calendars.find(c => c.id === e.calendar)?.hidden)
 }
@@ -104,7 +118,8 @@ export function newEvent(view:GeniSnapshot,day?:string,provider?:CalendarId):Gen
   const earliest=fromLocalFields(day || dayOf(now,zone),'09:00',zone)
   const start=Math.max(earliest,Math.ceil((now+600000)/900000)*900000)
   const minutes=30
-  const calendar=provider || view.calendars.find(info=>info.connected && !info.hidden)?.id || 'local'
+  const calendar=provider && !isAgentCalendar(provider) ? provider :
+    view.calendars.find(info=>info.connected && !info.hidden && !info.agent)?.id || 'local'
   return {title:'',calendar,start:timeSuggestion({start,minutes},view) || start,minutes,guests:[]}
 }
 export const draftFor = ({title,calendar,start,minutes,guests}:GeniEventDraft):GeniEventDraft => ({title,calendar,start,minutes,guests:[...guests]})

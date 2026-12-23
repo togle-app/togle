@@ -3,6 +3,7 @@ import { deviceUpdateInstructions, type ReachDevice, type ReachState } from '@sh
 import { desktopProduct } from '@shared/product'
 import { Field, FormOver, openedInView, Row, Section, useOneOpen } from './Rows'
 import { Choice } from './Choice'
+import { DeviceGeniAccess } from './geni/PhoneAccess'
 import { keepAnswer, keptAnswer } from './kept'
 
 // Settings → Devices: view and manage the devices connected through Togle Pro.
@@ -200,16 +201,13 @@ function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device:
         () => api.reachPhoneTerminal(targetHost.device, device.device, !terminal))}>
       {terminal ? 'Revoke Terminal and YOLO' : 'Allow Terminal and YOLO'}
     </button>
-  if (targets.length === 1) return (
-    <Row label={false} name={<DeviceName device={device} />} note={note}>{terminalAction}{control}{remove}</Row>
-  )
   return (
     <div className="setting noted" role="group" aria-label={`Access for ${device.name}`}>
       <span className="name"><DeviceName device={device} /></span>
       <span className="note" aria-live="polite">{note}</span>
       <span className="control">{remove}</span>
       <div className="reach-phone-access">
-        <div className="reach-host-choice">
+        {targets.length > 1 && <div className="reach-host-choice">
           On
           <Choice label={`Host for ${device.name}`} title={hostName ?? 'This computer'} value={selected?.device ?? ''}
             options={targets} disabled={!!busy} onChange={id => {
@@ -218,10 +216,11 @@ function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device:
               const target = targets.find(option => option.value === id)
               if (target) setSelected({ device: target.value, name: target.label })
             }} />
-        </div>
+        </div>}
         {terminalAction}
         {control}
       </div>
+      {!selected && <DeviceGeniAccess device={device} busy={!!busy} />}
     </div>
   )
 }

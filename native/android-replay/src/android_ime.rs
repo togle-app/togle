@@ -8,6 +8,7 @@ use std::{collections::VecDeque, sync::Mutex};
 struct Pending {
     context: egui::Context,
     committed: VecDeque<String>,
+    composing: bool,
 }
 
 static INPUT: Mutex<Option<Pending>> = Mutex::new(None);
@@ -35,6 +36,7 @@ extern "system" fn Java_app_togle_devhost_TogleActivity_updateIme(
         let Some(pending) = pending.as_mut() else {
             return;
         };
+        pending.composing = composing_start >= 0 && composing_end > composing_start;
         if pending.committed.back() == Some(&text) {
             return;
         }
@@ -45,6 +47,15 @@ extern "system" fn Java_app_togle_devhost_TogleActivity_updateIme(
         pending.context.clone()
     };
     context.request_repaint();
+}
+
+#[cfg(feature = "workspace-client")]
+pub(crate) fn busy() -> bool {
+    INPUT.lock().map_or(true, |input| {
+        input
+            .as_ref()
+            .is_some_and(|state| state.composing || !state.committed.is_empty())
+    })
 }
 
 fn utf16_byte_offset(text: &str, mut units: usize) -> usize {
@@ -65,6 +76,19 @@ pub struct Keyboard {
 }
 
 #[cfg(feature = "workspace-client")]
+#[derive(Clone, Copy)]
+pub(crate) enum OnboardingInput {
+    Email,
+    Code,
+    Invitation,
+}
+
+#[cfg(feature = "workspace-client")]
+pub(crate) fn onboarding_input(ctx: &egui::Context, id: egui::Id, input: OnboardingInput) {
+    ctx.data_mut(|data| data.insert_temp(id.with("onboarding-ime"), input));
+}
+
+#[cfg(feature = "workspace-client")]
 impl Keyboard {
     pub fn apply(
         &mut self,
@@ -79,23 +103,48 @@ impl Keyboard {
             let pending = pending.get_or_insert_with(|| Pending {
                 context: context.clone(),
                 committed: VecDeque::new(),
+                composing: false,
             });
+            if focused != self.focused {
+                pending.composing = false;
+            }
             std::mem::take(&mut pending.committed)
         };
         if focused != self.focused {
             self.focused = focused;
             self.committed = Default::default();
             android.set_text_input_state(Default::default());
-            if focused.is_some() {
+            if let Some(focused) = focused {
                 use winit::platform::android::activity::input::{
                     ImeOptions, InputType, TextInputAction,
                 };
-                let mut kind = InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_MULTI_LINE;
+                let multiline = InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_MULTI_LINE;
                 let mut options = ImeOptions::IMG_FLAG_NO_EXTRACT_UI;
-                if terminal {
-                    kind |= InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                let kind = if terminal {
                     options |= ImeOptions::IME_FLAG_NO_PERSONALIZED_LEARNING;
-                }
+                    multiline | InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                } else if let Some(mode) = context.data_mut(|data| {
+                    data.get_temp::<OnboardingInput>(focused.with("onboarding-ime"))
+                }) {
+                    options |= ImeOptions::IME_FLAG_NO_PERSONALIZED_LEARNING;
+                    match mode {
+                        OnboardingInput::Email => {
+                            InputType::TYPE_CLASS_TEXT
+                                | InputType::TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                                | InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                        }
+                        OnboardingInput::Code => {
+                            InputType::TYPE_CLASS_NUMBER | InputType::TYPE_NUMBER_VARIATION_PASSWORD
+                        }
+                        OnboardingInput::Invitation => {
+                            InputType::TYPE_CLASS_TEXT
+                                | InputType::TYPE_TEXT_VARIATION_PASSWORD
+                                | InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                        }
+                    }
+                } else {
+                    multiline
+                };
                 android.set_ime_editor_info(kind, TextInputAction::None, options);
             }
             return;
@@ -112,6 +161,19 @@ impl Keyboard {
         if terminal && input.events.iter().any(is_enter) {
             self.committed = Default::default();
             android.set_text_input_state(Default::default());
+        }
+    }
+
+    /// Android's Back can put the keyboard away while its field keeps the
+    /// cursor. A tap on that field asks for the keyboard again.
+    pub fn show_again(
+        &self,
+        android: &winit::platform::android::activity::AndroidApp,
+        context: &egui::Context,
+    ) {
+        let focused = context.memory(|memory| memory.focused());
+        if focused.is_some() && focused == self.focused && tapped_again(context, focused) {
+            android.show_soft_input(true);
         }
     }
 
@@ -143,6 +205,29 @@ impl Keyboard {
         }
         self.committed = zeroize::Zeroizing::new(text);
     }
+}
+
+/// The terminal has no field of its own, so its page says when it was tapped.
+#[cfg(feature = "workspace-client")]
+pub(crate) fn tapped(context: &egui::Context, input: egui::Id) {
+    context.data_mut(|data| data.insert_temp(egui::Id::new("tapped-input"), input));
+}
+
+#[cfg(feature = "workspace-client")]
+fn tapped_again(context: &egui::Context, focused: Option<egui::Id>) -> bool {
+    let key = egui::Id::new("tapped-input");
+    let tapped = context.data_mut(|data| {
+        let tapped = data.get_temp::<egui::Id>(key);
+        data.remove::<egui::Id>(key);
+        tapped
+    });
+    focused.is_some_and(|id| {
+        tapped == focused
+            || egui::TextEdit::load_state(context, id).is_some()
+                && context
+                    .read_response(id)
+                    .is_some_and(|field| field.clicked())
+    })
 }
 
 #[cfg(feature = "workspace-client")]

@@ -28,7 +28,7 @@ function TodoReview({ change, epoch }: { change: GeniTodo; epoch: string }) {
     {'ref' in change && <p>{change.ref.text}</p>}
     {change.action === 'link' && change.task && <Links ids={[change.task]} />}
     {'text' in change && <label>To-do<input value={text} maxLength={1000} onChange={e => setText(e.target.value)} /></label>}
-    {stale || !view!.connection.tools ? <button onClick={() => { setOpen(false); nav.openTodo() }}>Open To-do</button> :
+    {stale || !view!.connection.tools ? <button onClick={() => { setOpen(false); nav.openTodo() }}>Open Tasks</button> :
       <button className={'primary' + (change.action === 'remove' ? ' stop' : '')}
         disabled={state.busy || 'text' in change && !text.trim()} onClick={() => void apply()}>{label}</button>}
   </>

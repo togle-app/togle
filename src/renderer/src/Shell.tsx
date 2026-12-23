@@ -1,5 +1,6 @@
 import { destination } from '@shared/geni-destination'
-import { desktopProduct } from '@shared/product'
+import { desktopProduct, releaseChannel } from '@shared/product'
+import { devCodexSessions } from './dev-codex-sessions'
 import { lazy, Suspense } from 'react'
 import { GeniButton, GeniPanel } from './geni/Geni'
 import { GeniContext, useDesktopGeni, type StartOptions } from './geni/desktop'
@@ -8,6 +9,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import type { SettingsPatch } from '@shared/api'
 import type { AuthStatus, Settings as SettingsData, SttStatus } from '@shared/types'
 import { needsYou } from '@shared/runner'
+import { taskBadges } from '@shared/task-list'
+import { remoteTaskKey } from '@shared/reach'
 import { MANAGE_USAGE_URL } from '@shared/plan'
 import { quitQuestion, type CloseWarning } from '@shared/close-warning'
 import type { TogleMicrophoneStatus } from '@shared/microphone'
@@ -25,8 +28,7 @@ import { onOpenTaskFrom } from './open-task'
 import { SettingsPage } from './SettingsPage'
 import { withPatch } from './settings-patch'
 import { keepAnswer, TASKS_LISTED } from './kept'
-import { Tasks, type TaskDestination, type TaskFocus } from './Tasks'
-import { Todo } from './Todo'
+import { Tasks, useTaskCatalog, type TaskDestination, type TaskFocus } from './Tasks'
 import { useCall } from './useCall'
 import { MeetingConsent } from './TellOthers'
 
@@ -59,10 +61,10 @@ const TAKES_OVER = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const
 const productName = desktopProduct.name
 
 const PLACES: { id: View; label: string; icon: string; title: string }[] = [
-  { id: 'todo', label: 'Tasks', icon: 'todo', title: 'What needs you today' },
-  { id: 'agents', label: 'Agents', icon: 'tasks', title: 'Every agent task on this computer' },
+  { id: 'todo', label: 'Tasks', icon: 'todo', title: 'Tasks and conversations across your devices' },
+  { id: 'agents', label: 'Agents', icon: 'bot', title: 'Terminals, devices and agent usage' },
   { id: 'inbox', label: 'Inbox', icon: 'inbox', title: 'Background agents and their updates' },
-  { id: 'meetings', label: 'Meetings', icon: 'phone', title: 'Calendar, preparation and notes' }
+  { id: 'meetings', label: 'Meetings', icon: 'calendar', title: 'Calendar, preparation and notes' }
 ]
 
 /**
@@ -85,7 +87,8 @@ export function Shell() {
   const [resultKeys, setResultKeys] = useState<string[]>([])
   const [settingsAt, setSettingsAt] = useState<SettingsPart>()
   const [confirmClose, setConfirmClose] = useState<CloseWarning | null>(null)
-  const [waiting, setWaiting] = useState(0)
+  const [pendingKeys,setPendingKeys] = useState<string[]>([])
+  const catalog = useTaskCatalog()
   const keepGoing = useRef<HTMLButtonElement>(null)
   const call = useCall(settings)
   useEffect(() => {
@@ -152,7 +155,18 @@ export function Shell() {
     setMeetingFocus(previous => ({ id, seq: (previous?.seq ?? 0) + 1 }))
     setView('meetings')
   }, [])
-  const openTask = useCallback((key: string, destination?: TaskDestination) => { setResultKeys([]); setTaskFocus((previous) => ({ key, seq: previous.seq + 1, destination })); setView('agents') }, [])
+  // Explicit terminal requests go to Agents. Tasks resolves other links
+  // against the current checklist before a conversation is shown.
+  const openTask = useCallback((key: string, destination?: TaskDestination) => {
+    setResultKeys([])
+    setTaskFocus(previous => ({key, seq: previous.seq + 1, destination}))
+    setView(destination?.view === 'session' ? 'agents' : 'todo')
+  }, [])
+  const shortcutView = useRef(settings?.tasks.view)
+  shortcutView.current = settings?.tasks.view
+  const showTasks = useCallback(() => {
+    openTask('', window.matchMedia('(max-width: 760px)').matches ? {view:'list'} : undefined)
+  }, [openTask])
   const showLive = useCallback(() => { setLive(true); setView('meetings') }, [])
   const showMeetingList = useCallback(() => { setMeetingId(undefined); setLive(false); setView('meetings') }, [])
 
@@ -169,8 +183,9 @@ export function Shell() {
     setWork(to)
     if (to.page === 'session') openTask(to.id)
     else if (to.page === 'meeting') showMeetingList()
-    else setView(to.page === 'tasks' ? 'todo' : 'inbox')
-  }, [openTask,showMeetingList])
+    else if (to.page === 'tasks') showTasks()
+    else setView('inbox')
+  }, [openTask,showMeetingList,showTasks])
   const manager = useDesktopGeni(call, {
     work, follow, guided: !!setup,
     connectAI(reveal) {
@@ -181,7 +196,7 @@ export function Shell() {
     },
     visible: view !== 'settings' ? view : settingsAt === 'agents' ? 'agentSettings' :
       settingsAt === 'ai' ? 'connections' : settingsAt ?? 'preferences',
-    openTask, openCall: openMeeting, openTodo: () => setView('todo'), meetingList: showMeetingList, showLive,
+    openTask, openCall: openMeeting, openTodo: showTasks, meetingList: showMeetingList, showLive,
     start: event => writeDown(undefined, event), inMeetings: view === 'meetings', viewingLive: view === 'meetings' && live
   })
   const finishSetup = useCallback(() => {
@@ -225,9 +240,16 @@ export function Shell() {
     if (content.current) content.current.scrollTop = 0
   }, [action,target,manager.setOpen])
   const chooseTab = (tab: View) => {
+    // Reselect a tab to return to its list on narrow windows, or leave Usage.
+    if ((tab === 'todo' || tab === 'agents') && view === tab && (tab === 'agents' || settings?.firstMinute?.done || taskFocus.seq)) {
+      setTaskFocus(previous => ({key:'', seq:previous.seq+1,
+        destination:window.matchMedia('(max-width: 760px)').matches ? {view:'list'} : undefined}))
+    }
     setSetup(undefined)
     setWork(undefined)
-    manager.client.home()
+    // A new Geni stack cancels pending navigation. Reselecting the current
+    // tab from general chat leaves the same conversation in the foreground.
+    if (tab !== view || action.page !== 'home') manager.client.home()
     if (!manager.state.pending && manager.state.mode !== (tab === 'meetings' ? 'meeting' : 'agents'))
       manager.client.mode(tab === 'meetings' ? 'meeting' : 'agents')
     setView(tab)
@@ -252,7 +274,7 @@ export function Shell() {
       api.onMicrophone(setMicrophone),
       api.onConfirmClose((warning) => setConfirmClose(warning)),
       // From a notice or the tray: Togle opens on the task that waits.
-      api.onShowTask(openTask),
+      api.onShowTask(key => openTask(key, key && shortcutView.current === 'session' ? {view:'session'} : {view:'cards'})),
       api.onNoticeOpen(destination => {
         if ('page' in destination) {
           if (destination.page === 'meetings') showMeetingList()
@@ -301,19 +323,29 @@ export function Shell() {
     }
     wasListening.current = call.listening
   }, [call.listening, call.callKey, openMeeting, manager.client, manager.setOpen, follow])
-  // How many tasks wait for the person, on To-do in the sidebar. The list read for it is kept too: Agents opens with it.
+  const remoteWaiting = catalog.reach?.connection==='on' ? catalog.listedRemote?.flatMap(device=>
+    !device.online || device.updateRequired ? [] : device.tasks.filter(task=>!task.background && needsYou(task))
+      .map(task=>remoteTaskKey(device.device,task.key))) : undefined
+  const {waiting,agentWaiting} = taskBadges([...pendingKeys,...remoteWaiting ?? []],
+    catalog.checklist.list?.items ?? [],manager.view?.work?.links)
+  // Keep the task count and the next view of the session list current.
   useEffect(() => {
+    const sessions = releaseChannel === 'dev' ? devCodexSessions(localStorage, key => api.openRunnerTask(key)) : undefined
+    let revision = 0
     const count = (): void => {
+      const current = ++revision
       void api.runnerTasks().then((tasks) => {
+        if (current !== revision) return
         const list = Array.isArray(tasks) ? tasks : []
+        sessions?.(list)
         keepAnswer(TASKS_LISTED, list)
-        setWaiting(list.filter(needsYou).length)
+        setPendingKeys(list.filter(task=>!task.background && needsYou(task)).map(task=>task.key))
       }, () => undefined)
     }
     count()
     const stop = api.onRunnersChanged(count)
     const timer = setInterval(count, 4000)
-    return () => { stop(); clearInterval(timer) }
+    return () => { revision++; stop(); clearInterval(timer) }
   }, [])
   // Asked whether to quit: Keep going has the keys (Enter keeps going), and Escape is Keep going too.
   useEffect(() => {
@@ -369,6 +401,7 @@ export function Shell() {
               <Icon name={place.icon as 'todo'} size={16} /><span>{place.label}</span>
               {place.id === 'inbox' && inboxCount > 0 && <span className="nav-count inbox-count" aria-label={inboxCount+' open updates'}>{inboxCount}</span>}
               {place.id === 'todo' && waiting > 0 && <span className="nav-count" aria-label={`${waiting} waiting for you`}>{waiting}</span>}
+              {place.id==='agents' && agentWaiting>0 && <span className="nav-count" aria-label={agentWaiting+' waiting in Agents'}>{agentWaiting}</span>}
               {place.id === 'meetings' && call.listening && <span className="dot live" role="img" aria-label="A call is being written down" />}
             </button>
           ))}
@@ -413,10 +446,11 @@ export function Shell() {
           {detail && <Suspense fallback={null}><WorkspaceAction hidden={connections} /></Suspense>}
           {connections && <button className="link" onClick={() => setSettingsAt(undefined)}>Back to workspace</button>}
           {(!detail || connections) && <>
-          {view === 'todo' && settings && !settings.firstMinute?.done && <FirstMinute onOpenTask={openTask} onDone={() => void changeSettings({ firstMinute: { done: true } })} />}
-          {view === 'todo' && settings?.firstMinute?.done && <Todo onOpenTask={openTask} onOpenCall={openMeeting} />}
+          {view === 'todo' && !taskFocus.seq && settings && !settings.firstMinute?.done && <FirstMinute onOpenTask={openTask} onDone={() => void changeSettings({ firstMinute: { done: true } })} />}
+          {(view === 'agents' || view === 'todo' && (settings?.firstMinute?.done || !!taskFocus.seq)) &&
+            <Tasks catalog={catalog} section={view} onSection={chooseTab} focus={taskFocus} resultKeys={resultKeys}
+              closeResults={() => setResultKeys([])} onOpenCall={openMeeting} />}
           {view === 'inbox' && <Inbox key={manager.view?.context} />}
-          {view === 'agents' && <Tasks focus={taskFocus} resultKeys={resultKeys} closeResults={() => setResultKeys([])} />}
           {view === 'meetings' && settings && (live && call.listening
             ? <LiveCall title={call.title || manager.view?.events.find(e => e.call === call.callKey)?.title || ''} since={call.since} transcript={call.transcript} flags={call.flags} inputs={call.inputs} levels={call.levels} speaking={call.speaking} onToggleMic={call.manualMic ? call.toggleMic : undefined} callKey={call.callKey}
                 onBack={showMeetingList} onMark={() => void api.markCall().catch(() => undefined)} onStop={() => void call.stop()} onReconnect={() => void call.reconnect()} />

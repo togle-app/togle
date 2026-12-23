@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SettingsPatch } from '@shared/api'
-import { loginLabel } from '@shared/agent-account'
+import { accountLabel, loginLabel, profileAgent, validProfileName } from '@shared/agent-account'
+import { releaseChannel } from '@shared/product'
 import { AgentUsage } from './AgentUsage'
 import type { AIProfile, ApiConnection, LocalModelId, LocalSpeechState, ModelOption, Settings, SttStatus, SubscriptionAccount } from '@shared/types'
-import { runsInTerminal, type AgentCatalog, type AgentChoice, type RunnerStatus } from '@shared/runner'
+import { KNOWN_AGENTS, runsInTerminal, type AgentCatalog, type AgentChoice, type RunnerStatus } from '@shared/runner'
 import { CALL_APPS, type CallApp } from '@shared/call-apps'
 import { localModelsFor, PARAKEET_LANGUAGES, SPEECH_LANGUAGES, speechLanguageCode, speechLanguageName } from '@shared/speech'
 import { voiceAccountId } from '@shared/dictation'
@@ -14,6 +15,7 @@ import { MANAGE_USAGE_URL } from '@shared/plan'
 import { isMicrophoneOn, microphoneNeedsSignIn, type TogleMicrophoneStatus } from '@shared/microphone'
 import { DEFAULT_THEME, isThemeChoice, THEME_CHOICES, type ThemeChoice } from '@shared/theme'
 import { AgentAvatar } from './AgentMark'
+import { Icon } from './Icon'
 import { useHotkeys } from './hotkeys'
 import { Shortcut } from './Shortcut'
 import { Field, FormOver, openedInView, Row, Section, Toggle, useOneOpen } from './Rows'
@@ -369,6 +371,27 @@ function RememberedVoices({ settings, save }: { settings: Settings; save: (patch
   )
 }
 
+function DevAgentHomes() {
+  const [mode, setMode] = useState<Awaited<ReturnType<typeof api.devAgentHomes>>>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => { void api.devAgentHomes().then(setMode, e => setError(errorText(e))) }, [])
+  const pending = mode && mode.terminal !== mode.next
+  const note = pending ? `Restart Togle Dev to use ${mode.next ? 'your terminal' : 'separate Dev'} profiles.`
+    : mode?.terminal ? 'Dev and your terminal share sessions and sign-ins. Signing out affects both.'
+    : 'Dev uses separate sign-ins. Switch to see the sessions you already use in your terminal.'
+  return <>
+    {mode && <Row label={false} name={mode.terminal ? 'Terminal profiles' : 'Separate Dev profiles'} note={note}>
+      <button className="small" disabled={busy} onClick={async () => {
+        setBusy(true); setError('')
+        try { setMode(await api.devAgentHomes(!mode.next)) }
+        catch (e) { setError(errorText(e)) } finally { setBusy(false) }
+      }}>{pending ? 'Undo' : mode.terminal ? 'Use separate profiles' : 'Use terminal profiles'}</button>
+    </Row>}
+    {error && <p className="error" role="alert">{error}</p>}
+  </>
+}
+
 /** The coding agents Togle found on this computer, and the ones the person added: any agent that speaks ACP. */
 function Agents({ settings, save }: { settings: Settings; save: (patch: SettingsPatch) => Promise<void> }) {
   // The agents found last (here or on the Agents screen) show at once, and are looked for again behind them.
@@ -378,6 +401,7 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
   // The agent whose command is being edited, by its id.
   const [editing, setEditing] = useState('')
   const [signing, setSigning] = useState('')
+  const [naming, setNaming] = useState<{ runner: string; add: boolean; name: string }>()
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   useEffect(() => {
@@ -393,11 +417,19 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
   }
   const remove = (agent: RunnerStatus): Promise<void> => change(agent, () => api.removeCodingAgent(agent.runner))
   const restore = (agent: RunnerStatus): Promise<void> => change(agent, () => api.restoreCodingAgent(agent.runner))
-  const signIn = async (agent: RunnerStatus): Promise<void> => {
+  const nameAccount = (agent: RunnerStatus, add: boolean) => {
+    setError(''); setConfirming(''); setEditing('')
+    setNaming({ runner: agent.runner, add, name: add ? '' : agent.profile ?? accountLabel(agent.name) ?? '' })
+  }
+  const saveAccount = async (agent: RunnerStatus, change?: { add: boolean; name: string }): Promise<void> => {
+    if (signing || busy || (change && !validProfileName(change.name))) return
     setSigning(agent.runner)
     setError('')
     try {
-      await api.signInAgent(agent.runner, { profile: agent.profile ? 'resume' : 'add' })
+      if (change?.add) await api.signInAgent(agent.runner, { profile: 'add', name: change.name.trim() })
+      else if (change) await api.renameAgentProfile(agent.runner, change.name.trim())
+      else await api.signInAgent(agent.runner, { profile: 'resume' })
+      setNaming(undefined)
     } catch (failure) { setError(errorText(failure)) }
     finally {
       await api.runnerStatus().then(take, () => {})
@@ -414,20 +446,25 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
   }, [found])
   return (
     <Section id="settings-agents" title="Agents">
+      {releaseChannel === 'dev' && <DevAgentHomes />}
       {found === null ? <Row label={false} name="Looking…" /> : !found.length ? <Row label={false} name="No agent found" /> : found.map((agent) => (
         <Fragment key={agent.runner}>
           <Row label={false} className="agent-row" name={
             <span className="agent-name">
               <AgentAvatar runner={agent.runner} name={agent.name} />
-              <span className="agent-label">{agent.name}</span>
+              <span className="agent-label" dir="auto">{agent.name}</span>
+              {agent.installed && !agent.removed && ['codex', 'claude'].includes(profileAgent(agent.runner)) &&
+                <button className="quiet-action account-edit" aria-label={`Rename ${agent.name} account`} title="Rename account"
+                  disabled={!!busy || !!signing} onClick={() => nameAccount(agent, false)}><Icon name="pencil" size={13} /></button>}
             </span>
           }>
             {agent.installed && !agent.removed && <AgentUsage runner={agent.runner} hideUnavailable />}
             {(agent.removed || !agent.installed || !agent.added) && <span className="setting-value">{agent.removed ? 'Removed' : !agent.installed ? 'Not found' : agent.profile ? loginLabel(agent.login) : 'Found'}</span>}
             {agent.installed && !agent.removed && (agent.runner === 'claude' || agent.runner === 'codex' || (agent.profile && !agent.login?.tag)) &&
-              <button className="quiet-action" disabled={!!busy || !!signing} onClick={() => void signIn(agent)}
-                aria-label={agent.profile ? `Sign in to ${agent.name}` : `Add ${agent.name} account`}>
-                {signing === agent.runner ? 'Opening…' : agent.profile ? 'Sign in' : '+ Account'}
+              <button className="quiet-action" disabled={!!busy || !!signing}
+                onClick={() => agent.profile ? void saveAccount(agent) : nameAccount(agent, true)}
+                aria-label={agent.profile ? `Sign in to ${agent.name}` : `Add ${KNOWN_AGENTS[agent.runner]} account`}>
+                {signing === agent.runner && !naming ? 'Opening…' : agent.profile ? 'Sign in' : '+ Account'}
               </button>}
             {/* Quiet, as the design draws the row (a name and how it stands): removing an agent is rare, and is not what the screen is about. */}
             {agent.removed
@@ -438,6 +475,22 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
                   <button className="quiet-action" aria-label={`Remove ${agent.name}`} disabled={!!busy} onClick={() => { if (agent.added) void remove(agent); else setConfirming(agent.runner) }}>{busy === agent.runner ? 'Removing…' : 'Remove'}</button>
                 </>}
           </Row>
+          {naming?.runner === agent.runner &&
+            <form ref={openedInView} className="setting-detail account-name-form" key={String(naming.add)}
+              onSubmit={event => { event.preventDefault(); void saveAccount(agent, naming) }}
+              onKeyDown={event => { if (event.key === 'Escape' && !signing) { event.stopPropagation(); setNaming(undefined); setError('') } }}>
+              <label htmlFor="agent-account-name">{KNOWN_AGENTS[profileAgent(agent.runner)]} account name</label>
+              <div className="row">
+                <input id="agent-account-name" autoFocus required maxLength={50} placeholder="Personal or Company" dir="auto"
+                  readOnly={!!signing} value={naming.name} onFocus={event => event.currentTarget.select()}
+                  onChange={event => { setError(''); setNaming({ ...naming, name: event.target.value }) }} />
+                <button type="button" className="small" disabled={!!signing} onClick={() => { setNaming(undefined); setError('') }}>Cancel</button>
+                <button type="submit" className="small primary" disabled={!!busy || !!signing || !validProfileName(naming.name)}>
+                  {signing ? naming.add ? 'Opening…' : 'Saving…' : naming.add ? 'Continue to sign in' : 'Save'}
+                </button>
+              </div>
+              {error && <p className="hint error" role="alert">{error}</p>}
+            </form>}
           {editing === agent.runner && <EditAgent agent={agent} onSaved={(list) => { take(list); setEditing('') }} onCancel={() => setEditing('')} />}
           {confirming === agent.runner && (
             <div ref={openedInView} className="setting-detail" role="group" aria-label={`Remove ${agent.name} from Togle?`}>
@@ -455,10 +508,9 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
         <button className="small" onClick={() => window.dispatchEvent(new Event('togle:profiles'))}>Agent accounts</button>
         <button className="small" onClick={() => window.dispatchEvent(new Event('togle:assistant-settings'))}>Assistant settings</button>
       </Row>
-      {/* Where tasks open: a switch of two, the same one a task has on its own line, so that the two read as one thing.
-          Terminal is the agent's own screen, Chat the conversation with a card for what it asks. */}
-      <Row label={false} name="Tasks open in">
-        <span className="segmented view-switch" role="radiogroup" aria-label="Tasks open in" title="Terminal is the agent’s own screen. Chat is the conversation, a card for what the agent asks, and a reply box. A switch on a task changes it for that task.">
+      {/* Direct navigation uses the chosen tab. Shortcuts select their destination here. */}
+      <Row label={false} name="Task shortcuts open in">
+        <span className="segmented view-switch" role="radiogroup" aria-label="Task shortcuts open in" title="Open shortcuts in Chat under Tasks or Terminal under Agents. You can move between them from the session header.">
           {(['cards', 'session'] as const).map((name) => {
             const on = (settings.tasks.view === 'cards' ? 'cards' : 'session') === name
             return <button key={name} type="button" role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => { if (!on) void save({ tasks: { view: name } }) }}>{name === 'cards' ? 'Chat' : 'Terminal'}</button>
@@ -477,7 +529,7 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
       {/* The button stays where it is while its form is open under it, over the page. */}
       <div className="setting add-row"><button className="small" aria-expanded={adding} title="Pick an agent from a list, or add one by the command that starts it" onClick={() => { setError(''); setAdding(!adding) }}>Add another agent</button></div>
       {adding && <AddAgent onList={take} onClose={() => setAdding(false)} />}
-      {error && <p className="error" role="alert">{error}</p>}
+      {!naming && error && <p className="error" role="alert">{error}</p>}
     </Section>
   )
 }
@@ -602,7 +654,7 @@ function EditAgent({ agent, onSaved, onCancel }: { agent: RunnerStatus; onSaved:
       <span className="tasks-label">Edit {agent.name}</span>
       <Field name="Name"><span className="field-fixed">{agent.name}</span></Field>
       <Field name="Command"><input aria-label="Command" required maxLength={500} spellCheck={false} value={command} disabled={busy} onChange={(event) => setCommand(event.target.value)} /></Field>
-      <p className="hint">Tasks open in {runsInTerminal(agent.runner) ? 'Terminal' : 'Chat'}. Saving a new command stops this agent’s running tasks.</p>
+      <p className="hint">{runsInTerminal(agent.runner) ? 'This agent runs in Terminal under Agents.' : 'This agent replies in Chat under Tasks.'} Saving a new command stops this agent’s running tasks.</p>
       <div className="row">
         <button className="primary" disabled={busy || !command.trim() || command.trim() === agent.command}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="ghost" disabled={busy} onClick={onCancel}>Cancel</button>

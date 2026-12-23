@@ -67,6 +67,22 @@ jest.mock('react-native-safe-area-context', () => {
 
 const PRO_REQUIRED = 'Togle Pro is required to connect your devices.';
 
+async function openDevices(tree: Renderer.ReactTestRenderer) {
+  const devices = tree.root.findAllByProps({accessibilityLabel:'Agents'})
+    .find(node=>typeof node.props.onPress === 'function');
+  expect(devices).toBeDefined();
+  await Renderer.act(async()=>devices!.props.onPress());
+}
+
+// Record the requested native transitions. Test Renderer has no attached
+// native views to animate. Motion.test.tsx drives these transitions directly.
+function watchTransitions() {
+  return jest.spyOn(Animated,'timing').mockImplementation(()=>({
+    start:jest.fn(), stop:jest.fn(), reset:jest.fn(), _startNativeLoop:jest.fn(),
+    _isUsingNativeDriver:()=>true,
+  } as unknown as Animated.CompositeAnimation));
+}
+
 test('Free shows a single Pro requirement and the account sheet has no waitlist controls', async () => {
   jest.mocked(createPhoneClient).mockClear();
   let tree!: Renderer.ReactTestRenderer;
@@ -77,6 +93,9 @@ test('Free shows a single Pro requirement and the account sheet has no waitlist 
     tree.root.findAllByType(Text).map(node => node.props.children);
   try {
     expect(createPhoneClient).not.toHaveBeenCalled();
+    expect(words()).toContain('Tasks');
+    expect(words()).not.toContain(PRO_REQUIRED);
+    await openDevices(tree);
     expect(words().filter(text => text === PRO_REQUIRED)).toHaveLength(1);
     expect(words()).not.toContain('Connect this phone');
 
@@ -332,6 +351,7 @@ test.each([
     });
     const words = () =>
       tree!.root.findAllByType(Text).map(node => node.props.children);
+    await openDevices(tree!);
     expect(words()).toContain(PRO_REQUIRED);
     expect(phone).not.toHaveBeenCalled();
 
@@ -409,6 +429,7 @@ test('the app opens on the plan it knew last time and asks the account service b
     expect(words()).toContain('Connect this phone');
     expect(words()).not.toContain(PRO_REQUIRED);
     // Its answer decides: the plan is Free now, and that is what is kept for the next start.
+    await openDevices(tree);
     await Renderer.act(async () => answer('free'));
     expect(words()).toContain(PRO_REQUIRED);
     expect(words()).not.toContain('Connect this phone');
@@ -425,7 +446,7 @@ test('the step to the code’s page and back is a short movement, and the first 
   send.mockReset();
   send.mockResolvedValue({ error: null } as never);
   motion.still = false;
-  const moved = jest.spyOn(Animated, 'timing');
+  const moved = watchTransitions();
   let tree!: Renderer.ReactTestRenderer;
   await Renderer.act(async () => {
     tree = Renderer.create(<SignIn />);
@@ -484,7 +505,7 @@ test('the first screen is simply there, and signing out or in fades the next one
       return { data: { subscription: { unsubscribe() {} } } };
     }) as never);
   motion.still = false;
-  const moved = jest.spyOn(Animated, 'timing');
+  const moved = watchTransitions();
   let tree!: Renderer.ReactTestRenderer;
   await Renderer.act(async () => {
     tree = Renderer.create(<App />);
@@ -492,7 +513,7 @@ test('the first screen is simply there, and signing out or in fades the next one
   try {
     const words = () =>
       tree.root.findAllByType(Text).map(node => node.props.children);
-    expect(words()).toContain(PRO_REQUIRED);
+    expect(words()).toContain('Tasks');
     // The offline tab animation is independent of page transitions.
     const pulse = { duration: 4000, isInteraction: false, useNativeDriver: true };
     expect(moved.mock.calls.map(call => call[1])).toMatchObject([pulse]);
@@ -510,7 +531,7 @@ test('the first screen is simply there, and signing out or in fades the next one
         user: { id: 'account', email: 'test@example.test' },
       }),
     );
-    expect(words()).toContain(PRO_REQUIRED);
+    expect(words()).toContain('Tasks');
     expect(moved).toHaveBeenCalledTimes(4);
     expect(moved.mock.calls.slice(2).map(call => call[1])).toEqual(expect.arrayContaining([
       expect.objectContaining(pulse),

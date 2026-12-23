@@ -84,6 +84,12 @@ impl GroupDraft {
         Ok((manager, group))
     }
 
+    /// The same group before any relay knows it.
+    pub fn preview(&self, now: u64) -> Result<(Identity, JoinedDevice)> {
+        let (manager, group, _) = self.membership(now)?;
+        Ok((manager, group))
+    }
+
     pub fn recover(
         &self,
         relay: &RelayEndpoint,

@@ -14,6 +14,7 @@ const SEQUENCE = /\x1b(?:\[\?([0-9;]+)([hl])|c|\[!p)/g
 const UNFINISHED = /\x1b(?:\[(?:\?[0-9;]*|!)?)?$/
 
 export class TerminalModes {
+  cursorVisible = true
   /** The modes that are on, in the order they were last set: the last of several mouse modes is the one in force. */
   private readonly on = new Map<number, true>()
   private carry = ''
@@ -27,10 +28,12 @@ export class TerminalModes {
     for (const match of seen.matchAll(SEQUENCE)) {
       if (match[1] === undefined) {
         this.on.clear()
+        this.cursorVisible = true
         continue
       }
       for (const part of match[1].split(';')) {
         const mode = Number(part)
+        if (mode === 25) this.cursorVisible = match[2] === 'h'
         if (!TRACKED.has(mode)) continue
         this.on.delete(mode)
         if (match[2] === 'h') this.on.set(mode, true)

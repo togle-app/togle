@@ -51,6 +51,17 @@ async function turn(session, prompt, finish) {
     say(`${model[1] ? 'Model switched to' : 'Current model'}: ${session.model ?? 'claude-sonnet-5'}\nProvider: ${session.provider ?? 'anthropic'}`)
     return finish('end_turn')
   }
+  if (prompt === 'check progress') {
+    update(session.id, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'private thinking' } })
+    say('Reviewing files')
+    call('inspect', 'read', 'Read the notes')
+    done('inspect', 'completed')
+    say('Running the checks')
+    const result = await ask({ sessionId: session.id, toolCall: { toolCallId: 'test', title: 'terminal: npm test', kind: 'execute' }, options })
+    if (result.result?.outcome?.optionId !== 'once') return finish('cancelled')
+    say('Everything passed.')
+    return finish('end_turn')
+  }
   const run = /^run (\S+)/.exec(prompt)
   const edit = /^edit (\S+)/.exec(prompt)
   if (run) {

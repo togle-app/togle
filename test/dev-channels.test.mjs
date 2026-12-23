@@ -4,9 +4,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
+import timers, { setTimeout as delay } from 'node:timers/promises'
 import { rolldown } from 'rolldown'
-import { accountConfig, devConfig, productionConfig } from './.build/togle.mjs'
+import { accountConfig, configureDevAgents, devConfig, productionConfig, selectTerminalAgents, terminalAgentsSelected } from './.build/togle.mjs'
 import channels from '../scripts/channels.cjs'
 import { connectAndroid, readyDevice, syncEmulatorClock } from '../scripts/dev-android.mjs'
 import { syncQueue } from '../scripts/dev-watch.mjs'
@@ -17,6 +17,31 @@ const temp = async t => {
   t.after(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('Dev terminal profiles are a per-machine opt-in and keep the same CLI homes and sign-ins across restarts', async t => {
+  const data = await temp(t)
+  const defaults = path.join(data, 'defaults')
+  const shell = { CODEX_HOME: path.join(data, 'custom-codex'), HERMES_HOME: path.join(data, 'normal-hermes'),
+    OPENAI_API_KEY: 'stand-in', CLAUDE_CODE_OAUTH_TOKEN: 'stand-in' }
+  const isolated = { ...shell }
+  assert.equal(configureDevAgents(data, defaults, isolated), false)
+  assert.deepEqual(isolated, { CODEX_HOME: path.join(defaults, 'codex'), HERMES_HOME: path.join(defaults, 'hermes'),
+    CLAUDE_CONFIG_DIR: path.join(defaults, 'claude') })
+  selectTerminalAgents(data, true)
+  selectTerminalAgents(data, true)
+  assert.equal(terminalAgentsSelected(await temp(t)), false)
+  const terminal = { ...shell }
+  assert.equal(configureDevAgents(data, defaults, terminal), true)
+  assert.deepEqual(terminal, shell)
+  const standard = {}
+  assert.equal(configureDevAgents(data, defaults, standard), true)
+  assert.deepEqual(standard, {}, 'unset means the CLI’s normal home, including Claude’s settings')
+  selectTerminalAgents(data, false)
+  assert.equal(terminalAgentsSelected(data), false)
+  assert.deepEqual(terminal, shell, 'a pending change cannot switch a running agent')
+  await writeFile(path.join(data, 'agent-homes'), 'unknown')
+  assert.equal(terminalAgentsSelected(data), false)
+})
 
 test('work on build, publish prereleases from beta and stable versions from main', () => {
   assert.equal(channelOn('build'), 'dev')
@@ -171,8 +196,46 @@ test('Android daily startup launches only installed Dev and tunnels only Metro, 
   await assert.rejects(connectAndroid(async (...args) => {
     noApp.push(args[0])
     return args[0] === 'get-state' ? 'device' : ''
-  }, ['55431']), /dev:android/)
+  }, ['55431']), /dev:legacy:android/)
   assert.deepEqual(noApp, ['get-state', 'shell'])
+})
+
+test('Android installs wait for launch and retry only a missing Dev process, without installing twice', async t => {
+  t.mock.method(timers, 'setTimeout', async ms => assert.ok(ms > 0))
+  const activity = 'shell am start -W -n app.togle.mobile.dev/app.togle.mobile.MainActivity'
+  const probe = 'shell pidof app.togle.mobile.dev'
+  const run = async (replies, expectedError) => {
+    const calls = []
+    const adb = async (...args) => {
+      const call = args.join(' ')
+      calls.push(call)
+      if (call === 'get-state') return 'device'
+      if (call === 'install -r local.apk') return 'Success'
+      if (call === 'shell pm path app.togle.mobile.dev') return 'package:/installed/base.apk'
+      if (call === 'reverse tcp:8081 tcp:8081') return ''
+      const next = replies.shift()
+      assert.ok(next, 'Unexpected Android command: ' + call)
+      assert.equal(call, next[0])
+      if (next[1] instanceof Error) throw next[1]
+      return next[1]
+    }
+    const opened = connectAndroid(adb, [], { apk: 'local.apk' })
+    if (expectedError) await assert.rejects(opened, expectedError)
+    else await opened
+    assert.equal(replies.length, 0)
+    assert.equal(calls.filter(call => call.startsWith('install ')).length, 1)
+  }
+  const ok = [activity, 'Status: ok\r\nActivity: app.togle.mobile.dev/app.togle.mobile.MainActivity']
+  const gone = [probe, Object.assign(Error('pidof'), { code: 1, stderr: '' })]
+  await run([ok, [probe, '1234']])
+  await run([ok, gone, [probe, '2345']])
+  await run([ok, gone, gone, gone, ok, [probe, '3456']])
+  await run([[activity, Object.assign(Error('timeout'), { killed: true })], gone, gone, gone, ok, [probe, '4567']])
+  await run([ok, gone, gone, gone, ok, gone, gone, gone], /did not stay open/)
+  await run([[activity, 'Status: timeout'], [probe, '1234']], /did not confirm/)
+  await run([ok, [probe, 'not a process ID']], /did not confirm/)
+  await run([[activity, 'Error: activity missing']], /activity missing/)
+  await run([ok, [probe, Object.assign(Error('device offline'), { code: 1, stderr: 'device offline' })]], /device offline/)
 })
 
 test('Android clock sync requires an opt-in and the exact local virtual device', async () => {

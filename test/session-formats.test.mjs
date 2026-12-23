@@ -71,6 +71,8 @@ async function withUpdatedFormats() {
   codex.records.item.fields.type = ['type', 'kind']
   codex.records.item.fields.text = ['text', 'body.content']
   codex.records.item.values.type.agentMessage.push('message_final')
+  codex.records.item.fields.phase = ['phase', 'body.phase']
+  codex.records.item.values.phase.progress.push('status_update')
   codex.listing.waitingOnQuestion.push('needsDecision')
   codex.records.contentPart.fields.text = ['text', 'payload.body']
   codex.records.contentPart.values.type.text.push('answer_fragment')
@@ -96,6 +98,7 @@ async function withUpdatedFormats() {
           ['claudeSessions, claudeConversation', '../src/main/runners/claude-sessions.ts'],
           ['claudeUsageFiles', '../src/main/runners/transcript-usage.ts'],
           ['codexEntries', '../src/main/runners/codex-history.ts'],
+          ['chatHistory', '../src/main/runners/history-turns.ts'],
           ['codexPage, codexState, codexReply, codexNotification', '../src/main/runners/session-formats/codex.ts'],
           ['markerOf', '../src/main/runners/session-formats/hermes.ts'],
           ['hermesEntries', '../src/main/runners/hermes-history.ts'],
@@ -191,16 +194,19 @@ test('JSON-only format updates reach desktop and phone Chat alongside older sess
 
   const page = client.codexPage({ results: [{ id: 'turn', startedAt: at / 1000, events: [
     { id: 'you', type: 'userMessage', content: [{ type: 'text', text: 'Old Codex prompt' }] },
+    { id: 'progress', kind: 'message_final', body: { phase: 'status_update', content: 'Looking up the answer' } },
     { id: 'agent', kind: 'message_final', body: { content: 'New Codex answer' } }
   ] }], nextCursor: 'older' })
   assert.equal(page.next, 'older')
   const codex = client.codexEntries(page.items)
+  assert.equal(client.chatHistory({ entries: codex.slice(0, -1), more: false }, true).progress, 'Looking up the answer')
   const hermes = client.hermesEntries({ items: [
     { id: 1, timestamp: at / 1000, role: 'user', content: 'Old Hermes prompt' },
-    { id: 2, timestamp: at / 1000, actor: 'agent', content: 'New Hermes answer', tool_calls: [
+    { id: 2, timestamp: at / 1000, actor: 'agent', content: 'Checking the example', tool_calls: [
       { id: 'command', function: { name: 'local_exec', arguments: { command: 'echo example' } } }
     ] },
-    { id: 3, timestamp: at / 1000, actor: 'tool', tool_call_id: 'command', content: '{"output":"example","exit_code":0}' }
+    { id: 3, timestamp: at / 1000, actor: 'tool', tool_call_id: 'command', content: '{"output":"example","exit_code":0}' },
+    { id: 4, timestamp: at / 1000, actor: 'agent', content: 'New Hermes answer' }
   ] })
   assert.equal(hermes.find(row => row.kind === 'command')?.status, 'finished')
 
@@ -213,7 +219,7 @@ test('JSON-only format updates reach desktop and phone Chat alongside older sess
       title: 'Format fixture', state: 'idle', mine: true, commandsRunning: false, pending: [], updatedAt: at }
     const source = {
       detail: async () => ({ task, log: [] }),
-      history: async () => ({ entries }),
+      history: async () => client.chatHistory({ entries, more: false }, false),
       model: async () => null,
       usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }),
       limits: () => []

@@ -41,7 +41,9 @@ final class TerminalCheck: XCTestCase {
     picture("smaller text")
 
     // Keys reach the agent's own text box.
-    app.buttons["Type in the terminal"].tap()
+    XCTAssertFalse(app.buttons["Type in the terminal"].exists)
+    XCTAssertFalse(app.keyboards.firstMatch.exists)
+    terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.87)).tap()
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "the keyboard")
     // A new phone explains its keyboard first.
     if app.buttons["Continue"].waitForExistence(timeout: 3) { app.buttons["Continue"].tap() }

@@ -6,6 +6,35 @@ import { test } from 'node:test'
 const T = await import('./.build/togle.mjs')
 const rule = '─'.repeat(100)
 
+test('attached terminal keys keep phone and desktop on their own task, including named profiles', () => {
+  for (const agent of ['codex', 'codex-p-' + 'c'.repeat(20), 'claude', 'claude-p-' + 'd'.repeat(20)]) {
+    const guard = new T.AttachedKeys()
+    const send = (keys, rows = ['› ']) => guard.filter(agent, keys, () => rows, () => false)
+    assert.equal(send('\x1b[D\x1bOD\x04'), '')
+    assert.equal(send('ab\x1b[D'), 'ab\x1b[D', 'a coalesced edit moves the cursor')
+    assert.equal(send('\x1b[D', ['› ab']), '\x1b[D')
+    assert.equal(send('\x15'), '\x15')
+    const wheel = '\x1b[<64;12;9M'
+    assert.equal(send('/res' + wheel + 'ume\r'), '/res' + wheel + 'ume' + T.CLEAR_LINE)
+    assert.equal(send('/model\r'), '/model\r')
+    assert.equal(send('/clear\r'), '/clear' + T.CLEAR_LINE)
+    const paste = '\x1b[200~explain\r/resume\x1b[201~'
+    assert.equal(send(paste + '\r'), paste + '\r')
+    if (agent.startsWith('codex')) {
+      assert.equal(send('\x18'), '')
+      assert.equal(send('\x1f'), '')
+      assert.equal(send('\x1b[1;1D', ['› Ask Codex to do anything']), '')
+      assert.equal(send('\x1b[1;5D', ['› editing']), '\x1b[1;5D')
+      send('\x15')
+      for (const command of ['/agents', '/subagents', '/fork', '/new', '/worktree', '/side', '/btw']) {
+        assert.equal(send(command + '\r'), command + T.CLEAR_LINE)
+      }
+    }
+  }
+  const shell = '\x1b[D\x18/exit\r'
+  assert.equal(new T.AttachedKeys().filter('shell', shell, () => [], () => false), shell)
+})
+
 // ---- Rows as the real programs drew them ----
 
 const claudeListOpen = (typed, highlighted = '/exit') => [

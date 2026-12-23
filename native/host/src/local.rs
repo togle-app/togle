@@ -9,6 +9,34 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use togle_session::{AgentProfile, InstalledAgent, LocalSetup, Provider};
 
+pub(crate) mod accounts;
+mod environment;
+pub(crate) mod programs;
+pub(crate) use accounts::same as same_folder;
+pub(crate) use environment::for_program as environment;
+pub use programs::executable;
+
+#[cfg(unix)]
+pub(crate) type ProjectId = (u64, u64);
+#[cfg(not(unix))]
+pub(crate) type ProjectId = std::time::SystemTime;
+
+/// A review expires if a different folder replaces the one at this path.
+pub(crate) fn project_id(path: &Path) -> Result<ProjectId> {
+    let meta = path.metadata()?;
+    ensure!(
+        meta.is_dir() && path.canonicalize()? == path,
+        "Choose an existing project folder."
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    Ok(meta.created()?)
+}
+
 pub fn claim_data() -> io::Result<File> {
     let directory = dev_home().map_err(io::Error::other)?;
     claim_data_at(&directory)
@@ -43,7 +71,93 @@ pub(crate) fn claim_data_at(directory: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
+/// One sign-in of an agent, with the settings and conversations beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Account {
+    pub provider: Provider,
+    pub id: String,
+    /// The folder that the agent uses.
+    pub home: PathBuf,
+    /// The folder with Togle's notes about it. An account made in Togle has
+    /// one folder for both.
+    pub notes: PathBuf,
+}
+
+impl Account {
+    #[cfg(test)]
+    pub fn own(provider: Provider, home: &Path) -> Self {
+        Self {
+            provider,
+            id: "test".into(),
+            home: home.to_owned(),
+            notes: home.to_owned(),
+        }
+    }
+
+    /// Notes a made-up account of a person in a made-up data folder.
+    #[cfg(test)]
+    pub fn note_for_test(root: &Path, provider: Provider, id: &str, home: &Path) -> AgentProfile {
+        let profile = AgentProfile {
+            provider,
+            id: id.into(),
+            name: "Default".into(),
+        };
+        let notes = root.join(provider.key()).join(id);
+        fs::create_dir_all(&notes).unwrap();
+        let saved = Saved {
+            profile: profile.clone(),
+            home: Some(home.to_owned()),
+        };
+        write_saved(&notes, &saved, true).unwrap();
+        profile
+    }
+
+    /// The person's own folder. Togle reads it, and only the agent writes.
+    pub fn found(&self) -> bool {
+        self.home != self.notes
+    }
+
+    /// Makes a folder for an account of Togle's own, never for another one.
+    pub fn prepare(&self) -> Result<()> {
+        if !self.found() {
+            fs::create_dir_all(&self.home)?;
+        } else {
+            ensure!(
+                self.home.is_dir() || accounts::ordinary(self.provider, &self.home),
+                "The folder of this {} account is no longer on this computer.",
+                self.provider.label()
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn account(provider: Provider, id: &str) -> Result<Account> {
+    account_in(&dev_home()?, provider, id)
+}
+
+pub(crate) fn account_in(root: &Path, provider: Provider, id: &str) -> Result<Account> {
+    let notes = notes_in(root, provider, id)?;
+    let id = id.to_ascii_lowercase();
+    let home = match read_saved(&notes, provider, &id) {
+        Ok(saved) => saved.home,
+        // A folder without a note is one that Togle is about to set up.
+        Err(_) if !note(&notes).try_exists()? => None,
+        Err(error) => return Err(error),
+    };
+    Ok(Account {
+        provider,
+        id,
+        home: home.unwrap_or_else(|| notes.clone()),
+        notes,
+    })
+}
+
 pub fn home(provider: Provider, id: &str) -> Result<PathBuf> {
+    Ok(account(provider, id)?.home)
+}
+
+fn notes_in(root: &Path, provider: Provider, id: &str) -> Result<PathBuf> {
     ensure!(
         !id.is_empty()
             && id.len() <= 40
@@ -52,12 +166,26 @@ pub fn home(provider: Provider, id: &str) -> Result<PathBuf> {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "Use letters, digits and hyphens in a Native Dev profile ID"
     );
-    Ok(dev_home()?
-        .join(provider.key())
-        .join(id.to_ascii_lowercase()))
+    Ok(root.join(provider.key()).join(id.to_ascii_lowercase()))
+}
+
+#[cfg(windows)]
+mod hermes;
+
+pub(crate) fn environment_home(provider: Provider, home: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    if provider == Provider::Hermes {
+        let own = dev_home().is_ok_and(|root| home.starts_with(root));
+        return hermes::environment_home(home, own);
+    }
+    #[cfg(not(windows))]
+    let _ = provider;
+    Ok(home.to_owned())
 }
 
 pub fn setup() -> Result<LocalSetup> {
+    // A folder that cannot be noted now leaves the known accounts in place.
+    let _ = accounts::refresh(&dev_home()?);
     let mut agents = Vec::new();
     let mut profiles = Vec::new();
     for provider in Provider::ALL {
@@ -66,8 +194,8 @@ pub fn setup() -> Result<LocalSetup> {
             executable: executable(provider),
             can_install: false,
             installing: false,
+            install_progress: None,
             install_error: None,
-            profile_chat: acp_profile_program(provider).is_some(),
         });
         profiles.extend(read_profiles(provider)?);
     }
@@ -75,14 +203,37 @@ pub fn setup() -> Result<LocalSetup> {
 }
 
 pub fn profile(provider: Provider, id: &str) -> Result<AgentProfile> {
-    let dir = home(provider, id)?;
-    let file = File::open(dir.join("togle-profile.json")).context("Unknown Native Dev profile")?;
-    let profile: AgentProfile = serde_json::from_reader(file)?;
+    profile_in(&dev_home()?, provider, id)
+}
+
+pub(crate) fn profile_in(root: &Path, provider: Provider, id: &str) -> Result<AgentProfile> {
+    Ok(read_saved(&notes_in(root, provider, id)?, provider, id)?.profile)
+}
+
+/// What Togle keeps about an account. Only the profile leaves the host.
+#[derive(Clone, Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    profile: AgentProfile,
+    /// The agent's own folder, unless Togle made the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home: Option<PathBuf>,
+}
+
+fn note(notes: &Path) -> PathBuf {
+    notes.join("togle-profile.json")
+}
+
+fn read_saved(notes: &Path, provider: Provider, id: &str) -> Result<Saved> {
+    let file = File::open(note(notes)).context("Unknown Native Dev profile")?;
+    let saved: Saved = serde_json::from_reader(file)?;
     ensure!(
-        profile.provider == provider && profile.id == id,
+        saved.profile.provider == provider
+            && saved.profile.id == id
+            && saved.home.as_ref().is_none_or(|home| home.is_absolute()),
         "Native Dev profile metadata does not match its directory"
     );
-    Ok(profile)
+    Ok(saved)
 }
 
 pub fn scheduled_profile(key: &str) -> Result<AgentProfile> {
@@ -101,6 +252,7 @@ pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentP
         !name.is_empty() && name.chars().count() <= 60 && !name.chars().any(char::is_control),
         "Enter a profile name of 1 to 60 characters"
     );
+    let _changes = accounts::CHANGES.lock().unwrap();
     let normalized = name.to_lowercase();
     ensure!(
         !read_profiles(provider)?.iter().any(|profile| {
@@ -108,8 +260,9 @@ pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentP
         }),
         "Choose a different name for this profile"
     );
+    let mut found = None;
     let id = if let Some(id) = id {
-        profile(provider, &id)?;
+        found = read_saved(&notes_in(&dev_home()?, provider, &id)?, provider, &id)?.home;
         id
     } else {
         let parent = dev_home()?.join(provider.key());
@@ -128,21 +281,24 @@ pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentP
         }
         selected.context("The device has too many profiles")?
     };
-    let dir = home(provider, &id)?;
-    let profile = AgentProfile {
-        provider,
-        id,
-        name: name.into(),
+    let notes = notes_in(&dev_home()?, provider, &id)?;
+    let saved = Saved {
+        profile: AgentProfile {
+            provider,
+            id,
+            name: name.into(),
+        },
+        home: found,
     };
-    write_profile(&dir, &profile, true)?;
-    Ok(profile)
+    write_saved(&notes, &saved, true)?;
+    Ok(saved.profile)
 }
 
-fn write_profile(directory: &Path, profile: &AgentProfile, replace: bool) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(file.as_file_mut(), profile)?;
+fn write_saved(notes: &Path, saved: &Saved, replace: bool) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(notes)?;
+    serde_json::to_writer(file.as_file_mut(), saved)?;
     file.as_file().sync_all()?;
-    let metadata = directory.join("togle-profile.json");
+    let metadata = note(notes);
     if replace {
         file.persist(metadata)?;
     } else {
@@ -250,7 +406,7 @@ pub fn import_profiles(source: &Path, apply: bool) -> Result<ProfileImport> {
             ensure!(
                 !current.iter().any(|row| row.provider == profile.provider
                     && row.name.to_lowercase() == profile.name.to_lowercase())
-                    && !home(profile.provider, &profile.id)?.try_exists()?,
+                    && !notes_in(&dev_home()?, profile.provider, &profile.id)?.try_exists()?,
                 "An imported profile conflicts with an existing Native Dev profile"
             );
             result.new.push(profile);
@@ -258,14 +414,18 @@ pub fn import_profiles(source: &Path, apply: bool) -> Result<ProfileImport> {
     }
     if apply {
         for profile in &result.new {
-            let directory = home(profile.provider, &profile.id)?;
+            let directory = notes_in(&dev_home()?, profile.provider, &profile.id)?;
             fs::create_dir_all(
                 directory
                     .parent()
                     .context("Invalid imported profile directory")?,
             )?;
             fs::create_dir(&directory)?;
-            if let Err(error) = write_profile(&directory, profile, false) {
+            let saved = Saved {
+                profile: profile.clone(),
+                home: None,
+            };
+            if let Err(error) = write_saved(&directory, &saved, false) {
                 let _ = fs::remove_dir(&directory);
                 return Err(error);
             }
@@ -274,8 +434,13 @@ pub fn import_profiles(source: &Path, apply: bool) -> Result<ProfileImport> {
     Ok(result)
 }
 
-fn read_profiles(provider: Provider) -> Result<Vec<AgentProfile>> {
-    let path = dev_home()?.join(provider.key());
+/// The accounts that can be used now. The person's ordinary one comes first.
+pub(crate) fn read_profiles(provider: Provider) -> Result<Vec<AgentProfile>> {
+    profiles_in(&dev_home()?, provider)
+}
+
+pub(crate) fn profiles_in(root: &Path, provider: Provider) -> Result<Vec<AgentProfile>> {
+    let path = root.join(provider.key());
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -284,142 +449,25 @@ fn read_profiles(provider: Provider) -> Result<Vec<AgentProfile>> {
     let mut profiles = Vec::new();
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() || !entry.path().join("togle-profile.json").is_file() {
+        if !entry.file_type()?.is_dir() || !note(&entry.path()).is_file() {
             continue;
         }
-        if let Ok(id) = entry.file_name().into_string() {
-            profiles.push(profile(provider, &id)?);
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        let saved = read_saved(&entry.path(), provider, &id)?;
+        let ordinary = saved
+            .home
+            .as_ref()
+            .is_some_and(|home| accounts::ordinary(provider, home));
+        if ordinary || saved.home.as_ref().is_none_or(|home| home.is_dir()) {
+            profiles.push((!ordinary, saved.profile));
         }
     }
-    profiles.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
-    Ok(profiles)
-}
-
-pub fn executable(provider: Provider) -> Option<PathBuf> {
-    let variable = format!("TOGLE_NATIVE_{}", provider.key().to_ascii_uppercase());
-    if let Some(configured) = std::env::var_os(variable) {
-        let configured = PathBuf::from(configured);
-        if is_executable(&configured) {
-            return Some(configured);
-        }
-    }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    #[cfg(windows)]
-    let name = format!("{}.exe", provider.key());
-    #[cfg(windows)]
-    let name = name.as_str();
-    #[cfg(unix)]
-    let name = provider.key();
-    let external = std::env::split_paths(&path)
-        .chain(common_bin_paths())
-        .find_map(|dir| {
-            let path = dir.join(name);
-            if is_executable(&path) {
-                return Some(path);
-            }
-            #[cfg(windows)]
-            if let Some(path) = npm_executable(provider, &dir) {
-                return Some(path);
-            }
-            None
-        });
-    #[cfg(feature = "agent-install")]
-    {
-        external.or_else(|| crate::install::installed(provider))
-    }
-    #[cfg(not(feature = "agent-install"))]
-    external
-}
-
-pub fn acp_profile_program(provider: Provider) -> Option<PathBuf> {
-    match provider {
-        Provider::Codex => None,
-        Provider::Hermes => executable(provider),
-        Provider::Claude => {
-            let configured = std::env::var_os("TOGLE_NATIVE_CLAUDE_ACP").map(PathBuf::from);
-            let suffix = if cfg!(windows) { ".cmd" } else { "" };
-            configured
-                .into_iter()
-                .chain(
-                    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                        .map(|folder| folder.join(format!("claude-agent-acp{suffix}"))),
-                )
-                .find(|program| {
-                    is_executable(program)
-                        || cfg!(windows)
-                            && program.is_absolute()
-                            && program.is_file()
-                            && program
-                                .extension()
-                                .is_some_and(|suffix| suffix.eq_ignore_ascii_case("cmd"))
-                })
-        }
-    }
-}
-
-#[cfg(windows)]
-fn npm_executable(provider: Provider, root: &Path) -> Option<PathBuf> {
-    let modules = root.join("node_modules");
-    let path = match provider {
-        Provider::Codex => {
-            let (package, triple) = match std::env::consts::ARCH {
-                "x86_64" => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
-                "aarch64" => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
-                _ => return None,
-            };
-            let relative = PathBuf::from("@openai")
-                .join(package)
-                .join("vendor")
-                .join(triple)
-                .join("bin/codex.exe");
-            let nested = modules.join("@openai/codex/node_modules").join(&relative);
-            if is_executable(&nested) {
-                return Some(nested);
-            }
-            modules.join(relative)
-        }
-        Provider::Claude => modules.join("@anthropic-ai/claude-code/bin/claude.exe"),
-        Provider::Hermes => return None,
-    };
-    is_executable(&path).then_some(path)
-}
-
-fn common_bin_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    #[cfg(windows)]
-    {
-        if let Some(user) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-            paths.push(user.join(".local/bin"));
-        }
-        if let Some(appdata) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            paths.push(appdata.join("Microsoft/WinGet/Links"));
-        }
-        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
-            paths.push(appdata.join("npm"));
-        }
-    }
-    #[cfg(unix)]
-    if let Some(user) = std::env::var_os("HOME").map(PathBuf::from) {
-        paths.push(user.join(".local/bin"));
-    }
-    paths
-}
-
-fn is_executable(path: &Path) -> bool {
-    if !path.is_absolute() || !path.is_file() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        path.extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
-    }
+    profiles.sort_by(|(left_last, left), (right_last, right)| {
+        (left_last, &left.name, &left.id).cmp(&(right_last, &right.name, &right.id))
+    });
+    Ok(profiles.into_iter().map(|(_, profile)| profile).collect())
 }
 
 pub fn ambient_credentials() -> impl Iterator<Item = OsString> {

@@ -3,6 +3,7 @@
 import type { BackgroundShell, Decision, ModelInfo, PendingRequest, RunnerKind, SignInChoice, StepDetail, TaskEvent, TaskHistory, TaskInfo, TaskOffers, TaskState } from '@shared/runner'
 import type { SessionHandoff } from '@shared/reach'
 import type { TerminalSize } from '@shared/remote-terminal'
+import type { PhoneDisplay } from './phone-display'
 
 export type WrapRunnerCommand = (command: string[]) => string[]
 
@@ -26,6 +27,8 @@ export interface StartOptions {
 
 export interface ResumeOptions {
   asks?: boolean
+  /** A saved thread being reopened after local confirmation of a new account. */
+  codexSwitch?: { login: string; updatedAt: number }
   /** The folder the task worked in (as `list` told). Claude Code finds a session from there. */
   folder?: string
   /** The id its agent gave a task that runs in the background (`TaskInfo.job`): that task is opened, not started again. */
@@ -58,6 +61,9 @@ export interface TerminalSide {
   size?(): TerminalSize
   /** What the person types, as their keys send it. */
   write(data: string): void
+  /** Apply attached-session navigation rules to a viewer's keys, without changing internal CLI commands. */
+  viewerKeys?(data: string): string
+  phoneDisplay?(size: TerminalSize): Promise<PhoneDisplay>
   resize(cols: number, rows: number): void
   /** The words it was given that its command had no place for, until they are typed in. */
   readonly words?: string
@@ -66,11 +72,12 @@ export interface TerminalSide {
 }
 
 /**
- * A task that runs in the background, whose screen is the agent's own, opened in a terminal of Togle's own when the
- * person looks at it. Togle also hears it: what the agent asks reaches Togle as a request, and it is answered there or on
- * the screen. Closing the screen, or quitting Togle, does not stop the task.
+ * The agent's own screen. Most screens attach to an independent background job.
+ * A direct CLI can instead run inside the terminal that Togle owns.
  */
 export interface ScreenSide {
+  /** Closing the app ends this program even though the conversation can be resumed. */
+  readonly stopsOnQuit?: boolean
   /** The id of the program that runs the task, while it runs. */
   readonly pid: number | null
   /** The session it is in now: the person can change it on the screen (a cleared conversation is another session). */
@@ -85,6 +92,11 @@ export interface ScreenSide {
   readonly closed: string | undefined
   /** Opens the screen here. A screen open in another window is closed by it, as the agent has one at a time. */
   show(checkAccess?: () => void, size?: TerminalSize): Promise<void>
+  /** A separate client of the same running session, where the CLI supports simultaneous displays. */
+  phoneScreen?(checkAccess: () => void, size: TerminalSize): Promise<TerminalSide & {
+    readonly program: number | null
+    close(): Promise<void>
+  }>
   /**
    * Whether the screen can be opened just to look: the task runs without it, and opening it takes it from no other window.
    * Absent where the screen is the running program itself (Hermes).
@@ -115,7 +127,7 @@ export interface TaskHandle {
   /** Allows or refuses one command or edit. Allowing is once only. */
   answer(requestId: string, decision: Decision): void
   /** Answers a question the agent asked in words. */
-  reply(requestId: string, text: string): void
+  reply(requestId: string, text: string): void | Promise<void>
   /** The first press: the agent starts nothing new. Whether a command already running goes on depends on the agent. */
   stop(): Promise<void>
   /** The second press: ends the commands already running. Resolves with how many it ended. */
@@ -165,6 +177,8 @@ export interface Backend {
   resetProgram?(): void
   /** Official account status for this specific installation, when available. */
   account?(folder?: string): Promise<import('@shared/agent-account').AgentLogin>
+  /** Local confirmation dialog only. Never include this in reports or task state. */
+  codexAccountLabel?(expected: string): Promise<string | undefined>
   codexLogin?(signal: AbortSignal, method: 'browser' | 'device'): Promise<import('./codex-login').CodexChallenge>
   claudeLogin?(signal: AbortSignal): Promise<import('./claude-login').ClaudeChallenge>
   usage?(sessionId?: string): Promise<import('@shared/runner-usage').RunnerUsage>

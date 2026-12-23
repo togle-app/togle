@@ -2183,7 +2183,7 @@ test('what a session said last is the text of its last answer, without secrets, 
     [
       line({ type: 'user', message: { role: 'user', content: 'do it' }, cwd: '/x', sessionId: id }),
       line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'First, a plan.' }] } }),
-      line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Done. The key is sk-ant-abcdefghijklmnopqrstuvwxyz0123456789 and it is out.' }, { type: 'tool_use', id: 't', name: 'Bash', input: {} }] } }),
+      line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Checking the result.' }, { type: 'tool_use', id: 't', name: 'Bash', input: {} }] } }),
       line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } }),
       line({ type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [{ type: 'text', text: 'A helper said this.' }] } })
     ].join('\n') + '\n'
@@ -2191,6 +2191,12 @@ test('what a session said last is the text of its last answer, without secrets, 
   const before = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = config
   try {
+    assert.equal(await T.claudeLastSaid(id), '', 'text before a tool call is a progress update, even if the turn stops there')
+    writeFileSync(path.join(folder, id + '.jsonl'), line({
+      type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [
+        { type: 'text', text: 'Done. The key is sk-ant-abcdefghijklmnopqrstuvwxyz0123456789 and it is out.' }
+      ] }
+    }) + '\n', { flag: 'a' })
     const said = await T.claudeLastSaid(id)
     assert.match(said, /^Done\. The key is \[secret removed\] and it is out\.$/)
     writeFileSync(path.join(folder, id + '.jsonl'), line({ type: 'user', message: { content: 'Run the next check.' } }) + '\n', { flag: 'a' })

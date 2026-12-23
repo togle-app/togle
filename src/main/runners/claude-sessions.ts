@@ -308,6 +308,8 @@ export async function claudeLastSaid(id: string): Promise<string> {
       if (!r || r.isSidechain) continue
       if (said(r)) return ''
       if (r.type !== 'assistant' || !isObject(r.message)) continue
+      // An interrupted tool call can leave an update as the last text in the transcript.
+      if (r.message.stopReason === 'progress' || blocksOf(r.message.content).some(block => block.type === 'tool_use')) return ''
       const words = textOf(r.message.content).trim()
       if (words) return withoutSecrets(words).slice(0, 2000)
     }
@@ -765,13 +767,26 @@ function feedLine(state: Conversation, line: string, place: Place, until = Infin
       ended(state, call, waiting, r, block, results.length === 1, at, place)
     }
   } else if (r.type === 'assistant') {
+    // Claude Code can append text and a tool call in separate JSONL records, with a
+    // null stop_reason until the last block. Resolve only the still-open text.
+    const tool = r.message.stopReason === 'progress' || blocks.some(block => block.type === 'tool_use')
+    const phase = tool ? 'progress' : r.message.stopReason === 'final' ? undefined : 'pending'
+    if (phase !== 'pending') {
+      for (let i = state.entries.length - 1; i >= 0; i--) {
+        const previous = state.entries[i]
+        if (previous.step === 'think') continue
+        if (previous.kind !== 'agent' || previous.phase !== 'pending') break
+        if (tool) previous.phase = 'progress'
+        else delete previous.phase
+      }
+    }
     let thoughts = 0
     blocks.forEach((block, position) => {
       if (position >= until) return
       state.row = position
       if (block.type === 'text') {
         const words = str(block.text).trim()
-        if (words && !NOT_SAID.test(words)) push(state, 'agent', chatReply(words), at)
+        if (words && !NOT_SAID.test(words)) push(state, 'agent', chatReply(words), at, phase ? { phase } : {})
       } else if (block.type === 'thinking') thought(state, r, block, position, thoughts++ === 0, at, place)
       else if (block.type === 'tool_use') called(state, block, at)
     })

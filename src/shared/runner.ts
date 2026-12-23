@@ -5,6 +5,7 @@ import { profileAgent, type AgentLogin } from './agent-account'
 import type { TodoRef } from './todo'
 
 export const CLAUDE_FOLDER_TRUST_REQUIRED = 'Review this folder in Claude Code before starting the task.'
+export const CODEX_THREAD_IN_USE = 'Another Codex session has this conversation open. Close it there, then try again.'
 
 /** An agent, by its id in task keys: one Togle knows (`codex`, `claude`, `hermes`), or one the person added (`acp-…`). */
 export type RunnerKind = string
@@ -169,6 +170,7 @@ export interface RunnerStatus {
   upgrade?: import('./agent-upgrade').AgentUpgrade
   login?: AgentLogin
   signingIn?: true
+  signInFailed?: true
   profile?: string
   preferred?: boolean
   runner: RunnerKind
@@ -240,6 +242,8 @@ export interface LogEntry {
    */
   kind: 'you' | 'agent' | 'command' | 'files' | 'step' | 'asked' | 'note'
   text: string
+  /** Native transcript only. A provider may leave the last text undecided until the next tool or turn end. */
+  phase?: 'progress' | 'pending'
   /** Live question this quoted answer was sent to, when the host knows the request. */
   replyTo?: string
   /** A live prompt is sent to this host first, then handed to its agent. */
@@ -371,13 +375,25 @@ export interface TaskView extends TaskInfo {
   heldPaused?: boolean
 }
 
+/** Only an inactive, ordinary local Codex conversation can be reviewed for
+ * a different sign-in. Pending work must never follow an account switch. */
+export function codexSwitchProblem(task: TaskView): string | undefined {
+  if (profileAgent(task.runner) !== 'codex' || !task.origin || !task.accountChanged ||
+      task.background || task.setup || task.schedule || task.pid || task.sessionId && task.sessionId !== task.id)
+    return 'Sign back in to the original account to continue this conversation.'
+  if (task.held?.length) return 'Remove queued messages before changing accounts.'
+  if (task.state === 'working' || task.state === 'waiting' || task.pending.length || task.waitingFor ||
+      task.commandsRunning || task.shells?.length || task.monitors?.length)
+    return 'Finish or stop the current work before changing accounts.'
+}
+
 /** Whether a handoff can reach this conversation through its chat, including by resuming a saved task. */
 export function taskHandoffProblem(task: TaskView): string | undefined {
   if (task.accountChanged) return 'Check the original account sign-in'
   if (task.signedOut) return 'It is signed out'
   if (runsInTerminal(task.runner) || (task.terminal && !task.screen)) return 'It runs in a terminal of its own'
   if (!task.mine && task.pid) return 'It runs in your terminal'
-  if (!task.mine && (task.state === 'working' || task.state === 'waiting')) return 'Open it in Agents first'
+  if (!task.mine && (task.state === 'working' || task.state === 'waiting')) return 'Open it in Tasks first'
   return undefined
 }
 
@@ -483,6 +499,8 @@ export function stepCounts(log: readonly LogEntry[]): { steps: number; files: nu
 }
 
 export interface TaskDetail {
+  /** Current live update. Never appended to the log or replayed as an answer. */
+  progress?: string
   task: TaskView
   log: LogEntry[]
 }
@@ -492,6 +510,8 @@ export interface TaskDetail {
  * before Togle opened the task too, which the live `log` of a task does not.
  */
 export interface TaskHistory {
+  /** Latest update for an open turn, separate from the conversation and its cursors. */
+  progress?: string
   entries: LogEntry[]
   /** Unanswered follow-up questions in the current Codex turn. The agent can keep working. */
   questions?: import('./codex-questions').CodexQuestion[]
@@ -728,10 +748,14 @@ export interface PendingRequest {
   questions?: AgentQuestion[]
   /** Per-instance identifier issued by the Codex adapter for a live requestUserInput, distinct from its reusable RPC id. */
   codexInputId?: string
+  /** A queued Codex question has its own answer box. Regular messages can still steer the turn. */
+  codexFollowup?: true
   /** Public ChatGPT app page for a live Codex connector sign-in. */
   appSignIn?: string
   /** Per-instance ID for a permission request whose details can be reviewed on another device. */
   remoteApprovalId?: string
+  /** The terminal is waiting on Togle and has no native decision controls. */
+  terminalApproval?: true
   /** The agent also offers "always allow this". It is never passed on to another device. */
   offersAlways: boolean
   /**
@@ -749,6 +773,7 @@ export type TaskEvent =
   | { type: 'state'; state: TaskState }
   | { type: 'model' }
   | { type: 'title'; title: string }
+  | { type: 'progress'; text: string }
   | { type: 'message'; text: string }
   | { type: 'request'; request: PendingRequest }
   | { type: 'request-ended'; id: string; outcome: 'allowed' | 'always' | 'refused' | 'answered' | 'cancelled'; automatic?: true }

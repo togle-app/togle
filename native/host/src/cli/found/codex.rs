@@ -1,0 +1,181 @@
+//! Codex keeps one file per conversation, by the day it began. Its first line
+//! says who started it. Names that people or Codex gave are in one index.
+use super::{Head, Heads, Record, Row, heads, millis, number, open, stamp, title};
+use crate::cli::{legacy_claude, transcript::codex_request};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+};
+use togle_session::{AgentProfile, Provider};
+
+/// How far into a file the first request can be.
+const FAR: u64 = 16 * 1024 * 1024;
+
+fn records(home: &Path) -> Vec<Record> {
+    let mut found = Vec::new();
+    let mut folders = vec![(home.join("sessions"), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if depth < 3 {
+                if name.len() == if depth == 0 { 4 } else { 2 }
+                    && name.bytes().all(|digit| digit.is_ascii_digit())
+                {
+                    folders.push((path, depth + 1));
+                }
+                continue;
+            }
+            if let Some(thread) = thread(name).map(str::to_owned)
+                && let Some(stamp) = stamp(&path)
+            {
+                found.push(Record {
+                    path,
+                    thread,
+                    stamp,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// `rollout-<time>-<thread>.jsonl`
+fn thread(name: &str) -> Option<&str> {
+    let name = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let thread = name.get(name.len().checked_sub(36)?..)?;
+    legacy_claude::valid_thread(thread).then_some(thread)
+}
+
+/// The last name of each conversation.
+fn names(home: &Path) -> HashMap<String, String> {
+    let Ok(file) = File::open(home.join("session_index.jsonl")) else {
+        return HashMap::new();
+    };
+    BufReader::new(file)
+        .lines()
+        .map_while(std::result::Result::ok)
+        .filter_map(|line| {
+            let row: Value = serde_json::from_str(&line).ok()?;
+            let name = row["thread_name"].as_str()?.trim();
+            (!name.is_empty()).then(|| Some((row["id"].as_str()?.to_owned(), name.to_owned())))?
+        })
+        .collect()
+}
+
+pub(super) fn rows(
+    home: &Path,
+    profile: &AgentProfile,
+    persons: bool,
+    before: &Heads,
+    kept: &mut Heads,
+) -> Vec<Row> {
+    let mut names = names(home);
+    let held = open::codex(home);
+    heads(records(home), before, kept, |record| head(record, persons))
+        .into_iter()
+        .map(|(record, head)| {
+            let open = held
+                .contains(&record.thread)
+                .then(|| open::codex_state(&record.path, record.stamp.size, head.window));
+            Row {
+                id: number(Provider::Codex, &profile.id, &record.thread),
+                profile: profile.clone(),
+                title: names
+                    .remove(&record.thread)
+                    .map_or(head.title, |name| title(&name)),
+                home: home.to_owned(),
+                file: record.path.strip_prefix(home).ok().map(Path::to_owned),
+                thread: record.thread,
+                folder: head.folder,
+                created: head.created,
+                updated: millis(record.stamp.changed),
+                continues: head.continues,
+                open,
+            }
+        })
+        .collect()
+}
+
+/// Helpers and side chats belong to another conversation. In an account that
+/// Togle made, runs without a person are its own scheduled work.
+fn main_thread(meta: &Value, persons: bool) -> bool {
+    let source = meta["source"].as_str().unwrap_or_default();
+    (matches!(source, "cli" | "vscode")
+        || persons && matches!(source, "exec" | "mcp" | "appServer" | "app_server"))
+        && (meta["thread_source"].is_null() || meta["thread_source"] == "user")
+}
+
+fn head(record: &Record, persons: bool) -> Option<Head> {
+    let file = File::open(&record.path).ok()?;
+    let mut lines = BufReader::new(file.take(FAR));
+    let mut line = Vec::new();
+    lines.read_until(b'\n', &mut line).ok()?;
+    let row: Value = serde_json::from_slice(&line).ok()?;
+    let meta = &row["payload"];
+    if row["type"] != "session_meta"
+        || meta["id"] != record.thread.as_str()
+        || !main_thread(meta, persons)
+    {
+        return None;
+    }
+    let folder = PathBuf::from(meta["cwd"].as_str()?);
+    let first = loop {
+        line.clear();
+        if lines.read_until(b'\n', &mut line).ok()? == 0 {
+            // Nobody asked anything yet.
+            return None;
+        }
+        if let Ok(row) = serde_json::from_slice(&line)
+            && let Some(words) = codex_request(&row)
+        {
+            break words;
+        }
+    };
+    Some(Head {
+        title: title(&first),
+        continues: folder.is_dir(),
+        folder,
+        created: meta["timestamp"]
+            .as_str()
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            .and_then(|time| u64::try_from(time.timestamp_millis()).ok())
+            .unwrap_or_default(),
+        window: meta["source"] == "vscode",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn helpers_side_chats_and_scheduled_runs_are_not_conversations() {
+        let row = |source: Value, of: Value| json!({"source": source, "thread_source": of});
+        assert!(main_thread(&row("cli".into(), Value::Null), false));
+        assert!(main_thread(&row("vscode".into(), "user".into()), false));
+        assert!(main_thread(&row("exec".into(), Value::Null), true));
+        assert!(!main_thread(&row("exec".into(), Value::Null), false));
+        assert!(!main_thread(
+            &row("cli".into(), "tui_side_chat".into()),
+            true
+        ));
+        let helper = json!({"subagent": {"other": "review"}});
+        assert!(!main_thread(&row(helper, "subagent".into()), true));
+    }
+
+    #[test]
+    fn the_file_name_ends_with_the_conversation() {
+        let id = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+        let name = format!("rollout-2026-12-20T10-11-12-{id}.jsonl");
+        assert_eq!(thread(&name), Some(id));
+        assert_eq!(thread("rollout-short.jsonl"), None);
+        assert_eq!(thread(&format!("{id}.jsonl")), None);
+    }
+}

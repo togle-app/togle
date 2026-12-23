@@ -1138,6 +1138,39 @@ test('a Cloudflare membership retry keeps the desktop and Android pairing saved'
   assert.deepEqual(relay.errors, [])
 })
 
+test('an existing desktop retries a temporary account outage at startup without pairing again', async t => {
+  const fast = await fastCourier(Date.now, undefined, true)
+  const store = memoryStore()
+  let unavailable = false, attempts = 0
+  const options = {
+    courier: fast.url, kind: 'computer', name: () => 'Managing PC', store, delays: [40, 80],
+    account: { who: () => ({ user: account }), token: async () => {
+      if (unavailable) {
+        attempts++
+        throw new Error('Account service starting')
+      }
+      return access
+    } }
+  }
+  const first = new Reach(options)
+  const resumed = new Reach(options)
+  t.after(async () => { resumed.stop(); first.stop(); await fast.close() })
+  await first.start()
+  await first.connectAccount()
+  const original = first.state().me.device
+  first.stop()
+  await until(() => !fast.members.has(original), 'the original desktop to disconnect')
+  unavailable = true
+  await resumed.start()
+  await until(() => attempts >= 1, 'initial token refresh')
+  assert.equal(fast.members.has(original), false)
+  unavailable = false
+  await until(() => resumed.state().link === 'member', 'automatic retry once the account service is back')
+  assert.equal(resumed.state().me.device, original)
+  assert.ok(fast.members.has(original))
+  assert.deepEqual(fast.errors, [])
+})
+
 test('a reconnecting manager saves renewed passes before requesting Cloudflare admission', async t => {
   let offset = 0
   const now = () => Date.now() + offset
@@ -2334,12 +2367,13 @@ test('an open remote Chat follows only new rows and resumes its cursor after a s
   hostStore.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir() })
   const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Review', folder: os.tmpdir(),
     state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
+  let progress
   const log = [{ kind: 'agent', id: 1, at: Date.now(), text: 'First message' }]
   const host = new Reach({ courier: fast.url, kind: 'server', name: () => 'Linux host', store: hostStore,
     tasks: { list: async () => [{ ...task }], phone: {
       detail: async () => {
         if (heldRead) { reading.resolve(); await heldRead.promise }
-        return { task: { ...task }, log: [...log] }
+        return { task: { ...task, screen: true }, log: [...log], progress }
       }, history: async () => null, model: async () => null,
       usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => []
     } } })
@@ -2365,6 +2399,18 @@ test('an open remote Chat follows only new rows and resumes its cursor after a s
   release()
   await until(() => received.at(-1)?.report.activity.length === 2, 'the host to send the next row without a read request')
   assert.deepEqual(updates.at(-1).report.activity.map(row => row.text), ['Second message'])
+  const cursor = received.at(-1).report.history.cursor
+  progress = 'First check'
+  // A native terminal wrote to its transcript with no task change event.
+  await until(() => received.at(-1)?.report.progress === progress, 'the live terminal update without a new row')
+  progress = 'Another check'
+  host.tasksChanged()
+  await until(() => received.at(-1)?.report.progress === progress, 'a replacement with the same message cursor')
+  assert.deepEqual(updates.at(-1).report.activity, [])
+  assert.deepEqual(received.at(-1).report.history.cursor, cursor)
+  progress = undefined
+  host.tasksChanged()
+  await until(() => received.at(-1)?.report.progress === undefined, 'clear the update with the same cursor')
   const cached = received.at(-1).report
 
   const socket = fast.members.get(manager.device)

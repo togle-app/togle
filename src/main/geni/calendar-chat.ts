@@ -1,6 +1,6 @@
 import { type GeniEvent, type GeniMessage, type GeniPrompt, type GeniSnapshot } from '@shared/geni'
 import { assistantName } from '@shared/geni-presence'
-import { clock, dayOf, draftFor, editMeeting, happeningOn, newEvent, offset, timeSuggestion, type CalendarAnswer, type CalendarId } from '@shared/calendar'
+import { calendarNotice, clock, dayOf, draftFor, editMeeting, happeningOn, newEvent, offset, timeSuggestion, type CalendarAnswer, type CalendarId } from '@shared/calendar'
 import { fromLocalFields, localFields } from '@shared/geni-logic'
 import { sourceFilterFor } from '@shared/meeting-sources'
 import { newId } from './workspace'
@@ -24,7 +24,9 @@ export function calendarChat(prompt:GeniPrompt,view:GeniSnapshot,current?:GeniEv
   })
   const agenda:CalendarAnswer={label:'View calendar',route:{mode:'agenda'}}
   const manage:CalendarAnswer={label:'Manage calendars',route:{mode:'calendars'}}
-  const connect=()=>reply('Connect a calendar on '+view.host+' first.',manage)
+  const connect=()=>reply('Choose an agent with calendar access in Meetings on '+view.host+' first.',manage)
+  if (/^(?:(?:i want to|help me|let['’]s) )?(?:set ?up|configure|connect) (?:my |the )?(?:(?:meetings|calendars?)(?: tabs?)?|calendar agent|agent calendar)$/i.test(text))
+    return reply('Choose a profile with calendar MCP access and select Check calendar. You can turn on repeat checks after it works.',{...manage,open:true})
   if (/^(?:manage|connect|sync|refresh)(?: my| the)? (?:google |outlook )?calendars?$/i.test(text))
     return reply('Review your calendar connections.',{...manage,open:true})
   if (/^(?:open|show)(?: me)? (?:my )?calendars?$/i.test(text)) return reply('Here’s your calendar.',{...agenda,open:true})
@@ -44,10 +46,19 @@ export function calendarChat(prompt:GeniPrompt,view:GeniSnapshot,current?:GeniEv
   if (/\b(calendar|meetings|free|available)\b/i.test(text) && /\b(today|tomorrow|free|available|what.s on|what is on)\b/i.test(text)
     && !/^(schedule|create|move|reschedule|cancel|book|add)\b/i.test(text) &&
       (/\b(calendar|meetings)\b/i.test(text) || /^(?:am i|are we|when (?:am i|are we)|is .*|do i have|find)\b/i.test(text))) {
-    if (!linked && (provider || !upcoming.length)) return connect()
+    const availability=/\b(free|available)\b/i.test(text)
     const hits=upcoming.filter(row=>happeningOn(row,day,zone) && (!provider || row.calendar===provider))
-    if (/\b(free|available)\b/i.test(text)) {
+    const notice=calendarNotice({now,zone,calendars:view.calendars.filter(c=>!provider || provider===c.id)},day)
+    if (notice && !availability) {
+      const result=hits.length?'I found '+hits.length+' saved meeting'+(hits.length===1?'':'s')+' '+date+'. ':''
+      return reply(result+notice,manage)
+    }
+    if (availability) {
+      if (view.calendars.some(c=>c.agent?.checking)) return reply('A calendar check is still running. Check availability again when it finishes.',manage)
+      if (view.calendars.some(c=>c.agent && (!c.connected || !c.agent.through || c.agent.through <= now ||
+        !c.syncedAt || now - c.syncedAt > 60 * 60_000))) return reply('Refresh your agent calendar before checking availability.',manage)
       if (view.calendars.some(c=>c.connected && c.error)) return reply('Sync the calendar that couldn’t refresh before checking your availability.',manage)
+      if (!linked && (provider || !upcoming.length)) return connect()
       const initial = newEvent(view,day,provider)
       const start=parseTime(text,day,zone) ?? initial.start!
       if (!start || start<now || dayOf(start,zone)!==day || minutes<5 || minutes>1440)
@@ -57,6 +68,7 @@ export function calendarChat(prompt:GeniPrompt,view:GeniSnapshot,current?:GeniEv
       return reply((slot!==start?'That time overlaps another event. ':'')+'Your calendar has '+minutes+' minutes free '+date+' at '+clock(slot,zone)+'.',
         {label:'Schedule here',route:{mode:'new',draft:{...initial,start:slot,minutes}}})
     }
+    if (!linked && (provider || !upcoming.length)) return connect()
     return reply(hits.length?'You have '+hits.length+' meeting'+(hits.length===1?'':'s')+' '+date+'.':
       'I don’t see any meetings '+date+'.',{label:'View calendar',items:hits.slice(0,20).map(e=>e.id),route:{mode:'agenda',day}})
   }
@@ -100,7 +112,7 @@ export function calendarChat(prompt:GeniPrompt,view:GeniSnapshot,current?:GeniEv
     guests.push(address)
   }
   const draft=newEvent(view,day,calendar)
-  if (guests.length && draft.calendar==='local') return connect()
+  if (guests.length && draft.calendar==='local') return reply('Agent calendars are read only. Connect Google or Outlook directly to send invitations.',manage)
   const start=parseTime(text,day,zone) ?? draft.start
   if (!start || minutes<5 || minutes>1440) return reply('Please specify a valid time and duration.',agenda)
   const title=text.replace(/^(?:schedule|book|create|add)\s+(?:(?:a|an|the)\s+)?/i,'')

@@ -7,11 +7,11 @@ Both phones have the same functions under the name `TogleTerminal`. The app asks
 ## Behaviour
 
 - The app sets the grid's columns and rows. The text is sized to fit the width, and opening the keyboard does not change the grid.
-- Keys reach the terminal only while `typing` is on. Until then the view only shows.
-- A pinch asks the app for larger or smaller text.
+- A tap on the terminal requests the keyboard. The page enables `typing` only for a live writer. Closing the keyboard or losing access clears held keys.
+- The recorded trial can switch between its recorded grid sizes with a pinch. A live terminal requests a grid sized to the phone. The host supplies either a dedicated CLI view or wrapped rows from the existing terminal.
 - The app gives the colours: light or dark as the phone is, the same as the computer's terminal. On a light screen a letter in a colour too close to its background is darkened until it can be read (`core/readable.h`), because programs pick their own colours for a dark screen.
 - `write` adds what a program printed. `show` puts a whole screen in place of what is there: a full reset, then the view's own colours for text, background and cursor, because a reset alone keeps the ones a program set. A computer sends a large screen compressed, and the view unpacks it.
-- A drag to the side belongs to the page around the view, so that a terminal wider than the phone can slide.
+- A vertical swipe scrolls local history first. At the edge, an alternate-screen program with mouse tracking can receive wheel reports from a phone with terminal input access. A long press selects text. Neither gesture requests the keyboard.
 - Box lines, blocks and the player symbols are drawn as shapes, to the edges of their cells. A symbol wider than its cell is made to fit.
 - The engine's answers to a program's questions are dropped, because the terminal on the computer answers them.
 - Several lines are pasted only after a question, because a shell may run each one. A program that takes a paste as one piece, as coding agents do, gets it at once.

@@ -30,9 +30,11 @@ const queue = (...messages: string[]): PhoneQueue => ({
 });
 const ids = (list: SentMessage[]) => list.map(item => item.id);
 
-test('a late Enter resolves a Claude warning only with a fresh, confirmed reply', () => {
-  const pending = { ...message('a', 'Review\nboth', 'failed'), at: 600_000,
-    error: 'Claude Code did not confirm the reply. Check Terminal before sending it again.' };
+test.each([
+  'Claude Code did not confirm the reply. Check Terminal before sending it again.',
+  'Codex did not confirm your message. Check Terminal before sending again.',
+])('a late Enter resolves only with a fresh, confirmed reply (%s)', error => {
+  const pending = { ...message('a', 'Review\nboth', 'failed'), at: 600_000, error };
   const old = { ...you(1, 'Review both'), at: 10_000 };
   const temporary = { ...you(2, 'Review both'), at: 600_001, delivery: 'sent' as const };
   expect(ids(unplaced([pending], [old, temporary]))).toEqual(['a']);

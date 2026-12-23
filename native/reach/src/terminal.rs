@@ -30,6 +30,14 @@ impl std::error::Error for ClosedPane {}
 
 #[derive(Deserialize)]
 struct Frame {
+    #[serde(rename = "paneOffer")]
+    panes: Option<togle_session::PaneOffer>,
+    #[serde(rename = "addedPane")]
+    added: Option<String>,
+    #[serde(rename = "paneError")]
+    pane_error: Option<String>,
+    #[serde(rename = "inputNotice")]
+    input_notice: Option<String>,
     lease: String,
     data: String,
     next: u64,
@@ -76,6 +84,8 @@ pub struct TerminalUpdate {
 }
 
 pub struct TerminalStream {
+    input_notice: Option<String>,
+    panes: Option<togle_session::PaneOffer>,
     reader: DeviceReader,
     lease: String,
     next: u64,
@@ -94,12 +104,14 @@ impl TerminalStream {
     ) -> Result<(Self, Vec<TerminalUpdate>)> {
         let open = open_frame(&mut reader, task, pane, cols, rows)?;
         let mut stream = Self {
+            panes: None,
             reader,
             lease: String::new(),
             next: 0,
             sequence: 0,
             yolo: None,
             visible: false,
+            input_notice: None,
         };
         let updates = stream.install(open)?;
         Ok((stream, updates))
@@ -118,6 +130,7 @@ impl TerminalStream {
     }
 
     fn install(&mut self, open: Frame) -> Result<Vec<TerminalUpdate>> {
+        self.panes = open.panes.clone().filter(togle_session::PaneOffer::valid);
         self.lease = open.lease.clone();
         self.next = 0;
         self.sequence = 0;
@@ -139,6 +152,47 @@ impl TerminalStream {
 
     pub fn yolo(&self) -> Option<TerminalYolo> {
         self.yolo
+    }
+
+    pub fn panes(&self) -> Option<&togle_session::PaneOffer> {
+        self.panes.as_ref()
+    }
+
+    /// The lease determines the agent. Closing the selected extra pane
+    /// returns ClosedPane, just like typing exit in that shell.
+    pub fn change_pane(
+        &mut self,
+        token: &str,
+        close: Option<&str>,
+    ) -> Result<(Vec<TerminalUpdate>, Option<String>)> {
+        ensure!(
+            self.visible
+                && self
+                    .panes
+                    .as_ref()
+                    .is_some_and(|offer| offer.allows(token, close)),
+            "Check the open terminals before trying again."
+        );
+        let mut request = json!({"op":"change-pane", "lease":self.lease, "from":self.next,
+            "token":token, "keepYolo":self.visible});
+        if let Some(id) = close {
+            request["close"] = json!(id);
+        }
+        self.panes = None;
+        let (frame, output) = exchange(&mut self.reader, request)?;
+        if let Some(error) = &frame.pane_error {
+            bail!("{}", error.chars().take(180).collect::<String>());
+        }
+        let added = frame.added.clone();
+        let updates = self.accept(frame, output)?;
+        if close.is_none() {
+            ensure!(
+                self.panes()
+                    .is_some_and(|offer| offer.panes.iter().any(|p| Some(&p.id) == added.as_ref())),
+                "Check the open terminals before adding another."
+            );
+        }
+        Ok((updates, added))
     }
 
     pub fn set_yolo(
@@ -174,6 +228,7 @@ impl TerminalStream {
         );
         let actual = frame.history_rows;
         self.yolo = frame.yolo;
+        self.panes = frame.panes.clone().filter(togle_session::PaneOffer::valid);
         let (size, bytes) = reset_frame(&frame)?;
         Ok((
             TerminalUpdate {
@@ -183,6 +238,10 @@ impl TerminalStream {
             },
             actual,
         ))
+    }
+
+    pub fn input_notice(&self) -> Option<&str> {
+        self.input_notice.as_deref()
     }
 
     pub fn input(&mut self, text: &str) -> Result<Vec<TerminalUpdate>> {
@@ -213,11 +272,23 @@ impl TerminalStream {
     fn request(&mut self, mut request: Value) -> Result<Vec<TerminalUpdate>> {
         request["keepYolo"] = json!(self.visible);
         let (response, output) = exchange(&mut self.reader, request)?;
+        self.accept(response, output)
+    }
+
+    fn accept(&mut self, response: Frame, output: Vec<Frame>) -> Result<Vec<TerminalUpdate>> {
         ensure!(
             response.lease == self.lease && response.next <= response.end,
             "Invalid terminal response"
         );
         self.yolo = response.yolo;
+        self.input_notice = response
+            .input_notice
+            .as_ref()
+            .map(|text| text.chars().take(180).collect());
+        self.panes = response
+            .panes
+            .clone()
+            .filter(togle_session::PaneOffer::valid);
         let mut updates = Vec::new();
         for frame in output {
             if frame.lease == self.lease {

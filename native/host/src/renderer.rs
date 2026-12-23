@@ -96,6 +96,25 @@ impl Renderer {
         Ok(Self(requests))
     }
 
+    /// Shows the frame that a test keeps here.
+    #[cfg(test)]
+    pub fn drawn(screen: std::sync::Arc<std::sync::Mutex<Frame>>) -> Self {
+        let (requests, queue) = mpsc::sync_channel(32);
+        thread::spawn(move || {
+            for request in queue {
+                if let Render::Snapshot(_, _, reply) = request {
+                    let _ = reply.send(Ok(Screen {
+                        revision: 0,
+                        frame: Some(screen.lock().unwrap().clone()),
+                        exit_code: None,
+                        history_rows: 0,
+                    }));
+                }
+            }
+        });
+        Self(requests)
+    }
+
     pub fn feed(&self, bytes: &[u8]) {
         let _ = self.0.send(Render::Data(bytes.to_vec()));
     }

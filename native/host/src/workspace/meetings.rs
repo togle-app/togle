@@ -16,18 +16,27 @@ impl Workspace {
             .map(|mut meeting| {
                 meeting.geni_history.clear();
                 meeting.preparation = None;
+                meeting.recap = None;
                 meeting
             })
             .collect()
     }
 
     pub fn meeting(&self, id: u64) -> Result<Meeting> {
-        self.records
+        let mut meeting = self
+            .records
             .meetings
             .iter()
             .find(|meeting| meeting.id == id)
             .cloned()
-            .context("Unknown meeting")
+            .context("Unknown meeting")?;
+        if let Some(recap) = &mut meeting.recap {
+            recap.follow_ups = self
+                .pending_follow_ups(id)
+                .map(|row| row.text.clone())
+                .collect();
+        }
+        Ok(meeting)
     }
 
     #[cfg(feature = "reach-setup")]
@@ -74,11 +83,7 @@ impl Workspace {
             self.records.jobs.iter().any(|job| {
                 job.id == calendar.job
                     && job.schedule.service == Some(togle_session::Service::Calendar)
-                    && job
-                        .schedule
-                        .folder
-                        .canonicalize()
-                        .is_ok_and(|root| root.starts_with(folder))
+                    && crate::reach_setup::shares(folder, &job.schedule.folder)
             }) && self
                 .records
                 .reports
@@ -165,6 +170,7 @@ impl Workspace {
             meeting.share_preparation = false;
             meeting.share_chat = false;
             meeting.device_preparation = false;
+            records.preparation_reviews.remove(&id);
             meeting.preparation_current = false;
             meeting.device_captions = false;
             meeting.version += 1;
@@ -184,6 +190,7 @@ impl Workspace {
                 calendar,
                 sources: Vec::new(),
                 preparation: None,
+                recap: None,
                 share_preparation: false,
                 share_chat: false,
                 device_preparation: false,
@@ -226,6 +233,7 @@ impl Workspace {
         );
         let (names, evidence) = sources.into_iter().unzip();
         meeting.sources = names;
+        records.preparation_reviews.remove(&id);
         meeting.share_preparation = false;
         meeting.device_preparation = false;
         meeting.preparation_current = false;
@@ -293,7 +301,14 @@ impl Workspace {
                 !job.latest.as_ref().is_some_and(|run| run.state.active()),
                 "Preparation is already working"
             );
+            ensure!(
+                job.schedule.meeting == Some(id) && job.schedule.service.is_none(),
+                "The saved meeting job is unavailable"
+            );
             job.schedule = schedule;
+            job.enabled = false;
+            job.enable_on_success = false;
+            job.next_at = None;
             job.version += 1;
             job.clone()
         } else {
@@ -311,6 +326,7 @@ impl Workspace {
             job
         };
         meeting.preparation_job = Some(row.id);
+        records.preparation_reviews.remove(&id);
         meeting.device_preparation = false;
         meeting.preparation_current = true;
         meeting.version += 1;
@@ -318,11 +334,27 @@ impl Workspace {
         Ok(row)
     }
 
+    pub(crate) fn preparation_job(&self, id: u64) -> Option<&ScheduledJob> {
+        let meeting = self.records.meetings.iter().find(|m| m.id == id)?;
+        if !meeting.preparation_current || meeting.calendar.is_none() {
+            return None;
+        }
+        self.records.jobs.iter().find(|job| {
+            Some(job.id) == meeting.preparation_job
+                && job.schedule.meeting == Some(id)
+                && job.schedule.repeat == Repeat::Once
+                && job.schedule.service.is_none()
+                && !job.enabled
+                && !job.enable_on_success
+                && job.next_at.is_none()
+        })
+    }
+
     pub fn allow_device_preparation(
         &mut self,
         id: u64,
         version: u64,
-        allow: bool,
+        review: Option<String>,
     ) -> Result<Meeting> {
         let mut records = self.records.clone();
         let meeting = records
@@ -334,14 +366,20 @@ impl Workspace {
             meeting.version == version,
             "The meeting changed in another window"
         );
-        ensure!(
-            !allow
-                || (meeting.preparation_current
-                    && meeting.preparation_job.is_some()
-                    && meeting.calendar.is_some()),
-            "Prepare this calendar meeting before allowing a paired device to run it"
-        );
-        meeting.device_preparation = allow;
+        if let Some(review) = review {
+            ensure!(
+                self.preparation_job(id)
+                    .is_some_and(|job| !job.latest.as_ref().is_some_and(|run| run.state.active()))
+                    && review.len() == 64
+                    && review.bytes().all(|c| c.is_ascii_hexdigit()),
+                "Finish preparing this calendar meeting before allowing paired requests"
+            );
+            records.preparation_reviews.insert(id, review);
+            meeting.device_preparation = true;
+        } else {
+            records.preparation_reviews.remove(&id);
+            meeting.device_preparation = false;
+        }
         meeting.version += 1;
         let result = meeting.clone();
         self.replace(records)?;
@@ -353,26 +391,16 @@ impl Workspace {
         &self,
         meeting: &Meeting,
         folder: &std::path::Path,
-    ) -> Option<ScheduledJob> {
+    ) -> Option<(&ScheduledJob, &str)> {
         if !meeting.device_preparation
             || !meeting.preparation_current
             || !self.in_calendar_scope(meeting, folder)
         {
             return None;
         }
-        self.records
-            .jobs
-            .iter()
-            .find(|job| {
-                Some(job.id) == meeting.preparation_job
-                    && job.schedule.meeting == Some(meeting.id)
-                    && job
-                        .schedule
-                        .folder
-                        .canonicalize()
-                        .is_ok_and(|project| project.starts_with(folder))
-            })
-            .cloned()
+        let review = self.records.preparation_reviews.get(&meeting.id)?;
+        let job = self.preparation_job(meeting.id)?;
+        crate::reach_setup::shares(folder, &job.schedule.folder).then_some((job, review.as_str()))
     }
 
     #[cfg(feature = "reach-setup")]
@@ -381,33 +409,29 @@ impl Workspace {
         job: u64,
         event: &str,
         folder: &std::path::Path,
-    ) -> Option<(u64, Option<togle_session::JobState>)> {
+    ) -> Option<(u64, u64, Option<togle_session::JobState>)> {
         let meeting = self.records.meetings.iter().find(|item| {
             item.calendar
                 .as_ref()
                 .is_some_and(|calendar| calendar.job == job && calendar.event == event)
         })?;
-        let preparation = self.paired_preparation(meeting, folder)?;
-        Some((meeting.id, preparation.latest.map(|run| run.state)))
+        let (preparation, _) = self.paired_preparation(meeting, folder)?;
+        Some((
+            meeting.id,
+            meeting.version,
+            preparation.latest.as_ref().map(|run| run.state),
+        ))
     }
 
     #[cfg(feature = "reach-setup")]
     pub fn shared_inbox_source(&self, id: u64, folder: &std::path::Path) -> bool {
         self.records.jobs.iter().any(|job| {
             job.id == id
-                && matches!(
-                    job.schedule.service,
-                    Some(
-                        togle_session::Service::Email
-                            | togle_session::Service::Slack
-                            | togle_session::Service::Jira
-                    )
-                )
                 && job
                     .schedule
-                    .folder
-                    .canonicalize()
-                    .is_ok_and(|project| project.starts_with(folder))
+                    .service
+                    .is_some_and(togle_session::Service::is_inbox)
+                && crate::reach_setup::shares(folder, &job.schedule.folder)
         })
     }
 
@@ -450,6 +474,13 @@ impl Workspace {
             .as_mut()
             .filter(|current| current.id == run.id && current.state.active())
             .context("The preparation run is no longer active")?;
+        if !meeting.preparation_current {
+            // Editing the title, event or evidence while the CLI is running
+            // invalidates its input. Keep the last reviewed brief unchanged.
+            current.state = togle_session::JobState::Interrupted;
+            current.notice = Some("The meeting changed. Prepare it again.".into());
+            return self.replace(records);
+        }
         let answer = answer.trim();
         ensure!(
             !answer.is_empty(),

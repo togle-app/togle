@@ -1,6 +1,6 @@
 # How Togle is built
 
-Togle has four parts, each a screen in its window: **To-do**, **Agents**, **Meetings** and **Settings**, plus three keys that work in any app: F9 Talk, F8 Show and F10 Task. Everything runs on the person's computer. This page says which code does what, what is kept where, and what goes to an AI.
+Togle’s desktop opens on **Tasks**. **Agents**, **Inbox**, **Meetings** and **Settings** complete its navigation. The global shortcuts are F9 for Talk, F8 for Show and F10 for Task. This guide covers the app components, local storage and what Togle shares with AI services.
 
 ## Processes
 
@@ -33,9 +33,17 @@ The call is saved as it goes (`call-file.ts`), encrypted, so a crash or a restar
 
 ## Agents
 
-`runners/` drives the coding agents on this computer, each through the way its maker offers, and each task opens as the agent's own screen in a terminal of Togle's own (node-pty, `terminal.ts`), with the work kept outside the screen so that it goes on without Togle. Claude Code runs as its own background sessions (`claude --bg`), whose screen is `claude attach` (`claude.ts`, `claude-job.ts`), and whose permission requests reach a hook on 127.0.0.1 with a secret per task, at an address kept between runs so that a task that outlives Togle is heard again (`claude-hooks.ts`); the same settings file keeps each task changing files in the folder it was started in, where Claude Code alone would move a background session into a copy of the project. Codex runs as threads on its shared server (the daemon), which Togle joins as a second client beside the screen, `codex resume`, through `codex app-server proxy` and a WebSocket (`codex.ts`, `codex-daemon.ts`, `codex-link.ts`); what a thread asks reaches the screen and Togle at once, and whoever answers first wins. Hermes runs as sessions in its gateway, whose screen is `hermes --tui`; Togle reads the screen's window title (⏳ working, ⚠ waiting, ✓ idle) for what the task does, and what Hermes asks is answered on its screen (`hermes.ts`). An agent the person adds through ACP is a conversation Togle shows (`acp.ts`); any other agent the person adds runs in a terminal of Togle's own (`terminal.ts`), shown in the task as an xterm terminal. `hub.ts` puts every task in one list; `register.ts` connects it to the window. A Claude Code, Codex or Hermes task follows the person's own settings as in their terminal, and a task of an agent added through ACP asks before every command and edit; the window shows the whole command before Allow once, with a plain warning on dangerous ones. `attention.ts` decides what the corner notice and the tray's dot say. A turn that ends with an error stops the task until a reply; when the error means the agent is signed out (`isSignedOut` in `shared/runner.ts`), the row gives the agent's own sign-in command. `search-path.ts` adds what the person's terminal would see to Togle's PATH when an agent is not found (the PATH saved in the registry on Windows, the login shell's elsewhere), so one installed while Togle runs, or a Mac app opened from the Dock, still finds it.
+Each coding agent has an adapter in `src/main/runners/`. The hub combines their tasks, status and pending requests. The desktop uses `node-pty` to display an agent's own interactive screen.
 
-The `togle` command reaches the running Togle through `channel/`: a local named pipe (a socket file elsewhere) where both ends prove they hold a secret kept in Togle's data folder. `runners/claude-sessions.ts` lists Claude Code's own sessions for the Agents list, from the start and end of each session file; keys and passwords are taken out of their titles.
+- A local desktop Codex session runs the Codex CLI with `--no-daemon` on its primary terminal. Reopening an existing thread uses `resume` with its original thread ID and profile. Chat reads that session's history and sends replies to the same CLI. Codex still supplies short-lived local app-server commands for metadata and account operations. No extra server needs to be installed or managed. Closing the desktop ends its local terminal processes. Dev can reopen the thread on the next launch without submitting the prior prompt.
+- Claude Code uses its background sessions and `claude attach`. A local hook with a per-task secret receives permission requests. Togle keeps the hook address between runs so it can hear a session that outlives the desktop.
+- Hermes uses its gateway sessions and `hermes --tui`. Togle reads the terminal title to classify activity. Added agents can use ACP, or run directly in a terminal.
+
+Each adapter maps supported activity into the [shared chat format](chat-standard.md). A status update replaces the current working line. The final answer stays in the conversation. Questions, permissions and errors stay actionable in their own right. An agent that exposes only a terminal keeps its native screen.
+
+Togle shows the full command before allowing a one-time approval, with a warning for risky requests. The user can open the owning session to review anything that the list cannot safely display. `attention.ts` drives notices and the tray indicator. Agent setup and sign-in stay in **Settings → Agents**.
+
+The `togle` command reaches the running Togle through `channel/`: a local named pipe (a socket file elsewhere) where both ends prove they hold a secret kept in Togle's data folder. `runners/claude-sessions.ts` lists Claude Code's own sessions for Tasks. It reads the start and end of each session file and removes keys and passwords from titles.
 
 Each agent keeps its own sign-in. Togle can use the configured AI for grouping and for [Geni](geni.md).
 
@@ -53,9 +61,19 @@ The desktop owns the manager, its permissions and schedules. The renderer opens 
 
 During a meeting, `main/geni/media.ts` handles display selection and screenshot previews in the main desktop window. F8 uses the meeting capture flow. A separate consent starts `audio/meeting-recording.ts`, which mixes active inputs and streams audio to `main/geni/clips.ts`. Explicit recordings are independent of speaker confirmation. The minimized strip can end a clip while notes continue.
 
-## To-do
+## Tasks
 
-`todo.ts` keeps the list as a plain Markdown file (`to-do.md` in Togle's data folder) that the person can edit anywhere; Togle sees changes as they happen. An item given to an agent task carries a comment with the task's key. To-do also shows what waits for the person in Agents, and "From your calls": names to confirm, notes ready, and to-dos in the notes that are theirs.
+The [Tasks workspace](prototype/README.md#tasks) starts from saved personal and shared tasks. Linking a session adds its conversation, device and account to the task. Sessions without a task stay in **Agents**. Desktop watches `to-do.md` for outside edits. The phone also keeps a local checklist for the signed-in account. Both clients use `src/shared/task-list.ts` for ordering, filters and review states.
+
+**All** groups work by what needs attention. A changed state or new decision brings a task to the top of its group without changing the selected chat. Streaming text, polls, the clock and device reconnects leave the order alone. When a device goes offline, its open work remains visible with an Offline label. The list respects reduced motion. **Suggested** and **Scheduled** keep their own searches and actions.
+
+During work the dots on the status ring stay fixed while the solid stroke rotates. One temporary line shows the latest progress. The final answer stays in the conversation. **Ready for review** leaves the task open until the user chooses **Mark as done**. **Undo** and **Reopen task** return it to **Important**.
+
+Project tags use the last folder name, matched case-insensitively across hosts. Two unrelated folders with the same name can appear under one tag. Selecting a device narrows the results. Session identity, commands, account permissions and files always use the original device and task key. The tag neither links folders nor grants access.
+
+**Open agent** switches from the selected conversation in **Tasks** to its terminal in **Agents**. **Open task** returns to the linked conversation and its draft. Desktop keeps the same session component mounted and hides the inactive view from input and accessibility. Mobile uses the same device and task key across the two tabs. Saved conversations keep their Continue or Take over step. A missing permission never opens an unrelated shell.
+
+**Agents** groups sessions by device and project and includes device management. **Agent usage** combines exact measurements from connected devices that share usage. **By agent** groups profiles by program. Seven-day and all-time counters are separate, costs stay in their own currencies and estimates remain identified. Limits belong to individual accounts and are never added together. A device that stops sharing drops out of the total.
 
 ## Settings and accounts
 
@@ -87,7 +105,7 @@ In Togle's data folder (`%APPDATA%\togle` on Windows):
 | AI sign-ins and keys | `chatgpt-auth.bin`, `accounts/`, `connections/` | encrypted |
 | Settings | `settings.json` | plain text, no secrets |
 | Agents' task names and records | `runner-titles.json`, `runner-tasks.json` | plain text |
-| The Agents list's headings, and how the person arranged it | `runner-subjects.json`, `runner-groups.json` | plain text |
+| Task group headings and order in Devices and projects | `runner-subjects.json`, `runner-groups.json` | plain text |
 | Pictures pasted into an agent's screen (a screenshot), for the agent to attach | `pasted/` | image files, deleted after a week |
 | The channel's secret | `channel/` | a file in the person's own folder (on Mac and Linux, readable by their account alone) |
 
@@ -99,7 +117,7 @@ Speech recognition, the models Togle downloads, is kept apart from the data (`%L
 
 - After a call: its words, marks and the person's own notes, to the AI the person set up, for the notes and the title.
 - With dictation cleanup on: the dictated words, to the same AI.
-- From Agents, while sorting by subject is on (it is until turned off in Settings → Agents): the names of the tasks, the start of what was asked first in each (one line, with text that looks like a key or a password left out) and the names of their folders, to the same AI, to put tasks about the same thing under one heading (`subjects.ts`). Togle keeps the headings, not what was asked.
+- When sorting by subject is enabled in **Settings → Agents**, `subjects.ts` sends task names, the first line of each request with likely secrets removed, and folder names to the configured AI. Togle keeps the resulting group headings. Device and project filters run locally.
 - Speech: heard on this computer, always. The sound of a call or of dictation is sent nowhere.
 - Geni can include preferences, session summaries, to-do items, relevant tool results and selected conversation excerpts in model requests. Optional background suggestions use changed work signals.
 - Meeting help can include the private brief, transcript excerpts, notes, linked sessions, a reviewed screenshot or a snapshot of the selected display. A suggested reply remains a draft. Geni does not send recorded audio to a model.

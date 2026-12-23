@@ -101,8 +101,10 @@ test('a message that could not be sent stays at the end, failed, whatever the re
   assert.deepEqual(places(T.placeSent([sent(1, 'ok', { state: 'failed', error: 'It waits for you on its screen.' })], [you(12, 'ok')], ['ok'], [])), ['tail'])
 })
 
-test('only a fresh Claude transcript entry resolves a missed Enter, once per reply', () => {
-  const error = 'Claude Code did not confirm the reply. Check Terminal before sending it again.'
+for (const error of [
+  'Claude Code did not confirm the reply. Check Terminal before sending it again.',
+  'Codex did not confirm your message. Check Terminal before sending again.'
+]) test('only a fresh transcript entry resolves a missed Enter, once per reply for ' + error.split(' ')[0], () => {
   const reply = sent(1, 'Check\nboth routes', { state: 'failed', error, known: [5] })
   const older = [you(4, 'Check both routes', now - 600_000), you(5, 'Check both routes')]
   const provisional = { ...you(6, 'Check both routes'), delivery: 'sent' }

@@ -580,6 +580,7 @@ fn busy_reason(reason: &str) -> bool {
             | "An agent installation is running"
             | "Meeting audio is still in progress"
             | "Paired meeting audio is still in progress"
+            | "An Inbox agent is still answering"
             | "Geni is still answering"
     )
 }

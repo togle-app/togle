@@ -10,8 +10,8 @@ import java.nio.ByteBuffer
  */
 internal object GhosttyVt {
   /**
-   * Whether the engine runs on this phone. It is built for 64-bit processors and keeps thread-local data in a way
-   * Android reads from version 10 on. Nothing else here may be called when this is false.
+   * The standard engine requires Android 10. Dev can also use an Android 9 x86_64 build.
+   * Nothing else here may be called when this is false.
    */
   val available: Boolean = try {
     System.loadLibrary("togleterminal")
@@ -52,6 +52,10 @@ internal object GhosttyVt {
 
   /** Parse a ghostty-syntax color to ARGB, or 0 when invalid. */
   external fun nativeParseColor(color: String): Int
+
+  /** Whether a full-screen program has requested mouse events, and one wheel press in its current protocol. */
+  external fun nativeWantsWheel(handle: Long): Boolean
+  external fun nativeWheel(handle: Long, up: Boolean, col: Int, row: Int): ByteArray?
 
   /** Scroll the viewport by [deltaRows]; negative is up (into scrollback). */
   external fun nativeScroll(handle: Long, deltaRows: Int)

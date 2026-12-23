@@ -55,6 +55,86 @@ async function remote(runner, entries, desktop = false, picture = () => 'p'.repe
   return decoded.activity
 }
 
+test('one live update per turn across agent formats, with only the answer retained', async () => {
+  const ask = { type: 'user', message: { role: 'user', content: prompt } }
+  const reply = (content, stop_reason = null) => ({ type: 'assistant', message: { role: 'assistant', content, stop_reason } })
+  const claudeRows = [ask, reply('First update'), reply([{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: 'a.md' } }]),
+    reply([{ type: 'text', text: 'Second update' }, { type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'ls' } }], 'tool_use')]
+  const codexRows = [{ type: 'userMessage', id: 'u', content: [{ type: 'text', text: prompt }] },
+    { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'First update' },
+    { type: 'agentMessage', id: 'b', phase: 'commentary', content: [{ type: 'output_text', text: 'Second update' }] },
+    { type: 'commandExecution', id: 'c', command: 'ls', status: 'completed' }]
+  const hermesRows = [{ role: 'user', content: prompt },
+    { role: 'assistant', content: 'First update', finish_reason: 'tool_calls' },
+    { role: 'assistant', content: 'Second update', tool_calls: [{ id: 'a', function: { name: 'terminal', arguments: { command: 'ls' } } }] }]
+  const answer = 'The release notes are ready.'
+  const history = (entries, active) => T.chatHistory({ entries, more: true, earlier: 'previous' }, active)
+  for (const [running, completed] of [
+    [await claude(claudeRows), await claude([...claudeRows, reply(answer, 'end_turn')])],
+    [T.codexEntries([{ items: codexRows }]), T.codexEntries([{ items: [...codexRows,
+      { id: 'z', type: 'agentMessage', phase: 'final_answer', text: answer }] }])],
+    [T.hermesEntries({ messages: hermesRows }), T.hermesEntries({ messages: [...hermesRows, { role: 'assistant', content: answer }] })]
+  ]) {
+    const open = history(running, true)
+    assert.equal(open.progress, 'Second update')
+    assert.ok(open.entries.some(row => row.kind === 'command'))
+    assert.deepEqual(open.entries.filter(row => row.kind === 'agent'), [])
+    assert.equal(open.earlier, 'previous')
+    assert.equal(history(running, false).progress, undefined)
+    assert.equal(history(running, false).entries.some(e => e.kind === 'agent'), false)
+    assert.equal(history([...running, { kind: 'you', text: 'Next turn' }], true).progress, undefined)
+    for (const active of [true, false]) {
+      const finished = history(completed, active)
+      assert.equal(finished.progress, undefined)
+      assert.deepEqual(finished.entries.filter(row => row.kind === 'agent').map(row => row.text), [answer])
+      assert.doesNotMatch(JSON.stringify(finished), /First update|Second update/)
+    }
+    assert.equal(history(running, true).progress, 'Second update', 'projecting a page does not mutate the native cache')
+  }
+})
+
+test('unfinished Claude text remains tentative, and structured Codex questions are not commentary', async () => {
+  const raw = { entries: await claude([{ type: 'assistant', message: { content: 'One more check', stop_reason: null } }]), more: false }
+  assert.equal(T.chatHistory(raw, true).progress, 'One more check')
+  assert.deepEqual(T.chatHistory(raw, true).entries, [])
+  assert.equal(T.chatHistory(raw, false).entries[0].text, 'One more check')
+  assert.equal(T.chatHistory(raw, false).entries[0].phase, undefined)
+  const question = { id: 'q', type: 'agentMessage', phase: 'commentary', text: 'Which project?', questions: [{ title: 'Which project?' }] }
+  const next = T.chatHistory({ entries: T.codexEntries([{ items: [question] }]), more: false }, true)
+  assert.equal(next.entries[0].text, question.text)
+  assert.equal(next.progress, undefined)
+})
+
+test('desktop and phone carry live text outside the cursor, including a status-only refresh and completion', async () => {
+  const entries = [{ id: 4, kind: 'you', text: 'Review', at }]
+  for (const desktop of [false, true]) {
+    const { task, source, query } = sharedSession('codex', entries)
+    task.state = 'working'
+    let progress = 'Checking\n  the text'
+    source.history = async () => ({ entries, progress })
+    const read = async request => (await T.phoneReport(source, [task], request, false, false, false, desktop)).report
+    const first = await read(query)
+    assert.equal(first.progress, 'Checking the text')
+    assert.deepEqual(first.activity.map(row => row.text), ['Review'])
+    const { session, recorded, cursor } = first.history
+    const since = { session, recorded, entries: cursor }
+    progress = 'Checking links'
+    const refresh = await read({ ...query, since })
+    assert.deepEqual(refresh.activity, [])
+    assert.deepEqual(refresh.history.cursor, cursor)
+    const decoded = desktop ? T.decodeSessionReport(refresh, task.key, since)
+      : T.decodePhoneReport(refresh, { ...query, since }, since)
+    assert.equal(T.fillRecentReport(decoded, first).progress, 'Checking links')
+    task.state = 'idle'
+    const ended = await read({ ...query, since })
+    assert.equal(T.fillRecentReport(ended, first).progress, undefined)
+    assert.ok(!T.decodeSessionReport({ ...first, progress: 'x'.repeat(T.CHAT_PROGRESS_CHARS + 1) }, task.key, null))
+    assert.ok(!T.decodeSessionReport({ ...first, progress: {} }, task.key, null))
+  }
+  assert.ok(T.chatProgress('x'.repeat(900)).length <= T.CHAT_PROGRESS_CHARS)
+  assert.doesNotMatch(T.chatProgress('OPENAI_API_KEY=sk-1234567890abcdefghijklmnopqrstuvwxyz'), /1234567890/)
+})
+
 test('showing the latest Chat page never visits older turns or splits a work summary', async () => {
   const rows = Array.from({ length: 4000 }, (_, id) => ({
     id, at: at + id, kind: ['you', 'command', 'command', 'agent'][id % 4], text: String(id)
@@ -122,6 +202,46 @@ test('a Chat message registers only its visible pictures with the host', async (
   })
   assert.equal(page[0].attachments.length, 8)
   assert.deepEqual(registered, images.slice(0, 8))
+})
+
+test('a long turn keeps a bounded prompt on phone and desktop without changing the history cursor', async () => {
+  const question = { kind: 'you', id: 1, at, text: 'Review\n\npassword=do-not-copy ' + 'word '.repeat(40) + '\n\nAttached files\n/private/folder/team.png' }
+  const entries = [question, ...Array.from({ length: 30 }, (_, i) =>
+    ({ id: i + 2, at: at + i + 1, kind: 'agent', text: 'Part ' + i }))]
+  for (const desktop of [false, true]) {
+    const { task, source, query } = sharedSession('codex', entries)
+    const read = async q => (await T.phoneReport(source, [task], q, false, false, false, desktop)).report
+    const latest = await read(query)
+    const decoded = desktop ? T.decodeSessionReport(latest, task.key, null) : T.decodePhoneReport(latest, query, null)
+    assert.equal(decoded.activity.length, 24)
+    assert.equal(decoded.history.cursor.length, 24)
+    assert.equal(decoded.prompt.delivery, 'delivered')
+    assert.equal(decoded.prompt.at, at)
+    assert.match(decoded.prompt.text, /^Review password=.*…$/)
+    assert.doesNotMatch(decoded.prompt.text, /do-not-copy|private|team.png/)
+    assert.ok(decoded.prompt.text.length <= 104)
+    const { session, recorded, earlier, cursor } = decoded.history
+    const refresh = await read({ ...query, since: { session, recorded, entries: cursor } })
+    assert.equal(refresh.activity.length, 0)
+    assert.deepEqual(refresh.prompt, decoded.prompt)
+    const older = { session, recorded, before: earlier }
+    const previous = await read({ kind: 'session', task: task.key, view: 'chat', older })
+    assert.equal(previous.prompt, undefined)
+    assert.deepEqual([...previous.activity, ...decoded.activity].map(row => row.id), entries.map(row => row.id))
+    assert.equal((await read({ kind: 'session', task: task.key })).prompt, undefined)
+    assert.equal(T.decodeSessionReport({ ...latest, prompt: { ...latest.prompt, text: 'x'.repeat(105) } }, task.key, null), undefined)
+    assert.equal(T.decodePhoneReport({ ...latest, prompt: { ...latest.prompt, delivery: 'queued' } }, query, null), undefined)
+  }
+  question.text = 'Question\n\nAttached files\n/private/folder/team.png'
+  const { task, source, query } = sharedSession('codex', entries)
+  const read = async () => (await T.phoneReport(source, [task], query)).report
+  assert.equal((await read()).prompt.text, 'Question')
+  question.text = 'Replying to “' + 'Previous answer. '.repeat(25) + '”: Please check the change.'
+  assert.equal((await read()).prompt.text, 'Please check the change.')
+  question.text = 'Attached files\n/private/folder/team.png'
+  assert.equal((await read()).prompt, undefined)
+  entries.push({ kind: 'you', text: 'A new prompt', id: 32, at: at + 50 })
+  assert.equal((await read()).prompt, undefined)
 })
 
 test('Show earlier looks near the latest page even when new messages arrive', async () => {

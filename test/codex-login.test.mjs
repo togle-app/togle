@@ -173,13 +173,13 @@ test('device login in an isolated Codex profile leaves the other profile signed 
   assert.equal((await hub.readAccount(profiles[1].id, true)).state, 'observed')
 })
 
-test('a failed saved Codex thread with no error line can be signed in and explicitly continued after a host restart', async t => {
+for (const fromPhone of [false, true]) test(`a failed saved Codex thread with no error line can be signed in and explicitly continued from the ${fromPhone ? 'phone' : 'desktop'} after a host restart`, async t => {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-saved-codex-')))
   const saved = { id: randomUUID(), folder, updatedAt: Math.floor(Date.now() / 1000) }
   const key = 'codex:' + saved.id
   const fake = path.join(import.meta.dirname, 'fake-codex.mjs')
   const env = { ...process.env, CODEX_HOME: folder, FAKE_DEVICE_LOGIN: 'history',
-    FAKE_SAVED_CODEX: JSON.stringify(saved), FAKE_DAEMON_FILE: path.join(folder, 'daemon.json') }
+    FAKE_SAVED_CODEX: JSON.stringify({ ...saved, writerBusy: true }), FAKE_DAEMON_FILE: path.join(folder, 'daemon.json') }
   const backend = new CodexBackend({ command: [process.execPath, fake], env, told: () => assert.fail('no screen until requested') })
   let host
   const hub = new RunnerHub({ backends: [backend], changed: () => host?.tasksChanged() })
@@ -198,6 +198,8 @@ test('a failed saved Codex thread with no error line can be signed in and explic
     phone: { detail: key => hub.detail(key, 'report') },
     phoneMessage: () => assert.fail('no automatic retry'),
     terminal: () => assert.fail('no automatic terminal'),
+    watchTerminal: () => assert.fail('no terminal output on Continue'),
+    changePane: () => assert.fail('no additional shell'),
     terminalHandoff: {
       offer: (...args) => hub.handoffOffer(...args),
       takeOver: (...args) => hub.takeOverFromDevice(...args)
@@ -223,10 +225,16 @@ test('a failed saved Codex thread with no error line can be signed in and explic
   assert.equal(row().handoff.needsTerminal, true)
   assert.equal(row().mine, false)
   const task = (await hub.list()).find(t => t.key === key)
-  assert.equal(hub.handoffOffer(task, true), undefined)
+  const chatOffer = hub.handoffOffer(task, true)
+  assert.equal(chatOffer.kind, 'saved')
+  assert.equal(chatOffer.needsTerminal, undefined)
+  assert.notEqual(chatOffer.token, token)
+  await assert.rejects(hub.takeOverFromDevice(task, token, () => true, true), /changed/)
+  await assert.rejects(hub.takeOverFromDevice(task, chatOffer.token, () => true, false), /changed/)
   for (const patch of [{ state: 'waiting' }, { state: 'working' }, { commandsRunning: true }, { pid: 123 },
     { pending: [{}] }, { accountChanged: true }, { id: '--other' }]) {
     assert.equal(hub.handoffOffer({ ...task, ...patch }, false), undefined)
+    assert.equal(hub.handoffOffer({ ...task, ...patch }, true), undefined)
   }
   const resume = { what: 'take-over', task: key, token }
   await assert.rejects(owner.act(id, { ...resume, interrupt: true }))
@@ -243,12 +251,46 @@ test('a failed saved Codex thread with no error line can be signed in and explic
   await assert.rejects(owner.act(id, resume))
   await host.setTerminalAccess(desktop, true)
   await until(() => row()?.handoff?.token === token, 'newly approved access')
-  await owner.act(id, resume)
+  let controller = owner, action = resume
+  if (fromPhone) {
+    const phone = await device('Android', 'phone')
+    await add(owner, phone)
+    const deviceId = phone.state().me.device
+    const summary = () => phone.remoteTasks().find(peer => peer.device === id)
+    const savedRow = () => summary()?.tasks.find(item => item.key === key)
+    await until(() => savedRow()?.canRead, 'saved history on the paired phone')
+    assert.equal(savedRow().handoff, undefined)
+    action = { ...resume, token: chatOffer.token }
+    await assert.rejects(phone.act(id, action))
+    await host.setControlAccess(deviceId, true)
+    await host.setChatAccess(deviceId, true)
+    await until(() => summary()?.canAct && owner.state().devices.find(item => item.device === id)?.phoneAccess
+      ?.some(item => item.device === deviceId && item.terminal === false && item.access === 'chat'), 'phone with only Chat access')
+    assert.equal(savedRow().handoff, undefined)
+    await assert.rejects(phone.act(id, action))
+    await owner.setPhoneTerminal(id, deviceId, true)
+    await until(() => savedRow()?.handoff?.token === action.token, 'Continue on the phone')
+    assert.equal(savedRow().handoff.needsTerminal, undefined)
+    await assert.rejects(phone.act(id, resume))
+    await assert.rejects(phone.act(id, { ...action, interrupt: true }))
+    await owner.setPhoneTerminal(id, deviceId, false)
+    await until(() => savedRow() && !savedRow().handoff, 'Continue withdrawn on revocation')
+    await assert.rejects(phone.act(id, action))
+    await owner.setPhoneTerminal(id, deviceId, true)
+    await until(() => savedRow()?.handoff?.token === action.token, 'Continue restored after approval')
+    controller = phone
+  }
+  await assert.rejects(controller.act(id, action), { message: 'Another Codex session has this conversation open. Close it there, then try again.' })
+  assert.equal(row().mine, false)
+  assert.equal(row().handoff.token, token)
+  await controller.act(id, action)
   await until(() => row()?.mine && row()?.canSend && row()?.remoteTerminal, 'the same Chat and Terminal')
   assert.equal(row().origin, peer().start.agents[0].login.tag)
   assert.equal(row().state, 'idle')
   assert.equal((await hub.detail(key, 'report')).log.filter(entry => entry.kind === 'you').length, 0)
-  await assert.rejects(owner.act(id, resume))
+  if (fromPhone) await until(() => controller.remoteTasks().find(peer => peer.device === id)?.tasks.some(item =>
+    item.key === key && item.mine && item.canSend && item.remoteTerminal && !item.handoff), 'phone can use the original Chat and Terminal')
+  await assert.rejects(controller.act(id, action))
 })
 
 test('the desktop can retry a signed-out VPS task on the original Codex thread after login', async t => {

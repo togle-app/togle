@@ -1,6 +1,28 @@
 // The part of an agent's conversation the Chat view shows: its last turns, or all of them up to a limit. A turn starts with what the
 // person asked. Used for the agents whose conversation is read in full (Claude Code's file, Hermes's export).
 import type { LogEntry, TaskHistory } from '@shared/runner'
+import { chatProgress } from '@shared/chat'
+
+/** Project the native page once for all chat clients. Keep the reader's cached rows and
+ * positions intact so an appended tool can still resolve an unfinished assistant message. */
+export function chatHistory(history: TaskHistory, active: boolean): TaskHistory {
+  const rows = history.entries
+  if (!rows.some(row => row.kind === 'agent' && row.phase)) return history
+  const boundary = active ? rows.findLastIndex(row => row.kind === 'you' || (row.kind === 'agent' && !row.phase)) : rows.length
+  let latest = ''
+  const entries: LogEntry[] = []
+  rows.forEach((row, index) => {
+    if (row.kind !== 'agent' || !row.phase) entries.push(row)
+    else if (index > boundary) latest = row.text
+    else if (row.phase === 'pending') {
+      const answer = { ...row }
+      delete answer.phase
+      entries.push(answer)
+    }
+  })
+  const progress = latest && chatProgress(latest)
+  return { ...history, entries, ...(progress ? { progress } : {}) }
+}
 
 // The newest turns shown at first, and the most that "show earlier" brings.
 const TURNS_SHOWN = 12

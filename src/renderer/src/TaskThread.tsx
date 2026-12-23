@@ -4,7 +4,7 @@ import type { LogEntry, ModelInfo, PlanItem, StepDetail, TaskHistory, TaskState,
 import { commandsWithApproval, WAITING_FOR_APPROVAL } from '@shared/runner'
 import { Icon, type IconName } from './Icon'
 import './session-chat.css'
-import { chatClock as clock, chatWorkSummary } from '@shared/chat-display'
+import { chatClock as clock, chatTurnStatus, isPlainBrief, chatWorkSummary } from '@shared/chat-display'
 import { cleanQuote, splitQuote } from '@shared/quote'
 import { richPreview, userMessageMarkdown } from '@shared/rich-text'
 import { tidyPlan } from '@shared/plan-items'
@@ -17,6 +17,7 @@ import { Markdown } from './Markdown'
 import { QuoteBlock } from './Quote'
 import { PictureOver } from './Rows'
 import { Ticks } from './Ticks'
+import { ReviewActions, ReviewIntro, type TaskReview } from './TaskReview'
 
 const api = window.togle
 
@@ -72,8 +73,14 @@ export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 
     readBefore.has(reading) ? { session, reading, history: readBefore.get(reading) ?? null } : null)
   // Not while it waits for you: nothing is being said then.
   const working = task.state === 'working'
+  const readIdle = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!on) return
+    // Switching views alone doesn't invalidate a conversation we've loaded.
+    // A new session, a new turn, or a request for earlier history still does.
+    const version = JSON.stringify([reading, task.runner, task.updatedAt, task.state])
+    if (!working && readIdle.current === version) return
+    readIdle.current = undefined
     let live = true
     const again = (): void => {
       void api.runnerHistory(task.key, all).then(
@@ -92,6 +99,7 @@ export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 
             }
           }
           keepReading(reading, history)
+          if (!working && history) readIdle.current = version
           setRead(previous => !history?.entries.length && previous?.session === session && previous.history?.entries.length
             ? previous : { session, reading, history })
         },
@@ -108,7 +116,7 @@ export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 
       live = false
       if (timer) clearInterval(timer)
     }
-  }, [task.key, task.runner, task.updatedAt, all, working, on, reading, session])
+  }, [task.key, task.runner, task.updatedAt, task.state, all, working, on, reading, session])
   // Asked for all of it: the turns shown stay until all of it is read, unless all of it was read before.
   const shown = read?.reading === reading ? read : readBefore.has(reading) ? { reading, history: readBefore.get(reading) ?? null } : read?.session === session ? read : null
   const showEarlier = async (): Promise<void> => {
@@ -594,19 +602,28 @@ function Rows({ entry, taskKey }: { entry: LogEntry; taskKey: string }): ReactNo
   return <NoteRow text={entry.text} />
 }
 
-// Wait to mount steps until the user opens them. A long command log should
-// neither bury the agent's answer nor start timers in collapsed turns.
-function Activity({ steps, taskKey, turn }: { steps: LogEntry[]; taskKey: string; turn: number }) {
-  const [open, setOpen] = useKeptState(`open:activity:${taskKey}:${turn}`, false)
-  const failed = steps.some(step => step.status === 'failed')
-  return <details className="simple-activity" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary><Icon name="chevron" size={13} />{failed ? 'Check failed step' : 'Activity'}</summary>
-    {open && <div className="activity-rows">{steps.map(entry => <Rows entry={entry} key={entry.id} taskKey={taskKey} />)}</div>}
-  </details>
+type AnswerProps = {
+  entry: LogEntry; agent: string; fresh: boolean; remote?: boolean; onQuote?: (text: string) => void
 }
 
-function Said({ entry, agent, fresh, remote, onQuote }: {
-  entry: LogEntry; agent: string; fresh: boolean; remote?: boolean; onQuote?: (text: string) => void
+// Keep the transcript quiet once the agent has spoken. A failed intermediate
+// command is part of Activity even if a later retry succeeds.
+function Activity({ steps, taskKey, turn, answer, review }: {
+  review?: boolean
+  steps: LogEntry[]; taskKey: string; turn: number; answer?: AnswerProps
+}) {
+  const [open, setOpen] = useKeptState(`open:activity:${taskKey}:${turn}`, false)
+  return <>
+    {answer && <Said key={answer.entry.id} {...answer} activity={{ open, toggle: () => setOpen(was => !was) }} />}
+    <details className="simple-activity" hidden={!!answer && !open} open={open} onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary><Icon name="chevron" size={13} />{review ? steps.length+(steps.length===1?' earlier step':' earlier steps') : 'Activity'}</summary>
+      {open && <div className="activity-rows">{steps.map(entry => <Rows entry={entry} key={entry.id} taskKey={taskKey} />)}</div>}
+    </details>
+  </>
+}
+
+function Said({ entry, agent, fresh, remote, onQuote, activity }: AnswerProps & {
+  activity?: { open: boolean; toggle(): void }
 }): ReactNode {
   const box = useRef<HTMLDetailsElement>(null)
   const quote = onQuote && cleanQuote(richPreview(entry.text))
@@ -627,6 +644,8 @@ function Said({ entry, agent, fresh, remote, onQuote }: {
         {realTime(entry.at) && <When at={entry.at} />}
         {quote && <button type="button" className="link" onClick={() => { close(); onQuote?.(quote) }}>Quote</button>}
         <CopyButton text={entry.text} label="Copy the answer" />
+        {activity && <button type="button" className="link" aria-expanded={activity.open}
+          onClick={() => { close(); activity.toggle() }}>{activity.open ? 'Hide activity' : 'Show activity'}</button>}
       </div>
     </details>}
   </div>
@@ -736,8 +755,8 @@ function Picture({ taskKey, picture, index, pasted, read, name }: { taskKey: str
   )
 }
 
-/** A long prompt expands in place. Its disclosure state follows the message. */
-function YouCard({ entry, at, fresh, taskKey, sending, remote, readPicture }: { entry: LogEntry; at?: number; fresh?: boolean; taskKey: string; sending?: Sending; remote?: boolean; readPicture?: PictureReader }): ReactNode {
+/** Keep the active request in view. An expanded message scrolls normally. */
+function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPicture }: { entry: LogEntry; at?: number; fresh?: boolean; pinned: boolean; taskKey: string; sending?: Sending; remote?: boolean; readPicture?: PictureReader }): ReactNode {
   const box = useRef<HTMLDivElement>(null)
   const [long, setLong] = useState(false)
   // "Show all" on a long message stays pressed when the person leaves the task and comes back.
@@ -767,12 +786,14 @@ function YouCard({ entry, at, fresh, taskKey, sending, remote, readPicture }: { 
     return () => watch.disconnect()
   }, [entry.text, whole])
   return (
-    <div className={`you-row${fresh ? ' fresh' : ''}`} title={[at && new Date(at).toLocaleString(), deliveryLabel].filter(Boolean).join(' · ')} data-delivery={delivery} data-unconfirmed={uncertain || undefined}>
-      {(entry.queued || delivery === 'failed' || delivery === 'sending' || delivery === 'sent') && (
-        <div className="you-head">
-          {entry.queued ? <span className="you-label">Queued</span> : <Ticks state={delivery} label={deliveryLabel} />}
-        </div>
-      )}
+    <div className={`you-row${pinned && !whole ? ' pinned' : ''}${fresh ? ' fresh' : ''}`} title={at ? new Date(at).toLocaleString() : undefined} data-delivery={delivery} data-unconfirmed={uncertain || undefined}>
+      <div className="you-head">
+        <span className="you-label">You</span>
+        {at !== undefined && <When at={at} />}
+        {/* Every message of the person's has its ticks: two in the accent when the agent took it in (all that its record holds), and while a
+            message just sent is on its way, how far it got. */}
+        {entry.queued ? <span className="you-label">Queued</span> : <Ticks state={delivery} label={deliveryLabel} />}
+      </div>
       {(words || !hasFiles) && (
         <div
           ref={box}
@@ -810,6 +831,7 @@ function YouCard({ entry, at, fresh, taskKey, sending, remote, readPicture }: { 
           {whole ? 'Show less' : 'Show all'}
         </button>
       )}
+      {pinned && !whole && <span className="you-fade" aria-hidden="true" />}
     </div>
   )
 }
@@ -886,11 +908,14 @@ export function promptsOf(entries: readonly LogEntry[]): Prompt[] {
 
 /** Messages stay in order. Each turn has one optional activity disclosure.
  * Keep approval requests and failure notices visible outside the disclosure. */
-export function Thread({ entries, agent, state, active = true, taskKey, known = null, pending,
+export function Thread({ entries, agent, state, progress, active = true, taskKey, known = null, pending, review, hasEarlier,
   stepsRun = state === 'working' || state === 'waiting', sending, remote, readPicture, onQuote }: {
+  review?: TaskReview
+  hasEarlier?: boolean
   entries: LogEntry[]
   agent: string
   state: TaskState
+  progress?: string
   pending?: TaskView['pending']
   active?: boolean
   taskKey: string
@@ -905,6 +930,12 @@ export function Thread({ entries, agent, state, active = true, taskKey, known = 
   const shown = pending ? commandsWithApproval(entries, pending) : entries
   const turns = turnsOf(shown.filter((entry) => !isPlan(entry)))
   const isNew = (id: number): boolean => !!known && !known.has(id)
+  // Only fold a short, delivered opening request into the brief. Preserve
+  // attachments, quoted messages, long prompts and pending delivery controls.
+  const first = turns[0]?.you
+  const brief = review && first && !hasEarlier && isPlainBrief(first.text) && first.delivery!=='sent' &&
+    !first.images?.length && !first.attachments?.length && !youFiles(first).length &&
+    !first.queued && !sending?.has(first.id) && !splitQuote(first.text) ? youWords(first) : undefined
   const blocks: ReactNode[] = []
   let day: number | undefined
   turns.forEach(turn => {
@@ -918,26 +949,37 @@ export function Thread({ entries, agent, state, active = true, taskKey, known = 
       )
     }
     if (asked !== undefined) day = asked
-    const steps: LogEntry[] = []
-    let firstStep = 0
+    const steps = turn.rest.filter(entry => entry.kind === 'step' || entry.kind === 'command' || entry.kind === 'files')
+    const answer = turn.rest.findLast(entry => entry.kind === 'agent' && entry.text)
     const messages: ReactNode[] = []
     for (const entry of turn.rest) {
       if (entry.kind === 'step' || entry.kind === 'command' || entry.kind === 'files') {
-        if (!steps.length) firstStep = messages.length
-        steps.push(entry)
-      } else if (entry.kind === 'agent') messages.push(<Said key={entry.id} entry={entry} agent={agent}
-        fresh={isNew(entry.id)} remote={remote} onQuote={onQuote} />)
-      else messages.push(<Rows key={entry.id} entry={entry} taskKey={taskKey} />)
+        if ((!answer || review) && entry === steps[0])
+          messages.push(<Activity key="activity" steps={steps} taskKey={taskKey} turn={turn.key} review={!!review} />)
+      } else if (entry.kind === 'agent') {
+        const props = { entry, agent, fresh: isNew(entry.id), remote, onQuote }
+        messages.push(!review && entry === answer && steps.length
+          ? <Activity key="activity" steps={steps} taskKey={taskKey} turn={turn.key} answer={props} />
+          : <Said key={entry.id} {...props} />)
+      } else messages.push(<Rows key={entry.id} entry={entry} taskKey={taskKey} />)
     }
-    if (steps.length) messages.splice(firstStep, 0, <Activity key="activity" steps={steps} taskKey={taskKey} turn={turn.key} />)
     blocks.push(
       <div key={turn.key} className="turn" data-turn={turn.key}>
-        {turn.you && <YouCard entry={turn.you} at={asked} fresh={isNew(turn.you.id)} taskKey={taskKey} sending={sending?.get(turn.you.id)} remote={remote} readPicture={readPicture} />}
+        {turn.you && !(brief && turn.you===first) && <YouCard entry={turn.you} pinned={!turn.you.queued} at={asked} fresh={isNew(turn.you.id)} taskKey={taskKey} sending={sending?.get(turn.you.id)} remote={remote} readPicture={readPicture} />}
         {messages}
       </div>
     )
   })
-  return <StepsRun.Provider value={active && stepsRun}>{blocks}</StepsRun.Provider>
+  const status = active && !review?.row.item.done && chatTurnStatus(state, progress, shown.at(-1)?.kind === 'agent')
+  return <StepsRun.Provider value={active && stepsRun}>
+    {review && <ReviewIntro review={review} brief={brief}/>}
+    {blocks}
+    {status && <div className="chat-progress" role="status" aria-live="polite" aria-atomic="true" data-state={state}>
+      <span className="chat-progress-dots" aria-hidden="true"><i /><i /><i /></span>
+      <span className="chat-progress-text" dir="auto">{status}</span>
+    </div>}
+    {review && <ReviewActions review={review}/>}
+  </StepsRun.Provider>
 }
 
 // ---- Beside the thread ----
@@ -961,11 +1003,11 @@ export function currentPlan(entries: readonly LogEntry[]): PlanItem[] | undefine
  * being done is brought into view when it changes (with none being done, the next one to do; with all done, the last), and where the
  * person scrolled to stays until then.
  */
-export function PlanCard({ plan, keep }: { plan: PlanItem[]; keep: string }): ReactNode {
+export function PlanCard({ plan, keep, compact }: { compact?: boolean; plan: PlanItem[]; keep: string }): ReactNode {
   const done = plan.filter((item) => item.state === 'done').length
   // Opened or folded as the person left it (`keep`: which task, which turn); undefined until they press.
-  const [open, setOpen] = useKeptState<boolean | undefined>(`open:plan:${keep}`, undefined)
-  const shown = open ?? done < plan.length
+  const [open, setOpen] = useKeptState<boolean | undefined>(`open:plan:${keep}${done===plan.length?' finished':''}`, undefined)
+  const shown = open ?? (!compact && done < plan.length)
   const now = plan.find((item) => item.state === 'doing')
   const items = useRef<HTMLUListElement>(null)
   const current = ((): number => {

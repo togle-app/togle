@@ -1,8 +1,14 @@
 param(
     [string] $Ghostty = $env:TOGLE_GHOSTTY_VT,
-    [string] $Endpoint = ("togle-native-dev-" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value),
+    [string] $Endpoint = $(if ($env:TOGLE_NATIVE_DEV_SOCKET) {
+        $env:TOGLE_NATIVE_DEV_SOCKET
+    } else {
+        "togle-native-dev-" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    }),
     [switch] $Voice,
-    [switch] $RollbackHost
+    [switch] $RollbackHost,
+    [switch] $PrepareReload,
+    [string] $Artifacts
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,23 +18,50 @@ $library = (Resolve-Path -LiteralPath $Ghostty).Path
 $env:TOGLE_GHOSTTY_VT = $library
 . (Join-Path $PSScriptRoot "dev-services.ps1")
 Set-TogleNativeDevServices
+# Dev shows the agent sessions of this computer and shares all its projects with
+# the devices that have permission. Set a name to 0 to keep to the shared folder.
+foreach ($name in 'TOGLE_NATIVE_FIND_AGENTS', 'TOGLE_NATIVE_SHARE_ALL') {
+    if (![Environment]::GetEnvironmentVariable($name)) { [Environment]::SetEnvironmentVariable($name, '1') }
+}
 $cargoTarget = if ($env:CARGO_TARGET_DIR) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:CARGO_TARGET_DIR)
 } else {
     Join-Path $env:LOCALAPPDATA 'togle-native-build'
 }
 
-Push-Location -LiteralPath $PSScriptRoot
-try {
-    $features = if ($Voice) { "togle-native-terminal/voice" } else { "togle-native-terminal/window" }
-    cargo.exe build --locked -p togle-native-host -p togle-native-terminal --features $features --target-dir $cargoTarget
-    if ($LASTEXITCODE -ne 0) { throw "The Native Dev build failed." }
-} finally {
-    Pop-Location
+if ($Artifacts) {
+    $sourceDirectory = (Resolve-Path -LiteralPath $Artifacts).Path
+} else {
+    $cargo = (Get-Command cargo.exe -ErrorAction SilentlyContinue).Source
+    if (!$cargo) {
+        $cargo = Join-Path $env:USERPROFILE '.cargo/bin/cargo.exe'
+        if (!(Test-Path -LiteralPath $cargo -PathType Leaf)) { throw 'Install Rust with rustup to build Native Dev.' }
+    }
+    if ($env:TOGLE_DEV_ZIG -and !$env:CC -and !$env:CC_x86_64_pc_windows_gnu) {
+        $zig = Split-Path -Parent $env:TOGLE_DEV_ZIG
+        if ((Test-Path -LiteralPath $env:TOGLE_DEV_ZIG -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $zig 'lib/std/std.zig') -PathType Leaf)) {
+            $env:Path = "$zig;$env:Path"
+            $env:CC_x86_64_pc_windows_gnu = 'zig cc'
+            if (!$env:CFLAGS_x86_64_pc_windows_gnu) {
+                $env:CFLAGS_x86_64_pc_windows_gnu = '--target=x86_64-windows-gnu -fno-sanitize=undefined'
+            }
+            if (!$env:AR_x86_64_pc_windows_gnu) { $env:AR_x86_64_pc_windows_gnu = 'zig ar' }
+        }
+    }
+    Push-Location -LiteralPath $PSScriptRoot
+    try {
+        $features = if ($Voice) { "togle-native-terminal/voice" } else { "togle-native-terminal/window" }
+        & $cargo build --locked -p togle-native-host -p togle-native-terminal --features $features --target-dir $cargoTarget
+        if ($LASTEXITCODE -ne 0) { throw "The Native Dev build failed." }
+    } finally {
+        Pop-Location
+    }
+    $sourceDirectory = Join-Path $cargoTarget 'debug'
 }
 
 function Get-DevExecutable([string] $Name) {
-    $source = Join-Path $cargoTarget "debug/$Name.exe"
+    $source = Join-Path $sourceDirectory "$Name.exe"
     $revision = (Get-FileHash -LiteralPath $source).Hash.ToLowerInvariant()
     $directory = Join-Path $cargoTarget "dev-launch/$revision"
     $destination = Join-Path $directory "$Name.exe"
@@ -47,15 +80,52 @@ function Get-DevExecutable([string] $Name) {
     $destination
 }
 
-$devHost = Get-DevExecutable "togle-native-host"
-$devClient = Get-DevExecutable "togle-native-terminal"
+$reloadRequest = $env:TOGLE_NATIVE_DEV_RELOAD
+$watcherArtifacts = $Artifacts -and $reloadRequest -and [IO.Path]::IsPathRooted($reloadRequest) -and
+    ([IO.Path]::GetFileName($reloadRequest) -ceq 'reload') -and
+    ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($reloadRequest)) -eq $sourceDirectory)
+# The watcher already owns an immutable artifact directory and cleans it after the window closes.
+$devHost = if ($watcherArtifacts) { Join-Path $sourceDirectory 'togle-native-host.exe' } else { Get-DevExecutable "togle-native-host" }
+$devClient = if ($watcherArtifacts) { Join-Path $sourceDirectory 'togle-native-terminal.exe' } else { Get-DevExecutable "togle-native-terminal" }
 $updater = Join-Path $PSScriptRoot "update-windows.ps1"
 . $updater
-$hostUpdate = Set-TogleNativeHost -Executable $devHost -Library $library -Endpoint $Endpoint -Rollback:$RollbackHost -PassThru
+try {
+    if ($watcherArtifacts) { $env:TOGLE_NATIVE_DEV_RELOAD = $null }
+    if ($PrepareReload) {
+        if (!$watcherArtifacts -or $RollbackHost) { throw 'Use a staged watcher build to prepare a reload.' }
+        $probe = Start-Process -FilePath $devClient -ArgumentList @(('"' + $library + '"'), 'check-reload') -WindowStyle Hidden -PassThru
+        try {
+            Set-TogleNativeHost -Executable $devHost -Library $library -Endpoint $Endpoint -PrepareReload
+        } finally {
+            try {
+                if (!$probe.WaitForExit(25000)) {
+                    $probe.Kill()
+                    $probe.WaitForExit(3000) | Out-Null
+                    throw 'The new desktop did not finish its local startup check.'
+                }
+                if ($probe.ExitCode -ne 0) { throw 'The new desktop could not load its terminal library.' }
+            } finally { $probe.Dispose() }
+        }
+        return
+    }
+    $hostUpdate = Set-TogleNativeHost -Executable $devHost -Library $library -Endpoint $Endpoint -Rollback:$RollbackHost -PassThru
+} finally {
+    if ($watcherArtifacts) { $env:TOGLE_NATIVE_DEV_RELOAD = $reloadRequest }
+}
 $env:TOGLE_NATIVE_HOST_UPDATE_RECORD = $hostUpdate.RecordPath
 
 $window = Start-Process -FilePath $devClient -ArgumentList @(('"' + $library + '"'), 'workspace', $Endpoint) -PassThru -NoNewWindow
 try {
+    # Keep the process handle available for the exit code, including a very short-lived window.
+    $null = $window.Handle
+    if ($watcherArtifacts -and !$hostUpdate.Pending) {
+        try {
+            . (Join-Path $PSScriptRoot 'dev-host-cache.ps1')
+            Clear-TogleDevHostCache -Endpoint $Endpoint | Out-Null
+        } catch {
+            Write-Warning "Dev skipped cleanup of old host builds. $($_.Exception.Message)"
+        }
+    }
     if ($hostUpdate.Pending) {
         try {
             Wait-TogleNativeHost -Endpoint $Endpoint -Revision $hostUpdate.Revision -Window $window | Out-Null

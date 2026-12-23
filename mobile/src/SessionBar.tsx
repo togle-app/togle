@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GENI_LOCAL } from '../../src/shared/geni';
+import { accountLabel } from '../../src/shared/agent-account';
 import { linkedTodo } from '../../src/shared/work';
 import type { Device, PhoneChatAction, Task } from './device-client';
 import { AgentMark, Icon } from './icons';
@@ -11,7 +12,7 @@ import { LinkTask, useWork } from './Work';
 type Panel = 'details' | 'terminal' | 'yolo' | { confirm: string } | { problem: string };
 
 export function SessionBar({ host, task, status, title, agent, terminal, compact, wide, side, active,
-  children, onTerminal, onChatView, onBack, send }: {
+  children, onTerminal, onChatView, onMakeTask, onBack, send }: {
   host: Device;
   task?: Task;
   status: React.ReactNode;
@@ -25,10 +26,11 @@ export function SessionBar({ host, task, status, title, agent, terminal, compact
   children: React.ReactNode;
   onTerminal?(): void;
   onChatView?(): void;
+  onMakeTask?(): void;
   onBack(): void;
   send?(action: PhoneChatAction): Promise<unknown>;
 }) {
-  const { s, colors, isDark } = useTheme();
+  const { s, colors } = useTheme();
   const [panel, setPanel] = useState<Panel>();
   const [busy, setBusy] = useState(false);
   const work = useWork();
@@ -55,32 +57,37 @@ export function SessionBar({ host, task, status, title, agent, terminal, compact
       show({problem: error.message || 'Check the session before trying again.'});
     }).finally(() => setBusy(false));
   }
-  const select = (name: 'Chat' | 'Terminal') => {
-    const selected = terminal === (name === 'Terminal');
-    return (
-      <Pressable accessibilityRole="tab" accessibilityLabel={name} accessibilityState={{selected}}
-        hitSlop={{top:5,bottom:5}} onPress={() => {
-          Keyboard.dismiss();
-          if (name === 'Chat') onChatView?.();
-          else if (onTerminal) onTerminal();
-          else show('terminal');
-        }} style={[styles.button, selected && {backgroundColor:colors.accent}]}>
-        <Text maxFontSizeMultiplier={1.4}
-          style={[s.small, {color:selected ? isDark ? colors.bg : colors.surface : colors.muted}]}>{name}</Text>
-      </Pressable>
-    );
+  const account = accountLabel(agent);
+  const destination = terminal ? 'Open task' : 'Open agent';
+  const back = terminal ? 'Agents' : 'Tasks';
+  const switchSection = () => {
+    Keyboard.dismiss();
+    if (terminal) onChatView?.();
+    else if (onTerminal) onTerminal();
+    else show('terminal');
   };
   const titleLine = <Text accessibilityRole="header" numberOfLines={1}
-    style={[compact ? s.strong : s.h2, styles.title]}>{title}</Text>;
+    style={[compact ? s.strong : s.h2, !compact && s.grow, styles.title]}>{title}</Text>;
   return (
     <View testID="session-navigation-band" style={[styles.bar, {paddingHorizontal: side, borderColor: colors.line}]}>
       <View style={styles.row}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back to Agents"
+        <Pressable accessibilityRole="button" accessibilityLabel={'Back to ' + back}
           onPress={onBack} style={styles.back}>
           <Icon name="left" color={colors.accent} size={17}/>
-          {!compact && <Text style={[s.small, {color: colors.accent}]}>Agents</Text>}
+          {!compact && <Text style={[s.small, {color: colors.accent}]}>{back}</Text>}
         </Pressable>
-        {compact && titleLine}
+        {compact && <>
+          <View style={styles.compactTitle}>
+            {titleLine}
+            {!wide && <Text numberOfLines={1} ellipsizeMode="middle" style={s.meta}>
+              {[host.name, task?.folder].filter(Boolean).join(' · ')}
+            </Text>}
+          </View>
+          <View style={[styles.agent, styles.account, {backgroundColor:colors.tint}]} accessible accessibilityLabel={agent}>
+            <AgentMark agent={agent} size={15} bare />
+            <Text style={[s.small, styles.shrink, {color:colors.ink}]} numberOfLines={1}>{account ?? agent}</Text>
+          </View>
+        </>}
         {(!compact || wide) && <>
           <View style={[styles.host, {backgroundColor: colors.tint}]}>
             <Icon name={host.role === 'server' ? 'server' : 'laptop'} size={13} color={colors.accent}/>
@@ -95,7 +102,7 @@ export function SessionBar({ host, task, status, title, agent, terminal, compact
       </View>
       {!compact && <View testID="session-identity" style={styles.row}>
         {titleLine}
-        {!!linked && <Pressable accessibilityRole="button" accessibilityLabel="View task" hitSlop={6}
+        {!!linked && !onChatView && <Pressable accessibilityRole="button" accessibilityLabel="View task" hitSlop={6}
           onPress={() => work?.follow({page:'tasks',workId:linked.workId || linked.task})}>
           <Text style={[s.small,{color:colors.accent}]}>{linked.text.match(/\b[A-Z][A-Z0-9_]*-\d+\b/)?.[0] ?? 'View task'}</Text>
         </Pressable>}
@@ -115,9 +122,10 @@ export function SessionBar({ host, task, status, title, agent, terminal, compact
               {busy ? 'Updating…' : enabled ? 'YOLO on' : 'YOLO off'}
             </Text>
           </Pressable>
-          <View accessibilityRole="tablist" style={[styles.mode, {borderColor:colors.line}]}>
-            {select('Chat')}{select('Terminal')}
-          </View>
+          {(!terminal || onChatView) && <Pressable accessibilityRole="button" accessibilityLabel={destination} onPress={switchSection}
+            hitSlop={{top:5,bottom:5}} style={[styles.button, styles.mode, {borderColor:colors.line}]}>
+            <Text maxFontSizeMultiplier={1.3} numberOfLines={1} style={[s.small, {color:colors.accent}]}>{destination}</Text>
+          </Pressable>}
         </View>
       </View>
       <Sheet open={!!panel} onClose={() => setPanel(undefined)}>
@@ -127,6 +135,10 @@ export function SessionBar({ host, task, status, title, agent, terminal, compact
           {!!task?.folder && <Text selectable style={s.secondary}>{task.folder}</Text>}
           {children}
           {source && <LinkTask source={source}/>}
+          {(!source || !view?.work) && onMakeTask && <Button title="Make task" onPress={()=>{
+            setPanel(undefined);
+            onMakeTask();
+          }}/>}
         </ScrollView> : typeof panel === 'object' && 'confirm' in panel ? <>
           <Text accessibilityRole="header" style={s.h2}>Enable YOLO for this session?</Text>
           <Text style={s.text}>{title} · {host.name}</Text>
@@ -149,7 +161,9 @@ export function SessionBar({ host, task, status, title, agent, terminal, compact
 const styles = StyleSheet.create({
   bar: {borderBottomWidth: 1, paddingBottom: 9},
   row: {flexDirection:'row', gap:8, alignItems:'center', minWidth:0},
-  title: {flex:1, minWidth:0},
+  title: {flexShrink:1, minWidth:0},
+  compactTitle: {flex:1, minWidth:0, paddingVertical:5},
+  account: {borderRadius:7, paddingHorizontal:6, paddingVertical:4, maxWidth:'36%'},
   host: {flexDirection:'row', gap:4, alignItems:'center', borderRadius:6, paddingHorizontal:6, paddingVertical:3, maxWidth:'45%'},
   shrink: {flexShrink:1},
   back: {flexDirection:'row', alignItems:'center', gap:4, minHeight:42, paddingRight:5, minWidth:32},

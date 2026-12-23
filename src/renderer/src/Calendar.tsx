@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { GENI_CALENDARS, type GeniCalendarInfo, type GeniEvent, type GeniEventDraft, type GeniSnapshot } from '@shared/geni'
+import { calendarName, type GeniCalendarInfo, type GeniEvent, type GeniEventDraft, type GeniSnapshot } from '@shared/geni'
 import { addresses, calendarLabel, clock, dayLabel, dayOf, eventError, guestReview, happeningOn, offset, range, timeSuggestion, type CalendarId } from '@shared/calendar'
 import { conflicts, fromLocalFields, localFields } from '@shared/geni-logic'
 import { Icon, type IconName } from './Icon'
 import { useGeni } from './geni/desktop'
-import { Calendar } from './geni/Meetings'
+import { Calendar, CalendarAgentSetup } from './geni/Meetings'
 import './calendar.css'
 
 export function Tool({icon,label,...props}:ButtonHTMLAttributes<HTMLButtonElement> & {icon:IconName;label:string}) {
@@ -65,13 +65,14 @@ function Profiles({info}:{info:GeniCalendarInfo}) {
   const [profiles,choose] = useState(info.access?.profiles ?? [])
   if (!info.connected) return null
   const verified = view!.workers.filter(w => w.meetingKey)
+  if (!info.access && info.agent) return <small>Verify this CLI profile to allow sources for meeting prep.</small>
   if (!info.access) return <small>{info.error ? 'Sync to verify this calendar again.' : 'Reconnect to verify the account before using agent sources.'}</small>
   const selected = profiles.filter(id => verified.some(w => w.meetingKey === id))
   const dirty = selected.length !== info.access.profiles.length || selected.some(id => !info.access!.profiles.includes(id))
   return <details className="cal-access">
     <summary>Agent profiles · {selected.length} allowed</summary>
-    <small>Choose which profiles you can use for {info.account || GENI_CALENDARS[info.id]} meetings. You’ll still choose sources in each meeting.</small>
-    {!verified.length && <p>Sign in to a verified agent profile in Agents first.</p>}
+    <small>Choose which profiles you can use for {info.account || calendarName(info.id)} meetings. You’ll still choose sources in each meeting.</small>
+    {!verified.length && <p>Sign in to a verified agent profile in Settings → Agents first.</p>}
     {verified.map(w => <label key={w.id}>
       <input type="checkbox" checked={selected.includes(w.meetingKey!)} onChange={e =>
         choose(e.target.checked ? [...selected,w.meetingKey!] : selected.filter(id => id!==w.meetingKey))}/>
@@ -84,13 +85,16 @@ function Profiles({info}:{info:GeniCalendarInfo}) {
 
 export function CalendarSettings({close}:{close:()=>void}) {
   const {client,state,view} = useGeni()
+  const providers = view!.calendars.filter(c => !c.agent && !c.connected)
+  const linked = view!.calendars.filter(c => c.agent || c.connected)
   return <Sheet title="Calendars" close={close}>
-    {(['local', ...view!.calendars.map(c => c.id)] as CalendarId[]).map(id => {
+    <CalendarAgentSetup/>
+    {([...linked.map(c => c.id), 'local'] as CalendarId[]).map(id => {
       const info = view!.calendars.find(c => c.id === id)
       const hidden = id === 'local' ? view!.localHidden : info?.hidden
       return <section className="cal-provider" key={id}>
-        {(id === 'local' || info?.connected) && <div className="cal-binding">
-          <label><input type="checkbox" aria-label={'Show '+GENI_CALENDARS[id]} disabled={state.busy} checked={!hidden}
+        {!info?.agent && <div className="cal-binding">
+          <label><input type="checkbox" aria-label={'Show '+calendarName(id)} disabled={state.busy} checked={!hidden}
             onChange={e => void client.change({op:'calendar-visibility',calendar:id,hidden:!e.target.checked},undefined,true)}/>
             <i className="cal-dot" data-provider={id}/>{calendarLabel(id,view)}</label>
         </div>}
@@ -98,6 +102,11 @@ export function CalendarSettings({close}:{close:()=>void}) {
           <small>Local meetings stay in Togle. No invitations are sent.</small>}
       </section>
     })}
+    {!!providers.length && <details className="cal-more-profiles">
+      <summary>Connect {providers.map(c => calendarName(c.id)).join(' or ')} directly</summary>
+      <small>Use a direct connection to send invitations and edit meetings.</small>
+      {providers.map(info => <Calendar key={info.id} info={info}/>)}
+    </details>}
     {state.error && <p role="alert">{state.error}</p>}
     <footer><small>Hidden calendars still count toward availability.</small><button onClick={close}>Done</button></footer>
   </Sheet>
@@ -132,7 +141,7 @@ export function EventEditor({initial,event,cancelling,close,save,cancel}:{
     if (!cancelling) {
       const problem=eventError(details,now)
       if (problem) return setProblem(problem)
-      if (external && !calendars.some(c=>c.id===details.calendar && c.connected)) return setProblem('Connect this calendar first.')
+      if (external && !calendars.some(c=>c.id===details.calendar && c.connected && !c.agent)) return setProblem('Connect this calendar first.')
       if (!review && (notify || clashes.length)) return setReview(true)
     }
     const notifyGuests=notify?true:undefined
@@ -159,7 +168,7 @@ export function EventEditor({initial,event,cancelling,close,save,cancel}:{
           change({calendar})
         }}>
           <option value="local">{calendarLabel('local')}</option>
-          {calendars.filter(c=>c.connected).map(c=><option key={c.id} value={c.id}>{calendarLabel(c.id,view)}</option>)}
+          {calendars.filter(c=>c.connected && !c.agent).map(c=><option key={c.id} value={c.id}>{calendarLabel(c.id,view)}</option>)}
         </select></label>
         {!timed && <button className="link" type="button" onClick={()=>setTimed(true)}>Choose a time</button>}
         {timed && <><div className="cal-time">

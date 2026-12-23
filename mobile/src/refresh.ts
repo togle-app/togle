@@ -9,8 +9,9 @@ export function isAppVisible(): boolean {
 /** Pause polling while the OS backgrounds the app, and reconcile immediately when it resumes. */
 export function refreshWhileVisible(refresh: (scheduled?: true) => void, interval: number, initial = true, hidden?: () => void) {
   let timer: ReturnType<typeof startRefreshTimer> | undefined;
+  let stopped = false;
   function resume(readNow: boolean) {
-    if (timer) return;
+    if (stopped || timer) return;
     timer = startRefreshTimer(() => refresh(true), interval);
     if (readNow) refresh();
   }
@@ -21,12 +22,15 @@ export function refreshWhileVisible(refresh: (scheduled?: true) => void, interva
   }
   if (isAppVisible()) resume(initial);
   const listener = AppState.addEventListener('change', state => {
+    // An already queued foreground callback can arrive after the view closed.
+    if (stopped) return;
     if (state === 'active') resume(true);
     else pause();
   });
   return {
     reset: () => timer?.reset(),
     stop: () => {
+      stopped = true;
       pause();
       listener?.remove();
     },

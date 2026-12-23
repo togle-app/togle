@@ -1,4 +1,4 @@
-import type { GeniSnapshot } from './geni'
+import type { GeniMessage, GeniSnapshot } from './geni'
 
 /** Stable Togle destinations. The renderer chooses the actual controls. */
 export const desktopPlaces = {
@@ -27,6 +27,17 @@ export function validUI(value: unknown): value is GeniUICommand {
   return action === 'open' && isPlace(screen) && Object.keys(value).every(k => ['action','screen','draft'].includes(k)) &&
     (draft === undefined || draftScreens.includes(screen) && typeof draft === 'string' && !!draft.trim() && draft.length <= 160 && !/[\x00-\x1f]/.test(draft))
 }
+/** Only an explicit, validated destination can be reopened from a reply.
+ * Reading history never runs a command. Back and Review are single-use. */
+export function messageDestination(message: GeniMessage, phone = false) {
+  if (message.role !== 'assistant') return
+  const { ui, place } = message
+  if (ui && (!validUI(ui) || ui.action !== 'open')) return
+  const target = ui ?? (isPlace(place) ? { screen: place, draft: undefined } : undefined)
+  if (!target || (phone && Object.hasOwn(desktopPlaces, target.screen))) return
+  return target
+}
+
 export const wantsScreen = (words: string) =>
   /^(?:(?:please|can you|could you|would you)\s+)*(?:show(?: me)?|open|take me to|go to|bring up|switch to|navigate to|pull up)\s+/i.test(words.trim())
 

@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Animated,
   Dimensions,
   Image,
   Keyboard,
@@ -131,6 +132,42 @@ test('an open Android Chat displays pushed rows and releases its feed when hidde
   }
 });
 
+test('a phone shows the latest live update separately, then one final answer', async () => {
+  const task: Task = { key: 'review', title: 'Review', agent: 'Codex', state: 'working', folder: 'work', line: '', mine: true, pending: [] };
+  const host: Device = { device: 'desktop', name: 'Work PC', role: 'computer', online: true, canAct: true,
+    phoneReports: true, chatFollow: true, tasks: [task] };
+  let publish!: (event: ChatFollowEvent) => void;
+  const loadReport = Object.assign(jest.fn(), {
+    follow: jest.fn((_device, _task, _recent, update: (event: ChatFollowEvent) => void) => { publish = update; return jest.fn(); }),
+  });
+  const render = (next: Task) => <Session host={host} task={next} title={task.title} agent={task.agent}
+    request={undefined} answers={[]} active canReply={false} loadReport={loadReport} onBack={jest.fn()} onReply={jest.fn()} />;
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => { tree = Renderer.create(render(task)); });
+  try {
+    const report: PhoneSessionReport = { kind: 'session', task: task.key,
+      activity: [{ kind: 'you', text: 'Review' }], usage: { readings: [], limits: [] } };
+    const text = () => tree.root.findAllByType(Text).flatMap(node => [node.props.children].flat(Infinity));
+    const count = (id: string) => tree.root.findAllByType(View).filter(node => node.props.testID === id).length;
+    for (const progress of ['Reading the notes', 'Checking the links']) {
+      await Renderer.act(async () => publish({ report: { ...report, progress } }));
+      expect(text()).toContain(progress);
+      expect(count('agent-progress')).toBe(1);
+      expect(count('chat-agent')).toBe(0);
+    }
+    expect(text()).not.toContain('Reading the notes');
+    await Renderer.act(async () => tree.update(render({ ...task, turnOver: true })));
+    expect(count('agent-progress')).toBe(0);
+    await Renderer.act(async () => tree.update(render(task)));
+    await Renderer.act(async () => publish({ report: {
+      ...report, activity: [...report.activity, { kind: 'agent', text: 'All links work.' }],
+    } }));
+    expect(count('agent-progress')).toBe(0);
+    expect(count('chat-agent')).toBe(1);
+    expect(text()).not.toContain('Checking the links');
+  } finally { await Renderer.act(async () => tree.unmount()); }
+});
+
 test('Android Chat loads earlier pages on demand while live messages keep arriving', async () => {
   const task: Task = { key: 'review', title: 'Review', agent: 'Codex', state: 'working', folder: 'work', line: '', mine: true, pending: [] };
   const host: Device = { device: 'desktop', name: 'Work PC', role: 'computer', online: true, canAct: true,
@@ -158,7 +195,12 @@ test('Android Chat loads earlier pages on demand while live messages keep arrivi
         answers={[]} active canReply={false} loadReport={loadReport} kept={kept} onBack={jest.fn()} onReply={jest.fn()} />);
     });
     const recent = report([3, 4], { session, recorded: true, earlier: before, cursor: ['c'.repeat(43), 'd'.repeat(43)] });
+    const prompts = () => tree.root.findAllByType(View).filter(node => node.props.testID === 'chat-prompt')
+      .flatMap(node => node.findAllByType(Text).map(item => item.props.children)).flat(Infinity)
+      .filter(text => typeof text === 'string' && text.startsWith('Review this'));
+    recent.prompt = { text: 'Review this…', delivery: 'delivered' };
     await Renderer.act(async () => publish({ report: recent }));
+    expect(prompts()).toEqual(['Review this…']);
     expect(renderedMessages()).toEqual(['Message 3', 'Message 4']);
     expect(loadReport).not.toHaveBeenCalled();
 
@@ -172,9 +214,14 @@ test('Android Chat loads earlier pages on demand while live messages keep arrivi
       older: { session, recorded: true, before } });
 
     const updated = report([4, 5], { session, recorded: true, earlier: 'c'.repeat(43), cursor: ['d'.repeat(43), 'e'.repeat(43)] });
+    updated.prompt = recent.prompt;
     await Renderer.act(async () => publish({ report: updated }));
+    expect(prompts()).toEqual(['Review this…']);
     expect(renderedMessages()).toEqual(['Message 3', 'Message 4', 'Message 5']);
-    await Renderer.act(async () => finish(report([2], { session, recorded: true, before, earlier: oldest })));
+    const previous = report([2], { session, recorded: true, before, earlier: oldest });
+    previous.activity.unshift({ kind: 'you', text: 'Review this change', delivery: 'delivered' });
+    await Renderer.act(async () => finish(previous));
+    expect(prompts()).toEqual(['Review this change']);
     expect(renderedMessages()).toEqual(['Message 2', 'Message 3', 'Message 4', 'Message 5']);
     expect(kept.get(reportKey(host.device, task.key))?.report).toBe(updated);
 
@@ -281,7 +328,7 @@ test('keeps the model in details and leaves a phone answer in conversation order
     'chat-question',
   ]);
   const words = () => tree.root.findAllByType(Text).map(node => node.props.children);
-  expect(words()).toContain('Terminal');
+  expect(words()).toContain('Open agent');
   expect(words()).not.toContain('Fast');
   await Renderer.act(async () => tree.root.findAll(node =>
     node.props.accessibilityLabel === 'Session details' && typeof node.props.onPress === 'function')[0].props.onPress());
@@ -415,6 +462,20 @@ describe('a session this phone cannot answer or write to', () => {
       );
     return { tree, words, labelled };
   }
+
+  test('a free-text Codex question keeps its wording and status when no mobile choices were shared', async () => {
+    const question = 'Which build should I compare?';
+    const { tree, words } = await open({
+      task: {...task, agent:'Codex', pending:[{id:'q',kind:'question',question}]},
+      agent:'Codex', onTerminal:jest.fn(),
+    });
+    expect(words()).toContain(question);
+    expect(words()).toContain('Question for you');
+    expect(words()).toContain('Codex needs an answer in Terminal.');
+    expect(tree.root.findAll(node => node.props.testID?.startsWith('answer-choice-'))).toHaveLength(0);
+    expect(tree.root.findAllByType(Button).some(node => node.props.testID === 'answer-in-terminal')).toBe(true);
+    await Renderer.act(() => tree.unmount());
+  });
 
   test('says on which computer to continue when the agent waits for something the phone was not given', async () => {
     const { tree, words, labelled } = await open();
@@ -756,6 +817,28 @@ describe('reading a conversation', () => {
       expect(changeDraft).not.toHaveBeenCalled();
     } finally {
       await Renderer.act(() => tree.unmount());
+    }
+  });
+
+  test('a narrow portrait session keeps the account, location and mode visible with the full provider name in details', async () => {
+    const before = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };
+    const phone = { width: 360, height: 790, scale: 2, fontScale: 1 };
+    const load = jest.fn().mockResolvedValue(report);
+    const agent = 'Codex · Company';
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(() => Dimensions.set({ window: phone, screen: phone }));
+      await Renderer.act(async () => { tree = Renderer.create(element(load, { task: { ...task, agent } })); });
+      const nav = tree.root.findByProps({ testID: 'session-navigation-band' });
+      const words = nav.findAllByType(Text).map(node => node.props.children);
+      expect(words).toEqual(expect.arrayContaining([task.title, 'Company', host.name + ' · ' + task.folder, 'Open agent']));
+      expect(labelled(tree, agent).length).toBeGreaterThan(0);
+      expect(tree.root.findAllByProps({testID:'session-identity'})).toHaveLength(0);
+      await Renderer.act(async () => labelled(tree, 'Session details').find(node => typeof node.props.onPress === 'function')!.props.onPress());
+      expect(wordsOf(tree).flat(Infinity)).toContain(agent);
+    } finally {
+      await Renderer.act(() => tree?.unmount());
+      await Renderer.act(() => Dimensions.set(before));
     }
   });
 
@@ -1171,6 +1254,138 @@ describe('reading a conversation', () => {
     await Renderer.act(() => second.tree.unmount());
   });
 
+  test('Continue opens the original saved Codex session once and leaves the draft alone', async () => {
+    const token = 'd'.repeat(43);
+    const saved: Task = { ...task, key: 'codex:saved', state: 'idle', mine: false, canRead: true, handoff: {kind:'saved', token} };
+    const load = jest.fn().mockResolvedValue({ ...report, task: saved.key });
+    let finish!: () => void;
+    const chat = jest.fn(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined); }));
+    const changeDraft = jest.fn();
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(load, {
+        task: saved, sessionKey: saved.key, host: { ...host, role: 'server', tasks: [saved] },
+        onChat: chat, changeDraft, draft: {text:'My private draft'},
+      }));
+    });
+    try {
+      const press = tree.root.findAllByType(Button).find(item => item.props.title === 'Continue')!.props.onPress;
+      await Renderer.act(async () => { press(); press(); });
+      expect(chat).toHaveBeenCalledTimes(1);
+      expect(chat).toHaveBeenCalledWith({what:'take-over',token});
+      expect(wordsOf(tree)).toContain('Opening…');
+      await Renderer.act(async () => { finish(); });
+      expect(changeDraft).not.toHaveBeenCalled();
+    } finally { await Renderer.act(() => tree.unmount()); }
+  });
+
+  test('a server Codex history points to the managing desktop when access or sign-in needs review', async () => {
+    const saved: Task = { ...task, key: 'codex:saved', state: 'idle', mine: false, canRead: true };
+    const load = jest.fn().mockResolvedValue({ ...report, task: saved.key });
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(load, {
+        task: saved, sessionKey: saved.key, host: { ...host, role: 'server', tasks: [saved] },
+      }));
+    });
+    try {
+      expect(wordsOf(tree)).toContain('On the managing computer, check this phone’s Chat and Terminal access to Build server and the Codex sign-in.');
+      expect(wordsOf(tree)).not.toContain('Continue');
+    } finally { await Renderer.act(() => tree.unmount()); }
+  });
+
+  test('each confirmed prompt sticks through its own replies and releases for the next turn or a small viewport', async () => {
+    const load = jest.fn().mockResolvedValue({ ...report, progress: 'Checking the next item', activity: [
+      { id: 1, kind: 'you', text: 'Earlier.' },
+      { id: 2, kind: 'agent', text: 'Done.' },
+      { id: 3, kind: 'you', text: 'Replying to “The original message”: Latest question.', delivery: 'delivered' },
+      { id: 4, kind: 'agent', text: 'The report.' },
+      { id: 5, kind: 'you', text: 'Later.', queued: true },
+    ] });
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => { tree = Renderer.create(element(load)); });
+    try {
+      const thread = () => tree.root.findByType(ScrollView);
+      const turns = () => tree.root.findAllByType(View).filter(node => node.props.testID === 'turn-section');
+      const headings = () => tree.root.findAllByType(View).filter(node => node.props.testID === 'turn-heading');
+      const prompt = () => headings()[1];
+      const layout = (y: number, height: number) => ({nativeEvent: {layout: {y, height}}});
+      expect(tree.root.findAllByType(View).filter(node => node.props.testID === 'chat-prompt')).toHaveLength(3);
+      expect(prompt().findAllByType(Text).map(t => t.props.children).flat(Infinity)).toContain('Latest question.');
+      await Renderer.act(() => {
+        thread().props.onLayout(layout(0, 450));
+        expect(turns()).toHaveLength(2);
+        expect(headings()).toHaveLength(2);
+        turns()[0].props.onLayout(layout(12, 152));
+        headings()[0].props.onLayout(layout(0, 64));
+        turns()[1].props.onLayout(layout(180, 760));
+        prompt().props.onLayout(layout(0, 72));
+      });
+      // A pinned heading must not add a blank viewport under short replies, even with a queued message.
+      const minHeight = () => StyleSheet.flatten(tree.root.findByProps({ testID: 'session-conversation' }).props.style).minHeight;
+      expect(minHeight()).toBeUndefined();
+      const quote = () => prompt().findAllByType(Text).find(node => node.props.children === 'The original message')!;
+      const toggleQuote = async (label: string) => Renderer.act(async () => {
+        prompt().findAll(node => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function')[0].props.onPress();
+      });
+      expect(quote().props.numberOfLines).toBe(2);
+      await toggleQuote('Show quoted text');
+      expect(quote().props.numberOfLines).toBeUndefined();
+      await toggleQuote('Collapse quoted text');
+      expect(quote().props.numberOfLines).toBe(2);
+      expect(StyleSheet.flatten(prompt().props.style)?.zIndex).toBe(1);
+      const jump = (y: number) => thread().props.onScroll({
+        nativeEvent: { contentSize: { height: 1500 }, layoutMeasurement: { height: 450 }, contentOffset: { y } },
+      });
+      // React Test Renderer leaves the native View at its last paint. Read the
+      // animated styles attached to it after driving the actual scroll event.
+      const animated = (id: string, index = 0) => {
+        const view = tree.root.findAllByType(Animated.View).filter(node => node.props.testID === id)[index];
+        const style = StyleSheet.flatten(view.props.style);
+        return { opacity: style.opacity?.__getValue(), transform: [{ translateY: style.transform[0].translateY.__getValue() }] };
+      };
+      const shift = (i: number) => animated('turn-heading', i).transform[0].translateY;
+      await Renderer.act(() => jump(39));
+      expect(shift(0)).toBe(27);
+      expect(shift(1)).toBe(0);
+      await Renderer.act(() => jump(240));
+      expect(shift(0)).toBe(88);
+      expect(shift(1)).toBe(60);
+      await Renderer.act(() => thread().props.onLayout(layout(0, 144)));
+      expect(minHeight()).toBeUndefined();
+      expect(StyleSheet.flatten(prompt().props.style)?.zIndex).toBeUndefined();
+      await Renderer.act(() => thread().props.onLayout(layout(0, 450)));
+      await Renderer.act(() => prompt().props.onLayout(layout(0, 212)));
+      expect(StyleSheet.flatten(prompt().props.style)?.transform).toBeUndefined();
+      const line = () => tree.root.findAllByType(View).find(node => node.props.testID === 'pinned-prompt-line');
+      expect(line()?.props.accessibilityElementsHidden).toBe(true);
+      expect(line()?.findAllByType(Text).map(t => t.props.children).flat(Infinity)).toContain('Latest question.');
+      await Renderer.act(() => line()!.props.onLayout(layout(0, 44)));
+      const scrollTo = jump;
+      await Renderer.act(() => scrollTo(391));
+      expect(animated('pinned-prompt-line').opacity).toBe(0);
+      await Renderer.act(() => scrollTo(405));
+      expect(animated('pinned-prompt-line')).toMatchObject({ opacity: 1, transform: [{ translateY: 225 }] });
+      await Renderer.act(() => scrollTo(980));
+      expect(animated('pinned-prompt-line').transform).toEqual([{ translateY: 716 }]);
+      // A long activity log was replaced by a shorter report. Android can
+      // leave the previous offset in place or send it with the new dimensions.
+      await Renderer.act(() => thread().props.onContentSizeChange(390, 630));
+      expect(animated('pinned-prompt-line').opacity).toBe(0);
+      await Renderer.act(() => thread().props.onScroll({
+        nativeEvent: { contentSize: { height: 630 }, layoutMeasurement: { height: 450 }, contentOffset: { y: 7152 } },
+      }));
+      expect(animated('pinned-prompt-line').opacity).toBe(0);
+      await Renderer.act(() => scrollTo(180));
+      expect(animated('pinned-prompt-line').opacity).toBe(0);
+      await Renderer.act(() => thread().props.onLayout(layout(0, 144)));
+      expect(line()).toBeUndefined();
+      expect(wordsOf(tree)).toContain('Queued');
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
   test('read-only Chat shows an inline thumbnail and shares its pending load with the preview', async () => {
     const readOnly = { ...task, mine: false, canRead: true };
     const picture = 'a'.repeat(43);
@@ -1372,11 +1587,11 @@ describe('reading a conversation', () => {
       expect(root().paddingBottom).toBe(284);
       // The compact header keeps the mode switch reachable above the keys.
       expect(headingScrolls()).toBe(false);
-      expect(labelled(tree!, 'Terminal').length).toBeGreaterThan(0);
+      expect(labelled(tree!, 'Open agent').length).toBeGreaterThan(0);
       expect(
-        thread().findAllByProps({ accessibilityLabel: 'Back to Agents' }),
+        thread().findAllByProps({ accessibilityLabel: 'Back to Tasks' }),
       ).toHaveLength(0);
-      expect(labelled(tree!, 'Back to Agents').length).toBeGreaterThan(0);
+      expect(labelled(tree!, 'Back to Tasks').length).toBeGreaterThan(0);
       await Renderer.act(async () => hidden());
       expect(root().paddingBottom).toBe(0);
       expect(headingScrolls()).toBe(false);
@@ -1683,13 +1898,45 @@ describe('pressing something the computer has to do', () => {
         tree = Renderer.create(element(chat, { task: { ...task, state: 'waiting', pending: [request] } }));
       });
       try {
-        expect(wordsOf(tree)).not.toContain('Allow once');
+        expect(wordsOf(tree)).not.toContain('Approve once');
         expect(wordsOf(tree)).toContain('Continue on Build server');
       } finally {
         await Renderer.act(async () => tree.unmount());
       }
     }
     expect(chat).not.toHaveBeenCalled();
+  });
+
+  test('an unlinked session without a terminal exposes only its pending decision in Agents', async () => {
+    const chat = jest.fn();
+    const onReply = jest.fn();
+    const question: Request = {id:'q',kind:'question',question:'Which build?',choices:['Preview','Stable']};
+    const command: Request = {id:'permit',kind:'command',command:'npm test',folder:'/demo',approval:'a'.repeat(43)};
+    const show = (request: Request, live=false) => element(chat, {
+      task: {...task, state:'waiting',pending:[request]},
+      request: request.kind==='question' ? request : undefined, onReply,
+      terminalShown: true, terminal: <Text>{live?'Live terminal':'No terminal'}</Text>,
+      onTerminal:live ? jest.fn() : undefined,
+    });
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => { tree = Renderer.create(show(question)); });
+    try {
+      const decision = () => tree.root.findByProps({testID:'session-decision'});
+      expect(decision().findAllByType(ChatDock)).toHaveLength(0);
+      expect(decision().findAllByType(Text).map(node=>node.props.children)).toContain('Which build?');
+      expect(onReply).not.toHaveBeenCalled();
+      await Renderer.act(async () => decision().findByProps({testID:'answer-choice-1'}).props.onPress());
+      expect(onReply).toHaveBeenCalledWith(1, expect.anything());
+      await Renderer.act(async () => tree.update(show(command)));
+      expect(decision().findAllByType(Button).map(node=>node.props.title)).toContain('Approve once');
+      expect(chat).not.toHaveBeenCalled();
+      await Renderer.act(async () => tree.update(show(command,true)));
+      expect(tree.root.findAllByProps({testID:'session-decision'})).toHaveLength(0);
+      expect(wordsOf(tree)).toContain('Live terminal');
+      expect(chat).not.toHaveBeenCalled();
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
   });
 
   test('a complete permission request can be answered in Chat on the phone', async () => {
@@ -1707,26 +1954,26 @@ describe('pressing something the computer has to do', () => {
       expect(wordsOf(tree)).toContain(request.folder);
       expect(wordsOf(tree)).toContain('On Build server');
       expect(wordsOf(tree)).not.toContain('Continue on Build server');
-      const allow = reviewButton('Allow once')!.props.onPress;
+      const allow = reviewButton('Approve once')!.props.onPress;
       await Renderer.act(async () => { allow(); allow(); });
       expect(chat).toHaveBeenCalledTimes(1);
       expect(chat).toHaveBeenLastCalledWith({ what: 'allow-once', request: request.id, token: request.approval });
-      expect(reviewButton('Allowing…')?.props.disabled).toBe(true);
-      expect(reviewButton('Refuse')?.props.disabled).toBe(true);
+      expect(reviewButton('Approving…')?.props.disabled).toBe(true);
+      expect(reviewButton('Deny')?.props.disabled).toBe(true);
       await Renderer.act(async () => confirm());
-      expect(reviewButton('Allow once')).toBeUndefined();
+      expect(reviewButton('Approve once')).toBeUndefined();
       expect(wordsOf(tree)).toContain('Approval sent to Build server.');
 
       const replacement = { ...request, approval: 'b'.repeat(43) };
       const next = { ...waiting, pending: [replacement] };
       await Renderer.act(async () => tree.update(screen(next)));
       expect(wordsOf(tree)).not.toContain('Approval sent to Build server.');
-      await Renderer.act(async () => reviewButton('Refuse')!.props.onPress());
+      await Renderer.act(async () => reviewButton('Deny')!.props.onPress());
       expect(chat).toHaveBeenLastCalledWith({ what: 'refuse-approval', request: request.id, token: replacement.approval });
       await Renderer.act(async () => confirm());
       expect(wordsOf(tree)).toContain('Refusal sent to Build server.');
       await Renderer.act(async () => tree.update(screen(waiting, false)));
-      expect(reviewButton('Allow once')).toBeUndefined();
+      expect(reviewButton('Approve once')).toBeUndefined();
       expect(wordsOf(tree)).not.toContain('Refusal sent to Build server.');
     } finally {
       await Renderer.act(async () => tree.unmount());

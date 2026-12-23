@@ -258,7 +258,7 @@ export function DecisionReview({ decision: d, epoch }: { decision: Extract<GeniP
     {changed ? <>
       <p className="g-danger">The session changed since this review opened.</p>
       <button onClick={() => client.replace({ page: 'session', id: s.id })}>Review latest session</button>
-    </> : !view!.connection.tools ? <button onClick={() => openTask(s.id)}>Continue manually in Agents</button> :
+    </> : !view!.connection.tools ? <button onClick={() => openTask(s.id)}>Continue in Tasks</button> :
       <div className="g-actions"><button onClick={client.back}>{keep ? 'Keep both' : 'Cancel'}</button>
         <button className={'primary' + (d.action === 'stop' || d.action === 'yolo' && d.enabled ? ' stop' : '')}
           onClick={() => void apply()} disabled={state.busy || 'text' in d && !text.trim()}>{title}</button></div>}

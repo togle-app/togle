@@ -63,6 +63,7 @@
         "display_kind": "display_kind",
         "content": "content",
         "reasoning": "reasoning",
+        "finishReason": ["finish_reason","finishReason"],
         "tool_calls": "tool_calls",
         "tool_call_id": "tool_call_id"
       },
@@ -71,6 +72,10 @@
           "user": ["user"],
           "assistant": ["assistant"],
           "tool": ["tool"]
+        },
+        "finishReason": {
+          "progress": ["tool_calls","function_call"],
+          "final": ["stop","end_turn"]
         },
         "display_kind": {
           "hidden": ["hidden","internal_notification","model_switch","process_complete"]
