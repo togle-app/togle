@@ -1,6 +1,7 @@
 import React,{useState} from 'react'
 import {accounts,appointments,hosts,niceDate,time,visible} from './model'
 import {attention,dependencies,releaseState} from './attention'
+import {roles,iconFor} from './mcp'
 import {problem} from './agents'
 import {useDesk,MobileActions,Avatar,Badge,Btn,Dot,I,Orb,Status,ToolMark} from './ui'
 
@@ -24,7 +25,7 @@ function Request({entry,expanded,toggle}){
  {check&&<button className="inline-proof" onClick={()=>go('agents',check.session.id)}><Status iconOnly value={check.complete?'ready':check.task.status}/>{check.summary} · {hosts[check.session.host].name}<I n="arrowNE" s={13}/></button>}
  <div className="row wrap">
  {t?.choices?.map((c,i)=><Btn key={c} kind={i?'outline':'primary'} disabled={offline} onClick={()=>run(t.id,c)}>{c}</Btn>)}
- <Btn kind={t?.choices?'text':'primary'} onClick={open}>{r?r.issue==='offline'?'View device':'Check agent':m?check?.complete?'Review reply':'Open email':t.choices?'Open task':'Review task'}<I n="arrowRight" s={14}/></Btn>
+ <Btn kind={t?.choices?'text':'primary'} onClick={open}>{r?r.issue==='offline'?'View device':'Check agent':m?check?.complete?'Review reply':m.channel?'Open '+roles[m.kind]:'Open email':t.choices?'Open task':'Review task'}<I n="arrowRight" s={14}/></Btn>
  {t?.agent&&!t.choices&&<Btn kind="quiet" onClick={()=>go('agents',t.agent)}>Open agent</Btn>}
  {m&&<Btn kind="quiet" onClick={()=>ask('Draft a reply',{intent:'reply',mailId:m.id,account:m.account})}>Draft with Geni</Btn>}
  </div></div>}
@@ -33,7 +34,7 @@ function Request({entry,expanded,toggle}){
 function Agenda({events}){
  const {go,ask,show}=useDesk()
  return <aside className="day-side">
- <div className="row"><h3 className="grow">On your calendar</h3><Btn kind="quiet" label="Open calendar" icon="arrowNE" onClick={()=>go('meetings',null,{calMode:'week',day:0})}/></div>
+ <div className="row"><h3 className="grow">On your calendar</h3><Btn kind="quiet" label="Open calendar" icon="arrowNE" onClick={()=>go('meetings')}/></div>
  {events.map(e=><button key={e.id} className={'day-event '+e.account} onClick={()=>go('meetings',e.id)}>
  <time>{time(e.at).replace(' ','\u00a0')}</time><span className="grow"><b>{e.title}</b><small>{e.duration} min · {accounts[e.account].name}</small></span></button>)}
  {!events.length&&<p className="meta">No upcoming meetings on the available calendars.</p>}
@@ -72,7 +73,7 @@ export function Today(){
  {list.map(entry=><Request key={entry.key} entry={entry} expanded={current===entry.key} toggle={()=>pick(current===entry.key?'':entry.key)}/>)}
  {!list.length&&<p className="meta">Replies, reviews and agent questions appear here.</p>}
  {(!!sent.length||!!done.length)&&<section className="completed"><h3>Done today</h3>
- {sent.map(r=><button key={r.id} onClick={()=>r.kind==='mail'?show('sent'):go('meetings',r.id)}><I n="checkCircle"/>{r.kind==='mail'?'Sent email':'Updated calendar'} · {accounts[r.account].name} · {r.tool}</button>)}
+ {sent.map(r=><button key={r.id} onClick={()=>r.kind==='mail'?show('sent'):r.kind==='cal'?go('meetings',r.id):go('inbox',r.thread)}><I n="checkCircle"/>{r.kind==='mail'?'Sent email':r.kind==='cal'?'Updated calendar':r.kind==='jira'?'Commented on issue':'Replied in Slack'} · {accounts[r.account].name} · {r.tool}</button>)}
  {done.map(t=><button key={t.id} onClick={()=>go('tasks',t.id)}><I n="checkCircle"/>{t.title}</button>)}
  </section>}
  </section><Agenda events={events}/></div>
@@ -93,7 +94,7 @@ export function DevicePage(){
  <Btn kind="outline" onClick={()=>show('settings',{tab:'devices',host:id})}>{online?'Manage':'Reconnect'}</Btn></div>
  {id==='phone'?<div className="row wrap phone-access">{['pc','vps'].map(k=><small key={k}>{hosts[k].name} · {s.grants[k].terminal?'Tasks and terminal control':s.grants[k].tasks?'Tasks and viewing':'Access off'}</small>)}</div>:<>
  <p className="impact">{online?'Going offline interrupts access to ':'Currently unavailable on '+h.name+' · '}{new Intl.ListFormat('en').format([active.length?active.length+' active session'+(active.length===1?'':'s'):'',...feeds.map(f=>f.label),routines.length?routines.length+' scheduled check'+(routines.length===1?'':'s'):''].filter(Boolean))||'remote input'}.</p>
- <div className="row wrap">{feeds.map(f=><Btn key={f.label} icon={f.kind==='cal'?'calendar2':'mail'} kind="soft" onClick={()=>show('agentRoute',f)}>{f.label}</Btn>)}
+ <div className="row wrap">{feeds.map(f=><Btn key={f.label} icon={iconFor(f.kind)} kind="soft" onClick={()=>show('agentRoute',f)}>{f.label}</Btn>)}
  {routines.map(r=><Btn key={r.id} kind="quiet" icon="clock" onClick={()=>go('tasks',null,{host:'all',taskTab:'scheduled',detail:true})}>{r.when} · {r.at}</Btn>)}</div>
  {sessions.map(x=>{
  const status=s.tasks.find(t=>t.id===x.taskId)?.status||'idle'

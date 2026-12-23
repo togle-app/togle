@@ -1,6 +1,6 @@
 import React,{useState} from 'react'
 import {hosts,accounts} from './model'
-import {bind,candidates,inspect,repair,roles,unbind} from './mcp'
+import {accountAgents,bind,candidates,iconFor,inspect,kindsFor,repair,roles,unbind} from './mcp'
 import {useDesk,ToolMark,Btn,I,Modal} from './ui'
 
 export const agentLabel=r=>r?.name?r.name+' · '+hosts[r.host].name:'Choose an agent'
@@ -11,7 +11,7 @@ export function problem(r){
  if(r.issue==='identity')return 'Profile or account changed'
  if(r.issue==='unassigned')return 'Choose an agent'
  if(r.tool.actions.length===1)return 'Read only'
- return r.kind==='mail'?'Read and send':'Read, create and edit'
+ return {mail:'Read and send',cal:'Read, create and edit',slack:'Read and reply',jira:'Read and comment'}[r.kind]
 }
 export function AgentTag({account,kind,compact=false}){
  const {s,show}=useDesk()
@@ -82,37 +82,115 @@ export function AgentRoute({account,kind}){
  </>}>
  <div className="rows">
  <b>{accounts[account].address}</b>
- {confirm?<p>Remove this source from both previews and pause its briefing? The agent, its MCP connection and your tasks stay in place.</p>:<>
+ {confirm?<p>Remove this source from both previews{['cal','mail'].includes(kind)?' and pause its briefing':''}? The agent, its MCP connection and your tasks stay in place.</p>:<>
  <AgentChoice {...{account,kind,value,set}}/>
  {selected.profile&&<div className="source-info"><span>Profile</span><b>{selected.profile}</b><span>Service</span><b>{selected.tool.name} MCP</b><span>Available actions</span><b>{selected.issue?'Unavailable':selected.tool.actions.join(' · ')}</b></div>}
- {last&&<p className="note"><I n="checkCircle"/>Last approved action · {last.action==='send'?'Sent email':last.action==='update'?'Edited meeting':'Added meeting'} via {last.tool} MCP</p>}
- <p className="note"><I n="shield"/>Geni asks this agent on its computer. You review every send or calendar change. Changing agents pauses scheduled briefings.</p>
+ {last&&<p className="note"><I n="checkCircle"/>Last approved action · {last.action==='send'?'Sent email':last.action==='update'?'Edited meeting':last.action==='post'?'Slack reply':last.action==='comment'?'Jira comment':'Added meeting'} via {last.tool} MCP</p>}
+ <p className="note"><I n="shield"/>Geni asks this agent on its computer. You review each action.{['cal','mail'].includes(kind)&&' Changing this agent pauses scheduled briefings.'}</p>
  {r.id&&<Btn kind="quiet" onClick={()=>remove(true)}>Unassign agent</Btn>}
  </>}
  </div></Modal>
 }
+
+// A single profile can serve several tools. Each source still has its own identity and approval.
+export function useAgentPlan(account){
+ const {s}=useDesk()
+ const options=accountAgents(s,account)
+ const [selected,set]=useState({})
+ const [disabled,toggle]=useState({})
+ const current=options.find(a=>Object.values(s.bindings[account]).some(b=>b.id===a.id))
+ const agent=options.find(a=>a.id===selected[account])||current||options.find(a=>s.live[a.host])||options[0]
+ const routes=kindsFor(account).map(k=>inspect(s,account,k,agent?.id))
+ const active=r=>!disabled[account+r.kind]
+ const selection=Object.fromEntries(routes.filter(active).map(r=>[r.kind,r.id]))
+ const blocked=!agent||!Object.keys(selection).length||routes.some(r=>active(r)&&r.issue)
+ return {account,agent,options,routes,selection,blocked,choose:id=>set({...selected,[account]:id}),
+  enable:(k,on)=>toggle({...disabled,[account+k]:!on})}
+}
+
+export function AgentPlan({plan}){
+ const {s}=useDesk()
+ const {agent,account,options,routes,choose,enable,selection}=plan
+ if(!agent)return <p>Choose agents for individual tools in Settings.</p>
+ const changed=routes.some(r=>selection[r.kind]&&!r.selected&&s.bindings[account][r.kind]&&['cal','mail'].includes(r.kind))
+ return <div className="agent-plan">
+ <label className="field"><span>One agent for these tools</span>
+ <div className="chosen-agent row"><ToolMark name={agent.name} s={19}/>
+ <select aria-label="Account agent" value={agent.id} onChange={e=>choose(e.target.value)}>
+ {options.map(a=><option key={a.id} value={a.id}>{agentLabel(a)}{!s.live[a.host]?' · Offline':''}</option>)}
+ </select></div></label>
+ <div className="service-list">
+ {routes.map(r=>{
+  const on=!!selection[r.kind],before=inspect(s,account,r.kind)
+  return <div key={r.kind}><label className="row">
+   <input type="checkbox" aria-label={roles[r.kind]} checked={on} onChange={e=>enable(r.kind,e.target.checked)}/>
+   <I n={iconFor(r.kind)} s={16}/><b>{roles[r.kind]}</b>
+   <small className={on&&r.issue?'problem':''}>{on?problem(r):before.id?'Keep '+agentLabel(before):'Skip'}</small>
+  </label>
+  {on&&r.issue&&<FixAgent route={r}/>}</div>
+ })}
+ </div>
+ {changed&&s.routines.some(r=>!r.host&&r.active&&r.account===account)&&<p className="warning">Changing the email or calendar agent will pause your briefing until you review it.</p>}
+ </div>
+}
+
+export function AccountAgent({account}){
+ const {change,close,notify,show}=useDesk()
+ const plan=useAgentPlan(account)
+ function save(){
+  if(plan.blocked)return
+  change(d=>bind(d,account,plan.selection))
+  close();notify(accounts[account].name+' tools updated on both devices')
+ }
+ return <Modal title={accounts[account].name+' connections'} close={close} footer={<><Btn onClick={()=>show('settings')}>Back</Btn><Btn kind="primary" disabled={plan.blocked} onClick={save}>Use {plan.agent?.name}</Btn></>}>
+ <div className="rows"><b>{accounts[account].address}</b>
+ <AgentPlan plan={plan}/>
+ <p>The selected tools use this agent’s MCP connections on both devices. Unchecked tools keep their current settings.</p>
+ <p className="note"><I n="shield"/>You review each outgoing message and calendar change.</p>
+ </div></Modal>
+}
+function RouteGroup({account,kind}){
+ const {s,show}=useDesk()
+ const rows=kindsFor(account).filter(k=>!kind||k===kind).map(k=>inspect(s,account,k)).filter(r=>r.id)
+ const ids=[...new Set(rows.map(r=>r.id))]
+ return ids.map(id=>{
+  const entries=rows.filter(r=>r.id===id)
+  const r=entries[0]
+  return <button className="service-group" key={id} onClick={()=>show(entries.length>1?'accountAgent':'agentRoute',{account,kind:r.kind})}>
+  <ToolMark name={r.name} s={18}/><span className="grow"><b>{agentLabel(r)}</b><small>{entries.map(e=>roles[e.kind]).join(' · ')}</small></span><I n="right" s={14}/></button>
+ })
+}
 export function AgentSettings(){
  const {s,show,ask}=useDesk()
  return <div className="settings-rows">
- <div><h3>Inbox & calendar agents</h3><p>Geni brings the results together. Each agent uses its own MCP tools on the computer shown.</p></div>
- {Object.values(accounts).map(a=><div className="block" key={a.id}><div className="row identity"><div className="grow"><b>{a.name}</b><small>{a.address}</small></div></div>
- {Object.keys(roles).map(kind=>{
-  const r=inspect(s,a.id,kind)
-  return <button className="route-row" key={kind} onClick={()=>show('agentRoute',{account:a.id,kind})} aria-label={a.name+' '+roles[kind]+' agent'}>
-   <I n={kind==='mail'?'mail':'calendar2'}/><div className="grow"><b>{roles[kind]} · {agentLabel(r)}</b>
-   <small className={r.id&&r.issue?'problem':''}>{r.issue?r.id?problem(r):'See available agents':r.tool.name+' MCP · '+problem(r)}</small></div>
-   {r.name&&<ToolMark name={r.name} s={18}/>}<I n="right" s={15}/></button>
- })}</div>)}
- <Btn kind="soft" icon="geniSpark" onClick={()=>ask('Choose my inbox and calendar agents',{intent:'connect',feature:'both'})}>Ask Geni to find agents</Btn>
- <p className="note"><I n="lock"/>A paired phone can request actions. Credentials stay with the agent.</p>
+ <div><h3>Connected tools</h3><p>Choose one agent per account. Use individual settings if a tool needs a different agent.</p></div>
+ {Object.values(accounts).map(a=>{
+ const rows=kindsFor(a.id).map(k=>inspect(s,a.id,k))
+ const issue=rows.some(r=>r.id&&r.issue)
+ return <div className="block" key={a.id}>
+ <div className="row identity"><div className="grow"><b>{a.name}</b><small>{a.address}</small></div>
+ <Btn kind="soft" label={'Choose one agent for '+a.name} onClick={()=>show('accountAgent',{account:a.id})}>{rows.some(r=>r.id)?'Change agent':'Choose agent'}</Btn></div>
+ <RouteGroup account={a.id}/>
+ <details className="tool-settings" open={issue||undefined}><summary>{issue?'Check connections':'Individual tools'}</summary>
+ {rows.map(r=><button className="route-row" key={r.kind} onClick={()=>show('agentRoute',{account:a.id,kind:r.kind})} aria-label={a.name+' '+roles[r.kind]+' agent'}>
+   <I n={iconFor(r.kind)}/><div className="grow"><b>{roles[r.kind]}</b>
+   <small className={r.id&&r.issue?'problem':''}>{r.id?agentLabel(r)+' · '+problem(r):'Choose an agent'}</small></div>
+   <I n="right" s={15}/></button>)}
+ </details></div>
+ })}
+ <Btn kind="soft" icon="geniSpark" onClick={()=>ask('Use one agent for my tools',{intent:'connect',feature:'both'})}>Find an agent with Geni</Btn>
+ <p className="note"><I n="lock"/>The agent keeps your credentials on its computer. Your phone can request actions.</p>
  </div>
 }
 export function AgentSummary({account,kind}){
  const {s,show}=useDesk()
  return <div className="geni-routes">{Object.keys(accounts).filter(k=>!account||k===account).map(id=>{
-  const rows=Object.keys(roles).filter(k=>!kind||k===kind).map(k=>inspect(s,id,k)).filter(r=>r.id)
+  const rows=kindsFor(id).filter(k=>!kind||k===kind).map(k=>inspect(s,id,k)).filter(r=>r.id)
   if(!rows.length)return null
-  return <div className="g-route" key={id}><b>{accounts[id].name}</b>{rows.map(r=><button key={r.kind} onClick={()=>show('agentRoute',{account:id,kind:r.kind})}>
-  <I n={r.kind==='mail'?'mail':'calendar2'} s={14}/><span className="grow">{roles[r.kind]}</span><ToolMark name={r.name} s={13}/><span className={r.issue?'problem':''}>{r.issue?problem(r):agentLabel(r)}</span></button>)}</div>
+  return <div className="g-route" key={id}><b>{accounts[id].name}</b>
+   <RouteGroup account={id} kind={kind}/>
+   {rows.filter(r=>r.issue).map(r=><button key={r.kind} className="problem" onClick={()=>show('agentRoute',{account:id,kind:r.kind})}>
+   <I n={iconFor(r.kind)} s={14}/>{roles[r.kind]} · {problem(r)}<I n="right" s={13}/></button>)}
+  </div>
  })}</div>
 }

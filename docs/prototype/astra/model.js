@@ -50,8 +50,34 @@ export const defaultEvents=[
  {id:'weekly',title:'Release retrospective',day:3,at:870,duration:45,account:'work',guests:['maya','leo'],note:'Agree on one improvement for next week.',tag:'indigo'}
 ]
 export function newSession(id,title,host,tool,account,project,taskId){
- const session={id,title,host,tool,account,project,taskId,owner:'desk',tabs:[{id:'root',type:tool,log:[],history:[],cwd:project}],split:false}
- return session
+ const mode=isAI(tool)?'agent':'group'
+ const tabs=[newPane('root',tool,project)]
+ if(mode==='agent')tabs.push(newPane('shell',hosts[host].shell,project))
+ return {id,title,host,tool,account,project,taskId,owner:'desk',mode,tabs,split:false}
+}
+export const newPane=(id,type,cwd)=>({id,type,log:[],history:[],cwd})
+export const agentPane=x=>x?.tabs.find(t=>isAI(t.type))
+export function tabName(x,t){
+ if(isAI(t.type))return t.type
+ const i=x.tabs.filter(other=>other.type===t.type).indexOf(t)
+ return t.type+(i>0?' '+(i+1):'')
+}
+// Change the role of a running CLI without replacing its terminal, its task or its input owner.
+export function convertSession(s,id,device,mode,tool){
+ const x=s.sessions.find(row=>row.id===id)
+ if(!x||x.mode===mode||!['group','agent'].includes(mode)||x.owner!==device||!s.live[x.host])return false
+ if(device==='phone'&&(!s.live.phone||!visible(s,device,x.host)||!s.grants[x.host].terminal))return false
+ const agent=agentPane(x)
+ const shells=x.tabs.filter(t=>!isAI(t.type))
+ if(!shells.length)shells.push(newPane('shell',hosts[x.host].shell,x.project))
+ if(mode==='agent'){
+  if(!agent&&!isAI(tool))return false
+  x.tabs=[agent||newPane('master',tool,x.project),...shells]
+ }else x.tabs=[...shells,...(agent?[agent]:[])]
+ x.mode=mode
+ x.tool=x.tabs[0].type
+ if(x.side===x.tabs[0].id||!x.tabs.some(p=>p.id===x.side))x.side=x.tabs[1]?.id
+ return true
 }
 export function seed(mode='daily'){
  const sessions=[
@@ -111,4 +137,18 @@ export function updateTask(s,id,update) {
 }
 export function stopSession(s,host){
  for (const session of s.sessions) if(session.host===host&&session.owner==='phone') session.owner='desk'
+}
+
+// The user can review the last command and its output in the master prompt before submitting.
+export function prepareOutput(s,id,paneId,device){
+ const x=s.sessions.find(row=>row.id===id)
+ if(!x||x.mode!=='agent'||x.owner!==device||!s.live[x.host])return false
+ if(device==='phone'&&(!s.live.phone||!visible(s,device,x.host)||!s.grants[x.host].terminal))return false
+ const shell=x.tabs.find(t=>t.id===paneId&&!isAI(t.type))
+ const last=shell?.log.at(-1)
+ if(!last)return false
+ const target=[device,id,x.tabs[0].id].join(':')
+ const draft=s.drafts[target]?.trimEnd()
+ s.drafts[target]=[draft||'Help me understand this output.',tabName(x,shell)+' > '+last.cmd,...last.lines].join('  ')
+ return true
 }

@@ -1,5 +1,5 @@
-import {accounts,availableMail,appointments,hosts,people,states,updateTask,visible} from './model.js'
-import {inspect,roles} from './mcp.js'
+import {accounts,appointments,hosts,people,states,updateTask,visible} from './model.js'
+import {connectionIssues,inboxItems,inspect,roles} from './mcp.js'
 
 // Each view projects the same requests. Reading mail and opening a terminal never resolve one.
 export function releaseState(s,device){
@@ -42,19 +42,19 @@ export function mailGroup(s,m,device){
 export function attention(s,device){
  const entries=[]
  const tasks=s.tasks.filter(t=>visible(s,device,t.host))
- const inbox=availableMail(s)
+ const inbox=inboxItems(s)
  const mail=inbox.filter(m=>mailGroup(s,m,device)==='Your turn')
  const taskRow=t=>({key:'task-'+t.id,task:t,title:t.title,detail:[hosts[t.host].name,accounts[t.account].name,s.live[t.host]?states[t.status]:'Offline'].join(' · ')})
  for(const t of tasks)if(t.status==='waiting')entries.push(taskRow(t))
- for(const account of Object.keys(s.bindings)){
-  for(const kind of Object.keys(roles)){
-   const route=inspect(s,account,kind)
-   if(route.id&&route.issue)entries.push({key:account+kind,route,title:accounts[account].name+' '+roles[kind].toLowerCase()+' needs attention',detail:route.name+' · '+hosts[route.host].name})
-  }
+ for(const route of connectionIssues(s)){
+  const {account,host,kinds,kind,name}=route
+  const group=kinds.length>1
+  entries.push({key:account+kind,route,title:accounts[account].name+' '+(group?'agent is offline':roles[kind]+' needs attention'),
+   detail:[name,hosts[host].name,...(group?kinds.map(k=>roles[k]):[])].join(' · ')})
  }
  for(const m of mail){
   const check=m.id==='ship'&&releaseState(s,device)
-  entries.push({key:'mail-'+m.id,mail:m,title:m.subject,detail:people[m.who].name+' · '+accounts[m.account].name+(check?.complete?' · Checks passed':m.id==='ship'?' · By 3 PM':'')})
+  entries.push({key:'mail-'+m.id,mail:m,title:m.subject,detail:people[m.who].name+' · '+(m.channel?m.channel+' · ':'')+accounts[m.account].name+(check?.complete?' · Checks passed':m.id==='ship'?' · By 3 PM':'')})
  }
  for(const t of tasks){
   // The release check is evidence for Maya’s decision. Keep the full result in Tasks.
@@ -68,8 +68,8 @@ export function dependencies(s,host,device){
  const active=sessions.filter(x=>s.tasks.some(t=>t.agent===x.id&&['working','waiting'].includes(t.status)))
  const feeds=[]
  for(const [account,bindings] of Object.entries(s.bindings)){
-  for(const [kind,r] of Object.entries(bindings))if(r.host===host)feeds.push({account,kind,label:accounts[account].name+' '+roles[kind].toLowerCase()})
+  for(const [kind,r] of Object.entries(bindings))if(r.host===host)feeds.push({account,kind,label:accounts[account].name+' '+roles[kind]})
  }
- const routines=s.routines.filter(r=>r.active&&(r.host===host&&visible(s,device,host)||!r.host&&feeds.some(f=>f.account===r.account)))
+ const routines=s.routines.filter(r=>r.active&&(r.host===host&&visible(s,device,host)||!r.host&&feeds.some(f=>f.account===r.account&&['mail','cal'].includes(f.kind))))
  return {sessions,active,feeds,routines}
 }

@@ -1,27 +1,23 @@
 import React,{useState} from 'react'
 import {accounts} from './model'
-import {bind,briefReady,candidates,inspect,roles} from './mcp'
-import {AgentChoice,AgentSummary,agentLabel} from './agents'
+import {bind,briefReady,candidates,inspect,kindsFor,roles} from './mcp'
+import {AgentChoice,AgentSummary,agentLabel,AgentPlan,useAgentPlan} from './agents'
 import {useDesk,I,Btn,Field,ToolMark} from './ui'
 
 export function LaunchPlan(){
- const {s,change,notify,setGeni,setPlan,go,ask}=useDesk()
+ const {change,notify,setGeni,setPlan,go,ask}=useDesk()
  const [account,setAccount]=useState('work')
- const [enabled,set]=useState({mail:true,cal:true,brief:false})
+ const [brief,setBrief]=useState(false)
  const [at,setAt]=useState('08:30')
- const [picks,pick]=useState({})
- const routes=Object.keys(roles).map(k=>{
-  const list=candidates(s,account,k)
-  return inspect(s,account,k,picks[account+k]||list.find(r=>!r.issue)?.id||list[0]?.id)
- })
- const useBrief=enabled.brief&&enabled.mail&&enabled.cal
- const choices=routes.filter(r=>enabled[r.kind])
- const blocked=!choices.length||choices.some(r=>r.issue)||useBrief&&!at
+ const plan=useAgentPlan(account)
+ const canBrief=!!(plan.selection.mail&&plan.selection.cal)
+ const useBrief=canBrief&&brief
+ const blocked=plan.blocked||useBrief&&!at
  const skip=()=>{setPlan(false);setGeni(false)}
  function accept(){
   if(blocked)return
   change(d=>{
-   if(!bind(d,account,Object.fromEntries(choices.map(r=>[r.kind,r.id]))))return
+   if(!bind(d,account,plan.selection))return
    if(useBrief){
     const id='brief-'+account,versions={mail:d.bindings[account].mail.version,cal:d.bindings[account].cal.version}
     d.routines=[{id,account,versions,title:accounts[account].name+' morning brief',at,when:'Weekdays',active:true},...d.routines.filter(r=>r.id!==id)]
@@ -32,13 +28,10 @@ export function LaunchPlan(){
  return <div className="launch-plan grow">
  <div className="scroller grow">
  <h2>Your terminal is ready.</h2>
- <p>I found Codex and Claude Code on two computers. I can use their existing connections for the rest.</p>
+ <p>Pick one agent and I’ll use its existing MCP connections across your devices.</p>
  <Field title="Set up one account"><select value={account} onChange={e=>setAccount(e.target.value)}>{Object.entries(accounts).map(([id,a])=><option key={id} value={id}>{a.name} · {a.address}</option>)}</select></Field>
- {routes.map(r=><section className="plan-role" key={r.kind}>
- <label className="row"><input type="checkbox" checked={enabled[r.kind]} onChange={e=>set({...enabled,[r.kind]:e.target.checked})}/><b>{roles[r.kind]}</b></label>
- {enabled[r.kind]&&<AgentChoice account={account} kind={r.kind} value={r.id} set={id=>pick({...picks,[account+r.kind]:id})}/>}
- </section>)}
- <section className="plan-role"><label className="row"><input type="checkbox" disabled={!enabled.mail||!enabled.cal} checked={useBrief} onChange={e=>set({...enabled,brief:e.target.checked})}/><b>Weekday briefing</b></label>
+ <AgentPlan plan={plan}/>
+ <section className="plan-role"><label className="row"><input type="checkbox" disabled={!canBrief} checked={useBrief} onChange={e=>setBrief(e.target.checked)}/><b>Weekday briefing</b></label>
  {useBrief?<Field title="Berlin time"><input type="time" value={at} onChange={e=>setAt(e.target.value)}/></Field>:<small>Combine priority mail and your agenda.</small>}</section>
  <p className="note"><I n="shield"/>I’ll ask before sending a message or changing your calendar.</p>
  </div>
@@ -49,7 +42,8 @@ export function LaunchPlan(){
 export function Suggestions({select,kind}){
  const {s}=useDesk()
  return Object.values(accounts).map(a=>{
-  const list=Object.keys(roles).filter(k=>!kind||kind==='both'||kind===k).map(k=>candidates(s,a.id,k).find(r=>r.selected)||candidates(s,a.id,k).find(r=>!r.issue)||candidates(s,a.id,k)[0]).filter(Boolean)
+  const list=kindsFor(a.id).filter(k=>!kind||kind==='both'||kind===k).map(k=>candidates(s,a.id,k).find(r=>r.selected)||candidates(s,a.id,k).find(r=>!r.issue)||candidates(s,a.id,k)[0]).filter(Boolean)
+  if(!list.length)return null
   const unique=list.filter((r,i)=>list.findIndex(x=>x.id===r.id)===i)
   return <button key={a.id} className="starter-account row account-option" onClick={()=>select(a.id)}>
    <span className="grow"><b>{a.name}</b><small>{a.address}</small>
@@ -62,41 +56,33 @@ export function Connection({entry,append}){
  const [id,setId]=useState(entry.account||'')
  const [later,setLater]=useState(false)
  if(later)return <><h3>Setup paused</h3><p>Your tasks and terminal sessions are still available. Your request is still here.</p><Btn kind="soft" onClick={()=>setLater(false)}>Resume setup</Btn><Btn kind="text" onClick={()=>{setGeni(false);go('tasks')}}>Open Tasks</Btn></>
- if(!id)return <><h3>Which account should I use?</h3><p>I found agents with mail or calendar tools on your computers.</p>
+ if(!id)return <><h3>Which account should I use?</h3><p>One agent can handle email, Slack, Jira and your calendar. I’ll show you what’s available.</p>
  <Suggestions select={setId} kind={entry.feature}/><Btn kind="text" onClick={()=>setLater(true)}>Maybe later</Btn></>
  return <Assign key={id} {...{entry,id,append,setId,setLater}}/>
 }
 function Assign({entry,id,append,setId,setLater}){
  const {s,change}=useDesk()
- const needed=Object.keys(roles).filter(k=>entry.feature==='both'||entry.feature===k)
- const [choice,setChoice]=useState(()=>Object.fromEntries(needed.map(k=>[k,true])))
- const [chosen,pick]=useState(()=>Object.fromEntries(needed.map(k=>{
-  const options=candidates(s,id,k)
-  const preferred=options.find(r=>r.selected)||options.find(r=>!r.issue&&r.tool.actions.length>1)||options.find(r=>!r.issue)||options[0]
-  return [k,preferred?.id]
- })))
- const active=needed.filter(k=>choice[k])
- const routes=active.map(k=>inspect(s,id,k,chosen[k]))
- const blocked=!routes.length||routes.some(r=>!!r.issue)
- const only=routes[0]&&routes.every(r=>r.id===routes[0].id)
+ const plan=useAgentPlan(id)
+ const needed=kindsFor(id).filter(k=>entry.feature==='both'||entry.feature===k)
+ const multiple=needed.length>1
+ const kind=needed[0]
+ const options=kind?candidates(s,id,kind):[]
+ const [selected,setSelected]=useState((options.find(r=>r.selected)||options.find(r=>!r.issue)||options[0])?.id)
+ const route=kind&&inspect(s,id,kind,selected)
+ const blocked=multiple?plan.blocked:!route||!!route.issue
  function next(){
   if(blocked)return
-  const selection=Object.fromEntries(active.map(k=>[k,chosen[k]]))
-  change(d=>{bind(d,id,selection)})
+  change(d=>bind(d,id,multiple?plan.selection:{[kind]:selected}))
   const intent=entry.resume||'summary'
   const label=({summary:'What needs my attention?',agenda:'Show my agenda',routine:'Set up my morning briefing',schedule:'Find a meeting time',brief:'Prepare me for this meeting',move:'Reschedule this meeting',reply:'Draft a reply'})[intent]||entry.text
-  append(entry.intent==='connect'?label:entry.text,{intent,connected:true,account:id,mailId:entry.mailId,eventId:entry.eventId,hint:entry.hint,at:entry.at})
+  append(entry.intent==='connect'?label:entry.text,{intent,connected:true,account:id,source:entry.source,mailId:entry.mailId,eventId:entry.eventId,hint:entry.hint,at:entry.at})
  }
  return <div className="setup">
   <div className="row"><b>{accounts[id].name}</b><span className="grow"/>{!entry.account&&<Btn kind="text" onClick={()=>setId('')}>Switch</Btn>}</div>
   <small>{accounts[id].address}</small>
-  {needed.length===1&&<h3>Your {roles[needed[0]].toLowerCase()} agent</h3>}
-  {needed.map(k=><div className="agent-slot" key={k}>
-   {needed.length>1?<label className="permission"><input type="checkbox" checked={choice[k]} onChange={()=>setChoice({...choice,[k]:!choice[k]})}/><b>{roles[k]}</b></label>:null}
-   {choice[k]&&<AgentChoice account={id} kind={k} value={chosen[k]} set={v=>pick({...chosen,[k]:v})}/>}
-  </div>)}
-  <p className="note"><I n="shield"/>You approve each send or calendar change.</p>
-  <Btn kind="primary wide-btn" disabled={blocked} onClick={next}>{only?'Use '+routes[0].name:'Use these agents'}<I n="arrowRight"/></Btn>
+  {multiple?<AgentPlan plan={plan}/>:kind?<><h3>{roles[kind]} agent</h3><AgentChoice account={id} kind={kind} value={selected} set={setSelected}/></>:<p>This account has no matching tools. Try another account.</p>}
+  <p className="note"><I n="shield"/>You review every message, comment and calendar change.</p>
+  <Btn kind="primary wide-btn" disabled={blocked} onClick={next}>Use {(multiple?plan.agent:route)?.name||'agent'}<I n="arrowRight"/></Btn>
   <Btn kind="text" onClick={()=>setLater(true)}>Maybe later</Btn>
  </div>
 }

@@ -22,7 +22,7 @@
 .previewfoot{min-height:28px;font-size:11px}
 .frame-desk{border-radius:12px}
 .fullscreen{padding:0}
-.rail{flex-basis:228px;padding:0 10px;overflow:hidden}
+.rail{flex-basis:246px;padding:0 10px;overflow:hidden}
 .brand{height:54px;padding:0 2px 0 9px}
 .brandname strong{font-size:20px;letter-spacing:-.65px}
 .brandname img{width:21px;height:21px}
@@ -50,8 +50,7 @@
 .tree-session .ring{scale:.9}
 .tree-session:hover{color:var(--ink)}
 .tree-session.selected{background:var(--strong);color:var(--ink)}
-.rail .new-shell{margin-block:2px 7px}
-.rail .compact-sessions,.slim .session-tree>.row,.slim .session-tree>section,.slim .rail .navitem small{display:none}
+.rail .compact-sessions,.slim .session-tree>.row,.slim .rail .navitem small{display:none}
 .slim .rail .compact-sessions{display:flex}
 .slim .session-tree{border:0}
 .slim .rail .open-geni{background:var(--tint)}

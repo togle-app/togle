@@ -1,7 +1,8 @@
 import React,{useState} from 'react'
-import {accounts,appointments,hosts,pages,primaryPages,states} from './model'
+import {appointments,pages,primaryPages} from './model'
+import {Explorer} from './explorer'
 import {attention,mailGroup} from './attention'
-import {art,Btn,Seg,Choice,Orb,Avatar,I,Dot,keyName,Status,ToolMark,useDesk} from './ui'
+import {art,Btn,Seg,Choice,Orb,Avatar,I,keyName,useDesk} from './ui'
 
 export const scenarios=[['daily','Daily workspace'],['setup','First launch'],['expired','Access expired'],['missing','Missing MCP tool'],['offline','TSOL offline']]
 export const steps=[
@@ -10,7 +11,7 @@ export const steps=[
  ['tasks','Tasks','Technical details','Follow the conversation in plain language.','Open the linked agent.'],
  ['inbox','Inbox','Copying test results','Draft a reply using live agent progress.','Open Maya’s Friday question and wait for the last check.'],
  ['meetings','Calendar','Comparing calendars','Find a free slot across accounts.','Find a time with Maya and Leo.'],
- ['agents','Terminal','Lost sessions','The first tab stays attached to the agent.','Split right and run git status.'],
+ ['agents','Terminal','Lost sessions','Expand a project to see its terminal tabs.','Use a folder shortcut to start a shell or agent.'],
  ['devices','Devices','Unclear dependencies','See what needs each computer.','Manage TSOL and simulate going offline.'],
  ['phone','Phone','Duplicate requests','One answer updates both screens.','Answer on the phone and watch the desktop.']
 ]
@@ -48,16 +49,15 @@ export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme
  </header>
 }
 export function Navigation({toggleGeni}){
- const {device,s,v,go,show,narrow,geni,navigate,panel,setPanel}=useDesk()
+ const {device,s,v,go,show,narrow,geni,navigate,panel,setPanel,small}=useDesk()
  function toggleRail(){
   if(v.page==='agents'&&panel){setPanel(false);navigate({rail:false})}
   else navigate({rail:!v.rail})
  }
- const [collapsed,set]=useState({})
  const total=attention(s,device).length
  const next=appointments(s).find(e=>!e.day&&e.at>=555)
- const mail=s.mail.filter(m=>mailGroup(s,m,device)==='Your turn').length
- const nav=primaryPages(narrow).map(([id,name,icon])=><button key={id} title={name+' · Alt+'+(pages.findIndex(p=>p[0]===id)+1)} className={'navitem '+(id===v.page?'chosen':'')} aria-label={name} aria-current={id===v.page?'page':undefined} onClick={()=>go(id,null,id==='meetings'?{calMode:'week'}:{})}>
+ const mail=s.inbox.filter(m=>mailGroup(s,m,device)==='Your turn').length
+ const nav=primaryPages(narrow).map(([id,name,icon])=><button key={id} title={name+' · Alt+'+(pages.findIndex(p=>p[0]===id)+1)} className={'navitem '+(id===v.page?'chosen':'')} aria-label={name} aria-current={id===v.page?'page':undefined} onClick={()=>go(id)}>
   <I n={icon} s={narrow?20:17}/><span>{name}</span>{id==='today'&&total>0&&<b className="count tasks">{total}</b>}
   {!narrow&&id==='inbox'&&mail>0&&<small>{mail} to answer</small>}
   {!narrow&&id==='meetings'&&next&&<small>In {next.at-555} min</small>}
@@ -72,20 +72,9 @@ export function Navigation({toggleGeni}){
  <button className={'compact-sessions navitem '+(v.page==='agents'?'chosen':'')} aria-label="Browse sessions" title="Browse sessions · Alt+3" onClick={()=>go('agents')}><I n="terminal"/></button>
  <div className="row"><button className="sectionCap grow" aria-label="Browse sessions" title="Browse sessions · Alt+3" onClick={()=>go('agents')}>Sessions<I n="right" s={13}/></button>
  <Btn icon="usage" label="Agent usage" onClick={()=>show('usage')}/><Btn icon="plus" label="New session" onClick={()=>show('newSession')}/></div>
- {['pc','vps'].map(id=>{
- const h=hosts[id],sessions=s.sessions.filter(x=>x.host===id)
- return <section key={id}>
- <div className="row tree-machine"><button className="grow" aria-expanded={!collapsed[id]} onClick={()=>set({...collapsed,[id]:!collapsed[id]})}><I n={collapsed[id]?'right':'chevron'} s={13}/><I n={h.icon} s={15}/>{h.name}<Dot color={s.live[id]?'teal':'grey'}/></button>
- <Btn icon="sliders" label={h.name+' device settings'} size={14} onClick={()=>show('settings',{tab:'devices',host:id})}/></div>
- {!collapsed[id]&&sessions.map(x=>{
- const state=s.tasks.find(t=>t.id===x.taskId)?.status||'idle'
- return <button key={x.id} aria-current={v.page==='agents'&&v.agentId===x.id?'page':undefined} className={'tree-session '+(v.page==='agents'&&v.agentId===x.id?'selected':'')} title={x.project+' · '+x.tool+' · '+accounts[x.account].name+' · '+states[state]} onClick={()=>go('agents',x.id)}>
- <Status iconOnly value={state}/><span className="ellipsis grow">{x.title}</span><ToolMark name={x.tool} s={14}/></button>
- })}
- </section>
- })}
+ <Explorer compact/>
  </div>
- <button className="navitem new-shell" title="New terminal" onClick={()=>show('newSession',{plain:true})}><I n="plus"/><span>New terminal</span></button>
+ {small&&!(panel&&v.page==='agents')&&<button className="navitem compact-create" title="New session" aria-label="New session" onClick={()=>show('newSession')}><I n="plus"/></button>}
  <button className="persona" onClick={()=>show('settings')} aria-label="Settings and connections" title="Settings and connections"><Avatar who="alex" size={28}/><span>Alex Morgan</span><I n="settings" s={16}/></button>
  </aside>
 }

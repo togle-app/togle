@@ -1,15 +1,14 @@
 import React,{useState} from 'react'
 import {accounts,people,niceDate,offsetDate,range,scheduleDefaults,time,times} from './model'
-import {useDesk,Orb,I,Btn,Choice,Seg,Dot} from './ui'
+import {useDesk,Orb,I,Btn,Choice,Dot} from './ui'
 import {AgentTag} from './agents'
 
 const hours=Array.from({length:10},(_,i)=>i+8)
 function place(at,duration){
  return {top:((at-480)/6)+'%',height:(duration/6)+'%'}
 }
-export function Week({days,rows,changeDay,add,cal,trouble}){
- const {s,v,go,navigate,show,ask}=useDesk()
- const [find,setFind]=useState(false)
+export function Week({days,rows,changeDay,cal,trouble,find,setFind,openDay,children}){
+ const {s,v,go,show,ask}=useDesk()
  const [duration,setDuration]=useState(30)
  const [who,choose]=useState('maya')
  const [picked,pick]=useState(null)
@@ -19,7 +18,7 @@ export function Week({days,rows,changeDay,add,cal,trouble}){
  const guests=guest==='maya'?['maya','leo']:[guest]
  const invitees=guests.map(id=>people[id].name.split(' ')[0]).join(' and ')
  const launch=guest==='maya'&&s.mail.find(m=>m.id==='launch'&&m.account===account)&&!s.events.some(e=>e.source==='launch'&&e.invited)
- const span=days.slice(0,5)
+ const span=days
  const candidates=span.filter(day=>day>=0&&day<=30).flatMap(day=>{
   const options=times(s,day,duration,null,guests).filter(t=>!t.reason)
   const first=day===0?630:day===1?840:960
@@ -35,9 +34,6 @@ export function Week({days,rows,changeDay,add,cal,trouble}){
   show('invite',{event:{...draft,guests,day:slot.day,at:slot.at,duration}})
  }
  return <section className="week-view grow">
- <header className="row wrap"><h2>Calendar</h2><Choice icon="agents" label="Calendar account" options={[['all','All accounts'],['work','Work'],['personal','Personal']]} value={v.scope} set={scope=>{navigate({scope});pick(null)}}/>
- <div className="grow"/><Seg label="Calendar view" value="week" options={[['agenda','Agenda'],['week','Week']]} set={calMode=>navigate({calMode})}/>
- <Btn kind={find?'soft':'outline'} onClick={()=>setFind(!find)}><Orb s={18}/>Find a time</Btn><Btn kind="primary" icon="plus" label="New meeting" onClick={add}/></header>
  <div className="row wrap week-strip"><h3>{niceDate(span[0]).split(', ')[1]} – {niceDate(span.at(-1)).split(', ')[1]}</h3>
  <Btn icon="left" label="Previous week" disabled={v.day<=-13} onClick={()=>changeDay(v.day-7)}/><Btn icon="right" label="Next week" disabled={v.day>20} onClick={()=>changeDay(v.day+7)}/><Btn kind="quiet" onClick={()=>changeDay(0)}>Today</Btn>
  <span className="grow"/>{cal.map(k=><small key={k} className="inline"><Dot color={accounts[k].color}/>{accounts[k].name}</small>)}<small>Berlin</small></div>
@@ -47,15 +43,16 @@ export function Week({days,rows,changeDay,add,cal,trouble}){
  <div className="week-grid">
  <div className="hours">{hours.map(h=><time key={h} style={place(h*60,0)}>{time(h*60).replace(':00','')}</time>)}</div>
  {span.map(day=><div className={'week-day '+(day===0?'current':'')} key={day}>
- <button className="date-label" onClick={()=>navigate({calMode:'agenda',day,eventId:null})}>{niceDate(day).split(',')[0]} <b>{offsetDate(day).getUTCDate()}</b></button>
+ <button className="date-label" onClick={()=>openDay(day)}>{niceDate(day).split(',')[0]} <b>{offsetDate(day).getUTCDate()}</b></button>
  <div className="day-lines">
  {day===0&&<i className="now-line"/>}
- {current.filter(e=>e.day===day).map(e=><button key={e.id} className={'event-tile '+e.account} onClick={()=>go('meetings',e.id)} style={place(e.at,e.duration)} title={e.title+' · '+range(e.at,e.duration)}>
+ {current.filter(e=>e.day===day).map(e=><button key={e.id} className={'event-tile '+e.account} onClick={()=>{setFind(false);go('meetings',e.id)}} style={place(e.at,e.duration)} title={e.title+' · '+range(e.at,e.duration)}>
  <b className="ellipsis">{e.title}</b>{e.duration>=45&&<small>{time(e.at)}</small>}</button>)}
  {find&&candidates.filter(o=>o.day===day).map(o=><button key={o.at} style={place(o.at,o.duration)} className={'event-tile slot-tile '+(o===slot?'picked':'')} onClick={()=>pick(day)}>{time(o.at)}</button>)}
  </div></div>)}
  </div>
  </div>
+ {children}
  {find&&<aside className="finder scroller">
  <div className="row"><Orb s={21}/><h3 className="grow">Find a time</h3><Btn icon="smallX" label="Close time finder" onClick={()=>setFind(false)}/></div>
  <div className="row wrap"><Choice label="Meet with" options={available.map(id=>[id,id==='maya'?'Maya and Leo':people[id].name])} value={guest} set={id=>{choose(id);pick(null)}}/>

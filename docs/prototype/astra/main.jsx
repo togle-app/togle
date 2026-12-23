@@ -1,7 +1,8 @@
 import React,{useEffect,useState,useRef,useCallback} from 'react'
 import {createRoot} from 'react-dom/client'
+import {calendarPreference,loadPins,savePreference} from './projects'
 import {agentView} from './mcp'
-import {seed,pages,uid,updateTask} from './model'
+import {seed,pages,uid,updateTask,agentPane} from './model'
 import {Desk,I,useWidth} from './ui'
 import {Today,DevicePage} from './today'
 import {releaseState,finishRelease} from './attention'
@@ -30,11 +31,11 @@ function stepAt(id){
 const entry=stepAt(initial)
 const navIds={tasks:'taskId',inbox:'mailId',meetings:'eventId',agents:'agentId',devices:'deviceId'}
 const startPage=step=>step==='setup'?'agents':step==='phone'?'today':step
-function Workspace({s,change,device,mode,tour,run,setActive,active,theme,setTheme,onPage}){
+function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,theme,setTheme,onPage}){
  const start=startPage(tour.step)
  const mobile=device==='phone'
  const [ref,width]=useWidth(mobile?386:1366)
- const [v,setV]=useState({page:start,taskId:'export',agentId:tour.step==='setup'?'shell':mode==='offline'?'release':'store',mailId:mode==='daily'&&initial!=='email'?'ship':'launch',eventId:'standup',detail:!mobile||start==='agents'||['email','meeting-prep'].includes(initial),scope:'all',mailbox:'focus',host:'all',taskTab:initial==='scheduled'&&start==='tasks'?'scheduled':'all',day:0,calMode:initial==='meeting-prep'||initial==='meetings'?'agenda':'week',agentFilter:'all',rail:false,mailQuery:'',taskQuery:'',agentQuery:''})
+ const [v,setV]=useState(()=>({page:start,taskId:'export',agentId:tour.step==='setup'?'shell':mode==='offline'?'release':'store',mailId:mode==='daily'&&initial!=='email'?'ship':'launch',eventId:'standup',detail:!mobile||start==='agents'||['email','meeting-prep'].includes(initial),scope:'all',mailbox:'focus',host:'all',taskTab:initial==='scheduled'&&start==='tasks'?'scheduled':'all',day:0,calMode:calendarPreference(device),calScope:'all',eventOpen:initial==='meeting-prep',agentFilter:'all',rail:false,mailQuery:'',taskQuery:'',agentQuery:''}))
  const [dialog,setDialog]=useState(null)
  const [geni,setGeni]=useState(tour.step==='setup'||initial==='geni')
  const [request,setRequest]=useState(null)
@@ -55,17 +56,28 @@ function Workspace({s,change,device,mode,tour,run,setActive,active,theme,setThem
  const show=useCallback((name,args={})=>setDialog({name,...args}),[])
  const close=useCallback(()=>setDialog(null),[])
  function go(page,id,extra={}){
-  setDialog(null)
+  setDialog(null);setToast(null)
   if(overlay||narrow)setGeni(false)
   setFocus(false);setPanel(page==='agents'&&!id&&!narrow)
   const arg=id?{[navIds[page]]:id}:{}
   if(id&&page==='inbox'){
-   arg.scope='all';arg.mailbox=s.handled[id]?'handled':s.snoozed[id]?'later':'focus';arg.mailQuery=''
+   arg.scope='all';arg.source='all';arg.mailbox=s.handled[id]?'handled':s.snoozed[id]?'later':'focus';arg.mailQuery=''
    change(d=>{d.seen[id]=true})
   }
   if(id&&page==='tasks'){arg.host='all';arg.taskTab='all';arg.taskQuery=''}
-  if(page==='agents'){arg.host='all';arg.agentFilter='all';arg.agentQuery=''}
-  if(id&&page==='meetings'){arg.scope='all';arg.day=s.events.find(e=>e.id===id)?.day??0;arg.calMode='agenda'}
+  if(page==='agents'){
+   const linked=id&&['tasks','today','inbox'].includes(v.page)&&s.sessions.find(x=>x.id===id&&x.taskId)
+   arg.paneId=linked?agentPane(linked)?.id:null
+   arg.host='all';arg.agentFilter='all';arg.agentQuery=''
+  }
+  if(page==='meetings'){
+   arg.eventOpen=!!id
+   if(id){
+    const event=s.events.find(e=>e.id===id)
+    if(v.calScope!=='all'&&v.calScope!==event?.account)arg.calScope='all'
+    arg.day=event?.day??0
+   }
+  }
   navigate({page,detail:!!id||!narrow,...arg,...extra})
  }
  function select(key,id){
@@ -104,7 +116,7 @@ function Workspace({s,change,device,mode,tour,run,setActive,active,theme,setThem
   return()=>window.removeEventListener('keydown',handle)
  })
  const [plan,setPlan]=useState(tour.step==='setup')
- const configured=Object.values(s.bindings).some(b=>b.mail||b.cal)
+ const configured=Object.values(s.bindings).some(b=>Object.values(b).some(Boolean))
  useEffect(()=>{
   if(plan&&configured){setPlan(false);setGeni(false)}
  },[configured,plan])
@@ -114,7 +126,7 @@ function Workspace({s,change,device,mode,tour,run,setActive,active,theme,setThem
   upcoming.current=tour
   setGeni(false);setPlan(false);setRequest(null)
   const id=start==='agents'?(mode==='offline'?'release':'store'):start==='inbox'?(mode==='daily'?'ship':'launch'):null
-  go(start,id,start==='meetings'?{scope:'all',calMode:'week',day:0}:start==='tasks'?{taskTab:'all',host:'all',taskQuery:''}:{})
+  go(start,id,start==='tasks'?{taskTab:'all',host:'all',taskQuery:''}:{})
  },[tour])
  useEffect(()=>{
   if(active)onPage(v.page)
@@ -130,7 +142,7 @@ function Workspace({s,change,device,mode,tour,run,setActive,active,theme,setThem
   return()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',stop);window.removeEventListener('pointercancel',stop)}
  },[drag,width])
  const phoneOffline=mobile&&!s.live.phone
- const ctx={s,v,change,navigate,go,select,show,close,dialog,geni,setGeni,ask,request,setRequest,notify,device,mobile,narrow,small,width,remain,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
+ const ctx={s,v,change,pins,setPins,navigate,go,select,show,close,dialog,geni,setGeni,ask,request,setRequest,notify,device,mobile,narrow,small,width,remain,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
  const App={today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
  return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain<925?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
  {phoneOffline&&<div className="offline-screen"><I n="offline" s={28}/><h2>Phone offline</h2><p>Reconnect to see updates or control a session. Your computers keep running.</p><button className="btn primary" onClick={()=>change(d=>{d.live.phone=true})}>Reconnect phone</button></div>}
@@ -153,6 +165,8 @@ function Preview(){
  const [mode,setMode]=useState(modeStart), [key,setKey]=useState(0)
  const [layout,layoutTo]=useState(['both','two-devices'].includes(initial)?'both':initial==='phone'?'phone':['both','phone'].includes(query.get('view'))?query.get('view'):matchMedia('(max-width: 640px)').matches?'phone':'desk')
  const [active,setActive]=useState(layout==='phone'?'phone':'desk')
+ const [pins,setPins]=useState(loadPins)
+ useEffect(()=>savePreference('projects',pins),[pins])
  const [sample,setS]=useState(()=>seed(modeStart))
  const s=React.useMemo(()=>agentView(sample),[sample])
  const [theme,setTheme]=useState(query.get('theme')==='light'?'light':'dark')
@@ -182,7 +196,7 @@ function Preview(){
   change(d=>{
    const t=d.tasks.find(t=>t.id===id);if(!t)return
    const log=t.log||[]
-   const root=d.sessions.find(a=>a.id===t.agent)?.tabs[0]
+   const root=agentPane(d.sessions.find(a=>a.id===t.agent))
    if(root)root.log=[...root.log.slice(-99),{cmd:text,lines:[],job}]
    updateTask(d,id,{log:[...log,{by:'me',text}],status:'working',choices:null,progress:'Checking the details…',job})
   })
@@ -190,7 +204,7 @@ function Preview(){
    const t=d.tasks.find(t=>t.id===id);if(t?.job!==job||t.status!=='working')return
    if(!d.live[t.host]){updateTask(d,id,{status:'waiting',job:null,progress:null});return}
    const body=answer||(id==='review'&&text==='Returning users'?'I’d lead with “Pick up where you left off” and show the last project.':id==='review'?'I’d lead with “Start your first project”. It gives new visitors a clear next step.':id==='export'?'I checked the three example exports again. All 18 tests passed. The patch is ready to inspect in Storefront.':'I added your request to the working notes for “'+t.title+'”. The draft is ready to review. Nothing was sent.')
-   const echo=d.sessions.find(a=>a.id===t.agent)?.tabs[0].log.find(line=>line.job===job)
+   const echo=agentPane(d.sessions.find(a=>a.id===t.agent))?.log.find(line=>line.job===job)
    if(echo)echo.lines=[body]
    updateTask(d,id,{status:'ready',job:null,progress:null,log:[...t.log,{by:'agent',text:body}]})
   }),2600)
@@ -208,7 +222,7 @@ function Preview(){
   if(typeof view==='string')setLayout(view)
   else if(next==='phone')setLayout(matchMedia('(max-width: 700px)').matches?'phone':'both')
   else if(step==='phone'&&layout==='both')setLayout('desk')
-  if(scenario||guide||mode==='setup'&&!Object.values(s.bindings).some(a=>a.mail||a.cal))reset(scenario||'daily',next)
+  if(scenario||guide||mode==='setup'&&!Object.values(s.bindings).some(a=>Object.values(a).some(Boolean)))reset(scenario||'daily',next)
   else {setStep(next);setTour({step:next})}
  }
  function onPage(page){
@@ -233,14 +247,14 @@ function Preview(){
   return()=>window.removeEventListener('hashchange',openLink)
  },[])
  useEffect(()=>{
-  if(mode==='setup'&&Object.values(s.bindings).some(b=>b.mail||b.cal))setMode('daily')
+  if(mode==='setup'&&Object.values(s.bindings).some(b=>Object.values(b).some(Boolean)))setMode('daily')
  },[mode,s.bindings])
  return <div className={'preview '+layout+'-view '+(full&&!guide?'fullscreen':'')}>
  <PreviewBar {...{step,jump,layout,setLayout,mode,reset,theme,setTheme,guide,setGuide,setFull}}/>
  <div className="devices-preview" hidden={guide} inert={guide?true:undefined}>
  {['desk','phone'].map(device=><div key={device} className={'frame frame-'+device}>
  {device==='phone'&&<div className="phone-status"><b>9:15</b><span/><svg viewBox="0 0 54 14" width="54" height="14" aria-hidden="true"><path fill="currentColor" d="M1 12V9h2v3zm4 0V7h2v5zm4 0V5h2v7zm4 0V2h2v10zM18 5q7-6 14 0l-7 7zM36 4h13v6H36zM52 5h2v4h-2z"/><rect x="34.5" y="2.5" width="17" height="9" rx="2" stroke="currentColor" fill="none"/></svg></div>}
- <Workspace {...{s,change,mode,device,run,theme,setTheme,setActive,tour,onPage}} active={!guide&&device===active} key={key} />
+ <Workspace {...{s,change,pins,setPins,mode,device,run,theme,setTheme,setActive,tour,onPage}} active={!guide&&device===active} key={key} />
  </div>)}
  </div>
  <footer className="previewfoot" hidden={guide}><span>Togle Astra · Interactive prototype</span><span><span className="swipe">Swipe between devices · </span>Sample data · Nothing is sent or run</span><button onClick={()=>setGuide(true)}>Explore the research <I n="arrowNE" s={13}/></button></footer>

@@ -1,0 +1,102 @@
+.rail .compact-create,.slim .rail .explorer{display:none}
+.slim .rail .compact-create{display:flex}
+.rail .session-tree{overflow-x:hidden}
+.session-tree .explorer section+section{margin-top:5px}
+.explorer{--indent:13px;--hit:29px;font-size:12px}
+.explorer.roomy{--indent:15px;--hit:36px;font-size:13px;padding:7px}
+.explorer .row{gap:2px}
+.explorer .branches{margin-left:var(--indent);padding-left:2px;border-left:1px solid var(--line)}
+.explorer button{justify-content:flex-start;gap:5px;text-align:left}
+.explorer button[data-main]{min-height:var(--hit);padding:0 4px}
+.explorer .tree-machine button[data-main]{gap:6px;padding-left:5px}
+.explorer .tree-folder button[data-main]{color:var(--muted);font-size:inherit}
+.tree-folder.pinned button[data-main]{color:var(--body);font-weight:550}
+.tree-folder.pinned button[data-main] svg:nth-child(2){color:var(--accent);fill:var(--tint)}
+.explorer .tree-folder .btn,.explorer .tree-machine .btn{justify-content:center}
+.explorer .tree-session{padding:0;gap:0;min-height:var(--hit);border-radius:6px;font-size:inherit}
+.explorer .tree-session button{font-size:inherit}
+.explorer .tree-session button:first-child{width:17px;min-height:var(--hit);justify-content:center}
+.explorer .tree-session button:nth-child(2){padding-right:6px}
+.explorer .tree-session button:hover{background:transparent}
+.explorer .tree-session:hover,.tree-tab:hover{background:var(--raised)}
+.explorer .tree-session.selected,.tree-tab.active{color:var(--accent);background:var(--picked)}
+.tree-tab{padding:0 8px!important;width:100%;font-size:inherit;color:var(--muted)}
+.tree-tab small{color:var(--accent);font-size:10px;margin-left:auto}
+.tree-tab svg,.explorer .tree-session button:first-child{color:var(--muted)}
+.starters{display:flex;flex:none;align-items:center}
+.starters button,.explorer .starters button{width:31px;height:31px;justify-content:center;color:var(--muted);border-radius:6px}
+.compact .starters button{width:24px;height:26px}
+.starters button:hover,.starters button:focus-visible{background:var(--strong);color:var(--ink)}
+.explorer.compact .pin-recent{opacity:0}
+.explorer .tree-folder:hover .pin-recent,.explorer .tree-folder:focus-within .pin-recent{opacity:1}
+.roomy .tree-machine button[data-main]{font-size:14px}
+.roomy .tree-session button:first-child{width:27px}
+.roomy .tree-tab small{font-size:11px}
+.narrow .roomy{--hit:41px;--indent:16px;padding-inline:12px;font-size:14px}
+.narrow .starters button{width:37px;height:38px}
+.narrow .roomy .tree-session button:first-child{width:34px}
+.narrow .starters button>*{width:18px;height:18px}
+.terminaltool .btn.type-switch{font-size:11.5px;color:var(--accent);gap:5px;padding:0 9px;border-right:1px solid var(--line);border-radius:0;height:100%}
+.terminaltool .btn.type-switch:hover{background:var(--picked)}
+@container detail (max-width:640px){
+ .terminaltool .type-switch span{display:none}
+ .terminaltool .btn.type-switch{padding-inline:6px}
+}
+.folder-entry{padding:10px 12px;background:var(--field);border:1px solid var(--line);border-radius:10px}
+.folder-entry.selected{border-color:var(--accent)}
+.folder-entry b{font-size:13px}
+.folder-entry .row+.row{margin-top:5px}
+.folder-entry select,.pin-input select{width:auto}
+.pin-input{margin:7px 0;flex-wrap:wrap}
+.pin-input input{flex:1;min-width:110px}
+.narrow .pin-input input{flex-basis:100%}
+.session-type .reviewbox{overflow-wrap:anywhere}
+
+.inbox-filters.row{gap:1px}
+.inbox-filters .choice{font-size:12px;gap:4px;min-width:0;padding-inline:4px;white-space:nowrap}
+.inbox-filters .choice>svg:first-child{display:none}
+.inbox-filters .choice>span{overflow:hidden;text-overflow:ellipsis}
+.inbox-filters .btn.icon-only{width:28px}
+.channel{display:flex;margin-top:4px}
+.thread-row .rowmeta .source-name{gap:4px;color:var(--muted)}
+.thread-row .rowmeta{flex-wrap:wrap;gap:7px}
+
+.agent-plan{margin-block:12px 5px}
+.agent-plan .field{gap:6px}
+.chosen-agent select{min-width:0;flex:1}
+.service-list{padding:6px 11px;margin:12px 0;background:var(--field);border:1px solid var(--line);border-radius:10px}
+.service-list>div+div{border-top:1px solid var(--line)}
+.service-list label{cursor:pointer;min-height:40px;font-size:13px;gap:8px}
+.service-list input{accent-color:var(--btn);width:15px;height:15px;flex:none}
+.service-list label small{flex:1;text-align:right;font-size:11px}
+.service-list .btn{margin:0 0 8px}
+.service-group,.g-route button.service-group{width:100%;display:flex;align-items:center;text-align:left;gap:10px;padding:11px 8px;margin:4px 0;font-size:13px}
+.service-group small{display:block;color:var(--muted);font-size:12px;margin-top:4px}
+.tool-settings summary{cursor:pointer;color:var(--muted);font-size:13px;padding:8px}
+.tool-settings summary:hover{color:var(--accent)}
+.settings-rows .identity small{overflow-wrap:anywhere}
+
+.termfoot button.ask-master{font-size:12px;color:var(--accent);font-weight:580;min-height:21px}
+.session-choice.seg button{flex:1;justify-content:center}
+.session-choice.seg button span{display:inline}
+.prompt>span{min-width:0;max-width:42%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.narrow .session-choice.seg button{padding-inline:5px;font-size:12px}
+.narrow .session-choice.seg button svg{display:none}
+.narrow .terminaltool .termtab{padding-inline:3px}
+.narrow .termtab button{padding-inline:5px}
+.narrow .terminaltool{padding-right:4px;gap:2px}
+.narrow .terminaltool .btn.icon-only{width:31px}
+.narrow .sessioninfo .inline{white-space:nowrap}
+.explorer .tree-session.selected{background:var(--raised);color:var(--body)}
+.tree-tab.active{box-shadow:inset 2px 0 0 var(--accent)}
+.explorer .tree-machine .btn.icon-only{opacity:.76}
+.explorer .tree-machine .btn.icon-only:hover{opacity:1}
+
+.narrow .sessioninfo .type-switch{color:var(--accent);gap:5px;padding-inline:3px}
+.narrow .sessioninfo .type-switch span{display:inline;font-size:12px}
+.narrow .sessioninfo .type-switch+span.status{display:flex;margin-left:2px}
+@container detail (max-width:355px){
+ .narrow .sessioninfo .type-switch+span.status{display:none}
+}
+.session-tree>.row{position:sticky;top:-4px;z-index:1;background:var(--rail)}
+.session-tree>.row:has(+.explorer){padding-bottom:2px}

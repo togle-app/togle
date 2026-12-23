@@ -4,49 +4,73 @@ import {canAct,inspect,execute} from './mcp'
 import {selectedSources,SourceLinks} from './sources'
 import {accounts,people,visible,relative,niceDate,offsetDate,appointments,conflict,range,time,times,scheduleDefaults,uid} from './model'
 import {Week} from './week'
-import {AccountChoice,Connect} from './inbox'
-import {useDesk,MobileActions,Top,I,Choice,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
+import {savePreference} from './projects'
+import {Connect} from './inbox'
+import {useDesk,MobileActions,Top,I,Choice,Seg,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
 
 export function Meetings(){
- const {s,v,narrow,navigate,show,select,ask,remain,small}=useDesk()
+ const {s,v,narrow,navigate,show,device,ask,remain,small}=useDesk()
+ const [find,setFind]=useState(false)
+ const week=v.calMode==='week'
  const days=Array.from({length:7},(_,i)=>v.day-(((v.day+8)%7+7)%7)+i)
- const list=appointments(s).filter(e=>v.scope==='all'||e.account===v.scope)
- const rows=list.filter(e=>e.day===v.day)
- const e=rows.find(e=>e.id===v.eventId)||rows[0]
- const cal=Object.keys(s.access).filter(id=>s.access[id].cal&&(v.scope==='all'||v.scope===id))
+ const list=appointments(s).filter(e=>v.calScope==='all'||e.account===v.calScope)
+ const rows=list.filter(e=>week?days.includes(e.day):e.day===v.day)
+ const e=rows.find(e=>e.id===v.eventId)||rows.find(e=>e.day===v.day)||rows[0]
+ const cal=Object.keys(s.access).filter(id=>s.access[id].cal&&(v.calScope==='all'||v.calScope===id))
  React.useEffect(()=>{if(e?.id!==v.eventId)navigate({eventId:e?.id})},[e?.id,v.eventId])
- const changeDay=day=>navigate({day,eventId:null,detail:!narrow})
+ const changeDay=day=>navigate({day,eventId:null,eventOpen:false,detail:!narrow})
  function add(){
-  if(!cal.length)return ask('Find an agent for my calendar',{intent:'connect',feature:'cal',account:v.scope==='all'?null:v.scope,resume:'schedule'})
+  if(!cal.length)return ask('Find an agent for my calendar',{intent:'connect',feature:'cal',account:v.calScope==='all'?null:v.calScope,resume:'schedule'})
   const draft={...scheduleDefaults(),title:'',guests:[],account:cal[0],day:Math.max(0,v.day)}
   draft.at=times(s,draft.day,30,null,[]).find(x=>!x.reason&&x.at>=600)?.at||840
   show('invite',{event:draft,more:true})
  }
- const trouble=Object.keys(accounts).map(id=>inspect(s,id,'cal')).filter(r=>r.id&&r.issue&&(v.scope==='all'||v.scope===r.account))
- const wide=!narrow&&remain-(small?62:228)>=745
- if(wide&&v.calMode==='week'&&cal.length)return <Week {...{days,changeDay,add,cal,trouble}} rows={list}/>
- return <>
+ const trouble=Object.keys(accounts).map(id=>inspect(s,id,'cal')).filter(r=>r.id&&r.issue&&(v.calScope==='all'||v.calScope===r.account))
+ const wide=!narrow&&remain-(small?62:246)>=745
+ const grid=wide&&week&&cal.length>0
+ function changeView(calMode,day=v.day){
+  savePreference('calendar.'+device,calMode)
+  setFind(false)
+  navigate({day,calMode,eventOpen:false,detail:!narrow})
+ }
+ function findTime(){
+  if(grid){
+   navigate({eventOpen:false})
+   setFind(!find||v.eventOpen)
+  }else ask(cal[0]==='work'?'Find a time with Maya and Leo':'Find a time with Avery',{intent:'schedule',account:cal[0],hint:{guests:cal[0]==='work'?['maya','leo']:['avery']}})
+ }
+ const choose=<Choice label="Calendar account" options={[['all','All accounts'],['work','Work'],['personal','Personal']]} value={v.calScope} set={calScope=>{navigate({calScope,eventOpen:false,eventId:null,detail:!narrow});setFind(false)}}/>
+ return <section className="calendar-page grow">
+ {(!narrow||!v.detail)&&<header className="calendar-header">
+ <div className="row"><h1>Calendar</h1>{!narrow&&choose}<span className="grow"/>
+ {!narrow&&cal.length>0&&<Btn kind={grid&&find&&!v.eventOpen?'soft':'outline'} onClick={findTime}><Orb s={18}/>Find a time</Btn>}
+ <Btn icon="sliders" label="Calendar settings" onClick={()=>show('settings')}/>
+ <Btn icon="plus" label="New meeting" kind="primary" onClick={add}/><MobileActions/></div>
+ <div className="row">{narrow&&choose}<Seg label="Calendar view" value={v.calMode} options={[['agenda','Agenda'],['week','Week']]} set={mode=>changeView(mode)}/></div>
+ </header>}
+ {grid?<Week {...{days,changeDay,cal,trouble,setFind}} find={find&&!v.eventOpen} openDay={day=>changeView('agenda',day)} rows={list}>
+ {v.eventOpen&&e&&<section className="detail week-detail"><Meeting key={e.id} event={e} onClose={()=>{navigate({eventOpen:false});setFind(false)}}/></section>}
+ </Week>:<div className="calendar-body grow">
  <section className="listcol agenda">
- <header className="listhead">
-  <div className="row"><h1 className="grow">Calendar</h1>{wide&&cal.length>0&&<Btn kind="quiet" onClick={()=>navigate({calMode:'week'})}>Week</Btn>}<Btn icon="plus" label="New meeting" kind="soft" onClick={add}/><MobileActions/></div>
-  <div className="row"><AccountChoice kind="Calendar" onSelect={scope=>navigate({scope,eventId:null,detail:!narrow})}/><span className="grow"/><Btn icon="sliders" label="Calendar settings" onClick={()=>show('settings')}/></div>
- </header>
  <div className="scroller grow">
- {narrow&&cal.length>0&&<Btn kind="text" className="mobile-find" onClick={()=>ask(cal[0]==='work'?'Find a time with Maya and Leo':'Find a time with Avery',{intent:'schedule',account:cal[0],hint:{guests:cal[0]==='work'?['maya','leo']:['avery']}})}><Orb s={19}/>Find a time</Btn>}
  <div className="week"><div className="row"><b>{offsetDate(v.day).toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'})}</b><span className="grow"/><Btn kind="quiet" onClick={()=>changeDay(0)}>Today</Btn><Btn label="Previous week" icon="left" disabled={v.day<=-13} onClick={()=>changeDay(v.day-7)}/><Btn label="Next week" icon="right" disabled={v.day>20} onClick={()=>changeDay(v.day+7)}/></div>
- <div className="days">{days.map(day=><button title={niceDate(day)} key={day} onClick={()=>changeDay(day)} aria-pressed={day===v.day} className={day===v.day?'today':''}><small>{['Mo','Tu','We','Th','Fr','Sa','Su'][((day+8)%7+7)%7]}</small><b>{offsetDate(day).getUTCDate()}</b><i className={list.some(e=>e.day===day)?'has-day':''}/></button>)}</div></div>
+ {!week&&<div className="days">{days.map(day=><button title={niceDate(day)} key={day} onClick={()=>changeDay(day)} aria-pressed={day===v.day} className={day===v.day?'today':''}><small>{['Mo','Tu','We','Th','Fr','Sa','Su'][((day+8)%7+7)%7]}</small><b>{offsetDate(day).getUTCDate()}</b><i className={list.some(e=>e.day===day)?'has-day':''}/></button>)}</div>}
+ {week&&<small>{niceDate(days[0])} – {niceDate(days.at(-1))}</small>}</div>
  {trouble.map(r=><button className="warning box-link" key={r.account} onClick={()=>ask('Check my '+accounts[r.account].name+' calendar agent',{intent:'connect',feature:'cal',account:r.account,resume:'agenda'})}><I n="alert" s={16}/><span>{accounts[r.account].name} · {problem(r)}</span><I n="right" s={14}/></button>)}
- {cal.length===0?(narrow?<Connect kind="cal" account={v.scope}/>:<div className="empty-list">Choose a calendar agent</div>):<>
- <div className="sectionCap">{relative(v.day)} <span>{rows.length}</span></div>
- {rows.map(row=><button key={row.id} className={'eventrow '+(e?.id===row.id&&(!narrow||v.detail)?'selected':'')} onClick={()=>select('eventId',row.id)}>
+ {cal.length===0?(narrow?<Connect kind="cal" account={v.calScope}/>:<div className="empty-list">Choose a calendar agent</div>):<>
+ {narrow&&<Btn kind="text" className="mobile-find" onClick={findTime}><Orb s={19}/>Find a time</Btn>}
+ {rows.map((row,i)=><React.Fragment key={row.id}>
+ {rows[i-1]?.day!==row.day&&<div className="sectionCap">{relative(row.day)} <span>{rows.filter(r=>r.day===row.day).length}</span></div>}
+ <button className={'eventrow '+(e?.id===row.id&&(!narrow||v.detail)?'selected':'')} onClick={()=>navigate({eventId:row.id,day:row.day,detail:true,eventOpen:true})}>
  <time>{time(row.at).split(' ')[0]} <small>{time(row.at).split(' ')[1]}</small></time>
- <span className={'event-rule '+row.tag}/><span className="grow"><b>{row.title}</b><span className="row meta"><Badge id={row.account} short/>{row.duration} min</span>{row.invited&&<small className="green">Invite sent</small>}</span></button>)}
- {!rows.length&&<div className="empty-list"><b>No events {v.day===0?'today':'on this day'}</b><Btn kind="soft" onClick={add} icon="plus">New meeting</Btn></div>}</>}
+ <span className={'event-rule '+row.tag}/><span className="grow"><b>{row.title}</b><span className="row meta"><Badge id={row.account} short/>{row.duration} min</span>{row.invited&&<small className="green">Invite sent</small>}</span></button></React.Fragment>)}
+ {!rows.length&&<div className="empty-list"><b>No events {week?'this week':v.day===0?'today':'on this day'}</b><Btn kind="soft" onClick={add} icon="plus">New meeting</Btn></div>}</>}
  </div>
  <div className="listfoot"><button className="row" onClick={()=>ask('What’s on my calendar?',{intent:'agenda'})}><Orb s={20}/>Plan my day<span className="grow"/><I n="arrowNE" s={14}/></button></div>
  </section>
- <section className="detail">{e?<Meeting key={e.id} event={e}/>:<><Top>Calendar</Top>{cal.length?<Empty icon="calendar2" title={niceDate(v.day,true)} text="There’s nothing on this calendar for this day."><Btn kind="soft" onClick={add}>Plan a meeting</Btn></Empty>:<Connect kind="cal" account={v.scope}/>}</>}</section>
- </>
+ <section className="detail">{e?<Meeting key={e.id} event={e}/>:<><Top>Calendar</Top>{cal.length?<Empty icon="calendar2" title={niceDate(v.day,true)} text="There’s nothing on this calendar for this day."><Btn kind="soft" onClick={add}>Plan a meeting</Btn></Empty>:<Connect kind="cal" account={v.calScope}/>}</>}</section>
+ </div>}
+ </section>
 }
 export function briefFor(s,e,device){
  const extra=selectedSources(s,e,device)
@@ -54,7 +78,7 @@ export function briefFor(s,e,device){
  const text=[e.note,...extra.map(i=>i.page==='tasks'?i.title+' — '+i.text:i.text)].filter(Boolean).join(' ')
  return {mail,extra,text:text||'Check the attendee list, then agree on the next step.',ask:mail?.id==='launch'?'Who will verify the final export and sign off on the launch?':'What decision should everyone leave with?'}
 }
-function Meeting({event:e}){
+function Meeting({event:e,onClose}){
  const {s,change,show,go,ask,device,notify}=useDesk()
  const {text,mail,extra,ask:question}=briefFor(s,e,device)
  const prepared=!!s.briefs[e.id],live=s.call?.id===e.id,here=live&&s.call.device===device
@@ -67,7 +91,7 @@ function Meeting({event:e}){
   });notify('Sample recap ready')
  }
  return <>
- <Top><Badge id={e.account} short/><span className="grow"/>{!live&&<Btn icon="pencil" label="Edit meeting" onClick={()=>show('invite',{event:e,more:true})}>Edit</Btn>}<Btn icon="geniSpark" kind="soft" onClick={()=>ask('Prepare me for this meeting',{intent:'brief',eventId:e.id})}>Ask Geni</Btn></Top>
+ <Top><Badge id={e.account} short/><span className="grow"/>{!live&&<Btn icon="pencil" label="Edit meeting" onClick={()=>show('invite',{event:e,more:true})}>Edit</Btn>}<Btn icon="geniSpark" kind="soft" onClick={()=>ask('Prepare me for this meeting',{intent:'brief',eventId:e.id})}>Ask Geni</Btn>{onClose&&<Btn label="Close meeting" icon="smallX" onClick={onClose}/>}</Top>
  <div className="scroller grow"><article className="content meeting">
  <div className="row eventtitle"><div className="date-stamp"><small>{offsetDate(e.day).toLocaleDateString('en-US',{month:'short',timeZone:'UTC'})}</small><b>{offsetDate(e.day).getUTCDate()}</b></div>
  <div className="grow"><h1>{e.title}</h1><p className="muted">{niceDate(e.day,true)}</p></div></div>

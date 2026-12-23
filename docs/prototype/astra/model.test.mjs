@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {seed,primaryPages,appointments,availableMail,conflict,times,visible,stopSession,updateTask,startTask,scheduleDefaults} from './model.js'
-import {agentView,bind,briefReady,candidates,canAct,execute,inspect,repair,unbind} from './mcp.js'
+import {seed,agentPane,convertSession,prepareOutput,primaryPages,appointments,availableMail,conflict,times,visible,stopSession,updateTask,startTask,scheduleDefaults} from './model.js'
+import {accountAgents,agentView,bind,briefReady,candidates,canAct,execute,inspect,repair,unbind} from './mcp.js'
 import {attention,dependencies,releaseState,watchRelease,finishRelease,mailGroup} from './attention.js'
+import {canLaunch,calendarPreference,defaults,folderKey,fullPath,loadPins,openProject,projectTree,savePreference} from './projects.js'
 import {routeText} from './intents.js'
 
 test('first setup starts without email or calendar and leaves the shells usable',()=>{
@@ -104,9 +105,9 @@ test('setup and scheduling requests carry their scope through a review',()=>{
 test('Geni keeps mail and calendar assignments on the selected agents and hosts',()=>{
  const s=seed('setup')
  const sessions=structuredClone(s.sessions)
- assert.deepEqual(candidates(s,'work','mail').map(a=>a.id),['office','reader'])
+ assert.deepEqual(candidates(s,'work','mail').map(a=>a.id),['office','planner','reader'])
  assert.equal(bind(s,'work',{mail:'home'}),false)
- assert.equal(bind(s,'work',{mail:'office',cal:'office'}),false)
+ assert.equal(bind(s,'work',{mail:'office',cal:'reader'}),false)
  assert.deepEqual(availableMail(s),[])
  assert.equal(bind(s,'work',{mail:'office',cal:'planner'}),true)
  const view=agentView(s)
@@ -136,7 +137,7 @@ test('MCP actions require a live agent with the reviewed binding and the correct
 })
 
 test('a host outage or a changed profile never moves a request to a different agent',()=>{
- const s=seed()
+ const s=seed('split')
  const r=inspect(s,'work','cal')
  assert.equal(canAct(s,'work','cal','update',r.version),true)
  s.live.vps=false
@@ -217,7 +218,7 @@ test('a release check prepares an updated draft without sending or duplicating t
 })
 
 test('a release watch respects device access, reassignment, stopped checks and outages',()=>{
- const s=seed()
+ const s=seed('split')
  watchRelease(s,'phone')
  s.live.vps=false
  assert.equal(releaseState(s,'phone').watching,false)
@@ -242,7 +243,7 @@ test('a release watch respects device access, reassignment, stopped checks and o
 })
 
 test('device impact tracks the chosen MCP hosts, visible sessions and scheduled briefs',()=>{
- const s=seed()
+ const s=seed('split')
  const info=()=>dependencies(s,'vps','phone')
  assert.deepEqual(info().feeds.map(f=>f.kind),['cal'])
  assert.equal(info().active.length,2)
@@ -267,10 +268,156 @@ test('a reviewed calendar invitation resolves the matching inbox request exactly
  assert.ok(!execute(s,request))
  assert.equal(mailGroup(s,m,'phone'),'Waiting on others')
  assert.ok(!attention(s,'desk').some(r=>r.mail?.id==='launch'))
- assert.equal(s.agentRuns[0].agent,'planner')
+ assert.equal(s.agentRuns[0].agent,'office')
 })
 
 test('the sidebar and phone bar avoid duplicate terminal destinations',()=>{
  assert.deepEqual(primaryPages(false).map(([id])=>id),['today','tasks','inbox','meetings','devices'])
  assert.deepEqual(primaryPages(true).map(([id])=>id),['today','tasks','inbox','meetings'])
+})
+
+test('one verified profile can run four tools without touching terminal sessions',()=>{
+ for(const id of ['office','planner']){
+  const s=seed('setup')
+  const sessions=structuredClone(s.sessions)
+  assert.deepEqual(accountAgents(s,'work').map(a=>a.id),['office','planner'])
+  assert.deepEqual(agentView(s).inbox,[])
+  assert.equal(bind(s,'work',{mail:id,slack:id,jira:id,cal:id}),true)
+  const view=agentView(s)
+  assert.ok(view.events.length&&view.events.every(e=>e.via===id))
+  assert.deepEqual([...new Set(view.inbox.map(m=>m.kind||'mail'))],['mail','slack','jira'])
+  assert.deepEqual(view.inbox.slice(0,4).map(m=>m.id),['ship','launch','chat-launch','bug-218'])
+  assert.ok(view.inbox.every(m=>m.account==='work'&&m.via===id))
+  for(const [kind,action] of [['slack','post'],['jira','comment']]){
+   const m=view.inbox.find(m=>m.kind===kind)
+   const item={account:'work',id:'update',text:'Thanks',channel:m.channel}
+   const request={account:'work',kind,version:inspect(s,'work',kind).version,action,item,mailId:m.id}
+   assert.equal(execute(s,{...request,mailId:'ship'}),false)
+   assert.equal(execute(s,{...request,item:{...item,channel:'elsewhere'}}),false)
+   assert.equal(execute(s,{...request,action:'send'}),false)
+   assert.equal(execute(s,request),true)
+   assert.equal(s.agentRuns[0].agent,id)
+   assert.equal(s.agentRuns[0].thread,m.id)
+   assert.equal(mailGroup(s,m,'phone'),'Waiting on others')
+   unbind(s,'work',kind)
+   assert.equal(execute(s,request),false)
+   assert.ok(!agentView(s).inbox.some(t=>t.id===m.id))
+  }
+  assert.deepEqual(s.sessions,sessions)
+  assert.equal(s.sent.length,0)
+  assert.ok(briefReady(s,'work'))
+ }
+ assert.equal(routeText('Show my Slack messages').source,'slack')
+ assert.equal(routeText('What needs attention in Jira?').source,'jira')
+ assert.equal(routeText('Use one agent for email, Slack, Jira and calendar').feature,'both')
+})
+
+test('partial assignment, an offline host or a review for another profile never reroutes writes',()=>{
+ const s=seed()
+ const versions=structuredClone(s.bindings.work)
+ assert.equal(bind(s,'personal',{slack:'office'}),false)
+ assert.equal(bind(s,'work',{cal:'planner',jira:'reader'}),false)
+ assert.deepEqual(s.bindings.work,versions)
+ assert.ok(bind(s,'work',{jira:'planner'}))
+ assert.equal(canAct(s,'work','jira','comment',versions.jira.version),false)
+ s.live.pc=false
+ assert.deepEqual(agentView(s).inbox.map(m=>m.kind),['jira'])
+ assert.equal(appointments(s).length,0)
+})
+
+test('a pinned folder starts the requested local or remote session and honors phone control',()=>{
+ const s=seed()
+ assert.equal(folderKey(defaults[0]),folderKey({host:'pc',folder:'D:/Projects/STOREFRONT/'}))
+ assert.equal(fullPath('vps','/srv/billing'),'/srv/billing')
+ const pc=openProject(s,defaults[0],'shell','desk','one')
+ assert.deepEqual([pc.mode,pc.tabs[0].type,pc.tabs[0].cwd],['group','PowerShell','storefront'])
+ const vps=openProject(s,defaults[1],'Claude Code','phone','two')
+ assert.deepEqual(vps.tabs.map(p=>p.type),['Claude Code','zsh'])
+ assert.equal(vps.owner,'phone')
+ const tree=projectTree(defaults,s.sessions,'vps')
+ assert.deepEqual(tree[0].sessions.map(x=>x.id),['two','api'])
+ assert.equal(tree[0].pinned,true)
+ assert.ok(tree.every(g=>g.host==='vps'))
+ s.grants.vps.terminal=false
+ assert.equal(openProject(s,defaults[1],'shell','phone'),null)
+ s.live.vps=false
+ assert.equal(canLaunch(s,'vps','desk'),false)
+ assert.equal(openProject(s,defaults[1],'Codex','desk'),null)
+})
+
+test('conversion preserves all tabs, drafts, ports, split and task link, including after a handoff',()=>{
+ const s=seed()
+ const x=s.sessions.find(y=>y.id==='store')
+ const [cli,shell]=x.tabs
+ shell.log.push({cmd:'pwd',lines:['storefront']})
+ shell.port=3000
+ x.split='right'
+ x.side=shell.id
+ s.drafts['desk:store:root']='unfinished'
+ assert.equal(convertSession(s,x.id,'phone','group'),false)
+ assert.ok(convertSession(s,x.id,'desk','group'))
+ assert.deepEqual(x.tabs,[shell,cli])
+ assert.equal(agentPane(x),cli)
+ assert.equal(x.taskId,'export')
+ assert.equal(x.split,'right')
+ assert.equal(x.side,cli.id)
+ x.owner='phone'
+ assert.ok(convertSession(s,x.id,'phone','agent'))
+ assert.deepEqual(x.tabs,[cli,shell])
+ assert.equal(x.side,shell.id)
+ assert.equal(x.owner,'phone')
+ assert.equal(x.tabs[1].port,3000)
+ assert.equal(s.drafts['desk:store:root'],'unfinished')
+ const local=s.sessions.find(y=>y.id==='shell')
+ const root=local.tabs[0]
+ assert.ok(convertSession(s,'shell','desk','agent','Claude Code'))
+ assert.equal(local.tabs[1],root)
+ assert.equal(agentPane(local).type,'Claude Code')
+ assert.ok(convertSession(s,'shell','desk','group'))
+ assert.ok(convertSession(s,'shell','desk','agent'))
+ assert.equal(local.tabs.length,2)
+ assert.equal(local.tabs[1],root)
+})
+
+test('calendar choices are independent and pinned folders survive reopening the preview',()=>{
+ const old=Object.getOwnPropertyDescriptor(globalThis,'localStorage')
+ const prefs=new Map()
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:k=>prefs.get(k),setItem:(k,v)=>prefs.set(k,v)}})
+ try{
+  assert.equal(calendarPreference('desk'),'week')
+  assert.equal(calendarPreference('phone'),'agenda')
+  savePreference('calendar.desk','agenda')
+  savePreference('calendar.phone','week')
+  assert.equal(calendarPreference('desk'),'agenda')
+  assert.equal(calendarPreference('phone'),'week')
+  savePreference('projects',[defaults[1]])
+  assert.deepEqual(loadPins(),[defaults[1]])
+  savePreference('projects',[{}])
+  assert.deepEqual(loadPins(),defaults)
+ }finally{
+  if(old)Object.defineProperty(globalThis,'localStorage',old)
+  else delete globalThis.localStorage
+ }
+})
+
+test('only the input owner can add output to the master prompt and it stays a draft',()=>{
+ const s=seed()
+ const x=s.sessions.find(y=>y.id==='store')
+ x.tabs[1].log.push({cmd:'cargo test',lines:['18 passed']})
+ s.drafts['desk:store:root']='Please check this.'
+ assert.equal(prepareOutput(s,'store','shell','phone'),false)
+ assert.ok(prepareOutput(s,'store','shell','desk'))
+ assert.match(s.drafts['desk:store:root'],/^Please check this.*cargo test.*18 passed/)
+ assert.deepEqual(agentPane(x).log,[])
+ assert.ok(convertSession(s,'store','desk','group'))
+ assert.equal(prepareOutput(s,'store','shell','desk'),false)
+})
+
+test('one disconnected Work profile creates one warning for all its tools',()=>{
+ const s=seed()
+ s.live.pc=false
+ const work=attention(s,'desk').filter(row=>row.route?.account==='work')
+ assert.equal(work.length,1)
+ assert.deepEqual(work[0].route.kinds,['mail','slack','jira','cal'])
+ assert.deepEqual(agentView(s).inbox,[])
 })

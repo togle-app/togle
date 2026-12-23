@@ -110,7 +110,7 @@ function Task({t,rows}){
  </Top>
  <div className="scroller grow" ref={scroll}><article className="content conversation">
  <h1>{t.title}</h1><p className="bodytext">{t.prompt}</p>
- <div className="row wrap"><Status value={t.status}/><span className="muted">·</span><span className="meta">{t.time==='now'?'Updated now':'Updated '+t.time+' ago'}</span>{t.link&&s.access[t.account].mail&&<Btn kind="quiet" icon="mail" onClick={()=>go('inbox',t.link)}>Email</Btn>}{t.meeting&&s.access[t.account].cal&&<Btn kind="quiet" icon="calendar2" onClick={()=>go('meetings',t.meeting)}>Meeting</Btn>}</div>
+ <div className="row wrap"><Status value={t.status}/><span className="muted">·</span><span className="meta">{t.time==='now'?'Updated now':'Updated '+t.time+' ago'}</span>{t.link&&s.inbox.some(m=>m.id===t.link&&m.account===t.account)&&<Btn kind="quiet" icon="link" onClick={()=>go('inbox',t.link)}>Source</Btn>}{t.meeting&&s.access[t.account].cal&&<Btn kind="quiet" icon="calendar2" onClick={()=>go('meetings',t.meeting)}>Meeting</Btn>}</div>
  {session&&<button className="steps" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}><I n={expanded?'chevron':'right'} s={14}/>Earlier steps</button>}
  {expanded&&<div className="steps-detail"><p>Opened the {session.project} project on {hosts[t.host].name}.</p><p>{t.id==='export'?'Checked three time zones and ran the export tests.':'Checked the task description and project context.'}</p></div>}
  {t.answer&&<div className="bubble">{t.answer}{t.result&&<ul>{t.result.map(line=><li key={line}>{line}</li>)}</ul>}</div>}
