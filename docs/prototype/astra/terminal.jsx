@@ -116,7 +116,7 @@ function Terminal({x,status}){
  </Top>
  {!writer&&<div className="terminal-alert row"><I n={!online?'offline':'lock'}/><div className="grow">{!online?'Offline · Last screen only.':'Read only · Terminal input is off.'}</div><Btn kind="text" onClick={()=>show('settings',{tab:'devices',host:x.host})}>Devices</Btn></div>}
  <div className="terminaltool row">
- <div ref={tabBar} className="termtabs grow">{x.tabs.map((t,i)=><div key={t.id} className={'termtab row '+(selected.id===t.id?'active':'')}><button aria-pressed={selected.id===t.id} title={t.profile||fullPath(x.host,t.cwd)} onClick={()=>choose(t.id)}><ToolMark name={t.type} s={14}/>{tabName(x,t)}{task&&agent===t&&<small className="master-badge">Master</small>}</button>{i>0&&!isAI(t.type)&&writer&&<button aria-label={'Close shell '+i} onClick={()=>remove(t.id)}><I n="smallX" s={13}/></button>}</div>)}</div>
+ <div ref={tabBar} className="termtabs grow">{x.tabs.map((t,i)=><div key={t.id} className={'termtab row '+(selected.id===t.id?'active':'')}><button aria-pressed={selected.id===t.id} title={t.profile||fullPath(x.host,t.cwd)} onClick={()=>choose(t.id)}><ToolMark name={t.type} s={14}/>{tabName(x,t)}</button>{i>0&&!isAI(t.type)&&writer&&<button aria-label={'Close shell '+i} onClick={()=>remove(t.id)}><I n="smallX" s={13}/></button>}</div>)}</div>
  <Btn icon="plus" label="New shell tab" onClick={()=>add()} disabled={!writer}/>
  {canSplit&&<><Btn icon="split" label="Split right" kind={split==='right'?'soft':''} onClick={()=>toggleSplit('right')} disabled={!writer}/><Btn icon="splitDown" label="Split down" kind={split==='down'?'soft':''} onClick={()=>toggleSplit('down')} disabled={!writer}/></>}
  <Btn icon="search" label="Find in terminal" onClick={()=>{setFind(!find);setTerm('')}}/>

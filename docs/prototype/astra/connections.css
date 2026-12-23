@@ -86,7 +86,6 @@
 .sessiontop .task-link .btn.icon-only{border-radius:0 8px 8px 0;width:27px;padding:0}
 .sessiontop .headtitle .inline{min-width:fit-content}
 .terminal-detail .termtab button:first-child{gap:7px}
-.master-badge{font:550 10px/1.5 var(--font,sans-serif);background:var(--tint);padding:1px 6px;border-radius:5px;color:var(--accent)}
 .modal.group-start{max-width:412px}
 .modal.group-start .session-choice{margin-bottom:0}
 .group-location{font-size:12.5px;font-weight:480;color:var(--muted);gap:6px;white-space:nowrap}
@@ -129,9 +128,7 @@
 .narrow .sessiontop .mobile-geni{width:32px;height:34px}
 .narrow .sessiontop .task-link .optional{display:none}
 .narrow .sessiontop .task-link .btn:has(.optional){width:34px;padding:0;gap:0}
-.narrow .termtab .master-badge{font-size:10px}
 @container detail (max-width:345px){
  .sessiontop .headtitle .meta{max-width:100%;overflow:hidden}
  .sessiontop .headtitle .meta svg{display:none}
- .master-badge{display:none}
 }
