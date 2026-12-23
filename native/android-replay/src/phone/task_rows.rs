@@ -244,6 +244,7 @@ mod tests {
         .unwrap();
         let local = [PersonalTask {
             id: 1,
+            expo_id: None,
             title: "Local release".into(),
             done: false,
             link: None,

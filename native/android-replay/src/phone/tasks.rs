@@ -14,6 +14,8 @@ mod links;
 mod scheduled;
 #[path = "task_shared.rs"]
 mod shared;
+#[path = "task_transfer.rs"]
+mod transfer;
 pub(super) use links::{LinkedTask, SessionAction, link_label, select_review, session_action};
 #[path = "task_filters.rs"]
 mod filters;
@@ -40,6 +42,8 @@ pub(super) struct SessionLink {
 #[derive(Clone, Deserialize, Serialize)]
 struct PersonalTask {
     id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expo_id: Option<String>,
     title: String,
     done: bool,
     link: Option<SessionLink>,
@@ -64,6 +68,7 @@ impl AccountTasks {
             0,
             PersonalTask {
                 id,
+                expo_id: None,
                 title,
                 done,
                 link,
@@ -81,6 +86,8 @@ struct StoredTasks {
 pub(super) struct PersonalTasks {
     scope: [String; 2],
     data: Option<StoredTasks>,
+    // Never serialize a pending transfer or put its private key in egui state.
+    transfer: Option<transfer::Transfer>,
     error: Option<&'static str>,
 }
 
@@ -96,11 +103,13 @@ impl PersonalTasks {
         Self {
             scope: [service, user],
             data: None,
+            transfer: None,
             error: None,
         }
     }
 
     pub(super) fn load(&mut self, stored: Option<&str>) {
+        self.transfer = None;
         self.data = match stored {
             Some(json) => serde_json::from_str::<StoredTasks>(json)
                 .ok()
@@ -114,6 +123,7 @@ impl PersonalTasks {
     }
 
     pub(super) fn read_failed(&mut self) {
+        self.transfer = None;
         self.data = None;
         self.error = Some("Could not read your tasks on this phone.");
     }
@@ -291,6 +301,7 @@ impl PersonalTasks {
     }
 
     pub(super) fn import_failed(&mut self) {
+        self.transfer = None;
         self.data = None;
         self.error = Some("Could not import tasks from the previous Togle app.");
     }
@@ -328,7 +339,7 @@ fn expo_tasks(items: Vec<ExpoTask>) -> Option<Vec<PersonalTask>> {
         .into_iter()
         .enumerate()
         .map(|(index, task)| {
-            if !ids.insert(task.id) || task.title.trim().is_empty() {
+            if !ids.insert(task.id.clone()) || task.title.trim().is_empty() {
                 return None;
             }
             let link = match task.session {
@@ -346,6 +357,7 @@ fn expo_tasks(items: Vec<ExpoTask>) -> Option<Vec<PersonalTask>> {
             };
             Some(PersonalTask {
                 id: index as u64 + 1,
+                expo_id: Some(task.id),
                 title: task.title,
                 done: task.done,
                 link,
@@ -630,8 +642,10 @@ pub(super) fn schedule_saved(ctx: &egui::Context, personal: Option<&PersonalTask
 }
 
 pub(super) fn has_input(ctx: &egui::Context, personal: Option<&PersonalTasks>) -> bool {
-    ctx.data(|data| data.get_temp::<TaskList>(view_id(personal)))
-        .is_some_and(|view| !view.draft.is_empty() || view.editing() || view.linked.is_some())
+    personal.is_some_and(|tasks| tasks.transfer.is_some())
+        || ctx
+            .data(|data| data.get_temp::<TaskList>(view_id(personal)))
+            .is_some_and(|view| !view.draft.is_empty() || view.editing() || view.linked.is_some())
 }
 
 pub(super) fn show<'a>(
@@ -901,6 +915,10 @@ impl TaskList {
             self.searching = false;
             self.query.clear();
             self.schedules.propose(None, self.draft.trim().to_owned());
+        }
+        if personal.available() && add("Import phone tasks", ButtonStyle::Secondary) {
+            self.options = false;
+            personal.transfer = Some(transfer::Transfer::default());
         }
         if !personal.items().is_empty() && add("Clear list", ButtonStyle::Link) {
             self.confirm_clear = true;

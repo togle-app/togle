@@ -2,6 +2,7 @@ import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from
 import {
   ActivityIndicator,
   Alert,
+  Clipboard,
   Keyboard,
   Pressable,
   StyleSheet,
@@ -10,7 +11,9 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { deviceStore } from './account';
+import { deviceStore, tokenFor } from './account';
+import { config } from './config.generated';
+import { taskRequest } from './task-transfer';
 import {remoteTaskKey} from '../../src/shared/reach';
 import type {TodoItem} from '../../src/shared/todo';
 import type {TaskRecord, TaskRow} from '../../src/shared/task-list';
@@ -137,6 +140,45 @@ export function Todo({actions,userId,onOpen,active=true,devices=[],connection,on
       workId:'phone/'+item.id,line,text:item.title,done:item.done,task:item.session,
     }] : []));
   },[items,onAssignments]);
+
+  async function transferTasks() {
+    showOptions(false);
+    const snapshot = latest.current;
+    const unchanged = () => latest.current === snapshot && !writing.current && !failedWrite;
+    const retry = () => Alert.alert('Try again', 'Check your account and wait for your tasks to finish saving.');
+    if (!snapshot?.length || !unchanged()) return retry();
+    try {
+      const request = taskRequest(await Clipboard.getString(), config, userId);
+      if (!request) {
+        Alert.alert('Copy a transfer request first', 'Sign in to the same account in Togle Native. In Tasks, open Task options, then Import phone tasks and copy a new request.');
+        return;
+      }
+      if (!unchanged()) return retry();
+      Alert.alert(
+        'Copy ' + snapshot.length + (snapshot.length === 1 ? ' personal task?' : ' personal tasks?'),
+        'Only continue if Togle Native shows ' + request.code + '. An encrypted copy of your task titles, completion and session links will go on the clipboard. Your list stays here.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Copy encrypted tasks', onPress: async () => {
+            try {
+              if (!await tokenFor(userId) || !unchanged()) return retry();
+              const encrypted = request.encrypt(snapshot);
+              if (!encrypted) {
+                Alert.alert('Could not copy tasks', 'The request expired or the list is too large to transfer.');
+                return;
+              }
+              Clipboard.setString(encrypted);
+              Alert.alert('Encrypted copy ready', 'Go back to Togle Native and tap Paste encrypted tasks.');
+            } catch {
+              Alert.alert('Could not copy tasks', 'Copy a new request and try again.');
+            }
+          } },
+        ],
+      );
+    } catch {
+      Alert.alert('Could not read the transfer request', 'Allow pasting from Togle Native and try again.');
+    }
+  }
 
   function addTitle(value: string, session?:string) {
     const title = value.trim();
@@ -285,6 +327,7 @@ export function Todo({actions,userId,onOpen,active=true,devices=[],connection,on
         showOptions(false);
         feed.schedule(draft.trim());
       }}/>
+      {!!items?.length && <Button title="Transfer to Togle Native" onPress={transferTasks}/>}
       {tools}
       <Button title="Cancel" link onPress={()=>showOptions(false)}/>
     </Sheet>

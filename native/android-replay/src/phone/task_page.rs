@@ -112,6 +112,9 @@ impl Phone {
     }
 
     fn show_task_list(&mut self, ui: &mut egui::Ui) {
+        if self.show_task_transfer(ui) {
+            return;
+        }
         self.task_feeds
             .roles(|device| self.agents.is_server(device));
         let vault = Vault::new(self.store.clone());

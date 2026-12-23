@@ -1,10 +1,18 @@
 import React from 'react';
-import { Alert, Text, TextInput } from 'react-native';
+import { Alert, Clipboard, Text, TextInput } from 'react-native';
 import Renderer from 'react-test-renderer';
+import { Buffer } from 'buffer';
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { taskRequest } from '../src/task-transfer';
 import { Todo } from '../src/Todo';
 
 const mockStore = { read: jest.fn(), write: jest.fn() };
-jest.mock('../src/account', () => ({ deviceStore: () => mockStore }));
+const mockToken = jest.fn();
+jest.mock('../src/account', () => ({ deviceStore: () => mockStore, tokenFor: () => mockToken() }));
+jest.mock('../src/config.generated', () => ({
+  config: {channel: 'dev', accountUrl: 'https://account.invalid/', relay: 'wss://relay.invalid/v1'},
+}));
 
 type Item = { id: string; title: string; done: boolean };
 
@@ -49,6 +57,75 @@ async function show() {
 beforeEach(() => {
   mockStore.read.mockReset();
   mockStore.write.mockReset();
+});
+
+function transferRequest(user: string, until: number) {
+  const {publicKey} = ml_kem768.keygen(new Uint8Array(64).fill(42));
+  const header = 'togle-task-request:v1:' + until + ':' + Buffer.from(publicKey).toString('base64');
+  const data = header + '\0native-dev|https://account.invalid|wss://relay.invalid/v1\0' + user;
+  return header + ':' + Buffer.from(sha256(Buffer.from(data))).toString('hex');
+}
+
+test('the phone export matches the Rust fixture and excludes new fields, other accounts and stale requests', () => {
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1700000000000);
+  // Deterministic test-only bytes for native/android-replay/src/phone/task_transfer_fixture.txt.
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', {configurable:true, value: {
+    getRandomValues: (bytes: Uint8Array) => bytes.fill(7),
+  }});
+  try {
+    const service = {channel:'dev', accountUrl:'https://account.invalid/', relay:'wss://relay.invalid/v1'};
+    const text = transferRequest('user-a', 1700000600000);
+    const request = taskRequest(text, service, 'user-a')!;
+    expect(request.code).toBe('D913 BF1A');
+    expect(taskRequest(text, service, 'user-b')).toBeUndefined();
+    expect(taskRequest(text, {...service, channel:'beta'}, 'user-a')).toBeUndefined();
+    expect(taskRequest(text, {...service, relay:'other'}, 'user-a')).toBeUndefined();
+    expect(taskRequest(text + ':extra', service, 'user-a')).toBeUndefined();
+    const items = [
+      {id:'a',title:'Review 📱',done:false,session:'remote:device:session:7',token:'must-never-cross'},
+      {id:'b',title:'Confirm',done:true},
+    ];
+    const copy = request.encrypt(items)!;
+    expect(Buffer.from(sha256(Buffer.from(copy))).toString('hex')).toBe(
+      'e2a2bb11dbf80ca6819e30b0cc6d7a826ea61fc23eee01ef4f50ca9a921107f1',
+    );
+    expect(request.encrypt([{...items[0], title:'x'.repeat(128 * 1024)}])).toBeUndefined();
+    clock.mockReturnValue(1700000600000);
+    expect(taskRequest(text, service, 'user-a')).toBeUndefined();
+    expect(request.encrypt(items)).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+    if (original) Object.defineProperty(globalThis, 'crypto', original);
+    else Reflect.deleteProperty(globalThis, 'crypto');
+  }
+});
+
+test('transfer reads only on request and rechecks the account before writing to the clipboard', async () => {
+  mockStore.read.mockResolvedValue([{id:'one', title:'Private title', done:false}]);
+  const read = jest.spyOn(Clipboard, 'getString').mockResolvedValue(transferRequest('account', Date.now() + 300000));
+  const copy = jest.spyOn(Clipboard, 'setString').mockImplementation(() => {});
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const {tree, press} = await show();
+  try {
+    await press('Task options');
+    expect(read).not.toHaveBeenCalled();
+    await press('Transfer to Togle Native');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(copy).not.toHaveBeenCalled();
+    const accept = alert.mock.calls[0][2]?.find(button => button.text === 'Copy encrypted tasks');
+    expect(accept).toBeDefined();
+    mockToken.mockResolvedValue(undefined);
+    await Renderer.act(async () => { await accept?.onPress?.(); });
+    expect(mockToken).toHaveBeenCalledTimes(1);
+    expect(copy).not.toHaveBeenCalled();
+    expect(mockStore.write).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    copy.mockRestore();
+    alert.mockRestore();
+    await Renderer.act(() => tree.unmount());
+  }
 });
 
 test('search, filters and folding leave the local list and the task draft alone', async () => {
