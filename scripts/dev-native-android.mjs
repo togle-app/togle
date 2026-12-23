@@ -448,6 +448,61 @@ export async function launchNativeAndroid(input) {
   }, { onStable: pin.user ? onStable : undefined })
 }
 
+// Reopen the installed app on a named LDPlayer instance. ADB can report the
+// same package and several PIDs for different Android users on one emulator.
+export async function openPairedLDPlayer(input, user) {
+  const { adb, get, config, signal } = settings(input)
+  const serial = get('ANDROID_SERIAL')
+  if (!get('TOGLE_LDPLAYER_HOME') || !/^emulator-\d+$/.test(serial) || !/^(0|[1-9]\d{0,5})$/.test(user)) {
+    throw Error('Choose the configured Togle Dev emulator and an Android user number.')
+  }
+  const { device } = await selectDevice(adb, serial)
+  const identify = () => pinEmulator({ device, serial, get, signal, listInstances: input.listInstances })
+  let pin = await identify()
+  const users = await device('shell', 'pm', 'list', 'users')
+  if (!users.includes('UserInfo{' + user + ':Togle Dev:') && !(user === '0' && users.includes('UserInfo{0:'))) {
+    throw Error('The selected Togle Dev profile is missing. Check LDPlayer users before reconnecting.')
+  }
+  const args = ['--user', user]
+  const base = installedBase(await packageFiles(device, args))
+  if (!base) throw Error('Install Togle Native Dev for the selected Android user first.')
+  if (pin.user !== user) {
+    const boot = await device('shell', 'cat', '/proc/sys/kernel/random/boot_id')
+    await pin.confirm()
+    await device('shell', 'am', 'switch-user', user)
+    for (let i = 0; i < 30; i++) {
+      if (await device('shell', 'am', 'get-current-user') === user) break
+      await timers.setTimeout(500, undefined, { signal })
+    }
+    pin = await identify()
+    if (pin.user !== user || boot !== await device('shell', 'cat', '/proc/sys/kernel/random/boot_id') ||
+        base !== installedBase(await packageFiles(device, args))) {
+      throw Error('The selected LDPlayer instance or Android installation changed.')
+    }
+  }
+  await repairAndroidConnection({ pin }, device, config)
+  await pin.confirm()
+  const focus = 'u' + user + ' ' + activity
+  const inFront = async () => (await device('shell', 'dumpsys', 'window', 'windows'))
+    .split('\n').some(line => line.includes('mCurrentFocus=') && line.includes(focus))
+  if (await inFront()) return
+  await pin.confirm()
+  await device('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
+  const lock = await device('shell', 'dumpsys', 'window', 'policy')
+  if (/^\s*showing=true\s*$/m.test(lock) && /^\s*secure=false\s*$/m.test(lock)) {
+    await pin.confirm()
+    await device('shell', 'wm', 'dismiss-keyguard')
+  }
+  await pin.confirm()
+  const result = await device('shell', 'am', 'start', ...args, '--activity-single-top', '-n', activity)
+  if (/Error:|Exception/.test(result)) throw Error('Android could not open Togle Dev.')
+  for (let i = 0; i < 15; i++) {
+    await timers.setTimeout(500, undefined, { signal })
+    if (await inFront()) return
+  }
+  throw Error('Unlock the Togle Dev profile in LDPlayer to finish opening the app.')
+}
+
 export async function watchNativeAndroid(input) {
   const context = settings(input)
   const { adb, get, signal } = context

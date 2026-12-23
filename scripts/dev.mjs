@@ -256,6 +256,12 @@ async function nativePack() {
   env.CARGO_TARGET_DIR = desktopTarget(env)
   if (process.platform === 'darwin') return run('sh', ['native/build-macos.sh', library], root, env)
   if (!windows && process.platform !== 'linux') throw Error('Native Dev packaging supports Windows, Linux and macOS.')
+  // Keep the Dev identity and local service checks while optimizing the UI
+  // for daily use. The watcher's fast edit/build cache stays separate.
+  env.CARGO_TARGET_DIR = path.join(env.CARGO_TARGET_DIR, 'pack-dev')
+  env.CARGO_PROFILE_DEV_OPT_LEVEL ??= '2'
+  env.CARGO_PROFILE_DEV_DEBUG ??= '0'
+  env.CARGO_INCREMENTAL ??= '0'
   await buildNativeDesktop(env)
   if (stop.signal.aborted) return
   const parent = path.join(root, 'dist-native-dev')
@@ -447,6 +453,16 @@ async function main() {
   if (action === 'check') return nativeCheck()
   if (action === 'android') return nativeAndroid()
   if (action === 'connect') return nativeAndroid(['--connect', ...args])
+  if (action === 'open-ldplayer') {
+    if (args.length !== 1 || !/^(0|[1-9]\d{0,5})$/.test(args[0])) throw Error('Choose the paired LDPlayer Android user number.')
+    const { openPairedLDPlayer } = await import('./dev-native-android.mjs')
+    await run(node, ['scripts/dev-ldplayer.mjs'])
+    const options = nativeOptions([])
+    // The launcher and the subsequent connection must use the same instance.
+    options.env.ANDROID_SERIAL = tools.ANDROID_SERIAL
+    options.env.TOGLE_LDPLAYER_HOME = tools.TOGLE_LDPLAYER_HOME
+    return openPairedLDPlayer(options, args[0])
+  }
   if (action === 'ios') return nativeIos()
   if (action === 'mobile') return process.platform === 'darwin' ? nativeIos() : nativeAndroid()
   if (action === 'legacy-android') return android()
