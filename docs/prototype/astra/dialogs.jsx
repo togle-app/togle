@@ -85,7 +85,7 @@ function Palette(){
   ['keyboard','Keyboard shortcuts','Guide',()=>show('commands')],
   ...pages.map(([id,label,icon],i)=>[icon,'Open '+label,'Alt '+(i+1),()=>go(id)]),
   ...s.sessions.filter(e=>visible(s,device,e.host)).map(x=>['terminal',x.title+' · '+x.tool,hosts[x.host].name,()=>go('agents',x.id)]),
-  ...s.tasks.filter(e=>visible(s,device,e.host)).map(t=>['tasks',t.title,hosts[t.host].name,()=>s.prefs[device].taskView==='Terminal'&&t.agent?go('agents',t.agent,{paneId:s.sessions.find(x=>x.id===t.agent)?.tabs[0].id}):go('tasks',t.id)]),
+  ...s.tasks.filter(e=>visible(s,device,e.host)).map(t=>['tasks',t.title,hosts[t.host].name,()=>go('tasks',t.id)]),
   ...s.inbox.map(m=>[kindOf(m),m.subject,(m.channel||'Email')+' · '+people[m.who].name,()=>go('inbox',m.id)]),
   ...appointments(s).map(e=>['calendar2',e.title,niceDate(e.day),()=>go('meetings',e.id)])
  ].filter(([icon,name,detail])=>(name+' '+detail).toLowerCase().includes(q.toLowerCase()))

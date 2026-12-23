@@ -6,7 +6,7 @@ export const sections=[
  ['devices','Devices & access','both','Pixel 9 phone permissions chat terminal input control YOLO pairing recovery remote access project folders notifications Studio PC TSOL'],
  ['geni','Ask Geni','geniSpark','Assistant name workspace suggestions skills shortcuts worker access memory preferences computer'],
  ['profiles','Agent profiles','bot','Claude Code Codex Antigravity custom command sign in account default launch'],
- ['terminal','Tasks & terminal','terminal','Font text size shell PowerShell zsh task chat shortcuts subject grouping agent start tabs'],
+ ['terminal','Tasks & terminal','terminal','Font text size shell PowerShell zsh task subject grouping agent start tabs'],
  ['usage','Usage & reserve','usage','Tokens agent limits account budget'],
  ['voice','Voice & meetings','mic','Dictation microphone speech language terms spelling recent history local models call detection remembered voices transcription'],
  ['keys','Keyboard shortcuts','keyboard','Keys hotkeys shortcuts dictate show Togle quick task commands'],
@@ -18,7 +18,7 @@ export function findSections(query){
  return sections.filter(({name,terms})=>words.every(w=>(name+' '+terms).toLowerCase().includes(w)))
 }
 export function preferences(){
- const local=()=>({alerts:true,liveHints:true,speakerNames:true,preview:false,capture:false,terminalSize:14,taskView:'Chat',bySubject:false,
+ const local=()=>({alerts:true,liveHints:true,speakerNames:true,preview:false,capture:false,terminalSize:14,bySubject:false,
   microphone:'System default',language:'Detect automatically',polish:true,keepRecent:false,remember:false,
   names:[],speakers:['Maya Chen'],models:['English'],calls:{Zoom:'Ask me','Microsoft Teams':'Ask me','Google Meet':'Ask me'},
   keys:{'Show Togle':'Alt+Space','Quick task':'Alt+T',Dictate:'Ctrl+Space'},updates:'On quit',checked:false})

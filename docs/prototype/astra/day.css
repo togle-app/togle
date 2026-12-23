@@ -5,8 +5,6 @@
 .day-heading{margin:15px 0 32px}
 .day-heading h1,.hardware h1{font-size:clamp(29px,3.5cqw,39px);letter-spacing:-1.1px}
 .day-heading p,.hardware>p{font-size:14px;color:var(--muted);margin-top:8px}
-.brief-btn{border:1px solid var(--accent-line);font-size:13px;padding:8px 12px;gap:8px;border-radius:9px;color:var(--accent);background:var(--tint);align-self:center}
-.brief-btn:hover{background:var(--tint2)}
 .day-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(243px,31%);gap:clamp(22px,4.3cqw,48px)}
 .day-queue>.row,.day-side>.row:not(.next-tool){height:38px;margin-bottom:7px}
 .day-columns h3{font-size:14.5px;letter-spacing:-.25px}

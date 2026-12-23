@@ -54,7 +54,7 @@ function Activity({host}){
  </div>
 }
 export function Today(){
- const {s,device,ask,narrow,show,go}=useDesk()
+ const {s,device,narrow,show,go}=useDesk()
  const list=attention(s,device)
  const [picked,pick]=useState(null)
  const current=picked===''?'':list.some(r=>r.key===picked)?picked:list[0]?.key
@@ -64,9 +64,8 @@ export function Today(){
  const done=s.tasks.filter(t=>t.status==='done'&&t.time==='now'&&visible(s,device,t.host))
  return <div className="day-scroll scroller grow"><div className="today-view">
  <div className="row day-stamp"><I n="sun" s={17}/>{niceDate(0,!narrow)}<span className="grow"/>{narrow?<><Btn icon="both" label="Devices" onClick={()=>go('devices')}/><Btn icon="settings" label="Settings" onClick={()=>show('settings')}/><MobileActions sessions/></>:<>9:15 AM · Berlin<DesktopActions/></>}</div>
- <div className="day-heading row wrap"><div className="grow"><h1>{list.length?list.length===1?'One thing needs you':list.length+' things need you':'You’re all caught up'}</h1>
+ <div className="day-heading"><h1>{list.length?list.length===1?'One thing needs you':list.length+' things need you':'You’re all caught up'}</h1>
  <p>{waiting?waiting===1?'One agent is waiting for an answer.':waiting+' agents are waiting for answers.':'No agents are waiting on you.'} {events[0]&&events[0].at>=555?events[0].title+' starts in '+(events[0].at-555)+' minutes.':''}</p></div>
- {!narrow&&<button className="brief-btn" onClick={()=>ask('What needs my attention?',{intent:'summary'})}><Orb s={21}/>Brief me</button>}</div>
  {narrow&&events[0]&&<button className="up-next row" onClick={()=>go('meetings',events[0].id)}><I n="calendar2"/><span className="grow ellipsis">{events[0].title}</span>{time(events[0].at)}<I n="right" s={15}/></button>}
  <div className="day-columns"><section className="day-queue">
  <div className="row"><h3 className="grow">Needs your attention</h3><small>All accounts</small></div>

@@ -131,7 +131,6 @@ export function TerminalSettings(){
  const {go}=useDesk()
  return <div className="settings-rows">
  <Group name="Tasks">
- <Pref title="Task shortcuts open in" id="taskView" note="Applies to linked tasks in Jump to." options={['Chat','Terminal']}/>
  <Pref title="Sort tasks by subject" id="bySubject" note="Group related items in your open tasks."/>
  </Group>
  <Group name="Terminal">
