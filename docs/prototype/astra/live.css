@@ -1,0 +1,74 @@
+.geni-modes{padding:10px 15px;flex:none;border-bottom:1px solid var(--line)}
+.geni-modes .seg{padding:3px;background:var(--rail);gap:2px}
+.geni-modes .seg button{height:32px;gap:6px;padding-inline:5px;font-size:12.5px}
+.geni-modes .seg button.on{color:var(--accent);background:var(--tint);box-shadow:0 1px 2px #0002}
+.geni-modes.in-call button:last-child:after,.live-tag i{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--okbg)}
+.geni-on .workspace-actions .open-geni{display:none}
+.live-body,.live-notes,.live-answers{padding:18px;font-size:13.5px}
+.live-body{display:flex;flex-direction:column;gap:15px}
+.live-body>*{flex:none}
+.live-intro,.live-empty{text-align:center;padding:18px 6px 5px}
+.live-intro>span{display:inline-grid;place-items:center;width:50px;height:50px;border-radius:16px;background:var(--tint);color:var(--accent);margin:0 0 15px}
+.live-intro p,.live-empty p{color:var(--muted);margin-top:7px}
+.live-card{display:flex;flex-direction:column;gap:14px;padding:17px;border-radius:13px;background:var(--paper);border:1px solid var(--line)}
+.live-card select{width:100%;min-width:0}
+.live-card h3{font-size:14px;margin-bottom:-8px}
+.live-card p{color:var(--body);line-height:1.55}
+.live-card .field{margin:0;min-width:0}
+.live-body .note{display:flex;align-items:flex-start;gap:7px}
+.call-head{flex:none;padding:11px 18px 15px}
+.live-tag{display:flex;align-items:center;gap:8px;color:var(--ok);font-size:12px;font-weight:630}
+.live-tag.paused{color:var(--warn)}
+.live-tag.paused i{background:var(--warn);box-shadow:none}
+.live-tag time{font-variant-numeric:tabular-nums;color:var(--muted);font-weight:480}
+.call-head h2{font-size:19px;margin:6px 0}
+.call-head .btn{min-height:29px;font-size:12px;padding:4px 9px}
+.call-head .end-support{color:var(--bad);border-color:var(--line)}
+.live-tabs{display:flex;gap:16px;padding:0 17px;border-bottom:1px solid var(--line);flex:none}
+.live-tabs button{font-size:12.5px;font-weight:540;color:var(--muted);padding:5px 0 10px;border-bottom:2px solid transparent;white-space:nowrap}
+.live-tabs [aria-pressed=true]{border-color:var(--violet);color:var(--accent)}
+.live-transcript{flex:1;min-height:0;padding:0 17px}
+.speech{display:flex;align-items:flex-start;gap:10px;margin:17px 0;font-size:13px;line-height:1.55}
+.speech b{font-size:12.5px}
+.live-transcript .speech small{display:inline;font-size:11px;margin-left:8px;color:var(--muted)}
+.speech p{font-weight:440;margin:4px 0 0;color:var(--body)}
+.speech:last-child p{color:var(--ink)}
+.live-answers .ask-bubble{margin-bottom:9px}
+.live-answers p{line-height:1.6;margin-bottom:18px}
+.live-help{flex:none;display:grid;gap:10px;padding:12px 15px 14px;border-top:1px solid var(--line)}
+.live-tip{background:var(--tint);border-radius:11px;padding:11px 13px;line-height:1.5;font-size:13px}
+.live-tip b{color:var(--accent);font-size:12px;display:flex;align-items:center;gap:6px}
+.live-tip p{margin:5px 0 0}
+.live-help>.row:not(.live-compose) button{font-size:12px;border:1px solid var(--border);border-radius:24px;color:var(--body);min-height:31px;padding-inline:12px}
+.live-help>.row:not(.live-compose) button:hover{color:var(--accent);background:var(--tint)}
+.live-compose{padding:5px;background:var(--field);border:1px solid var(--border);border-radius:13px}
+.live-compose:focus-within{border-color:var(--accent)}
+.live-compose input{font-size:13px;min-width:0;flex:1;padding:6px 9px;border:0;background:transparent;box-shadow:none}
+.live-notes .field textarea{font-size:14px;line-height:1.55;padding:13px;width:100%;resize:vertical}
+.live-notes small{display:block;margin-top:10px}
+.geni{container:genipanel / size;flex:1;min-width:0}
+@container genipanel (max-height:670px){
+ .call-head{padding-block:6px}
+ .call-head .meta{display:none}
+ .geni-modes{padding-block:5px}
+ .live-help{gap:7px;padding-block:8px}
+ .live-tip{padding:7px 10px;font-size:12px}
+ .live-body,.live-answers{padding:12px}
+}
+@container genipanel (max-height:530px){
+ .live-tip,.call-head h2{display:none}
+ .geni-modes .seg button{height:24px}
+ .live-help{padding-block:6px}
+}
+@container genipanel (max-width:335px){
+ .live-tabs{gap:13px;padding-inline:12px}
+ .live-tabs button,.geni-modes .seg button{font-size:12px}
+ .geni-modes .seg button span{display:inline}
+ .geni-modes .seg button svg{display:none}
+}
+
+.geni-computer{padding:10px 14px;border-bottom:1px solid var(--line);gap:6px;flex:none}
+.geni-computer .choice{height:34px;max-width:63%;background:var(--paper);padding-inline:10px}
+.geni-computer small{font-size:12px;color:var(--muted)}
+.open-geni:has(.dot){position:relative}
+.open-geni .dot{position:absolute;right:-2px;top:-2px;box-shadow:0 0 0 2px var(--list)}

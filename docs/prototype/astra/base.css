@@ -139,14 +139,10 @@ kbd{background:transparent;border:1px solid var(--line);font:500 11px/1.2 var(--
 .brandname:hover{background:transparent}
 .brandname img{width:25px;height:25px}
 .brandname strong{font:710 24px/1 var(--head);letter-spacing:-.85px}
-.rail .navitem,.open-geni,.persona{width:100%;border-radius:9px;display:flex;align-items:center;justify-content:flex-start;gap:11px;font-size:14px;font-weight:525;flex-shrink:0;padding:0 11px;height:40px;color:var(--muted)}
-.rail .navitem>span:not(.dot),.open-geni>span:not(.orb){flex:1}
+.rail .navitem,.persona{width:100%;border-radius:9px;display:flex;align-items:center;justify-content:flex-start;gap:11px;font-size:14px;font-weight:525;flex-shrink:0;padding:0 11px;height:40px;color:var(--muted)}
+.rail .navitem>span:not(.dot){flex:1}
 .rail .navitem:hover,.persona:hover{color:var(--ink);background:var(--raised)}
-.open-geni{background:linear-gradient(110deg,var(--tint),color-mix(in srgb,var(--tint) 46%,var(--rail)));border:1px solid var(--accent-line);padding:0 8px;height:42px;color:var(--accent);font-weight:610;gap:8px}
-.open-geni:hover,.open-geni.active{color:var(--ink);background:var(--tint2)}
-.open-geni kbd,.rail kbd{font-size:10.5px;border:none;padding:2px 0;letter-spacing:.1px}
-.open-geni kbd{color:var(--accent);font-weight:520;opacity:.86}
-.rail .find{margin-top:4px}
+.rail kbd{font-size:10.5px;border:none;padding:2px 0;letter-spacing:.1px}
 .rail nav{display:flex;flex-direction:column;gap:3px;margin-top:14px;flex:none}
 .rail .navitem.chosen{background:var(--tint);color:var(--accent);font-weight:620}
 .count{display:inline-flex;align-items:center;justify-content:center;min-width:19px;padding:0 5px;height:19px;background:var(--btn);color:white;font-size:11px;line-height:1;border-radius:10px;font-weight:630}
@@ -161,8 +157,8 @@ kbd{background:transparent;border:1px solid var(--line);font:500 11px/1.2 var(--
 .persona>span:nth-child(2){flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
 .persona small{font-size:11.5px;margin-top:2px}
 .slim .rail{flex-basis:62px;padding:0 10px}
-.slim .rail :is(.navitem,.open-geni,.persona,.brand){position:relative;justify-content:center;padding-inline:0}
-.slim .rail :is(.brandname strong,.brand .btn,.navitem span,.open-geni>span:not(.orb),.persona>span:nth-child(2),.persona svg,kbd,.sectionCap){display:none}
+.slim .rail :is(.navitem,.persona,.brand){position:relative;justify-content:center;padding-inline:0}
+.slim .rail :is(.brandname strong,.brand .btn,.navitem span,.persona>span:nth-child(2),.persona svg,kbd,.sectionCap){display:none}
 .slim .rail .navitem .count{position:absolute;top:3px;right:5px;width:7px;height:7px;min-width:0;font-size:0;background:var(--violet);padding:0}
 .slim .rail .navitem .count.tasks{background:var(--warn)}
 .slim .rail .machine .dot{display:block;flex:none;width:5px;height:5px;position:absolute;top:7px;right:7px}

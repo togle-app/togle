@@ -1,5 +1,5 @@
 import React,{useState,useRef} from 'react'
-import {useDesk,MobileActions,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
+import {useDesk,DesktopActions,MobileActions,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
 import {mailGroup,releaseState,watchRelease} from './attention'
 import {Suggestions} from './setup'
 import {AgentTag,problem} from './agents'
@@ -17,7 +17,7 @@ export function Connect({kind,account,title}){
  const r=id&&kind!=='both'&&inspect(s,id,kind)
  return <Empty icon="orb" title={title||'Choose your '+only+' agent'} text={r?.id?problem(r):'Geni can find an agent on your computers with the right MCP tools.'}>
  <Btn kind="primary" onClick={()=>ask('Find my '+only+' agent',{intent:'connect',account:id,feature:kind,resume:kind==='cal'?'agenda':'summary'})}>Find with Geni <I n="arrowRight"/></Btn>
- <Btn kind="text" onClick={()=>show('settings')}>Manage agents</Btn></Empty>
+ <Btn kind="text" onClick={()=>show('settings',{tab:'accounts'})}>Manage agents</Btn></Empty>
 }
 function ThreadRow({m,selected}){
  const {s,select,device}=useDesk()
@@ -45,7 +45,7 @@ export function Inbox(){
  const m=rows.find(m=>m.id===v.mailId)||rows[0]
  React.useEffect(()=>{if(m?.id!==v.mailId)navigate({mailId:m?.id})},[m?.id,v.mailId])
  if(!Object.values(s.bindings).some(a=>Object.values(a).some(Boolean)))return <section className="starter grow">
-  <div className="row"><h1 className="grow">Inbox</h1><Btn icon="settings" label="Manage connections" onClick={()=>show('settings')}/><MobileActions/></div>
+  <div className="row"><h1 className="grow">Inbox</h1><Btn icon="settings" label="Manage connections" onClick={()=>show('settings',{tab:'accounts'})}/><DesktopActions/><MobileActions/></div>
   <section className="welcome">
    <div className="welcome-orb"><I n="mail" s={19}/><Orb s={78}/><I n="calendar2" s={19}/></div>
    <h2>Use the agents you already have</h2>
@@ -66,7 +66,7 @@ export function Inbox(){
  <section className="listcol">
   <header className="listhead">
    <div className="row"><h1 className="grow">Inbox</h1><Btn icon="search" label="Search inbox" onClick={()=>{setSearching(!searching);navigate({mailQuery:''})}}/><Btn icon="compose" label="Compose email" onClick={()=>email?show('compose',{account:email}):openSetup('mail')}/><MobileActions/></div>
-   {searching?<label className="inline-search"><I n="search" s={15}/><input autoFocus placeholder="Search messages" aria-label="Search messages" value={v.mailQuery} onChange={e=>navigate({mailQuery:e.target.value})}/><button aria-label="Close search" onClick={()=>{navigate({mailQuery:''});setSearching(false)}}><I n="smallX" s={14}/></button></label>:<div className="row inbox-filters"><AccountChoice kind="Inbox" onSelect={changeScope}/><Choice label="Inbox source" value={source} options={[[ 'all','All sources'],...selectedKinds.map(k=>[k,roles[k]])]} set={source=>navigate({source,mailId:null,detail:!narrow})}/><div className="grow"/><Btn kind="quiet" icon="sliders" label="Inbox connections" onClick={()=>show('settings')}/></div>}
+   {searching?<label className="inline-search"><I n="search" s={15}/><input autoFocus placeholder="Search messages" aria-label="Search messages" value={v.mailQuery} onChange={e=>navigate({mailQuery:e.target.value})}/><button aria-label="Close search" onClick={()=>{navigate({mailQuery:''});setSearching(false)}}><I n="smallX" s={14}/></button></label>:<div className="row inbox-filters"><AccountChoice kind="Inbox" onSelect={changeScope}/><Choice label="Inbox source" value={source} options={[[ 'all','All sources'],...selectedKinds.map(k=>[k,roles[k]])]} set={source=>navigate({source,mailId:null,detail:!narrow})}/><div className="grow"/><Btn kind="quiet" icon="sliders" label="Inbox connections" onClick={()=>show('settings',{tab:'accounts'})}/></div>}
    <div className="tabs">{[['focus','Priority'],['all','All'],['later','Later'],['handled','Handled']].map(([id,text])=><button key={id} className={v.mailbox===id?'active':''} onClick={()=>navigate({mailbox:id,mailId:null})}>{text}</button>)}</div>
   </header>
   <div className="scroller grow">
@@ -77,7 +77,7 @@ export function Inbox(){
   {connected&&<div className="listfoot"><button className="row" onClick={()=>ask('Summarize '+(roles[source]||'my inbox'),{intent:'summary',source:roles[source]?source:undefined,wantsMail:true})}><Orb s={20}/>Summarize inbox<span className="grow"/><I n="arrowNE" s={14}/></button></div>}
  </section>
  <section className="detail maildetail">
- {m?<Message key={m.id} m={m} rows={rows}/>:<><Top><span className="muted">Inbox</span></Top>{!connected?<Connect kind={feature} account={v.scope}/>:<Empty title={v.mailQuery?'No matches':'Nothing to show'} text="Choose another view or search all messages."><Btn kind="soft" onClick={()=>navigate({mailbox:'all',mailQuery:''})}>Show all</Btn></Empty>}</>}
+ {m?<Message key={m.id} m={m} rows={rows}/>:<><Top><span className="grow muted">Inbox</span></Top>{!connected?<Connect kind={feature} account={v.scope}/>:<Empty title={v.mailQuery?'No matches':'Nothing to show'} text="Choose another view or search all messages."><Btn kind="soft" onClick={()=>navigate({mailbox:'all',mailQuery:''})}>Show all</Btn></Empty>}</>}
  </section>
  </>
 }

@@ -142,7 +142,7 @@ export function AccountAgent({account}){
   change(d=>bind(d,account,plan.selection))
   close();notify(accounts[account].name+' tools updated on both devices')
  }
- return <Modal title={accounts[account].name+' connections'} close={close} footer={<><Btn onClick={()=>show('settings')}>Back</Btn><Btn kind="primary" disabled={plan.blocked} onClick={save}>Use {plan.agent?.name}</Btn></>}>
+ return <Modal title={accounts[account].name+' connections'} close={close} footer={<><Btn onClick={()=>show('settings',{tab:'accounts'})}>Back</Btn><Btn kind="primary" disabled={plan.blocked} onClick={save}>Use {plan.agent?.name}</Btn></>}>
  <div className="rows"><b>{accounts[account].address}</b>
  <AgentPlan plan={plan}/>
  <p>The selected tools use this agent’s MCP connections on both devices. Unchecked tools keep their current settings.</p>
@@ -163,7 +163,7 @@ function RouteGroup({account,kind}){
 export function AgentSettings(){
  const {s,show,ask}=useDesk()
  return <div className="settings-rows">
- <div><h3>Connected tools</h3><p>Choose one agent per account. Use individual settings if a tool needs a different agent.</p></div>
+ <p>One agent can handle every tool in an account. Open individual tools to make an exception.</p>
  {Object.values(accounts).map(a=>{
  const rows=kindsFor(a.id).map(k=>inspect(s,a.id,k))
  const issue=rows.some(r=>r.id&&r.issue)

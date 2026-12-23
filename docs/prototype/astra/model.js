@@ -1,3 +1,5 @@
+import {assistants} from './host-geni.js'
+import {preferences} from './preferences.js'
 import {sampleAgents,readFeed} from './mcp.js'
 export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both']]
 // Sessions keep their keyboard shortcut and deep links, but live in the device tree.
@@ -35,6 +37,7 @@ export const defaultTasks=[
  {id:'export',title:'Fix dates in CSV exports',account:'work',host:'pc',agent:'store',status:'ready',time:'2m',link:'csv',prompt:'Use the customer’s local date in exported reports. Check Tokyo, Berlin and New York.',answer:'The fix is ready for review. I changed the export to use the report’s time zone and added a test for each city.',result:['Tokyo, Berlin and New York now match the report.','18 tests passed. No files were published.']},
  {id:'notes',title:'Write the release notes',account:'work',host:'vps',agent:'release',status:'working',time:'6m',prompt:'Turn the Storefront changes into a short customer update.',progress:'Checking the changes in the latest release…'},
  {id:'review',title:'Review the welcome screen',account:'work',host:'pc',agent:'web',status:'waiting',time:'14m',prompt:'Review Sofia’s onboarding changes and suggest a clearer headline.',answer:'Should I focus on first-time visitors or people coming back to the app?',choices:['First-time visitors','Returning users']},
+ {id:'checkout',title:'Check the checkout form',account:'work',host:'pc',status:'todo',time:'32m',prompt:'Review the checkout form on a small screen and report any clipped labels.'},
  {id:'plan',title:'Plan the weekend trip',account:'personal',host:'pc',status:'todo',time:'1h',prompt:'Compare train times, then check with Avery.'},
  {id:'api',title:'Verify the Friday release',link:'ship',account:'work',host:'vps',agent:'api',status:'working',time:'1h',prompt:'Run the Storefront release suite and check the CSV export on staging.',progress:'47 of 48 checks passed. Testing the final export…'},
  {id:'archive',title:'Update launch checklist',account:'work',host:'pc',status:'done',time:'1d',prompt:'Update the checklist based on the team review.',answer:'The checklist includes the release review and customer email.'}
@@ -49,34 +52,76 @@ export const defaultEvents=[
  {id:'metrics',title:'Metrics check-in',day:2,at:660,duration:30,account:'work',guests:['mina'],note:'Review checkout completion.',source:'metrics',tag:'indigo'},
  {id:'weekly',title:'Release retrospective',day:3,at:870,duration:45,account:'work',guests:['maya','leo'],note:'Agree on one improvement for next week.',tag:'indigo'}
 ]
-export function newSession(id,title,host,tool,account,project,taskId){
- const mode=isAI(tool)?'agent':'group'
- const tabs=[newPane('root',tool,project)]
- if(mode==='agent')tabs.push(newPane('shell',hosts[host].shell,project))
- return {id,title,host,tool,account,project,taskId,owner:'desk',mode,tabs,split:false}
+// These are CLI profiles installed on the sample computers. Starting a CLI never
+// grants it access to Inbox or Calendar. Those assignments live in mcp.js.
+const profileList=[
+ ['pc','work','Codex','work-codex'],
+ ['pc','work','Claude Code','studio-claude'],
+ ['pc','work','Antigravity','studio-antigravity'],
+ ['pc','personal','Claude Code','personal-claude'],
+ ['pc','personal','Codex','personal-codex'],
+ ['vps','work','Claude Code','work-claude'],
+ ['vps','work','Codex','work-codex-remote'],
+ ['vps','work','Antigravity','tsol-antigravity'],
+ ['vps','personal','Codex','personal-codex-remote']
+].map(([host,account,tool,id])=>({host,account,tool,id}))
+export function profilesFor(host,account,s){
+ const first=s?.prefs.shared.preferred[host+':'+account]
+ return (s?.profiles||profileList).filter(p=>p.host===host&&!p.hidden&&(!account||p.account===account))
+  .sort((a,b)=>Number(b.id===first)-Number(a.id===first))
 }
-export const newPane=(id,type,cwd)=>({id,type,log:[],history:[],cwd})
+export const canWrite=(s,host,device)=>!!(s.live[host]&&hosts[host]?.shell&&(
+ device==='desk'||device==='phone'&&s.live.phone&&s.grants[host]?.tasks&&s.grants[host].terminal
+))
+export const newPane=(id,type,cwd,profile)=>({id,type,log:[],history:[],cwd,profile})
 export const agentPane=x=>x?.tabs.find(t=>isAI(t.type))
+export function newSession(id,title,host,tool,account,project,taskId,profile,s){
+ const agent=profilesFor(host,account,s).find(p=>p.tool===tool&&(!profile||p.id===profile))
+ if(!agent&&(taskId||profile||!hosts[host]?.shell||tool!==hosts[host].shell))return null
+ return {id,title,host,tool,account,project,taskId,tabs:[newPane('root',tool,project,agent?.id)],split:false}
+}
 export function tabName(x,t){
  if(isAI(t.type))return t.type
  const i=x.tabs.filter(other=>other.type===t.type).indexOf(t)
  return t.type+(i>0?' '+(i+1):'')
 }
-// Change the role of a running CLI without replacing its terminal, its task or its input owner.
-export function convertSession(s,id,device,mode,tool){
- const x=s.sessions.find(row=>row.id===id)
- if(!x||x.mode===mode||!['group','agent'].includes(mode)||x.owner!==device||!s.live[x.host])return false
- if(device==='phone'&&(!s.live.phone||!visible(s,device,x.host)||!s.grants[x.host].terminal))return false
+// A group has a master only while linked. The task points to the group and
+// its first pane is the one CLI that receives the conversation.
+export function taskGroup(s,t){
+ if(!t?.agent)return null
+ return s.sessions.find(x=>x.id===t.agent&&x.taskId===t.id&&x.host===t.host&&x.account===t.account&&isAI(x.tabs[0]?.type))||null
+}
+export function compatible(t,x){
+ return !!(t&&x&&!t.agent&&!x.taskId&&t.host===x.host&&t.account===x.account&&!['working','done'].includes(t.status))
+}
+export function linkTask(s,device,{taskId,groupId,createTask,createGroup,profile}){
+ const savedTask=s.tasks.find(t=>t.id===taskId)
+ const savedGroup=s.sessions.find(x=>x.id===groupId)
+ if((createTask&&savedTask)||(createGroup&&savedGroup))return false
+ const t=savedTask||(createTask&&{...createTask}),x=savedGroup||structuredClone(createGroup)
+ if(!compatible(t,x)||!taskId||!groupId||t.id!==taskId||x.id!==groupId||!canWrite(s,x.host,device))return false
  const agent=agentPane(x)
- const shells=x.tabs.filter(t=>!isAI(t.type))
- if(!shells.length)shells.push(newPane('shell',hosts[x.host].shell,x.project))
- if(mode==='agent'){
-  if(!agent&&!isAI(tool))return false
-  x.tabs=[agent||newPane('master',tool,x.project),...shells]
- }else x.tabs=[...shells,...(agent?[agent]:[])]
- x.mode=mode
- x.tool=x.tabs[0].type
- if(x.side===x.tabs[0].id||!x.tabs.some(p=>p.id===x.side))x.side=x.tabs[1]?.id
+ const chosen=s.profiles.find(p=>p.host===x.host&&p.account===x.account&&p.id===(agent?.profile||profile)&&(!p.hidden||agent&&!createGroup))
+ if(!chosen||agent&&(agent!==x.tabs[0]||agent.type!==chosen.tool||profile&&profile!==agent.profile))return false
+ if(!agent){
+  // Prepend a new CLI without reusing any shell identity or losing its history.
+  x.tabs.unshift(newPane('master',chosen.tool,x.project,chosen.id))
+  x.side=x.side||x.tabs[1].id
+ }
+ x.tool=chosen.tool
+ x.taskId=t.id
+ t.agent=x.id
+ if(createGroup)s.sessions.unshift(x)
+ if(createTask)s.tasks.unshift(t)
+ return true
+}
+export function unlinkTask(s,device,groupId,taskId){
+ const t=s.tasks.find(t=>t.id===taskId)
+ const x=taskGroup(s,t)
+ if(!x||x.id!==groupId||t.status==='working'||!canWrite(s,x.host,device))return false
+ delete t.agent
+ delete x.taskId
+ if(s.release.watch?.session===groupId)s.release.watch=null
  return true
 }
 export function seed(mode='daily'){
@@ -88,7 +133,7 @@ export function seed(mode='daily'){
   newSession('shell','Local shell','pc','PowerShell','personal','experiments')
  ]
  const state={
-  ...sampleAgents(mode,mail,defaultEvents),
+  ...sampleAgents(mode,mail,defaultEvents),prefs:preferences(),assistants:assistants(),profiles:profileList,
   live:{pc:true,vps:mode!=='offline',phone:true},
   grants:{pc:{tasks:true,terminal:true},vps:{tasks:true,terminal:true}},
   tasks:defaultTasks,sessions,
@@ -105,7 +150,7 @@ export const time=t=>((Math.floor(t/60)+11)%12+1)+':'+String(t%60).padStart(2,'0
 export const range=(t,d)=>time(t).replace(t<720&&t+d>=720?'':' '+(t<720?'AM':'PM'),'')+' – '+time(t+d)
 export const uid=()=>Math.random().toString(36).slice(2,11)
 export const states={todo:'To do',working:'Working',waiting:'Needs input',ready:'Ready for review',done:'Done',idle:'Idle'}
-export const isAI=name=>['Claude Code','Codex','Antigravity'].includes(name)
+export const isAI=name=>['Claude Code','Codex','Antigravity','Custom CLI'].includes(name)
 export const visible=(s,device,h)=> device!=='phone'||s.grants[h]?.tasks
 export const availableMail=s=>s.mail??readFeed(s,'mail')
 export const isNew=(s,m)=>m.unread&&!s.seen[m.id]&&!s.handled[m.id]&&!s.snoozed[m.id]
@@ -124,10 +169,6 @@ export function times(s,d,duration=30,except,guests=['maya','leo']){
 export function scheduleDefaults(m){
  return {id:null,source:m?.id,title:m?.subject||'New meeting',account:m?.account||'work',day:1,at:840,duration:30,guests:m?.guests||[m?.who||'maya'],note:m?.id==='launch'?'Review the CSV date fix and agree on a launch date.':'',tag:m?.account==='personal'?'peach':'indigo'}
 }
-export function startTask(s,t){
- if(t.agent&&!s.sessions.some(x=>x.id===t.agent))s.sessions.unshift(newSession(t.agent,t.title,t.host,t.tool||'Codex',t.account,t.folder||'workspace',t.id))
- s.tasks.unshift(t)
-}
 export function updateTask(s,id,update) {
  const idx=s.tasks.findIndex(t=>t.id===id)
  if(idx<0)return
@@ -135,15 +176,10 @@ export function updateTask(s,id,update) {
  Object.assign(t,update,{time:'now'})
  s.tasks.unshift(t)
 }
-export function stopSession(s,host){
- for (const session of s.sessions) if(session.host===host&&session.owner==='phone') session.owner='desk'
-}
-
 // The user can review the last command and its output in the master prompt before submitting.
 export function prepareOutput(s,id,paneId,device){
  const x=s.sessions.find(row=>row.id===id)
- if(!x||x.mode!=='agent'||x.owner!==device||!s.live[x.host])return false
- if(device==='phone'&&(!s.live.phone||!visible(s,device,x.host)||!s.grants[x.host].terminal))return false
+ if(!x||!agentPane(x)||!canWrite(s,x.host,device))return false
  const shell=x.tabs.find(t=>t.id===paneId&&!isAI(t.type))
  const last=shell?.log.at(-1)
  if(!last)return false

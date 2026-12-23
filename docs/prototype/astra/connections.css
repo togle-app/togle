@@ -13,35 +13,22 @@
 .tree-folder.pinned button[data-main]{color:var(--body);font-weight:550}
 .tree-folder.pinned button[data-main] svg:nth-child(2){color:var(--accent);fill:var(--tint)}
 .explorer .tree-folder .btn,.explorer .tree-machine .btn{justify-content:center}
-.explorer .tree-session{padding:0;gap:0;min-height:var(--hit);border-radius:6px;font-size:inherit}
-.explorer .tree-session button{font-size:inherit}
-.explorer .tree-session button:first-child{width:17px;min-height:var(--hit);justify-content:center}
-.explorer .tree-session button:nth-child(2){padding-right:6px}
-.explorer .tree-session button:hover{background:transparent}
-.explorer .tree-session:hover,.tree-tab:hover{background:var(--raised)}
-.explorer .tree-session.selected,.tree-tab.active{color:var(--accent);background:var(--picked)}
-.tree-tab{padding:0 8px!important;width:100%;font-size:inherit;color:var(--muted)}
-.tree-tab small{color:var(--accent);font-size:10px;margin-left:auto}
-.tree-tab svg,.explorer .tree-session button:first-child{color:var(--muted)}
+.explorer button.tree-session{gap:8px;padding:0 8px 0 10px;min-height:var(--hit);border-radius:6px;font-size:inherit;scroll-margin-top:40px}
+.explorer .tree-session:hover{background:var(--raised)}
+.explorer .tree-session.selected{color:var(--accent);background:var(--picked);box-shadow:inset 2px 0 0 var(--accent)}
+.explorer .tree-session.selected span.ellipsis{font-weight:610}
+.explorer .tree-session>svg:first-child{color:var(--muted)}
+.explorer .tree-session.selected>svg:first-child{color:var(--accent)}
 .starters{display:flex;flex:none;align-items:center}
 .starters button,.explorer .starters button{width:31px;height:31px;justify-content:center;color:var(--muted);border-radius:6px}
-.compact .starters button{width:24px;height:26px}
+.compact .starters button{width:28px;height:28px}
 .starters button:hover,.starters button:focus-visible{background:var(--strong);color:var(--ink)}
 .explorer.compact .pin-recent{opacity:0}
 .explorer .tree-folder:hover .pin-recent,.explorer .tree-folder:focus-within .pin-recent{opacity:1}
 .roomy .tree-machine button[data-main]{font-size:14px}
-.roomy .tree-session button:first-child{width:27px}
-.roomy .tree-tab small{font-size:11px}
 .narrow .roomy{--hit:41px;--indent:16px;padding-inline:12px;font-size:14px}
 .narrow .starters button{width:37px;height:38px}
-.narrow .roomy .tree-session button:first-child{width:34px}
 .narrow .starters button>*{width:18px;height:18px}
-.terminaltool .btn.type-switch{font-size:11.5px;color:var(--accent);gap:5px;padding:0 9px;border-right:1px solid var(--line);border-radius:0;height:100%}
-.terminaltool .btn.type-switch:hover{background:var(--picked)}
-@container detail (max-width:640px){
- .terminaltool .type-switch span{display:none}
- .terminaltool .btn.type-switch{padding-inline:6px}
-}
 .folder-entry{padding:10px 12px;background:var(--field);border:1px solid var(--line);border-radius:10px}
 .folder-entry.selected{border-color:var(--accent)}
 .folder-entry b{font-size:13px}
@@ -50,7 +37,6 @@
 .pin-input{margin:7px 0;flex-wrap:wrap}
 .pin-input input{flex:1;min-width:110px}
 .narrow .pin-input input{flex-basis:100%}
-.session-type .reviewbox{overflow-wrap:anywhere}
 
 .inbox-filters.row{gap:1px}
 .inbox-filters .choice{font-size:12px;gap:4px;min-width:0;padding-inline:4px;white-space:nowrap}
@@ -86,17 +72,70 @@
 .narrow .termtab button{padding-inline:5px}
 .narrow .terminaltool{padding-right:4px;gap:2px}
 .narrow .terminaltool .btn.icon-only{width:31px}
-.narrow .sessioninfo .inline{white-space:nowrap}
-.explorer .tree-session.selected{background:var(--raised);color:var(--body)}
-.tree-tab.active{box-shadow:inset 2px 0 0 var(--accent)}
 .explorer .tree-machine .btn.icon-only{opacity:.76}
 .explorer .tree-machine .btn.icon-only:hover{opacity:1}
 
-.narrow .sessioninfo .type-switch{color:var(--accent);gap:5px;padding-inline:3px}
-.narrow .sessioninfo .type-switch span{display:inline;font-size:12px}
-.narrow .sessioninfo .type-switch+span.status{display:flex;margin-left:2px}
-@container detail (max-width:355px){
- .narrow .sessioninfo .type-switch+span.status{display:none}
-}
 .session-tree>.row{position:sticky;top:-4px;z-index:1;background:var(--rail)}
 .session-tree>.row:has(+.explorer){padding-bottom:2px}
+
+/* Group actions share the same toolbar on both screens. */
+.terminal-detail .sessiontop{border-bottom:0}
+.sessiontop .meta{white-space:nowrap}
+.sessiontop .agent-profile{max-width:165px}
+.sessiontop .task-link{gap:1px;flex:none}
+.sessiontop .task-link button:not(:only-child):first-child{border-radius:8px 0 0 8px}
+.sessiontop .task-link .btn.icon-only{border-radius:0 8px 8px 0;width:27px;padding:0}
+.sessiontop .headtitle .inline{min-width:fit-content}
+.terminal-detail .termtab button:first-child{gap:7px}
+.master-badge{font:550 10px/1.5 var(--font,sans-serif);background:var(--tint);padding:1px 6px;border-radius:5px;color:var(--accent)}
+.modal.group-start{max-width:412px}
+.modal.group-start .session-choice{margin-bottom:0}
+.group-location{font-size:12.5px;font-weight:480;color:var(--muted);gap:6px;white-space:nowrap}
+.group-location svg:nth-of-type(2){margin-left:7px}
+.group-location .ellipsis{min-width:0}
+.modal .field>.profile-field{display:flex;align-items:center;position:relative;gap:0;margin:0}
+.modal .profile-field>:is(img,svg){position:absolute;left:11px;top:50%;transform:translateY(-50%);pointer-events:none;width:18px;height:18px}
+.workspace .modal .field .profile-field select{padding-inline-start:38px;min-width:0;width:100%}
+.fixed-master{padding:12px;border-radius:10px;background:var(--field)}
+.fixed-master small{display:block;margin-top:3px}
+.workspace-actions{display:flex;align-items:center;gap:8px;flex:none}
+.open-geni{height:32px;flex:none;gap:5px;padding:0 10px 0 6px;border-radius:9px;color:var(--accent);border:1px solid var(--accent-line);background:var(--tint);font-size:12.5px;font-weight:610;white-space:nowrap}
+.open-geni:hover,.open-geni[aria-expanded=true]{background:var(--tint2);color:var(--ink)}
+.jump{height:32px;flex:none;gap:8px;padding:0 9px;border-radius:8px;border:1px solid var(--line);background:var(--field);font-size:12px;color:var(--muted);font-weight:480;white-space:nowrap}
+.jump kbd{padding:0;margin-left:15px;font-size:10.5px;color:var(--muted);border:0;background:none}
+.jump:hover{background:var(--raised);border-color:var(--border);color:var(--ink)}
+.top .workspace-actions,.day-stamp .workspace-actions{margin-left:6px}
+@container detail (max-width:940px){
+ .top .jump kbd{display:none}
+ .sessiontop .agent-profile{display:none}
+}
+@container detail (max-width:790px){
+ .top .jump span{display:none}
+ .top .jump{padding:0 7px;width:31px}
+ .top .workspace-actions{gap:5px;margin-left:2px}
+}
+@container detail (max-width:660px){
+ .top .open-geni>span:not(.orb){display:none}
+ .top .open-geni{width:32px;padding:0}
+}
+@container detail (max-width:520px){
+ .sessiontop .link-text{display:none}
+ .sessiontop .btn:has(.link-text){width:34px;padding:0;gap:0}
+ .sessiontop .headtitle .meta{font-size:11px;gap:4px}
+}
+.narrow .sessiontop .task-link .btn.icon-only{width:29px;padding:0}
+.narrow .sessiontop .mobile-geni{width:32px;height:34px}
+.narrow .sessiontop .task-link .optional{display:none}
+.narrow .sessiontop .task-link .btn:has(.optional){width:34px;padding:0;gap:0}
+.narrow .termtab .master-badge{font-size:10px}
+@container detail (max-width:345px){
+ .sessiontop .headtitle .meta{max-width:100%;overflow:hidden}
+ .sessiontop .headtitle .meta svg{display:none}
+ .master-badge{display:none}
+}
+.tight .calendar-header .jump :is(span,kbd),.tight .calendar-header .open-geni>span:not(.orb){display:none}
+.tight .calendar-header .open-geni{width:32px;padding:0}
+.tight .calendar-header .workspace-actions{gap:4px}
+@container (max-width:1100px){
+ .calendar-header .jump kbd{display:none}
+}

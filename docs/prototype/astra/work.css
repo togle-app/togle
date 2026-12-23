@@ -59,8 +59,6 @@
 .headtitle>strong{display:block;font-size:16px;letter-spacing:-.35px}
 .headtitle .meta{display:flex;align-items:center;gap:6px;font-size:12px;margin-top:3px}
 .sessioninfo{gap:18px;color:var(--muted);font-size:13px;padding:9px 17px 9px 22px}
-.sessioninfo .btn{min-height:29px;font-size:12px;padding:5px 9px}
-.sessioninfo .btn.icon-only{width:29px;padding:0}
 .terminal-alert{padding:11px 17px;font-size:13px;color:var(--warn);background:var(--warnbg)}
 .terminal-alert .text{color:inherit}
 .terminaltool{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--list);padding:0 10px 0 0;height:42px;gap:4px;flex:none}
@@ -89,8 +87,8 @@
 .termline.tone,.termline.accent-line{color:#b4a7ff}
 .termline.subtle{color:#98a5be}
 .termline.prompt-line{color:#97d4ff}
-.change-review .minus-line,.termline.minus-line{background:#44252d;color:#ffafb4}
-.change-review .plus-line,.termline.plus-line{background:#133429;color:#a0e7ba}
+.termline.minus-line{background:#44252d;color:#ffafb4}
+.termline.plus-line{background:#133429;color:#a0e7ba}
 .termline.ok-line{color:#7fe1b9}
 .prompt{display:flex;color:#a0dcf9;align-items:center;gap:10px;padding:8px 10px;margin:15px -2px 0;border:1px solid var(--line);background:#161b26;border-radius:7px}
 .prompt:focus-within{border-color:var(--border)}

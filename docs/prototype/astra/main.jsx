@@ -1,8 +1,9 @@
+import {startMeeting} from './live'
 import React,{useEffect,useState,useRef,useCallback} from 'react'
 import {createRoot} from 'react-dom/client'
 import {calendarPreference,loadPins,savePreference} from './projects'
 import {agentView} from './mcp'
-import {seed,pages,uid,updateTask,agentPane} from './model'
+import {seed,pages,uid,updateTask,agentPane,taskGroup} from './model'
 import {Desk,I,useWidth} from './ui'
 import {Today,DevicePage} from './today'
 import {releaseState,finishRelease} from './attention'
@@ -22,7 +23,7 @@ const modeStart=initialMode(initial)
 function stepAt(id){
  if(initialMode(id)==='setup')return 'setup'
  if(['terminal','offline'].includes(id))return 'agents'
- if(['calendar','meeting-prep'].includes(id))return 'meetings'
+ if(['calendar','meeting-prep','live'].includes(id))return 'meetings'
  if(id==='scheduled')return 'tasks'
  if(['missing','expired','email'].includes(id))return 'inbox'
  if(['phone','both','two-devices'].includes(id))return 'phone'
@@ -36,8 +37,10 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  const mobile=device==='phone'
  const [ref,width]=useWidth(mobile?386:1366)
  const [v,setV]=useState(()=>({page:start,taskId:'export',agentId:tour.step==='setup'?'shell':mode==='offline'?'release':'store',mailId:mode==='daily'&&initial!=='email'?'ship':'launch',eventId:'standup',detail:!mobile||start==='agents'||['email','meeting-prep'].includes(initial),scope:'all',mailbox:'focus',host:'all',taskTab:initial==='scheduled'&&start==='tasks'?'scheduled':'all',day:0,calMode:calendarPreference(device),calScope:'all',eventOpen:initial==='meeting-prep',agentFilter:'all',rail:false,mailQuery:'',taskQuery:'',agentQuery:''}))
- const [dialog,setDialog]=useState(null)
- const [geni,setGeni]=useState(tour.step==='setup'||initial==='geni')
+ const [dialog,setDialog]=useState(()=>tour.preview==='settings'?{name:'settings'}:null)
+ const [geni,setGeni]=useState(tour.step==='setup'||tour.preview==='geni'||tour.preview==='live')
+ const [geniMode,setGeniMode]=useState(!mobile&&tour.preview==='live'?'meeting':'normal')
+ function openLive(){if(mobile)return;setDialog(null);setGeniMode('meeting');setGeni(true);setFocus(false);setPlan(false)}
  const [request,setRequest]=useState(null)
  const [gwidth,setGwidth]=useState(377)
  const [toast,setToast]=useState(null)
@@ -86,6 +89,7 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  }
  function ask(text,options={}){
   setDialog(null);setGeni(true);setFocus(false);setPlan(false)
+  if(text)setGeniMode('normal')
   if(text)setRequest({id:uid(),text,...options})
  }
  function toggleGeni(){setGeni(g=>!g);setFocus(false)}
@@ -142,15 +146,15 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
   return()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',stop);window.removeEventListener('pointercancel',stop)}
  },[drag,width])
  const phoneOffline=mobile&&!s.live.phone
- const ctx={s,v,change,pins,setPins,navigate,go,select,show,close,dialog,geni,setGeni,ask,request,setRequest,notify,device,mobile,narrow,small,width,remain,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
+ const ctx={s,v,change,pins,setPins,navigate,go,select,show,close,dialog,geni,setGeni,geniMode,setGeniMode,openLive,toggleGeni,ask,request,setRequest,notify,device,mobile,narrow,small,width,remain,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
  const App={today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
- return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain<925?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
+ return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain<925?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px','--terminal-size':s.prefs[device].terminalSize+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
  {phoneOffline&&<div className="offline-screen"><I n="offline" s={28}/><h2>Phone offline</h2><p>Reconnect to see updates or control a session. Your computers keep running.</p><button className="btn primary" onClick={()=>change(d=>{d.live.phone=true})}>Reconnect phone</button></div>}
  <div className="work-row" inert={dialog||overlay||phoneOffline?true:undefined}>
- {!narrow&&!navHidden&&<Navigation toggleGeni={toggleGeni}/>}
+ {!narrow&&!navHidden&&<Navigation/>}
  <main className={'main page-'+v.page}><App/></main>
  </div>
- {narrow&&!navHidden&&!overlay&&!phoneOffline&&<div className="phone-strip" inert={dialog?true:undefined}><Navigation toggleGeni={toggleGeni}/></div>}
+ {narrow&&!navHidden&&!overlay&&!phoneOffline&&<div className="phone-strip" inert={dialog?true:undefined}><Navigation/></div>}
  {overlay&&<div className="panelveil" onClick={()=>setGeni(false)}/>}
  <div className={'dock '+(overlay?'overlay':'')} hidden={!geni||phoneOffline} inert={dialog?true:undefined}>
  {!overlay&&geni&&<div className="sizer" role="separator" aria-label="Resize Ask Geni" tabIndex={0} aria-orientation="vertical" aria-valuenow={dock} aria-valuemin={322} aria-valuemax={Math.min(width-752,565)} onPointerDown={e=>{e.preventDefault();setDrag({w:dock,x:e.clientX})}} onDoubleClick={()=>setGwidth(377)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setGwidth(Math.max(322,Math.min(width-752,565,dock+(e.key==='ArrowLeft'?16:-16))))}}}/>}
@@ -167,19 +171,24 @@ function Preview(){
  const [active,setActive]=useState(layout==='phone'?'phone':'desk')
  const [pins,setPins]=useState(loadPins)
  useEffect(()=>savePreference('projects',pins),[pins])
- const [sample,setS]=useState(()=>seed(modeStart))
+ function sampleState(mode,preview){
+  const state=seed(mode)
+  if(preview==='live'&&layout!=='phone')startMeeting(state,agentView(state).events.find(e=>e.id==='standup'),'desk',Date.now()-24000)
+  return state
+ }
+ const [sample,setS]=useState(()=>sampleState(modeStart,initial))
  const s=React.useMemo(()=>agentView(sample),[sample])
  const [theme,setTheme]=useState(query.get('theme')==='light'?'light':'dark')
  const [guide,setGuide]=useState(initial==='research'||initial==='guide')
  const [full,setFull]=useState(query.get('view')==='full')
- const [tour,setTour]=useState({step:entry})
+ const [tour,setTour]=useState({step:entry,preview:initial})
  const [step,setStep]=useState(entry)
  const timers=useRef({})
  const change=useCallback(fn=>setS(old=>{const n=structuredClone(old);fn(n);return n}),[])
  const setLayout=view=>{layoutTo(view);setActive(view==='phone'?'phone':'desk');if(step==='phone'&&view==='desk')setStep('today')}
- function reset(scenario=mode,next=scenario==='setup'?'setup':scenario==='offline'?'agents':scenario==='daily'?'today':'inbox'){
+ function reset(scenario=mode,next=scenario==='setup'?'setup':scenario==='offline'?'agents':scenario==='daily'?'today':'inbox',preview){
   Object.values(timers.current).forEach(clearTimeout);timers.current={}
-  setS(seed(scenario));setMode(scenario);setStep(next);setTour({step:next});setKey(k=>k+1)
+  setS(sampleState(scenario,preview));setMode(scenario);setStep(next);setTour({step:next,preview});setKey(k=>k+1)
  }
  const watch=s.release.watch
  const watching=watch&&releaseState(s,watch.device)?.watching
@@ -190,26 +199,32 @@ function Preview(){
   }),6500)
   return()=>clearTimeout(timer)
  },[watching,watch?.version,key])
- const run=(id,text,answer)=>{
+ const run=(id,text,answer,expectedGroup)=>{
   clearTimeout(timers.current[id])
   const job=uid()
   change(d=>{
    const t=d.tasks.find(t=>t.id===id);if(!t)return
    const log=t.log||[]
-   const root=agentPane(d.sessions.find(a=>a.id===t.agent))
-   if(root)root.log=[...root.log.slice(-99),{cmd:text,lines:[],job}]
+   const root=agentPane(taskGroup(d,t))
+   if(!root||expectedGroup&&t.agent!==expectedGroup)return
+   root.log=[...root.log.slice(-99),{cmd:text,lines:[],job}]
    updateTask(d,id,{log:[...log,{by:'me',text}],status:'working',choices:null,progress:'Checking the details…',job})
   })
   timers.current[id]=setTimeout(()=>change(d=>{
    const t=d.tasks.find(t=>t.id===id);if(t?.job!==job||t.status!=='working')return
    if(!d.live[t.host]){updateTask(d,id,{status:'waiting',job:null,progress:null});return}
    const body=answer||(id==='review'&&text==='Returning users'?'I’d lead with “Pick up where you left off” and show the last project.':id==='review'?'I’d lead with “Start your first project”. It gives new visitors a clear next step.':id==='export'?'I checked the three example exports again. All 18 tests passed. The patch is ready to inspect in Storefront.':'I added your request to the working notes for “'+t.title+'”. The draft is ready to review. Nothing was sent.')
-   const echo=agentPane(d.sessions.find(a=>a.id===t.agent))?.log.find(line=>line.job===job)
+   const echo=agentPane(taskGroup(d,t))?.log.find(line=>line.job===job)
    if(echo)echo.lines=[body]
    updateTask(d,id,{status:'ready',job:null,progress:null,log:[...t.log,{by:'agent',text:body}]})
   }),2600)
  }
- useEffect(()=>{document.documentElement.dataset.theme=theme},[theme])
+ useEffect(()=>{
+  const system=matchMedia('(prefers-color-scheme: dark)')
+  const paint=()=>{document.documentElement.dataset.theme=theme==='system'?(system.matches?'dark':'light'):theme}
+  paint();system.addEventListener('change',paint)
+  return()=>system.removeEventListener('change',paint)
+ },[theme])
  useEffect(()=>{
   const shortcuts=e=>{if(full&&e.key==='Escape'&&!document.querySelector('.modal,.geni-on,.focus-only'))setFull(false)}
   window.addEventListener('keydown',shortcuts)
@@ -232,8 +247,9 @@ function Preview(){
  }
  useEffect(()=>{
   const hash=guide?'research':step==='phone'&&layout==='both'?'both':(step==='inbox'&&['expired','missing'].includes(mode)||step==='agents'&&mode==='offline')?mode:slug(step)
+  if(!guide&&['live','settings'].includes(tour.preview)&&location.hash==='#'+tour.preview&&step===tour.step)return
   if(location.hash!=='#'+hash)history.replaceState(null,'','#'+hash)
- },[step,guide,mode,layout])
+ },[step,guide,mode,layout,tour])
  useEffect(()=>{
   const openLink=()=>{
    const id=location.hash.slice(1).split(/[&/]/)[0].toLowerCase()
@@ -241,7 +257,7 @@ function Preview(){
    if(id==='research'||id==='guide'){setGuide(true);return}
    setGuide(false)
    if(stepAt(id)==='phone')setLayout(id==='phone'?'phone':'both')
-   reset(initialMode(id),stepAt(id))
+   reset(initialMode(id),stepAt(id),id)
   }
   window.addEventListener('hashchange',openLink)
   return()=>window.removeEventListener('hashchange',openLink)

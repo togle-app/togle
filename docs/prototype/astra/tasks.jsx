@@ -2,7 +2,7 @@ import React,{useState,useLayoutEffect,useRef} from 'react'
 import {useDesk,MobileActions,Top,Empty,Host,Orb,Btn,Choice,Seg,Field,Modal,Badge,ToolMark,Status,I} from './ui'
 import {briefReady} from './mcp'
 import {AgentSummary} from './agents'
-import {hosts,accounts,uid,visible,newSession,startTask,updateTask} from './model'
+import {hosts,accounts,uid,visible,taskGroup,updateTask} from './model'
 
 export function Devices({onSelect}){
  const {v,navigate,s,device}=useDesk()
@@ -35,6 +35,13 @@ export function Tasks(){
  const [picked,setPicked]=useState('')
  const visibleTasks=s.tasks.filter(t=>visible(s,device,t.host)&&(v.host==='all'||v.host===t.host)&&t.title.toLowerCase().includes(v.taskQuery.toLowerCase()))
  const current=visibleTasks.find(t=>t.id===v.taskId)||visibleTasks[0]
+ const groups=new Map()
+ for(const t of visibleTasks.filter(t=>t.status!=='done')){
+  const subject=!s.prefs[device].bySubject?'Open':t.meeting?'Meeting follow-ups':t.account==='personal'?'Personal':
+   /release|csv|checkout|storefront/i.test(t.title)?'Storefront':/welcome|design|copy/i.test(t.title)?'Design':'Other tasks'
+  if(!groups.has(subject))groups.set(subject,[])
+  groups.get(subject).push(t)
+ }
  const all=v.taskTab==='all',scheduled=v.taskTab==='scheduled'
  React.useEffect(()=>{if(all&&v.taskId!==current?.id)navigate({taskId:current?.id})},[all,current?.id,v.taskId])
  const rows=scheduled?s.routines.filter(r=>(!r.host||visible(s,device,r.host))&&(!r.host||v.host==='all'||r.host===v.host)):s.suggestions.filter(i=>!s.applied[i.id]&&(!i.source||s.access[i.account].mail)&&(!i.meeting||s.access[i.account].cal))
@@ -49,7 +56,7 @@ export function Tasks(){
  </header>
  <div className="scroller grow">
  {all?<><button className="add-task" onClick={open}><I n="plus"/>Add a task</button>
- <TaskRows title="Open" rows={visibleTasks.filter(t=>t.status!=='done')} current={current}/>
+ {[...groups].map(([title,items])=><TaskRows key={title} title={title} rows={items} current={current}/>)}
  <TaskRows title="Done" rows={visibleTasks.filter(t=>t.status==='done')} current={current}/>
  {!current&&<p className="empty-list">No matching tasks</p>}</>:<>
  {scheduled&&<button className="add-task" onClick={()=>ask('Set up a morning briefing',{intent:'routine'})}><Orb s={19}/>Schedule a daily brief</button>}
@@ -59,9 +66,9 @@ export function Tasks(){
  </div>
  </section>
  <section className="detail">
- {all&&current?<Task key={current.id} t={current} rows={visibleTasks}/>:!all&&card?<><Top><Badge id={card.account} short/></Top><article className="content scroller grow rows">
+ {all&&current?<Task key={current.id} t={current} rows={visibleTasks}/>:!all&&card?<><Top><Badge id={card.account} short/><span className="grow"/></Top><article className="content scroller grow rows">
  <h1>{card.title}</h1>{scheduled?<Routine card={card}/>:<>
- <p>{card.detail}</p><div className="row wrap"><Btn kind="primary" icon="plus" onClick={()=>show('newTask',{suggestion:card})}>Add to Tasks</Btn>{card.source&&<Btn icon="mail" onClick={()=>go('inbox',card.source)}>Source email</Btn>}{card.meeting&&<Btn icon="calendar2" onClick={()=>go('meetings',card.meeting)}>Open meeting</Btn>}<Dismiss id={card.id}/></div></>}</article></>:<><Top>Tasks</Top><Empty icon="tasks" title="Nothing here yet" text="Switch views or create a task."><Btn kind="soft" onClick={open}>Add task</Btn></Empty></>}
+ <p>{card.detail}</p><div className="row wrap"><Btn kind="primary" icon="plus" onClick={()=>show('newTask',{suggestion:card})}>Add to Tasks</Btn>{card.source&&<Btn icon="mail" onClick={()=>go('inbox',card.source)}>Source email</Btn>}{card.meeting&&s.events.some(e=>e.id===card.meeting)&&<Btn icon="calendar2" onClick={()=>go('meetings',card.meeting)}>Open meeting</Btn>}<Dismiss id={card.id}/></div></>}</article></>:<><Top><span className="grow">Tasks</span></Top><Empty icon="tasks" title="Nothing here yet" text="Switch views or create a task."><Btn kind="soft" onClick={open}>Add task</Btn></Empty></>}
  </section>
  </>
 }
@@ -83,7 +90,7 @@ function Routine({card}){
 function Task({t,rows}){
  const {s,v,device,change,select,go,show,notify,run,narrow}=useDesk()
  const [expanded,setExpanded]=useState(false)
- const session=s.sessions.find(x=>x.id===t.agent)
+ const session=taskGroup(s,t)
  const i=rows.indexOf(t),busy=t.status==='working',done=t.status==='done'
  const key=device+':task:'+t.id
  const text=s.drafts[key]||''
@@ -106,13 +113,13 @@ function Task({t,rows}){
  <span className="mini-context"><Host id={t.host}/><span className="inline">{session&&<ToolMark name={session.tool}/>}{accounts[t.account].name}</span></span>
  <span className="grow"/>
  {!narrow&&<><span className="counter">{i+1} of {rows.length}</span><Btn icon="left" label="Previous task" disabled={i===0} onClick={()=>select('taskId',rows[i-1].id)}/><Btn icon="right" label="Next task" disabled={i===rows.length-1} onClick={()=>select('taskId',rows[i+1].id)}/></>}
- <Btn kind="text" onClick={()=>session?go('agents',session.id):show('linkAgent',{task:t})}>{session?'Open agent':'Add agent'}<I n="arrowNE" s={14}/></Btn>
+ {(!done||session)&&<Btn kind="text" onClick={()=>session?go('agents',session.id):show('linkAgent',{task:t})}>{session?'Open agent':'Add agent'}<I n="arrowNE" s={14}/></Btn>}
  </Top>
  <div className="scroller grow" ref={scroll}><article className="content conversation">
  <h1>{t.title}</h1><p className="bodytext">{t.prompt}</p>
- <div className="row wrap"><Status value={t.status}/><span className="muted">·</span><span className="meta">{t.time==='now'?'Updated now':'Updated '+t.time+' ago'}</span>{t.link&&s.inbox.some(m=>m.id===t.link&&m.account===t.account)&&<Btn kind="quiet" icon="link" onClick={()=>go('inbox',t.link)}>Source</Btn>}{t.meeting&&s.access[t.account].cal&&<Btn kind="quiet" icon="calendar2" onClick={()=>go('meetings',t.meeting)}>Meeting</Btn>}</div>
+ <div className="row wrap"><Status value={t.status}/><span className="muted">·</span><span className="meta">{t.time==='now'?'Updated now':'Updated '+t.time+' ago'}</span>{t.link&&s.inbox.some(m=>m.id===t.link&&m.account===t.account)&&<Btn kind="quiet" icon="link" onClick={()=>go('inbox',t.link)}>Source</Btn>}{t.meeting&&s.events.some(e=>e.id===t.meeting&&e.account===t.account)&&<Btn kind="quiet" icon="calendar2" onClick={()=>go('meetings',t.meeting)}>Meeting</Btn>}</div>
  {session&&<button className="steps" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}><I n={expanded?'chevron':'right'} s={14}/>Earlier steps</button>}
- {expanded&&<div className="steps-detail"><p>Opened the {session.project} project on {hosts[t.host].name}.</p><p>{t.id==='export'?'Checked three time zones and ran the export tests.':'Checked the task description and project context.'}</p></div>}
+ {expanded&&session&&<div className="steps-detail"><p>Opened the {session.project} project on {hosts[t.host].name}.</p><p>{t.id==='export'?'Checked three time zones and ran the export tests.':'Checked the task description and project context.'}</p></div>}
  {t.answer&&<div className="bubble">{t.answer}{t.result&&<ul>{t.result.map(line=><li key={line}>{line}</li>)}</ul>}</div>}
  {t.log?.map((line,i)=><div className={'bubble '+line.by} key={i}>{line.text}</div>)}
  {t.choices&&!done&&<div className="row wrap">{t.choices.map(c=><Btn kind="outline" key={c} disabled={!online} onClick={()=>post(c)}>{c}</Btn>)}</div>}
@@ -120,9 +127,9 @@ function Task({t,rows}){
  {!online&&<p className="warning">{hosts[t.host].name} is offline. Your draft stays here until it reconnects.</p>}
  {!busy&&<div className="row wrap donebar"><Btn kind={done?'outline':'primary'} icon={done?'retry':'check'} onClick={mark}>{done?'Reopen task':'Mark as done'}</Btn></div>}
  </article></div>
- <div className="reply-foot"><div className="replybox taskbox row">
+ {(!done||session)&&<div className="reply-foot"><div className="replybox taskbox row">
  <textarea aria-label="Reply to task" rows={1} value={text} placeholder={session?'Reply to task…':'Give instructions to an agent…'} onChange={e=>change(d=>{d.drafts[key]=e.target.value})} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();post(text)}}}/>
  {busy?<Btn icon="stop" kind="stop" label="Stop working" disabled={!online} onClick={()=>{change(d=>updateTask(d,t.id,{job:null,progress:null,status:'waiting'}));notify('Stopped this task')}}/>:<Btn icon="arrowUp" kind="send" disabled={!text.trim()||!online} label="Send task reply" onClick={()=>post(text)}/>}
- </div></div>
+ </div></div>}
  </>
 }

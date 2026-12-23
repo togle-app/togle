@@ -3,7 +3,7 @@ import {accounts,appointments,hosts,niceDate,time,visible} from './model'
 import {attention,dependencies,releaseState} from './attention'
 import {roles,iconFor} from './mcp'
 import {problem} from './agents'
-import {useDesk,MobileActions,Avatar,Badge,Btn,Dot,I,Orb,Status,ToolMark} from './ui'
+import {useDesk,DesktopActions,MobileActions,Avatar,Badge,Btn,Dot,I,Orb,Status,ToolMark} from './ui'
 
 function Request({entry,expanded,toggle}){
  const {s,device,run,go,ask,show}=useDesk()
@@ -24,7 +24,7 @@ function Request({entry,expanded,toggle}){
  {offline&&<small className="problem">Reconnect to answer this request.</small>}
  {check&&<button className="inline-proof" onClick={()=>go('agents',check.session.id)}><Status iconOnly value={check.complete?'ready':check.task.status}/>{check.summary} · {hosts[check.session.host].name}<I n="arrowNE" s={13}/></button>}
  <div className="row wrap">
- {t?.choices?.map((c,i)=><Btn key={c} kind={i?'outline':'primary'} disabled={offline} onClick={()=>run(t.id,c)}>{c}</Btn>)}
+ {t?.agent&&t.choices?.map((c,i)=><Btn key={c} kind={i?'outline':'primary'} disabled={offline} onClick={()=>run(t.id,c)}>{c}</Btn>)}
  <Btn kind={t?.choices?'text':'primary'} onClick={open}>{r?r.issue==='offline'?'View device':'Check agent':m?check?.complete?'Review reply':m.channel?'Open '+roles[m.kind]:'Open email':t.choices?'Open task':'Review task'}<I n="arrowRight" s={14}/></Btn>
  {t?.agent&&!t.choices&&<Btn kind="quiet" onClick={()=>go('agents',t.agent)}>Open agent</Btn>}
  {m&&<Btn kind="quiet" onClick={()=>ask('Draft a reply',{intent:'reply',mailId:m.id,account:m.account})}>Draft with Geni</Btn>}
@@ -63,7 +63,7 @@ export function Today(){
  const sent=s.agentRuns.filter(r=>s.access[r.account][r.kind]?.id===r.agent)
  const done=s.tasks.filter(t=>t.status==='done'&&t.time==='now'&&visible(s,device,t.host))
  return <div className="day-scroll scroller grow"><div className="today-view">
- <div className="row day-stamp"><I n="sun" s={17}/>{niceDate(0,!narrow)}<span className="grow"/>{narrow?<><Btn icon="both" label="Devices" onClick={()=>go('devices')}/><Btn icon="settings" label="Settings" onClick={()=>show('settings')}/><MobileActions sessions/></>:<>9:15 AM · Berlin</>}</div>
+ <div className="row day-stamp"><I n="sun" s={17}/>{niceDate(0,!narrow)}<span className="grow"/>{narrow?<><Btn icon="both" label="Devices" onClick={()=>go('devices')}/><Btn icon="settings" label="Settings" onClick={()=>show('settings')}/><MobileActions sessions/></>:<>9:15 AM · Berlin<DesktopActions/></>}</div>
  <div className="day-heading row wrap"><div className="grow"><h1>{list.length?list.length===1?'One thing needs you':list.length+' things need you':'You’re all caught up'}</h1>
  <p>{waiting?waiting===1?'One agent is waiting for an answer.':waiting+' agents are waiting for answers.':'No agents are waiting on you.'} {events[0]&&events[0].at>=555?events[0].title+' starts in '+(events[0].at-555)+' minutes.':''}</p></div>
  {!narrow&&<button className="brief-btn" onClick={()=>ask('What needs my attention?',{intent:'summary'})}><Orb s={21}/>Brief me</button>}</div>
@@ -84,7 +84,7 @@ export function DevicePage(){
  const {s,v,device,narrow,go,show,ask}=useDesk()
  const order=['pc','vps','phone'].sort((a,b)=>Number(b===v.deviceId)-Number(a===v.deviceId))
  return <div className="scroller grow day-scroll"><div className="today-view hardware">
- <div className="row wrap"><h1 className="grow">Devices</h1><Btn kind="outline" icon="usage" onClick={()=>show('usage')}>Agent usage</Btn>{narrow&&<MobileActions/>}</div>
+ <div className="row wrap"><h1 className="grow">Devices</h1><Btn kind="outline" icon="usage" onClick={()=>show('usage')}>Agent usage</Btn><DesktopActions/>{narrow&&<MobileActions/>}</div>
  <p>Open a session from any paired screen. It keeps running on its original computer.</p>
  {order.map(id=>{
  const h=hosts[id],online=s.live[id],{sessions,active,feeds,routines}=dependencies(s,id,device)
@@ -92,7 +92,7 @@ export function DevicePage(){
  <div className="row"><span className="machine-logo"><I n={h.icon} s={22}/></span><span className="grow"><h3>{h.name}</h3><small>{h.os}</small></span>
  <span className="inline meta"><Dot color={online?'teal':'grey'}/>{online?'Online':'Offline'}</span>
  <Btn kind="outline" onClick={()=>show('settings',{tab:'devices',host:id})}>{online?'Manage':'Reconnect'}</Btn></div>
- {id==='phone'?<div className="row wrap phone-access">{['pc','vps'].map(k=><small key={k}>{hosts[k].name} · {s.grants[k].terminal?'Tasks and terminal control':s.grants[k].tasks?'Tasks and viewing':'Access off'}</small>)}</div>:<>
+ {id==='phone'?<div className="row wrap phone-access">{['pc','vps'].map(k=><small key={k}>{hosts[k].name} · {s.grants[k].terminal?'Tasks and terminal input':s.grants[k].tasks?'Tasks and viewing':'Access off'}</small>)}</div>:<>
  <p className="impact">{online?'Going offline interrupts access to ':'Currently unavailable on '+h.name+' · '}{new Intl.ListFormat('en').format([active.length?active.length+' active session'+(active.length===1?'':'s'):'',...feeds.map(f=>f.label),routines.length?routines.length+' scheduled check'+(routines.length===1?'':'s'):''].filter(Boolean))||'remote input'}.</p>
  <div className="row wrap">{feeds.map(f=><Btn key={f.label} icon={iconFor(f.kind)} kind="soft" onClick={()=>show('agentRoute',f)}>{f.label}</Btn>)}
  {routines.map(r=><Btn key={r.id} kind="quiet" icon="clock" onClick={()=>go('tasks',null,{host:'all',taskTab:'scheduled',detail:true})}>{r.when} · {r.at}</Btn>)}</div>

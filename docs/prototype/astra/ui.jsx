@@ -93,9 +93,20 @@ export function MobileActions({sessions=false}){
  <button type="button" className="mobile-geni" title="Ask Geni" aria-label="Ask Geni" onClick={()=>ask()}><Orb s={25}/></button>
  </>
 }
+export function DesktopActions(){
+ const {narrow,show,focus,geni,toggleGeni,s,device}=useDesk()
+ const live=s.call?.device===device
+ if(narrow||focus)return null
+ return <div className="workspace-actions">
+ <button type="button" className="jump" aria-label="Search and commands" title={'Jump to… · '+keyName+' K'} onClick={()=>show('palette')}>
+ <I n="search" s={15}/><span>Jump to…</span><kbd>{keyName} K</kbd></button>
+ <button type="button" className="open-geni" title={live?'Meeting in progress · Alt+G':'Ask Geni · Alt+G'} aria-label="Ask Geni" aria-expanded={geni} onClick={toggleGeni}>
+ <Orb s={21}/><span>Ask Geni</span>{live&&<Dot color={s.call.paused==null?'teal':'grey'}/>}</button>
+ </div>
+}
 export function Top({children,detail=true,className=''}){
  const {navigate,v,narrow}=useDesk()
- return <div className={'top '+className}>{detail&&narrow&&<Btn icon="back" label="Back to list" onClick={()=>navigate({detail:false})}/>} {children}{(v.page==='inbox'||v.page==='tasks')&&<MobileActions/>}</div>
+ return <div className={'top '+className}>{detail&&narrow&&<Btn icon="back" label="Back to list" onClick={()=>navigate({detail:false})}/>} {children}{(v.page==='inbox'||v.page==='tasks')&&<><MobileActions/><DesktopActions/></>}{v.page==='agents'&&<DesktopActions/>}</div>
 }
 export function Modal({title,children,close,wide=false,className='',footer}){
  const ref=useRef()

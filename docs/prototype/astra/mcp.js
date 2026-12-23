@@ -147,6 +147,7 @@ export function agentView(s){
  return {...s,access,inbox,mail:inbox.filter(m=>kindOf(m)==='mail'),events:readFeed(s,'cal')}
 }
 export function canAct(s,account,kind,action,version){
+ if(s.prefs?.shared.worker==='Read only'&&action!=='read')return false
  const r=inspect(s,account,kind)
  return !!(r.ready&&r.version===version&&r.tool.actions.includes(action))
 }

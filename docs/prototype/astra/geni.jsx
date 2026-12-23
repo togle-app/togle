@@ -1,6 +1,8 @@
+import {conversation,geniAccess,geniHost,postToGeni} from './host-geni'
+import {LiveMeeting} from './live.jsx'
 import React,{useEffect,useRef,useState} from 'react'
 import {appointments,accounts,hosts,uid,visible,time,people,niceDate,scheduleDefaults} from './model'
-import {useDesk,Btn,Orb,I,Avatar,Badge,Status,Host} from './ui'
+import {useDesk,Btn,Orb,I,Seg,Avatar,Dot,Choice,Badge,Status,Host} from './ui'
 import {TimeSuggestions} from './inbox'
 import {briefFor} from './meetings'
 import {mailGroup,releaseState,attention,dependencies,watchRelease} from './attention'
@@ -12,9 +14,17 @@ import {routeText} from './intents'
 import {conflict,times,range} from './model'
 
 export function Geni(){
- const {s,v,device,narrow,request,setRequest,plan,setPlan,geni,setGeni,show,go,notify}=useDesk()
- const [draft,setDraft]=useState('')
- const [thread,setThread]=useState([])
+ const {s,v,device,narrow,request,setRequest,plan,geni,setGeni,geniMode,setGeniMode,show,change}=useDesk()
+ const phone=device==='phone'
+ const host=geniHost(s,device)
+ const prefs=s.assistants[host]
+ const access=geniAccess(s,device),enabled=access==='online'
+ const meeting=!phone&&geniMode==='meeting'
+ const active=s.call?.device===device
+ const [drafts,save]=useState({})
+ const draft=drafts[host]||''
+ const setDraft=value=>save(old=>({...old,[host]:value}))
+ const thread=conversation(s,device)
  const [global,setGlobal]=useState(false)
  const item=s.inbox.find(m=>m.id===v.mailId)
  const event=appointments(s).find(e=>e.id===v.eventId)
@@ -23,21 +33,10 @@ export function Geni(){
  const textRef=useRef(null),scroll=useRef(null)
  let local=v.page==='inbox'?item?.subject:v.page==='meetings'?event?.title:v.page==='agents'?session?.title:v.page==='tasks'?task?.title:''
  if(narrow&&!v.detail||v.page==='tasks'&&v.taskTab!=='all')local=''
- const key=!global&&local?v.page+':'+(v.page==='inbox'?item.id:v.page==='meetings'?event.id:v.page==='agents'?session.id:task.id):'global'
  const last=thread.at(-1)
- const previous=useRef(key),topics=useRef(new Map())
- // Restore the conversation for the item the user actually opened.
- useEffect(()=>{
-  if(previous.current===key)return
-  topics.current.set(previous.current,{thread,draft})
-  const old=previous.current
-  previous.current=key
-  if(request||old==='global'&&(last?.connected||last?.intent==='connect'))return
-  const topic=topics.current.get(key)
-  setThread(topic?.thread||[]);setDraft(topic?.draft||'')
- },[key])
+ // Changing views changes the context of the next request, never the conversation.
  const useLocal=!!local&&!global
- const first=plan&&!request&&!Object.values(s.bindings).some(b=>Object.values(b).some(Boolean))
+ const first=!phone&&plan&&!request&&!Object.values(s.bindings).some(b=>Object.values(b).some(Boolean))
  const fresh=!Object.values(s.bindings).some(a=>Object.values(a).some(Boolean))
  function append(text,opts={}){
   if(!text.trim())return
@@ -56,11 +55,11 @@ export function Geni(){
   }
   const scope=v.page==='meetings'?v.calScope:v.scope
   if(['summary','agenda','schedule','free'].includes(o.intent)&&!o.account&&scope!=='all'&&!global&&['inbox','meetings'].includes(v.page))o.account=scope
-  setThread(t=>[...t.slice(-9),o])
+  change(d=>postToGeni(d,device,host,o))
  }
- useEffect(()=>{if(request){append(request.text,request);setRequest(null)}},[request?.id])
- useEffect(()=>{if(geni&&scroll.current){const elem=scroll.current;const current=elem.querySelector('.current-turn');elem.scrollTop=current?current.offsetTop-12:0}},[geni,last?.id])
- useEffect(()=>{if(geni&&!narrow)textRef.current?.focus({preventScroll:true})},[geni])
+ useEffect(()=>{if(request){if(enabled)append(request.text,request);setRequest(null)}},[request?.id])
+ useEffect(()=>{if(geni&&scroll.current){const elem=scroll.current;const current=elem.querySelector('.current-turn');elem.scrollTop=current?current.offsetTop-12:0}},[geni,last?.id,meeting,host])
+ useEffect(()=>{if(geni&&!narrow&&!meeting)textRef.current?.focus({preventScroll:true})},[geni,meeting])
  const suggestions=fresh?[['Use one agent for all my tools','plug','connect'],['Show me active tasks','tasks','work'],['Open a terminal','terminal','terminal']]:
   v.page==='devices'?[['What pauses if TSOL goes offline?','offline','impact'],['What depends on Studio PC?','monitor','impact'],['Check my agents','terminal','work']]:
   !useLocal?[['What needs my attention?','inbox','summary'],['Show today’s agenda','calendar2','agenda'],['Check my agents','terminal','work']]:
@@ -69,24 +68,33 @@ export function Geni(){
   v.page==='meetings'?[['Prepare me for this meeting','geniSpark','brief'],['Find a new time','clock','move'],['What’s on today?','calendar2','agenda']]:
   v.page==='tasks'?[['What needs me?','tasks','work'],['Open the linked terminal','terminal','terminal'],['Show my inbox priorities','inbox','summary']]:
   [['Explain the latest output','terminal','explain'],['Show agent activity','usage','work'],['Open linked task','tasks','linked']]
- const reset=()=>{setThread([]);setDraft('');textRef.current?.focus()}
- function send(){if(!draft.trim())return;append(draft.trim());setDraft('')}
+ function send(){if(!draft.trim())return;const skill=prefs.skills.find(x=>'/'+x.name===draft.trim());append(skill?.text||draft.trim());setDraft('')}
  return <aside className="geni" aria-label="Ask Geni">
-  <header className="row"><Orb s={30}/><h2 className="grow">Ask Geni</h2><Btn icon="plus" label="New Geni conversation" onClick={()=>{setPlan(false);reset()}}/><Btn icon="settings" label="Connected tools" onClick={()=>show('settings')}/><Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)} size={19}/></header>
-  {first?<LaunchPlan/>:<><div className="geni-context row"><I n={useLocal?'link':'globe'} s={14}/><span className="ellipsis">{useLocal?local:'My workspace'}</span><span className="grow"/>{!!local&&<button className="context-toggle" onClick={()=>{setGlobal(!global)}}>{global?'Use current view':'Clear'}</button>}</div>
+  <header className="row"><Orb s={28}/><h2 className="grow ellipsis">Ask {enabled&&prefs.name||'Geni'}</h2>
+   <Btn icon="settings" label="Geni settings" onClick={()=>show('settings',{tab:'geni',host})}/>
+   <Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)} size={19}/></header>
+  {phone?<div className="geni-computer row">
+   <Choice label="Geni computer" icon={hosts[host].icon} value={host} options={['pc','vps'].map(id=>[id,hosts[id].name])} set={id=>change(d=>{d.prefs.phone.geniHost=id})}/>
+   <span className="grow"/><Dot color={enabled?'teal':'grey'}/><small>{enabled?'Connected':access==='offline'?'Offline':'Access off'}</small>
+  </div>:<div className={'geni-modes'+(active?' in-call':'')}>
+   <Seg label="Geni mode" className="fill" value={geniMode} set={setGeniMode} options={[['normal','Normal','geniSpark'],['meeting','Live meeting','mic']]}/>
+  </div>}
+  {!enabled&&!(meeting&&active)?<div className="live-body"><h3>{hosts[host].name}</h3><p>{access==='offline'?'Reconnect this computer to continue the same conversation.':access==='denied'?'Allow Geni access for this phone on the managing computer.':'Geni is turned off on this computer.'}</p>
+   <Btn kind="soft" onClick={()=>show('settings',{tab:access==='disabled'?'geni':'devices',host})}>{access==='disabled'?'Geni settings':'Device access'}</Btn></div>:
+   meeting?<LiveMeeting/>:first?<LaunchPlan/>:<>{!!local&&<div className="geni-context row"><I n={useLocal?'link':'globe'} s={14}/><span className="ellipsis">{useLocal?local:'My workspace'}</span><span className="grow"/><button className="context-toggle" onClick={()=>{setGlobal(!global)}}>{global?'Use current view':'Remove context'}</button></div>}
   <div className="grow scroller g-chat" ref={scroll}>
    {!thread.length?<div className="g-welcome">
     <Orb s={50}/><h2>{fresh?'What can I set up?':useLocal?'How can I help here?':'What do you need?'}</h2>
-    <p>{fresh?'I can find an agent with access to email, Slack, Jira and your calendar.':'Ask in your own words or start with one of these.'}</p>
-    {suggestions.map(([title,icon,intent])=><button key={title} className="g-option" onClick={()=>append(title,{intent})}><I n={icon} s={17}/>{title}<span className="grow"/><I n="arrowNE" s={14}/></button>)}
-    {!fresh&&<div className="extra-prompts"><button onClick={()=>append('Set up a morning briefing',{intent:'routine'})}><I n="sun" s={16}/>Set up a morning briefing</button><button onClick={()=>append('Which agents handle my inbox and calendar?',{intent:'routes'})}><I n="plug" s={16}/>Connected tools</button></div>}
+    <p>{fresh?'I can find an agent with access to email, Slack, Jira and your calendar.':prefs.suggestions?'Ask in your own words or start with one of these.':'Ask in your own words.'}</p>
+    {prefs.suggestions&&suggestions.map(([title,icon,intent])=><button key={title} className="g-option" onClick={()=>append(title,{intent})}><I n={icon} s={17}/>{title}<span className="grow"/><I n="arrowNE" s={14}/></button>)}
+    {!fresh&&prefs.suggestions&&<div className="extra-prompts"><button onClick={()=>append('Set up a morning briefing',{intent:'routine'})}><I n="sun" s={16}/>Set up a morning briefing</button></div>}
    </div>:<>{thread.map((entry,index)=><div key={entry.id} className={'g-turn '+(index===thread.length-1?'current-turn':'')}>
     <div className="ask-bubble">{entry.text}</div>
-    {index===thread.length-1?<div className="answer" aria-live="polite"><div className="row bygeni"><Orb s={20}/>Geni</div><Answer entry={entry} append={append}/></div>:
+    {index===thread.length-1?<div className="answer" aria-live="polite"><div className="row bygeni"><Orb s={20}/>{prefs.name||'Geni'}</div><Answer entry={entry} append={append}/></div>:
     <button className="revisit" onClick={()=>append(entry.text,{...entry,id:uid()})}><I n="history" s={14}/>Show current result</button>}
    </div>)}</>}
   </div>
-  <div className="g-compose"><div className="g-input"><textarea ref={textRef} rows={2} aria-label="Message Geni" value={draft} placeholder="Ask Geni anything…" onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/><div className="row"><Btn icon="plug" kind="quiet" label="Review connected tools" onClick={()=>append('Which agents handle my inbox and calendar?',{intent:'routes'})}>Tools</Btn><span className="grow"/><Btn label="Send to Geni" icon="arrowUp" kind="send" disabled={!draft.trim()} onClick={send}/></div></div><small>Preview · Sample responses and actions</small></div>
+  <div className="g-compose"><div className="g-input"><textarea ref={textRef} rows={2} aria-label="Message Geni" value={draft} placeholder={phone?'Ask on '+hosts[host].name+'…':'Ask '+(prefs.name||'Geni')+' anything…'} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/><div className="row"><Btn icon="plug" kind="quiet" label="Review connected tools" onClick={()=>append('Which agents handle my inbox and calendar?',{intent:'routes'})}>Tools</Btn><span className="grow"/><Btn label="Send to Geni" icon="arrowUp" kind="send" disabled={!draft.trim()} onClick={send}/></div></div><small>Preview · Sample responses and actions</small></div>
  </>}
  </aside>
 }
@@ -130,7 +138,7 @@ function Answer({entry:q,append}){
   <p>One agent can handle email, Slack, Jira and calendar through its MCP tools. Choose which tools it uses for each account.</p>
   <AgentSummary account={account}/>
   <Btn kind="soft" icon="plug" onClick={()=>append('Find agents for my inbox and calendar',{intent:'connect',account,feature:'both'})}>Use one agent</Btn>
-  <Btn kind="text" onClick={()=>show('settings')}>Manage</Btn></>
+  <Btn kind="text" onClick={()=>show('settings',{tab:'accounts'})}>Manage</Btn></>
  if(intent==='connect')return <Connection entry={{...q,feature:q.feature||'both',resume:q.resume||'summary'}} append={append}/>
  if(intent==='routine')return <RoutinePlan entry={q} append={append}/>
  if(intent==='summary'||intent==='agenda'){
@@ -214,7 +222,7 @@ function Answer({entry:q,append}){
   const pane=session.tabs.find(t=>t.id===q.paneId)||session.tabs[0]
   const output=pane.log.at(-1)
   return <><Host id={session.host}/><h3>{session.title}</h3>
-   <p>{!s.live[session.host]?'This computer is offline. The last screen is still here.':intent==='explain'?output?.occupied?'Another shell on '+hosts[session.host].name+' is using port '+output.occupied+'. Choose a free port to keep both running.':output?'The latest command in '+pane.type+' was “'+output.cmd+'”. Here’s its output.':session.id==='api'?releaseState(s,device)?.summary:session.id==='store'?'The last run passed all 18 tests, including Tokyo, Berlin and New York. The changes are still local.':'The original terminal is open. You can inspect it without taking control.':'The original session stays on this computer.'}</p>
+   <p>{!s.live[session.host]?'This computer is offline. The last screen is still here.':intent==='explain'?output?.occupied?'Another shell on '+hosts[session.host].name+' is using port '+output.occupied+'. Choose a free port to keep both running.':output?'The latest command in '+pane.type+' was “'+output.cmd+'”. Here’s its output.':session.id==='api'?releaseState(s,device)?.summary:session.id==='store'?'The last run passed all 18 tests, including Tokyo, Berlin and New York. The changes are still local.':'This tab has no recent output.':'The original session stays on this computer.'}</p>
    {intent==='explain'&&output&&<div className="g-quote">{output.lines.join('\n')}</div>}
    <Btn kind="soft" icon="terminal" onClick={()=>go('agents',session.id,{paneId:pane.id})}>Open terminal</Btn>
    {session.taskId&&<Btn kind="text" icon="tasks" onClick={()=>go('tasks',session.taskId)}>Open task</Btn>}</>

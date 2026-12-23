@@ -2,7 +2,7 @@ import React,{useState} from 'react'
 import {appointments,pages,primaryPages} from './model'
 import {Explorer} from './explorer'
 import {attention,mailGroup} from './attention'
-import {art,Btn,Seg,Choice,Orb,Avatar,I,keyName,useDesk} from './ui'
+import {art,Btn,Seg,Choice,Avatar,I,useDesk} from './ui'
 
 export const scenarios=[['daily','Daily workspace'],['setup','First launch'],['expired','Access expired'],['missing','Missing MCP tool'],['offline','TSOL offline']]
 export const steps=[
@@ -11,7 +11,7 @@ export const steps=[
  ['tasks','Tasks','Technical details','Follow the conversation in plain language.','Open the linked agent.'],
  ['inbox','Inbox','Copying test results','Draft a reply using live agent progress.','Open Maya’s Friday question and wait for the last check.'],
  ['meetings','Calendar','Comparing calendars','Find a free slot across accounts.','Find a time with Maya and Leo.'],
- ['agents','Terminal','Lost sessions','Expand a project to see its terminal tabs.','Use a folder shortcut to start a shell or agent.'],
+ ['agents','Terminal','Lost sessions','Choose a group to see its tabs.','Use a folder shortcut to start a terminal or agent.'],
  ['devices','Devices','Unclear dependencies','See what needs each computer.','Manage TSOL and simulate going offline.'],
  ['phone','Phone','Duplicate requests','One answer updates both screens.','Answer on the phone and watch the desktop.']
 ]
@@ -19,7 +19,7 @@ export const slug=key=>({agents:'terminal',meetings:'calendar',setup:'start'}[ke
 export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme,guide,setGuide,setFull}){
  const [expanded,setExpanded]=useState(false)
  const [,,before,why,trial]=steps.find(([id])=>id===step)||steps[1]
- const tryIt=step==='inbox'&&['expired','missing'].includes(mode)?'Check the calendar agent in Maya’s launch review.':step==='agents'&&mode==='offline'?'Open Devices to reconnect TSOL.':layout==='phone'&&step==='agents'?'Take control, then hand it back.':layout==='phone'&&step==='phone'?'Answer the waiting agent.':layout==='phone'&&step==='setup'?'Review the plan or open the terminal.':trial
+ const tryIt=step==='inbox'&&['expired','missing'].includes(mode)?'Check the calendar agent in Maya’s launch review.':step==='agents'&&mode==='offline'?'Open Devices to reconnect TSOL.':layout==='phone'&&step==='agents'?'Try pwd in a shared terminal.':layout==='phone'&&step==='phone'?'Answer the waiting agent.':layout==='phone'&&step==='setup'?'Review the plan or open the terminal.':trial
  const index=steps.findIndex(([k])=>k===step)
  const views=[['desk','Desktop','monitor'],['both','Both','both'],['phone','Phone','phone']]
  return <header className={'previewbar'+(expanded?' options-open':'')}>
@@ -48,8 +48,8 @@ export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme
  <button className="next-step" onClick={()=>jump(steps[(index+1)%steps.length][0])} aria-label="Next walkthrough step"><span>{steps[(index+1)%steps.length][1]}</span><I n="arrowRight" s={14}/></button></div>}
  </header>
 }
-export function Navigation({toggleGeni}){
- const {device,s,v,go,show,narrow,geni,navigate,panel,setPanel,small}=useDesk()
+export function Navigation(){
+ const {device,s,v,go,show,narrow,navigate,panel,setPanel,small}=useDesk()
  function toggleRail(){
   if(v.page==='agents'&&panel){setPanel(false);navigate({rail:false})}
   else navigate({rail:!v.rail})
@@ -65,8 +65,6 @@ export function Navigation({toggleGeni}){
  if(narrow)return <nav className="phone-nav" aria-label="Main">{nav}</nav>
  return <aside className="rail">
  <div className="brand row"><button className="brandname" title="Toggle navigation" aria-label="Toggle navigation" onClick={toggleRail}><img src={art.icon} alt=""/><strong>Togle</strong></button><Btn icon="sidebar" size={16} label="Collapse navigation" kind="muted" onClick={()=>navigate({rail:true})}/></div>
- <button className="navitem find" onClick={()=>show('palette')} title="Search and commands" aria-label="Search and commands"><I n="search" s={17}/><span>Jump to…</span><kbd>{keyName} K</kbd></button>
- <button className={'open-geni '+(geni?'active':'')} title="Ask Geni · Alt+G" aria-label="Ask Geni" onClick={toggleGeni}><Orb s={22}/><span>Ask Geni</span><kbd>Alt G</kbd></button>
  <nav aria-label="Main">{nav}</nav>
  <div className="session-tree grow scroller">
  <button className={'compact-sessions navitem '+(v.page==='agents'?'chosen':'')} aria-label="Browse sessions" title="Browse sessions · Alt+3" onClick={()=>go('agents')}><I n="terminal"/></button>

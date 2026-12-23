@@ -1,4 +1,4 @@
-import {hosts,newSession,uid,visible} from './model.js'
+import {hosts,newSession,uid,canWrite,profilesFor} from './model.js'
 
 export const defaults=[
  {host:'pc',folder:'storefront',account:'work'},
@@ -24,22 +24,18 @@ export function projectTree(pins,sessions,host){
  for(const x of sessions)if(x.host===host)ensure({folder:x.project,host,account:x.account}).sessions.push(x)
  return [...groups.values()]
 }
-export function canLaunch(s,host,device){
- return !!(s.live[host]&&visible(s,device,host)&&(device!=='phone'||s.live.phone&&s.grants[host].terminal))
-}
 export function sessionTitle(s,host,folder){
  const base=labelOf(folder.trim())
  let title=base
  for(let i=2;s.sessions.some(x=>x.host===host&&x.title.toLowerCase()===title.toLowerCase());i++)title=base+' '+i
  return title
 }
-export function openProject(s,project,tool,device,id=uid()){
+export function openProject(s,project,{title,profile},device,id=uid()){
  const {host,folder,account}=project
- if(!canLaunch(s,host,device)||!folder.trim()||!['shell','Codex','Claude Code','Antigravity'].includes(tool))return null
- const type=tool==='shell'?hosts[host].shell:tool
- const title=sessionTitle(s,host,folder)
- const x=newSession(id,title,host,type,account,folder.trim())
- x.owner=device
+ if(!canWrite(s,host,device)||!folder.trim()||!title.trim()||s.sessions.some(x=>x.id===id))return null
+ const agent=profile&&profilesFor(host,account,s).find(p=>p.id===profile)
+ if(profile&&!agent)return null
+ const x=newSession(id,title.trim(),host,agent?.tool||hosts[host].shell,account,folder.trim(),undefined,agent?.id,s)
  s.sessions.unshift(x)
  return x
 }
