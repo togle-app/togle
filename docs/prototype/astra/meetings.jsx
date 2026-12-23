@@ -3,11 +3,12 @@ import {AgentTag,RouteLine,problem} from './agents'
 import {canAct,inspect,execute} from './mcp'
 import {selectedSources,SourceLinks} from './sources'
 import {accounts,people,visible,relative,niceDate,offsetDate,appointments,conflict,range,time,times,scheduleDefaults,uid} from './model'
+import {Week} from './week'
 import {AccountChoice,Connect} from './inbox'
 import {useDesk,Top,I,Choice,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
 
 export function Meetings(){
- const {s,v,narrow,navigate,show,select,ask}=useDesk()
+ const {s,v,narrow,navigate,show,select,ask,remain,small}=useDesk()
  const days=Array.from({length:7},(_,i)=>v.day-(((v.day+8)%7+7)%7)+i)
  const list=appointments(s).filter(e=>v.scope==='all'||e.account===v.scope)
  const rows=list.filter(e=>e.day===v.day)
@@ -22,13 +23,16 @@ export function Meetings(){
   show('invite',{event:draft,more:true})
  }
  const trouble=Object.keys(accounts).map(id=>inspect(s,id,'cal')).filter(r=>r.id&&r.issue&&(v.scope==='all'||v.scope===r.account))
+ const wide=!narrow&&remain-(small?62:228)>=745
+ if(wide&&v.calMode==='week'&&cal.length)return <Week {...{days,changeDay,add,cal,trouble}} rows={list}/>
  return <>
  <section className="listcol agenda">
  <header className="listhead">
-  <div className="row"><h1 className="grow">Meetings</h1><Btn icon="plus" label="New meeting" kind="soft" onClick={add}/>{narrow&&<Btn icon="settings" label="Settings and connections" onClick={()=>show('settings')}/>}</div>
+  <div className="row"><h1 className="grow">Calendar</h1>{wide&&cal.length>0&&<Btn kind="quiet" onClick={()=>navigate({calMode:'week'})}>Week</Btn>}<Btn icon="plus" label="New meeting" kind="soft" onClick={add}/>{narrow&&<Btn icon="settings" label="Settings and connections" onClick={()=>show('settings')}/>}</div>
   <div className="row"><AccountChoice kind="Calendar" onSelect={scope=>navigate({scope,eventId:null,detail:!narrow})}/><span className="grow"/><Btn icon="sliders" label="Calendar settings" onClick={()=>show('settings')}/></div>
  </header>
  <div className="scroller grow">
+ {narrow&&cal.length>0&&<Btn kind="text" className="mobile-find" onClick={()=>ask(cal[0]==='work'?'Find a time with Maya and Leo':'Find a time with Avery',{intent:'schedule',account:cal[0],hint:{guests:cal[0]==='work'?['maya','leo']:['avery']}})}><Orb s={19}/>Find a time</Btn>}
  <div className="week"><div className="row"><b>{offsetDate(v.day).toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'})}</b><span className="grow"/><Btn kind="quiet" onClick={()=>changeDay(0)}>Today</Btn><Btn label="Previous week" icon="left" disabled={v.day<=-13} onClick={()=>changeDay(v.day-7)}/><Btn label="Next week" icon="right" disabled={v.day>20} onClick={()=>changeDay(v.day+7)}/></div>
  <div className="days">{days.map(day=><button title={niceDate(day)} key={day} onClick={()=>changeDay(day)} aria-pressed={day===v.day} className={day===v.day?'today':''}><small>{['Mo','Tu','We','Th','Fr','Sa','Su'][((day+8)%7+7)%7]}</small><b>{offsetDate(day).getUTCDate()}</b><i className={list.some(e=>e.day===day)?'has-day':''}/></button>)}</div></div>
  {trouble.map(r=><button className="warning box-link" key={r.account} onClick={()=>ask('Check my '+accounts[r.account].name+' calendar agent',{intent:'connect',feature:'cal',account:r.account,resume:'agenda'})}><I n="alert" s={16}/><span>{accounts[r.account].name} · {problem(r)}</span><I n="right" s={14}/></button>)}

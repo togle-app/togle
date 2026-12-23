@@ -59,6 +59,7 @@ export function bind(s,account,selection){
  for(const [kind,id] of choices){
   if(s.bindings[account][kind]?.id===id)continue
   const a=s.agents.find(a=>a.id===id)
+  if(account==='work'&&kind==='mail'&&s.release)s.release.watch=null
   s.bindings[account][kind]=identity(a,kind,++s.revision)
   pauseBrief(s,account)
  }
@@ -69,6 +70,7 @@ function pauseBrief(s,account){
 }
 export function unbind(s,account,kind){
  delete s.bindings[account][kind]
+ if(kind==='mail'&&account==='work'&&s.release)s.release.watch=null
  pauseBrief(s,account)
  if(kind==='cal'&&s.call&&s.data[sources[account].cal].some(e=>e.id===s.call.id))s.call=null
 }
@@ -115,6 +117,7 @@ export function execute(s,request){
   if(mailId&&!rows.some(m=>m.id===mailId))return false
   s.sent.unshift({...item,via:r.id})
   if(mailId){
+   if(mailId==='ship'&&s.release)s.release.watch=null
    s.replies[mailId]=[...(s.replies[mailId]||[]),item.text]
    delete s.drafts[mailId]
    s.seen[mailId]=true

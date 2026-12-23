@@ -25,7 +25,7 @@ let css=''
 for (const [family,file] of [['Inter','inter'],['Bricolage','bricolage-grotesque']]){
  css+="@font-face{font-family:"+family+";src:url('"+uri('node_modules/@fontsource-variable/'+file+'/files/'+file+'-latin-wght-normal.woff2','font/woff2')+"') format('woff2');font-weight:100 900;font-display:swap}\n"
 }
-for(const name of ['base','mail','work','geni','small']) css+=readFileSync(join(here,name+'.css'),'utf8')+'\n'
+for(const name of ['base','mail','work','geni','small','workspace','day','planner']) css+=readFileSync(join(here,name+'.css'),'utf8')+'\n'
 const licenses=['react','react-dom','scheduler','@fontsource-variable/inter','@fontsource-variable/bricolage-grotesque'].map(name=>{
  const path='node_modules/'+name+'/LICENSE'
  return existsSync(join(root,path))?name+'\n'+read(path):''

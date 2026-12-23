@@ -17,7 +17,9 @@ export function routeText(text,context){
   title:/release review/.test(q)?'Release review':/launch review/.test(q)?'Storefront launch review':null
  }
  let intent='help'
- if(/(?:which|show|list|who|what).*(?:agents?|mcp).*(?:mail|inbox|calendar)|(?:mail|inbox|calendar).*agents?|(?:who|which).*handles? (?:my )?(?:mail|inbox|calendar)|mcp tools/.test(q))intent='routes'
+ if(/offline|asleep|sleeps?|disconnect|depends? on/.test(q))intent='impact'
+ else if(/ship.*friday|release check|release status|friday.*ship/.test(q))intent='release'
+ else if(/(?:which|show|list|who|what).*(?:agents?|mcp).*(?:mail|inbox|calendar)|(?:mail|inbox|calendar).*agents?|(?:who|which).*handles? (?:my )?(?:mail|inbox|calendar)|mcp tools/.test(q))intent='routes'
  else if(/every (?:day|morning|weekday)|morning brief|each day|weekday|recurring|daily|routine/.test(q)&&!/tomorrow morning/.test(q))intent='routine'
  else if(/new task|create.*task|make.*task|turn .*task|add .*task/.test(q))intent='newTask'
  else if(/(?:open|start|new|launch).*(?:terminal|shell)/.test(q))intent='terminal'

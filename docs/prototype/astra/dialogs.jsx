@@ -18,8 +18,12 @@ function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=
  const [review,setReview]=useState(name==='send')
  const r=inspect(s,id,'mail')
  const [pin,setPin]=useState(r.version)
+ const [replyCount]=useState(s.replies[mailId]?.length)
+ const [releaseAtReview]=useState(s.release.passed)
+ const [sourceText]=useState(s.drafts[mailId])
  const canSend=canAct(s,id,'mail','send',review?pin:r.version)
- const valid=!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&canSend
+ const stale=mailId&&(!m||s.replies[mailId]?.length!==replyCount||s.drafts[mailId]!==sourceText||mailId==='ship'&&releaseAtReview!==s.release.passed)
+ const valid=!stale&&!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&canSend
  function next(){
   if(!valid)return
   if(!review){setPin(r.version);setReview(true);return}
@@ -36,6 +40,7 @@ function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=
  <Field title="To"><input data-start type="email" value={to} readOnly={!!m} placeholder="maya@northstar.example" onChange={e=>setTo(e.target.value)}/></Field>
  <Field title="Subject"><input value={subject} onChange={e=>setSubject(e.target.value)} readOnly={!!m}/></Field>
  <Field title="Message"><textarea rows={6} value={text} onChange={e=>setText(e.target.value)} placeholder="Write a message…"/></Field></>}
+ {stale&&<p className="warning">This conversation or its test results changed. Reopen the reply to review the latest version.</p>}
  {!canSend&&<p className="warning">{!r.ready?'Your email agent is unavailable.':review&&r.version!==pin?'The agent changed. Go back and review again.':'This agent has read-only mail access. Choose a sending agent in Settings.'}</p>}
  </div></Modal>
 }
@@ -94,7 +99,7 @@ export function Dialogs(){
  if(name==='notes')return <Modal title="Start meeting notes?" close={close} footer={<><Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!!s.call} onClick={()=>{change(next=>{next.call={id:d.event.id,device}});close()}}>Start sample notes</Btn></>}>
  <p>Private notes stay on this device. The sample recap and accepted tasks will be available on paired devices.</p><p className="note"><I n="lock"/>Get everyone’s consent before recording a real call. This preview uses no microphone.</p></Modal>
  if(name==='commands')return <Modal title="Keyboard shortcuts" close={close}>
- {[[keyName+' K','Search and commands'],['Alt G','Ask Geni'],['Alt 1–4','Switch tabs'],['Esc','Close a panel or leave focus mode'],[keyName+' Shift P','Commands in terminal'],[keyName+' Shift D','Split right'],[keyName+' Shift E','Split down'],[keyName+' Shift M','Focus terminal'],[keyName+' Shift F','Find in terminal'],['↑ / ↓','Command history']].map(([key,name])=><div className="setting-row" key={key}><span className="grow">{name}</span><kbd>{key}</kbd></div>)}
+ {[[keyName+' K','Search and commands'],['Alt G','Ask Geni'],['Alt 1–6','Switch tabs'],['Esc','Close a panel or leave focus mode'],[keyName+' Shift P','Commands in terminal'],[keyName+' Shift D','Split right'],[keyName+' Shift E','Split down'],[keyName+' Shift M','Focus terminal'],[keyName+' Shift F','Find in terminal'],['↑ / ↓','Command history']].map(([key,name])=><div className="setting-row" key={key}><span className="grow">{name}</span><kbd>{key}</kbd></div>)}
  <p>Some browser and operating system shortcuts may take precedence. Every action is also available by clicking its control. Try “help” in a preview shell.</p></Modal>
  return null
 }

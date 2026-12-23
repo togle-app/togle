@@ -13,19 +13,23 @@ The build includes the Togle and Geni artwork, two embedded fonts, CSS and one b
 
 ## Try the design
 
-Use **Design notes** for the research, references, product decisions, a proposed usability study and seven guided flows. Each flow resets the sample state. URL fragments also work on initial load.
+**Design** opens Today. The walkthrough above the workspace explains each change and suggests one action. **Research** opens a separate page with the design rationale, references, linked experiments and proposed usability tests. Returning to Design keeps the current state. Choosing an experiment in Research starts fresh.
 
 | Fragment | What to try |
 | --- | --- |
-| #setup | Choose Work, use Codex for Inbox and skip Calendar. Add the calendar agent when scheduling from the first message. Or skip to a shell. |
-| #inbox | Ask “Am I free tomorrow at 3 PM?” Check the conflicting Personal slot. Pick an open time from Maya’s message and review the Work identity and guests. |
-| #meetings | Choose Sources and include a task in the brief. Finish sample notes and create a linked follow-up. |
-| #both | Make a task from an email and mark it done on the phone. Try taking and returning input in the same Storefront terminal. |
-| #terminal | Enter help, git status or cargo test. Try split panes, search, focus mode and the original agent tab. |
-| #missing | Rehearse fixing a missing Outlook Calendar MCP tool in Claude Code. |
-| #expired | Restore only the Work calendar agent’s MCP connection. |
-| #offline | Reconnect TSOL from Devices. |
-| #research | Review the evidence and usability hypotheses. |
+| #start or #setup | Type `pwd` before setup. Choose the inbox and calendar agents, optionally add a weekday brief, then apply the plan. Or skip setup and keep using the shell. |
+| #today | Answer the welcome screen question, review the next request and prepare for the team standup. |
+| #tasks | Reply to a task, follow its agent to the original terminal and open the task again. |
+| #inbox | Open “Can we ship on Friday?” Choose **When checks pass** and **Watch checks**. The last simulated TSOL check finishes in about seven seconds. Review the new draft and its sending agent. Nothing sends automatically. |
+| #calendar | Choose **Find a time**. Compare the suggested slots, change the duration and review guests before sending a simulated invitation. |
+| #meetings | Choose Sources and include a task in a meeting brief. Finish sample notes and create a linked follow-up. |
+| #terminal | Review the two local changes or split right. Try `git status`, `cargo test` or `npm run dev`. Start the same preview server in a second pane for help with the occupied port. |
+| #devices | See which checks depend on each computer. Try asking Geni “What pauses if TSOL goes offline?” |
+| #both | Answer a question on the phone. Check the count on both screens. Open Storefront on both sides to pass terminal control back and forth. |
+| #phone | Try the same flows using the phone alone. Devices is in the Today header. |
+| #missing or #expired | Open Storefront launch review. Repair only the Work calendar agent’s MCP connection in Claude Code. |
+| #offline | Reconnect TSOL from Devices and return to the original release session. |
+| #research | Review the evidence, open the linked examples and inspect the usability test plan. |
 
 Ctrl or Command K opens search outside the terminal. Ctrl or Command Shift P opens it from the terminal. Alt G toggles Ask Geni. Escape backs out of a dialog or panel. Use the preview bar for display size, theme, scenario and reset.
 

@@ -1,0 +1,59 @@
+.week-view{display:flex;flex-direction:column;overflow:hidden;container:calendar / inline-size}
+.week-view>header,.week-strip{flex:none;padding:15px 21px;border-bottom:1px solid var(--line);gap:12px}
+.week-view h2{font-size:24px}
+.week-view .choice{margin:0}
+.week-strip{padding-block:11px;gap:8px}
+.week-strip h3{margin-right:5px}
+.week-strip .btn.icon-only{width:27px;min-height:26px}
+.week-strip small:last-child{margin-left:8px}
+.week-body{display:flex;min-height:0}
+.week-grid{display:grid;grid-template-columns:64px repeat(5,minmax(0,1fr));width:100%;min-height:565px;height:100%;padding:0 12px 15px 0}
+.hours,.day-lines{position:relative;margin-top:42px}
+.hours time{position:absolute;left:10px;font-size:11px;transform:translateY(-8px)}
+.week-day{height:100%;min-width:0;position:relative}
+.date-label{position:absolute;inset:0 0 auto;width:100%;height:42px;font-size:12px;color:var(--muted);gap:6px}
+.date-label b{font-size:13px;line-height:24px;width:24px;border-radius:50%;text-align:center}
+.week-day.current .date-label b{background:var(--btn);color:white}
+.day-lines{border-left:1px solid var(--line);height:calc(100% - 42px);background:linear-gradient(to bottom,var(--line) 1px,transparent 1px) 0 0/100% 10%;border-bottom:1px solid var(--line)}
+.week-day.current .day-lines{background-color:color-mix(in srgb,var(--accent) 3.5%,transparent)}
+.event-tile{position:absolute;left:3px;right:3px;overflow:hidden;font-size:12px;min-height:20px;padding:0 7px;display:flex;flex-direction:column;gap:1px;align-items:stretch;background:color-mix(in srgb,var(--accent) 15%,var(--paper));border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);border-left:3px solid var(--accent);border-radius:6px}
+.event-tile.personal{background:color-mix(in srgb,var(--peach) 12%,var(--paper));border-color:color-mix(in srgb,var(--peach) 28%,transparent);border-left-color:var(--peach)}
+.event-tile small{font-size:10.5px}
+.event-tile:hover{border-color:var(--accent)}
+.event-tile.slot-tile{border:1px dashed var(--accent);color:var(--accent);background:var(--tint)}
+.slot-tile.picked{background:var(--btn);border:1px solid var(--accent);color:white}
+.now-line{position:absolute;top:12.5%;height:1px;background:var(--bad);z-index:1;width:100%;pointer-events:none}
+.now-line:before{content:"";position:absolute;width:7px;height:7px;border-radius:50%;background:var(--bad);left:-3px;top:-3px}
+.finder{flex:0 0 clamp(248px,28cqw,322px);border-left:1px solid var(--line);padding:17px;background:var(--list)}
+.finder>.row{gap:6px;margin-bottom:12px}
+.finder p{color:var(--muted);font-size:13px;margin-bottom:14px}
+.slot-pick{display:block;text-align:left;width:100%;padding:12px;margin-bottom:8px;border:1px solid var(--line);background:var(--raised);font-size:13px}
+.slot-pick.selected{border-color:var(--accent);background:var(--tint)}
+.slot-pick small{margin-top:5px}
+.finder-foot{padding-top:12px;margin-top:16px;border-top:1px solid var(--line)}
+.finder-foot .agent-via{margin:4px -5px 12px}
+.mobile-find{margin:9px 15px 0}
+@container calendar (max-width:875px){
+ .week-view>header,.week-strip{gap:6px;padding-inline:13px}
+ .week-view .seg button{padding-inline:9px}
+ .week-view .event-tile{font-size:11px;padding-inline:4px}
+ .week-grid{grid-template-columns:52px repeat(5,minmax(0,1fr));padding-right:5px}
+ .hours time{font-size:10px;left:5px}
+}
+.release-reply .proof{justify-content:flex-start;width:100%;font-size:13px;gap:11px;text-align:left;padding:10px 12px;background:var(--field);border:1px solid var(--line);border-radius:9px;margin:7px 0 12px}
+.release-reply .proof:hover{border-color:var(--accent)}
+.release-reply .meter{height:32px;width:32px;position:relative;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--accent) var(--pct),var(--strong) 0);color:var(--accent);flex:none}
+.release-reply .meter.complete{background:var(--ok);color:var(--ok)}
+.release-reply .meter:before{content:"";position:absolute;inset:3px;background:var(--field);border-radius:50%}
+.release-reply .meter svg{z-index:1}
+.release-reply .tabs{border-bottom:1px solid var(--line);justify-content:flex-start;gap:18px;margin-top:-4px}
+.release-reply .tabs button{height:34px;font-size:12.5px}
+.release-reply .release-copy{margin:12px 0 14px}
+.release-reply h3{font-size:15px}
+@container detail (max-width:395px){
+ .release-reply .tabs{gap:12px}
+ .release-reply .tabs button{font-size:12px}
+ .release-reply .proof{padding:8px;gap:7px}
+ .release-reply .proof small{font-size:11px}
+ .release-reply .proof b{font-size:12px}
+}

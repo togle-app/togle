@@ -1,0 +1,101 @@
+.day-scroll{container:day / inline-size}
+.today-view{max-width:1120px;padding:clamp(23px,3.5cqw,44px) clamp(25px,4cqw,56px) 52px;margin:0 auto}
+.day-stamp{font-weight:530;font-size:13px;color:var(--muted)}
+.day-stamp svg{color:var(--accent)}
+.day-heading{margin:15px 0 32px}
+.day-heading h1,.hardware h1{font-size:clamp(29px,3.5cqw,39px);letter-spacing:-1.1px}
+.day-heading p,.hardware>p{font-size:14px;color:var(--muted);margin-top:8px}
+.brief-btn{border:1px solid var(--accent-line);font-size:13px;padding:8px 12px;gap:8px;border-radius:9px;color:var(--accent);background:var(--tint);align-self:center}
+.brief-btn:hover{background:var(--tint2)}
+.day-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(243px,31%);gap:clamp(22px,4.3cqw,48px)}
+.day-queue>.row,.day-side>.row:not(.next-tool){height:38px;margin-bottom:7px}
+.day-columns h3{font-size:14.5px;letter-spacing:-.25px}
+.day-queue{min-width:0}
+.request{border-top:1px solid var(--line)}
+.req-line{width:100%;padding:15px 10px;gap:13px;justify-content:flex-start;color:var(--muted);text-align:left}
+.req-line b,.day-event b{display:block;line-height:1.4;font-size:14px;font-weight:565;overflow-wrap:anywhere}
+.req-line small,.day-event small{margin-top:4px;line-height:1.38}
+.req-icon,.machine-logo{display:grid;flex:none;place-items:center;border-radius:50%;width:32px;height:32px;color:var(--accent);background:var(--tint)}
+.req-icon.waiting{background:var(--warnbg);color:var(--warn)}
+.req-icon.ready{background:var(--okbg)}
+.req-icon .ring{width:16px;height:16px}
+.req-line:hover,.day-event:hover,.activity button:hover{background:var(--raised)}
+.request.current{border:1px solid var(--border);border-radius:13px;background:var(--raised);margin-bottom:9px;overflow:hidden}
+.current+.request{border-color:transparent}
+.request.current .req-line{padding:17px 16px 9px}
+.req-body{padding:0 18px 19px 61px}
+.req-body p{font-size:14px;line-height:1.6;color:var(--body);margin:0 0 14px}
+.req-body .row{gap:7px}
+.req-body .btn{min-height:33px;font-size:12.5px;padding:6px 10px;max-width:100%;white-space:normal}
+.req-body .problem{margin-bottom:10px}
+.request .check-chip{font-size:11px;font-variant-numeric:tabular-nums;padding:3px 6px;background:var(--field);border-radius:5px;color:var(--accent)}
+.inline-proof{font-size:12px;justify-content:flex-start;color:var(--accent);margin:0 0 13px;gap:6px}
+.day-side{padding-left:clamp(18px,2.6cqw,32px);border-left:1px solid var(--line)}
+.day-side>.row>.btn.icon-only{min-height:28px;width:28px}
+.day-event{display:flex;justify-content:flex-start;text-align:left;gap:8px;width:100%;padding:10px 4px}
+.day-event b{font-size:13px}
+.day-event time{width:60px;font-size:11px;text-align:left;align-self:flex-start;line-height:20px}
+.day-event>span{border-left:2px solid var(--accent);padding-left:11px}
+.day-event.personal>span{border-color:var(--peach)}
+.day-event small{font-size:11.5px}
+.next-tool{margin:15px 0 23px;padding-bottom:23px;border-bottom:1px solid var(--line)}
+.next-tool button{color:var(--accent);font-size:12.5px;text-align:left}
+.activity{margin-bottom:13px}
+.activity button{justify-content:flex-start;width:100%;font-size:12.5px;padding:6px 4px;color:var(--muted)}
+.activity button+.row{padding-left:17px}
+.activity .status{width:17px}
+.activity .status svg{width:15px;height:15px}
+.completed{padding-top:22px;border-top:1px solid var(--line);margin-top:13px}
+.completed button{display:flex;padding:9px 4px;font-size:13px}
+.completed svg{color:var(--ok)}
+.hardware{max-width:890px}
+.hardware>p{margin-bottom:27px}
+.machine-card{padding:20px 0;border-top:1px solid var(--line)}
+.machine-logo{width:41px;height:41px;border-radius:12px}
+.machine-card .impact,.phone-access{color:var(--muted);font-size:13px;margin:15px 0}
+.machine-card .wrap .btn{font-size:12px;padding:4px 8px;min-height:30px;margin-bottom:10px}
+.machine-session{width:100%;padding:10px;font-size:13px;gap:13px}
+.machine-session .status{min-width:140px}
+.machine-card .machine-session:first-of-type{margin-top:5px}
+.hardware .phone-access small+small{margin-left:10px}
+@container day (max-width:860px){
+ .day-columns{grid-template-columns:minmax(0,1fr)}
+ .day-side{border:none;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:3px 12px}
+ .day-side>.row,.day-side>.btn,.day-side>p{grid-column:1/-1;justify-self:stretch}
+ .day-side .next-tool{margin-bottom:6px}
+ .day-side>.btn{justify-self:start}
+ .day-heading{margin:12px 0 19px}
+}
+@container day (max-width:545px){
+ .today-view{padding:13px 16px 30px}
+ .day-stamp{font-size:12px}
+ .day-heading{margin:6px 0 16px}
+ .day-heading h1,.hardware h1{font-size:28px;letter-spacing:-.8px}
+ .day-heading p,.hardware>p{font-size:13px;line-height:1.5;margin-top:6px}
+ .day-heading p{display:none}
+ .day-side{display:block}
+ .up-next{width:100%;padding:10px 12px;font-size:12px;color:var(--accent);background:var(--tint);margin-bottom:12px}
+ .day-columns h3{font-size:14px}
+ .day-queue>.row{margin-bottom:4px}
+ .req-line{gap:10px;padding:13px 4px}
+ .req-line b{font-size:13px}
+ .req-line small{font-size:11.5px}
+ .request.current .req-line{padding:12px 11px 9px}
+ .req-body{padding:1px 12px 12px}
+ .req-body p{font-size:13px;margin-bottom:10px}
+ .req-body .btn{flex:auto;font-size:12px;padding:6px 8px;min-height:36px}
+ .req-body .btn.text{flex-basis:100%}
+ .machine-card .btn.outline{font-size:11.5px;padding-inline:7px}
+ .machine-card>.row{gap:6px}
+ .machine-card .machine-logo{width:29px;height:32px;border-radius:8px}
+ .machine-card .machine-logo svg{width:17px}
+ .machine-card .inline.meta{font-size:11px}
+ .machine-card .machine-session .status{min-width:auto}
+ .hardware .phone-access small+small{margin-left:0}
+}
+@container day (max-width:355px){
+ .today-view{padding-inline:11px}
+ .machine-logo{display:none}
+ .today-view .hardware h1{font-size:24px}
+ .request .check-chip{display:none}
+}

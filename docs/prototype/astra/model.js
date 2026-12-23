@@ -1,5 +1,5 @@
 import {sampleAgents,readFeed} from './mcp.js'
-export const pages=[['tasks','Tasks','tasks'],['agents','Agents','terminal'],['inbox','Inbox','inbox'],['meetings','Meetings','calendar']]
+export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Agents','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both']]
 export const accounts={
  work:{id:'work',name:'Work',owner:'Alex Morgan',address:'alex@northstar.example',provider:'Microsoft 365',color:'indigo'},
  personal:{id:'personal',name:'Personal',owner:'Alex Morgan',address:'alex.m@example.net',provider:'Google',color:'peach'}
@@ -19,6 +19,7 @@ export const people={
  alex:{name:'Alex Morgan',email:'alex@northstar.example',tone:'#a8b5fd',initial:'AM'}
 }
 export const mail=[
+ {id:'ship',who:'maya',account:'work',time:'9:14 AM',subject:'Can we ship on Friday?',preview:'I’m speaking to the customer at 3. How did the release checks go?',body:['Hi Alex,','I’m speaking to the customer at 3 PM. Is the Storefront export ready for Friday, or should I hold off on confirming a date?','Maya'],priority:true,unread:true,taskId:'api',draft:'Hi Maya, I’m checking the release results now. I’ll follow up before your call.',summary:'Maya needs a release update before her 3 PM customer call.'},
  {id:'launch',who:'maya',account:'work',time:'9:12 AM',subject:'Storefront launch review',preview:'Could we get 30 minutes on the calendar tomorrow afternoon?',body:['Hey Alex,','Could we get 30 minutes on the calendar tomorrow afternoon to review the Storefront launch? I’d like to check the CSV fix and agree on a release date.','Can you include Leo from Product, too?','Thanks,','Maya'],priority:true,unread:true,guests:['maya','leo'],draft:'Hi Maya,\n\nTomorrow afternoon works for me. I’ll include Leo and bring the latest CSV test results.\n\nAlex',summary:'Maya needs 30 minutes tomorrow afternoon with you and Leo to check the CSV fix and decide on the launch date.'},
  {id:'csv',who:'leo',account:'work',time:'8:47 AM',subject:'CSV export is off by one day',preview:'The Tokyo report still shows the previous date. Can we fix it before launch?',body:['Hi Alex,','The Tokyo report still shows the previous date when I export to CSV. Berlin and New York look right.','Can we fix it before launch? I can recheck the three reports this afternoon.','Leo'],priority:true,unread:true,taskId:'export',draft:'Thanks for catching this, Leo. I’m checking the Tokyo example against the other two reports and will send the results before launch.',summary:'Leo found the wrong date on the Tokyo report. The linked task has a fix ready for review.'},
  {id:'dinner',who:'avery',account:'personal',time:'8:19 AM',subject:'Dinner on Friday?',preview:'Juniper has a table free at seven. Should I reserve it?',body:['Morning Alex,','Juniper has a table free at seven on Friday. Should I reserve it for the four of us? They have a new vegetarian menu.','Avery'],priority:true,unread:true,draft:'Hi Avery, Friday at seven sounds great. Please count me in!',summary:'Avery is asking whether to reserve a table at Juniper at 7 PM on Friday.'},
@@ -31,7 +32,7 @@ export const defaultTasks=[
  {id:'notes',title:'Write the release notes',account:'work',host:'vps',agent:'release',status:'working',time:'6m',prompt:'Turn the Storefront changes into a short customer update.',progress:'Checking the changes in the latest release…'},
  {id:'review',title:'Review the welcome screen',account:'work',host:'pc',agent:'web',status:'waiting',time:'14m',prompt:'Review Sofia’s onboarding changes and suggest a clearer headline.',answer:'Should I focus on first-time visitors or people coming back to the app?',choices:['First-time visitors','Returning users']},
  {id:'plan',title:'Plan the weekend trip',account:'personal',host:'pc',status:'todo',time:'1h',prompt:'Compare train times, then check with Avery.'},
- {id:'api',title:'Check the staging API',account:'work',host:'vps',agent:'api',status:'working',time:'1h',prompt:'Verify the staging health checks after the latest deployment.',progress:'Reading the staging health check…'},
+ {id:'api',title:'Verify the Friday release',link:'ship',account:'work',host:'vps',agent:'api',status:'working',time:'1h',prompt:'Run the Storefront release suite and check the CSV export on staging.',progress:'47 of 48 checks passed. Testing the final export…'},
  {id:'archive',title:'Update launch checklist',account:'work',host:'pc',status:'done',time:'1d',prompt:'Update the checklist based on the team review.',answer:'The checklist includes the release review and customer email.'}
 ]
 export const defaultEvents=[
@@ -53,7 +54,7 @@ export function seed(mode='daily'){
   newSession('store','Storefront', 'pc','Codex','work','storefront','export'),
   newSession('web','Welcome screen', 'pc','Claude Code','work','web','review'),
   newSession('release','Release notes','vps','Claude Code','work','storefront','notes'),
-  newSession('api','Staging API','vps','Codex','work','api-server','api'),
+  newSession('api','Release checks','vps','Codex','work','api-server','api'),
   newSession('shell','Local shell','pc','PowerShell','personal','experiments')
  ]
  const state={
@@ -63,7 +64,7 @@ export function seed(mode='daily'){
   tasks:defaultTasks,sessions,
   routines:[{id:'weekly',account:'work',host:'vps',title:'Summarize release changes',at:'16:30',when:'Fridays',active:true}],
   suggestions:[{id:'welcome',title:'Follow up with Sofia on the new copy',detail:'From Sofia’s email',account:'work',source:'copy'},{id:'numbers',title:'Review mobile checkout numbers',detail:'From the metrics check-in',account:'work',source:'metrics'}],
-  replies:{},drafts:{},recaps:{},briefs:{},sources:{},localNotes:{},sent:[],snoozed:{},handled:{},seen:{},applied:{},slots:{},call:null
+  release:{passed:47,total:48,watch:null},replies:{},drafts:{},recaps:{},briefs:{},sources:{},localNotes:{},sent:[],snoozed:{},handled:{},seen:{},applied:{},slots:{},call:null
  }
  return structuredClone(state)
 }

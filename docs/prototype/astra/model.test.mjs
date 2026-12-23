@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {seed,appointments,availableMail,conflict,times,visible,stopSession,updateTask,startTask,scheduleDefaults} from './model.js'
 import {agentView,bind,briefReady,candidates,canAct,execute,inspect,repair,unbind} from './mcp.js'
+import {attention,dependencies,releaseState,watchRelease,finishRelease,mailGroup} from './attention.js'
 import {routeText} from './intents.js'
 
 test('first setup starts without email or calendar and leaves the shells usable',()=>{
@@ -167,4 +168,104 @@ test('an absent tool, an unassigned inbox and a changed assignment pause only af
  bind(s,'work',{mail:'office'})
  assert.equal(briefReady(s,'work',versions),false)
  assert.equal(briefReady(s,'work'),true)
+})
+
+test('Today resolves a question on both devices and keeps read mail actionable',()=>{
+ const s=seed()
+ const list=device=>attention(agentView(s),device).map(i=>i.key)
+ assert.equal(list('desk')[0],'task-review')
+ assert.deepEqual(list('desk'),list('phone'))
+ const count=list('desk').length
+ updateTask(s,'review',{status:'working',choices:null})
+ s.seen.ship=true
+ assert.equal(list('phone').length,count-1)
+ assert.ok(list('desk').includes('mail-ship'))
+ assert.ok(!list('desk').includes('task-review'))
+ s.snoozed.ship='Tomorrow'
+ assert.ok(!list('phone').includes('mail-ship'))
+ delete s.snoozed.ship
+ s.handled.ship=true
+ assert.ok(!list('desk').includes('mail-ship'))
+ assert.equal(s.tasks.find(t=>t.id==='api').status,'working')
+})
+
+test('a release check prepares an updated draft without sending or duplicating the request',()=>{
+ const s=seed()
+ const m=availableMail(s).find(m=>m.id==='ship')
+ const check=()=>releaseState(agentView(s),'desk')
+ const keys=()=>attention(s,'phone').map(r=>r.key)
+ const original=keys()
+ assert.match(check().reply,/47 of 48/)
+ watchRelease(s,'phone')
+ assert.equal(mailGroup(s,m,'desk'),'Geni is watching')
+ assert.ok(!keys().includes('mail-ship'))
+ assert.ok(finishRelease(s))
+ assert.ok(!finishRelease(s))
+ assert.equal(mailGroup(s,m,'desk'),'Your turn')
+ assert.match(check().reply,/All 48/)
+ assert.deepEqual(keys().sort(),original.sort())
+ assert.equal(check().task.status,'ready')
+ assert.deepEqual(s.sent,[])
+ assert.deepEqual(s.agentRuns,[])
+ assert.equal(s.drafts.ship,undefined)
+ const req={kind:'mail',action:'send',account:'work',mailId:m.id,version:inspect(s,'work','mail').version,item:{id:'reply',account:'work',text:check().reply}}
+ assert.ok(execute(s,req))
+ assert.equal(mailGroup(s,m,'desk'),'Waiting on others')
+ assert.ok(!keys().includes('mail-ship'))
+ assert.equal(s.agentRuns[0].agent,'office')
+ assert.equal(keys().length,original.length-1)
+})
+
+test('a release watch respects device access, reassignment, stopped checks and outages',()=>{
+ const s=seed()
+ watchRelease(s,'phone')
+ s.live.vps=false
+ assert.equal(releaseState(s,'phone').watching,false)
+ assert.equal(finishRelease(s),false)
+ assert.ok(attention(s,'desk').some(r=>r.route?.kind==='cal'))
+ s.live.vps=true
+ assert.equal(releaseState(s,'phone').watching,true)
+ s.grants.vps.tasks=false
+ assert.equal(releaseState(s,'phone'),null)
+ assert.equal(releaseState(s,'desk').watching,false)
+ assert.ok(!attention(s,'phone').some(i=>i.task?.host==='vps'))
+ assert.ok(availableMail(s).some(m=>m.id==='ship'))
+ s.grants.vps.tasks=true
+ bind(s,'work',{mail:'reader'})
+ assert.equal(releaseState(s,'desk').watching,false)
+ watchRelease(s,'desk')
+ unbind(s,'work','mail')
+ assert.equal(s.release.watch,null)
+ updateTask(s,'api',{status:'waiting'})
+ assert.equal(finishRelease(s),false)
+ assert.deepEqual(s.sent,[])
+})
+
+test('device impact tracks the chosen MCP hosts, visible sessions and scheduled briefs',()=>{
+ const s=seed()
+ const info=()=>dependencies(s,'vps','phone')
+ assert.deepEqual(info().feeds.map(f=>f.kind),['cal'])
+ assert.equal(info().active.length,2)
+ assert.equal(info().routines.length,1)
+ bind(s,'work',{mail:'reader'})
+ assert.equal(info().feeds.length,2)
+ s.grants.vps.tasks=false
+ assert.equal(info().sessions.length,0)
+ assert.equal(info().routines.length,0)
+ assert.equal(info().feeds.length,2)
+ assert.equal(routeText('What pauses if TSOL goes offline?').intent,'impact')
+ assert.equal(routeText('Can we ship on Friday?').intent,'release')
+})
+
+test('a reviewed calendar invitation resolves the matching inbox request exactly once',()=>{
+ const s=seed()
+ const m=availableMail(s).find(m=>m.id==='launch')
+ const item={...scheduleDefaults(m),id:'invite',invited:true}
+ const request={account:'work',kind:'cal',action:'create',version:inspect(s,'work','cal').version,item}
+ assert.equal(mailGroup(s,m,'desk'),'Your turn')
+ assert.ok(execute(s,request))
+ assert.ok(!execute(s,request))
+ assert.equal(mailGroup(s,m,'phone'),'Waiting on others')
+ assert.ok(!attention(s,'desk').some(r=>r.mail?.id==='launch'))
+ assert.equal(s.agentRuns[0].agent,'planner')
 })

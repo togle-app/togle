@@ -1,6 +1,7 @@
 import React,{useRef,useState,useEffect,useLayoutEffect} from 'react'
 import {hosts,accounts,uid,isAI,visible,states} from './model'
 import {useDesk,ToolMark,Btn,Empty,Top,Status,Host,Dot,Orb,I} from './ui'
+import {finishRelease,releaseState} from './attention'
 import {Devices} from './tasks'
 
 export function Agents(){
@@ -36,6 +37,7 @@ export function Agents(){
 function Terminal({x,status}){
  const {s,v,device,change,go,show,narrow,remain,focus,setFocus,notify,panel,setPanel,ask}=useDesk()
  const [tab,setTab]=useState('root'),[find,setFind]=useState(false),[term,setTerm]=useState('')
+ const [changes,showChanges]=useState(false)
  const [splitPct,resize]=useState(51)
  const wrap=useRef(null)
  const selected=x.tabs.find(t=>t.id===tab)||x.tabs[0]
@@ -84,7 +86,7 @@ function Terminal({x,status}){
     if(k==='e')toggleSplit('down')
     if(k==='t')add()
     if(k==='f')setFind(x=>!x)
-    if(k==='m')setFocus(!focus)
+    if(k==='m'){showChanges(false);setFocus(!focus)}
    }
   }
   window.addEventListener('keydown',handle)
@@ -95,44 +97,54 @@ function Terminal({x,status}){
  <Top className="sessiontop">
  {!narrow&&!focus&&<Btn icon="sidebar" label={panel?'Hide session list':'Show session list'} onClick={()=>setPanel(!panel)}/>}
  <div className="grow headtitle"><strong className="ellipsis">{x.title}</strong><div className="meta"><Host id={x.host}/><span>·</span>{accounts[x.account].name}</div></div>
+ {!narrow&&!focus&&<span className="sessioninfo row"><Status value={status}/>{allowed&&online&&<Btn kind={mine?'quiet':'soft'} onClick={control}>{mine?'Release input':'Take control'}</Btn>}<Btn icon="geniSpark" label="Ask Geni about output" onClick={()=>ask('Explain the latest output',{intent:'explain',agentId:x.id,paneId:selected.id})}/></span>}
+ {x.id==='store'&&!focus&&<Btn kind={changes?'soft':'outline'} icon="branch" label="Review changes" aria-pressed={changes} onClick={()=>showChanges(!changes)}><span className="optional">Changes · 2</span></Btn>}
  {x.taskId&&!focus&&<Btn kind="soft" icon="tasks" label="Open task" onClick={()=>go('tasks',x.taskId)}><span className="optional">Open task</span></Btn>}
- <Btn icon={focus?'shrink':'expand'} label={focus?'Leave focus mode':'Focus terminal'} onClick={()=>{setFocus(!focus)}}/>
+ <Btn icon={focus?'shrink':'expand'} label={focus?'Leave focus mode':'Focus terminal'} onClick={()=>{showChanges(false);setFocus(!focus)}}/>
  </Top>
- <div className="sessioninfo row">
+ {narrow&&<div className="sessioninfo row">
  <Status value={status}/><span className="inline"><ToolMark name={x.tool}/>{x.tool}</span>
  <span className="grow"/>
  {allowed&&online&&<Btn kind={mine?'outline':'primary'} onClick={control}>{mine?(device==='phone'?'Hand back':'Release input'):'Take control'}</Btn>}
- {!narrow&&<Btn icon="geniSpark" label="Ask Geni about output" onClick={()=>ask('Explain the latest output',{intent:'explain',agentId:x.id})}/>}
- </div>
+ </div>}
  {!writer&&<div className="terminal-alert row"><I n={!online?'offline':'lock'}/><div className="grow">{!online?'Offline · Last screen only. Input is paused.':!allowed?'Read only · Terminal control is off.':'Viewing · '+(x.owner==='desk'?'Desktop controls input':x.owner==='phone'?'Phone controls input':'Input released')}</div>{(!allowed||!online)&&<Btn kind="text" onClick={()=>show('settings',{tab:'devices',host:x.host})}>Devices</Btn>}</div>}
- <div className="terminaltool row">
+ {changes&&<section className="change-review scroller grow">
+ <div className="row"><h3 className="grow">Local changes · build</h3><Btn icon="smallX" label="Close changes" onClick={()=>showChanges(false)}/></div>
+ <p>Two files changed in Storefront. All 18 export tests passed.</p>
+ <b>src/reports/export.ts</b>
+ <pre className="minus-line">− const day = date.toISOString().slice(0, 10)</pre><pre className="plus-line">+ const day = localDate(date, report.timeZone)</pre>
+ <b>tests/export.test.ts</b>
+ <pre className="plus-line">+ checkExportDate(['Asia/Tokyo', 'Europe/Berlin', 'America/New_York'])</pre>
+ <Btn kind="soft" icon="terminal" onClick={()=>showChanges(false)}>Back to terminal</Btn>
+ </section>}
+ <div className="terminaltool row" hidden={changes}>
  <div className="termtabs grow">{x.tabs.map((t,i)=><div key={t.id} className={'termtab row '+(selected.id===t.id?'active':'')}><button onClick={()=>choose(t.id)}><I n="terminal" s={14}/>{t.type}{i>0?' '+i:''}</button>{i>0&&writer&&<button aria-label={'Close shell '+i} onClick={()=>remove(t.id)}><I n="smallX" s={13}/></button>}</div>)}</div>
  <Btn icon="plus" label="New shell tab" onClick={()=>add()} disabled={!writer}/>
  {canSplit&&<><Btn icon="split" label="Split right" kind={split==='right'?'soft':''} onClick={()=>toggleSplit('right')} disabled={!writer}/><Btn icon="splitDown" label="Split down" kind={split==='down'?'soft':''} onClick={()=>toggleSplit('down')} disabled={!writer}/></>}
  <Btn icon="search" label="Find in terminal" onClick={()=>{setFind(!find);setTerm('')}}/>
  </div>
- {find&&<div className="findterm row"><I n="search"/><input autoFocus placeholder="Find text on screen" value={term} aria-label="Find text on screen" onChange={e=>setTerm(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setTerm('');setFind(false)}}}/><Btn icon="smallX" label="Close terminal search" onClick={()=>{setFind(false);setTerm('')}}/></div>}
- <div ref={wrap} className={'terminalwrap grow '+(split||'single')} style={{'--ratio':splitPct+'%'}}>{shown.map((t,i)=><React.Fragment key={t.id}>
+ {find&&!changes&&<div className="findterm row"><I n="search"/><input autoFocus placeholder="Find text on screen" value={term} aria-label="Find text on screen" onChange={e=>setTerm(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setTerm('');setFind(false)}}}/><Btn icon="smallX" label="Close terminal search" onClick={()=>{setFind(false);setTerm('')}}/></div>}
+ <div hidden={changes} ref={wrap} className={'terminalwrap grow '+(split||'single')} style={{'--ratio':splitPct+'%'}}>{shown.map((t,i)=><React.Fragment key={t.id}>
  {i===1&&<div className="termdrag" role="separator" tabIndex={0} aria-label="Resize terminal panes" onPointerDown={startResize} onDoubleClick={()=>resize(50)} onKeyDown={e=>{if(e.key.startsWith('Arrow'))resize(Math.max(24,Math.min(76,splitPct+(['ArrowRight','ArrowDown'].includes(e.key)?4:-4))))}}/>}
  <Pane x={x} pane={t} active={t.id===selected.id} activate={()=>choose(t.id)} write={writer} patch={patch} term={term} split={!!split}/>
  </React.Fragment>)}</div>
- <div className="termfoot row"><Dot color={online?'teal':'grey'}/><span>{online?'Connected':'Offline'}</span><span className="optional inline"><I n="branch" s={13}/>build</span><span className="grow"/><span>Simulated terminal</span><button onClick={()=>show('commands')} aria-label="Terminal shortcuts"><I n="keyboard"/></button></div>
+ <div className="termfoot row" hidden={changes}><Dot color={online?'teal':'grey'}/><span>{online?'Connected':'Offline'}</span><span className="optional inline"><I n="branch" s={13}/>build</span><span className="grow"/><span>Simulated terminal</span><button onClick={()=>show('commands')} aria-label="Terminal shortcuts"><I n="keyboard"/></button></div>
  </>
 }
-function example(x,p){
+function example(x,p,s){
  const home=hosts[x.host].path+p.cwd
  const path=x.host==='pc'?'PS '+home+'> ':'alex@tsol '+home+' $ '
  if(p.id!=='root'||!isAI(x.tool))return [['tone','Togle Shell  /  '+hosts[x.host].shell],['subtle',hosts[x.host].os+' · '+hosts[x.host].name],['',''],['subtle','Try pwd, ls, git status, or cargo test.']]
  const out=[['subtle',path+x.tool.toLowerCase().split(' ')[0]],['',''],['tone','  ✦  '+x.tool+'  ·  '+accounts[x.account].name],['subtle','     '+home],['','']]
  if(x.id==='store')return [...out,['prompt-line','› Fix dates in CSV exports'],['',''],['','• I found the conversion in export.ts. The exporter used UTC before choosing a date.'],['',''],['accent-line','  Edited src/reports/export.ts'],['minus-line','  − const day = date.toISOString().slice(0, 10)'],['plus-line','  + const day = localDate(date, report.timeZone)'],['',''],['','• Checked the date in each report’s time zone.'],['subtle','  $ pnpm test export'],['',''],['ok-line','  ✓  Tokyo        00:15 JST'],['ok-line','  ✓  Berlin       01:30 CEST'],['ok-line','  ✓  New York     23:45 EDT'],['',''],['ok-line','  18 passed  ·  0 failed  ·  0.84s'],['',''],['','The patch is ready for review. Changes are local.']]
  if(x.id==='release')return [...out,['prompt-line','› Draft customer release notes'],['',''],['','• Reading the changes since the last release…'],['subtle','  $ git log --oneline -8']]
- if(x.id==='api')return [...out,['prompt-line','› Check the staging API'],['',''],['ok-line','GET  /health   200   18ms'],['ok-line','GET  /export   200   47ms'],['subtle','Watching the staging service…']]
+ if(x.id==='api')return [...out,['prompt-line','› Verify the Friday release'],['',''],['ok-line','GET  /health   200   18ms'],['ok-line','GET  /export   200   47ms'],['subtle','  $ pnpm test release'],[s.release.passed===s.release.total?'ok-line':'accent-line','  '+s.release.passed+' of '+s.release.total+' checks passed'],['',s.release.passed===s.release.total?'✓ CSV export verified. Ready for review.':'Checking the final export…']]
  if(x.id==='web')return [...out,['prompt-line','› Suggest a welcome headline'],['',''],['','Should I focus on first-time visitors or people coming back to the app?']]
  return [...out,['','Ready for your instructions.'],['subtle','Type help to see the sample commands.']]
 }
 function respond(x,p,cmd){
  const k=cmd.trim().toLowerCase()
- if(k==='help'||k==='/help')return ['Available in this preview','  pwd   ls   cd <folder>   whoami   hostname','  git status    git branch    git diff','  cargo test    pnpm test     clear']
+ if(k==='help'||k==='/help')return ['Available in this preview','  pwd   ls   cd <folder>   whoami   hostname','  git status    git branch    git diff','  cargo test    pnpm test     npm run dev    clear']
  if(k==='pwd')return [hosts[x.host].path+p.cwd]
  if(k==='hostname')return [x.host==='pc'?'STUDIO-PC':'tsol']
  if(k==='whoami')return ['alex']
@@ -146,19 +158,28 @@ function respond(x,p,cmd){
  return isAI(p.type)?['Sample request received in '+x.title+'. No agent was contacted.','Type help for interactive commands.']:['This command is outside the preview. Try help.']
 }
 function Pane({x,pane,write,active,activate,patch,term,split}){
- const {s,change,device,run}=useDesk()
+ const {s,change,device,run,ask}=useDesk()
+ const busyPorts=s.sessions.filter(o=>o.host===x.host).flatMap(o=>o.tabs.map(t=>t.port)).filter(Boolean)
+ const occupied=pane.log.at(-1)?.occupied
+ let unused=3000
+ while(busyPorts.includes(unused))unused++
  const node=useRef(),box=useRef(),[pos,setPos]=useState(-1)
  const key=[device,x.id,pane.id].join(':')
  const text=s.drafts[key]||''
  function setText(value){change(d=>{d.drafts[key]=value})}
- const lines=pane.clear?[]:example(x,pane)
+ const lines=pane.clear?[]:example(x,pane,s)
  for(const log of pane.log)lines.push(['prompt-line','› '+log.cmd],...log.lines.map(t=>[t.startsWith('✓')||t.startsWith('+')?'ok-line':t.startsWith('-')?'red':'',t]))
  useLayoutEffect(()=>{if(node.current)node.current.scrollTop=node.current.scrollHeight},[pane.log.length,pane.log.at(-1)?.lines.length,pane.clear,write,split])
  useLayoutEffect(()=>{if(term)node.current.querySelector('mark')?.scrollIntoView({block:'nearest'})},[term])
  useEffect(()=>{if(write&&active&&box.current?.offsetWidth&&(!document.activeElement||document.activeElement===document.body||document.activeElement.closest('.termtabs,.terminaltool')))box.current?.focus({preventScroll:true})},[active,write,pane.id])
  function send(cmd){
   if(!cmd.trim()||!write)return
-  const result=cmd==='^C'?[]:respond(x,pane,cmd)
+  const verify=x.id==='api'&&/^(cargo|npm|pnpm|yarn) test\b/i.test(cmd.trim())
+  const server=cmd.trim().match(/^(?:npm|pnpm) run dev(?: -- --port (\d{4}))?$/i)
+  const port=server&&Number(server[1]||3000)
+  const conflict=busyPorts.includes(port)
+  const result=cmd==='^C'?[]:port?conflict?['Port '+port+' is already in use on '+hosts[x.host].name+'.']:['Preview server · localhost:'+port,'Ctrl+C to stop']:verify?['Checking the release suite…',releaseState(s,device)?.ready?'✓ All '+s.release.total+' checks passed':'Check paused. Review the linked task.']:respond(x,pane,cmd)
+  if(verify)change(d=>finishRelease(d))
   const linked=pane.id==='root'&&isAI(pane.type)&&s.tasks.find(t=>t.id===x.taskId)
   const message=linked&&result[0]?.startsWith('Sample request received')&&linked.status!=='working'
   if(message)run(linked.id,cmd)
@@ -167,7 +188,9 @@ function Pane({x,pane,write,active,activate,patch,term,split}){
    const tab=session.tabs.find(p=>p.id===pane.id)
    if(!tab)return
    if(['clear','cls'].includes(cmd.trim())){tab.log=[];tab.clear=true}
-   else if(!message)tab.log=[...tab.log.slice(-99),{cmd,lines:result}]
+   else if(!message)tab.log=[...tab.log.slice(-99),{cmd,lines:result,occupied:conflict?port:null}]
+   if(port&&!conflict)tab.port=port
+   if(cmd==='^C')delete tab.port
    if(/^cd [\w.-]+$/i.test(cmd.trim()))tab.cwd=cmd.trim().slice(3)==='..'?'':cmd.trim().slice(3)
    if(cmd!=='^C')tab.history=[...tab.history.slice(-99),cmd]
   })
@@ -192,6 +215,8 @@ function Pane({x,pane,write,active,activate,patch,term,split}){
  {split&&<div className="panehead"><I n="terminal" s={13}/>{pane.type}</div>}
  <div className="term-scroll scroller" ref={node}>
  {lines.map(([name,text],idx)=><div className={'termline '+name} key={idx}>{highlight(text)||'\u00a0'}</div>)}
+ {occupied&&write&&<div className="port-help row wrap"><Btn kind="soft" onClick={()=>send('npm run dev -- --port '+unused)}>Use port {unused}</Btn>
+ <Btn kind="text" onClick={()=>ask('Explain this port conflict',{intent:'explain',agentId:x.id,paneId:pane.id})}><Orb s={18}/>Ask Geni</Btn></div>}
  <label className="prompt"><span>{isAI(pane.type)?'›':x.host==='pc'?'PS '+(pane.cwd||'\\')+'>':'$'}</span><input aria-label={pane.type+' input'} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} ref={box} readOnly={!write} value={text} onFocus={()=>{if(!active)activate()}} onKeyDown={keyboard} onChange={e=>setText(e.target.value)} placeholder={write?isAI(pane.type)?'Ask '+pane.type+' or type help':'Type help for commands':'View only'}/></label>
  </div>
  </div>

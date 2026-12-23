@@ -89,8 +89,8 @@
 .termline.tone,.termline.accent-line{color:#b4a7ff}
 .termline.subtle{color:#98a5be}
 .termline.prompt-line{color:#97d4ff}
-.termline.minus-line{background:#44252d;color:#ffafb4}
-.termline.plus-line{background:#133429;color:#a0e7ba}
+.change-review .minus-line,.termline.minus-line{background:#44252d;color:#ffafb4}
+.change-review .plus-line,.termline.plus-line{background:#133429;color:#a0e7ba}
 .termline.ok-line{color:#7fe1b9}
 .prompt{display:flex;color:#a0dcf9;align-items:center;gap:10px;padding:8px 10px;margin:15px -2px 0;border:1px solid var(--line);background:#161b26;border-radius:7px}
 .prompt:focus-within{border-color:var(--border)}
@@ -105,3 +105,7 @@
 .focus-only .headtitle{display:flex;align-items:center;gap:14px}
 .focus-only .headtitle .meta{margin-top:0}
 .focus-only .headtitle>strong{font-size:14px}
+
+.port-help{margin:9px 0;gap:6px}
+.port-help .btn{font:500 12px var(--font)}
+.port-help .btn.soft{color:#c0c8ff;background:#292e54}

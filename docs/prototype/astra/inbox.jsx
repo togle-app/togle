@@ -1,9 +1,10 @@
 import React,{useState,useRef} from 'react'
 import {useDesk,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
+import {mailGroup,releaseState,watchRelease} from './attention'
 import {Suggestions} from './setup'
 import {AgentTag,problem} from './agents'
 import {inspect} from './mcp'
-import {accounts,people,time,niceDate,range,availableMail,isNew,scheduleDefaults,times,visible} from './model'
+import {accounts,hosts,people,time,niceDate,range,availableMail,isNew,scheduleDefaults,times,visible} from './model'
 
 export function AccountChoice({kind,onSelect}){
  const {v,navigate}=useDesk()
@@ -31,12 +32,12 @@ function ThreadRow({m,selected}){
  </span></button>
 }
 export function Inbox(){
- const {s,v,show,narrow,navigate,ask}=useDesk()
+ const {s,v,show,narrow,navigate,ask,device}=useDesk()
  const [searching,setSearching]=useState(false)
  const list=availableMail(s).filter(m=>(v.scope==='all'||m.account===v.scope)&&[m.subject,m.preview,people[m.who].name,m.body.join(' ')].join(' ').toLowerCase().includes(v.mailQuery.toLowerCase()))
  const active=list.filter(m=>!s.handled[m.id]&&!s.snoozed[m.id])
- const needs=active.filter(m=>m.priority)
- const sets={focus:[['Needs a reply',needs],['Everything else',active.filter(m=>!m.priority)]],all:[['All messages',list]],later:[['Snoozed',list.filter(m=>s.snoozed[m.id])]],handled:[['Handled',list.filter(m=>s.handled[m.id])]]}
+ const groups=['Your turn','Geni is watching','Waiting on others','Worth knowing'].map(name=>[name,active.filter(m=>mailGroup(s,m,device)===name)])
+ const sets={focus:groups,all:[['All messages',list]],later:[['Snoozed',list.filter(m=>s.snoozed[m.id])]],handled:[['Handled',list.filter(m=>s.handled[m.id])]]}
  const rows=sets[v.mailbox].flatMap(g=>g[1])
  const m=rows.find(m=>m.id===v.mailId)||rows[0]
  React.useEffect(()=>{if(m?.id!==v.mailId)navigate({mailId:m?.id})},[m?.id,v.mailId])
@@ -99,6 +100,31 @@ export function TimeSuggestions({m,compact=false}){
  </section>
 }
 function PeopleHint({guests}){return <div className="people">{guests.map(w=><Avatar key={w} who={w} size={25}/>)}</div>}
+function ReleaseReply({check,useDraft}){
+ const {s,device,change,go}=useDesk()
+ const {session,task,complete,watching,online,ready}=check
+ const [timing,setTiming]=useState('now')
+ const [replace,setReplace]=useState(false)
+ const sent=!!s.replies.ship?.length
+ const waiting=!complete&&timing==='later'
+ const watch=()=>change(d=>watchRelease(d,device))
+ const cancel=()=>change(d=>{d.release.watch=null})
+ const approve=()=>{if(s.drafts.ship&&!replace)setReplace(true);else{useDraft(check.reply);setReplace(false)}}
+ return <section className="suggestion release-reply">
+ <div className="suggestion-header"><Orb/>Geni<span className="suggestion-line"/><span className="hint">Release checks</span></div>
+ <button className="proof row" onClick={()=>go('agents',session.id)}>
+ <span className={'meter '+(complete?'complete':'')} style={{'--pct':(100*s.release.passed/s.release.total)+'%'}}><I n={complete?'check':'bolt'} s={16}/></span>
+ <span className="grow"><b>{check.summary}</b><small>{session.tool} · {hosts[session.host].name} · {online?'View terminal':'Last known result'}</small></span><I n="arrowNE" s={15}/></button>
+ {!sent&&(!online||!ready?<div className="row wrap"><p>{!online?'The session is offline. Check the last result before replying.':'The check stopped. Review the task before replying.'}</p><Btn kind="soft" onClick={()=>go('tasks',task.id)}>Open task</Btn></div>:watching?<div role="status"><h3>Waiting for the last check</h3><p>I’ll bring this back for review when the export passes. Nothing will be sent.</p><Btn kind="text" onClick={cancel}>Stop watching</Btn></div>:<>
+ {!complete&&<div className="tabs">{[['now','Reply now'],['later','When checks pass']].map(([id,text])=><button key={id} className={id===timing?'active':''} onClick={()=>setTiming(id)}>{text}</button>)}</div>}
+ {complete&&<h3>Ready to reply</h3>}
+ <p className="release-copy">{waiting?'I’ll wait for the final result, then prepare a reply for your approval.':check.reply.split('\n\n')[1]}</p>
+ {complete&&s.drafts.ship?.includes('47 of 48')&&<p className="warning">Your draft still mentions the earlier result. Review the updated wording before sending.</p>}
+ <div className="row wrap">{waiting?<Btn kind="primary" onClick={watch}>Watch checks</Btn>:<Btn kind="primary" onClick={approve}>{replace?'Replace my draft':s.drafts.ship?'Use this instead':'Use draft'}<I n="arrowRight" s={14}/></Btn>}
+ <Btn kind="quiet" onClick={()=>go('tasks',task.id)}>Open task</Btn></div>
+ </>)}
+ </section>
+}
 function Message({m,rows}){
  const {s,change,ask,show,go,notify,select,narrow,device}=useDesk()
  const [showInfo,setInfo]=useState(false),[write,setWrite]=useState(false)
@@ -107,7 +133,8 @@ function Message({m,rows}){
  const linked=s.tasks.find(t=>t.link===m.id&&visible(s,device,t.host))
  const setDraft=text=>change(d=>{d.drafts[m.id]=text})
  const openReply=()=>{setWrite(true);requestAnimationFrame(()=>box.current?.focus())}
- const makeDraft=()=>{if(!draft.trim())setDraft(m.draft);openReply()}
+ const check=m.id==='ship'&&releaseState(s,device)
+ const makeDraft=()=>{if(!draft.trim())setDraft(check?.online&&check.ready?check.reply:m.draft);openReply()}
  function handle(){
   const state=s.handled[m.id]
   change(d=>{d.handled[m.id]=!state;delete d.snoozed[m.id];d.seen[m.id]=true})
@@ -128,7 +155,7 @@ function Message({m,rows}){
  <time>{m.time}</time><Btn icon="reply" label="Reply" onClick={openReply}/></div>
  {showInfo&&<div className="sender-details"><b>From</b> {contact.email}<br/><b>To</b> {accounts[m.account].address}<br/><b>Mailbox</b> {accounts[m.account].provider}</div>}</header>
  <div className="lettertext">{m.body.map((p,j)=><p key={j} className={j===m.body.length-1?'signature-line':''}>{p}</p>)}</div>
- {m.id==='launch'?<TimeSuggestions m={m}/>:<section className="suggestion other-suggestion"><div className="suggestion-header"><Orb/>Geni</div><p>{m.summary}</p><div className="row wrap">{linked?<Btn kind="soft" icon="tasks" onClick={openTask}>{linked.title}</Btn>:<Btn kind="soft" icon="addTask" onClick={openTask}>Make task</Btn>}<Btn kind="text" onClick={()=>ask('Summarize this email',{intent:'thread',mailId:m.id})}>Ask about this</Btn></div></section>}
+ {check?<ReleaseReply check={check} useDraft={value=>{setDraft(value);openReply()}}/>:m.id==='launch'?<TimeSuggestions m={m}/>:<section className="suggestion other-suggestion"><div className="suggestion-header"><Orb/>Geni</div><p>{m.summary}</p><div className="row wrap">{linked?<Btn kind="soft" icon="tasks" onClick={openTask}>{linked.title}</Btn>:<Btn kind="soft" icon="addTask" onClick={openTask}>Make task</Btn>}<Btn kind="text" onClick={()=>ask('Summarize this email',{intent:'thread',mailId:m.id})}>Ask about this</Btn></div></section>}
  {s.replies[m.id]?.map((r,i)=><div className="mail-reply" key={i}><div className="row"><Avatar who="alex" size={26}/><b>You</b><Badge id={m.account} short/><span className="grow"/><span className="muted">Sent in preview</span></div><p>{r}</p></div>)}
  </article></div>
  <div className="reply-foot"><div className={'replybox '+(write||draft?'expanded':'')}>

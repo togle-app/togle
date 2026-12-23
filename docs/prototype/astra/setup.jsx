@@ -4,6 +4,48 @@ import {bind,briefReady,candidates,inspect,roles} from './mcp'
 import {AgentChoice,AgentSummary,agentLabel} from './agents'
 import {useDesk,I,Btn,Field,ToolMark} from './ui'
 
+export function LaunchPlan(){
+ const {s,change,notify,setGeni,setPlan,go,ask}=useDesk()
+ const [account,setAccount]=useState('work')
+ const [enabled,set]=useState({mail:true,cal:true,brief:false})
+ const [at,setAt]=useState('08:30')
+ const [picks,pick]=useState({})
+ const routes=Object.keys(roles).map(k=>{
+  const list=candidates(s,account,k)
+  return inspect(s,account,k,picks[account+k]||list.find(r=>!r.issue)?.id||list[0]?.id)
+ })
+ const useBrief=enabled.brief&&enabled.mail&&enabled.cal
+ const choices=routes.filter(r=>enabled[r.kind])
+ const blocked=!choices.length||choices.some(r=>r.issue)||useBrief&&!at
+ const skip=()=>{setPlan(false);setGeni(false)}
+ function accept(){
+  if(blocked)return
+  change(d=>{
+   if(!bind(d,account,Object.fromEntries(choices.map(r=>[r.kind,r.id]))))return
+   if(useBrief){
+    const id='brief-'+account,versions={mail:d.bindings[account].mail.version,cal:d.bindings[account].cal.version}
+    d.routines=[{id,account,versions,title:accounts[account].name+' morning brief',at,when:'Weekdays',active:true},...d.routines.filter(r=>r.id!==id)]
+   }
+  })
+  skip();go('today');notify(accounts[account].name+' plan applied',()=>ask('Which agents handle my inbox and calendar?',{intent:'routes',account}),'Review')
+ }
+ return <div className="launch-plan grow">
+ <div className="scroller grow">
+ <h2>Your terminal is ready.</h2>
+ <p>I found Codex and Claude Code on two computers. I can use their existing connections for the rest.</p>
+ <Field title="Set up one account"><select value={account} onChange={e=>setAccount(e.target.value)}>{Object.entries(accounts).map(([id,a])=><option key={id} value={id}>{a.name} · {a.address}</option>)}</select></Field>
+ {routes.map(r=><section className="plan-role" key={r.kind}>
+ <label className="row"><input type="checkbox" checked={enabled[r.kind]} onChange={e=>set({...enabled,[r.kind]:e.target.checked})}/><b>{roles[r.kind]}</b></label>
+ {enabled[r.kind]&&<AgentChoice account={account} kind={r.kind} value={r.id} set={id=>pick({...picks,[account+r.kind]:id})}/>}
+ </section>)}
+ <section className="plan-role"><label className="row"><input type="checkbox" disabled={!enabled.mail||!enabled.cal} checked={useBrief} onChange={e=>set({...enabled,brief:e.target.checked})}/><b>Weekday briefing</b></label>
+ {useBrief?<Field title="Berlin time"><input type="time" value={at} onChange={e=>setAt(e.target.value)}/></Field>:<small>Combine priority mail and your agenda.</small>}</section>
+ <p className="note"><I n="shield"/>I’ll ask before sending a message or changing your calendar.</p>
+ </div>
+ <footer className="row wrap"><Btn kind="primary" disabled={blocked} onClick={accept}>Apply plan<I n="arrowRight" s={15}/></Btn><Btn kind="quiet" onClick={skip}>Only use the terminal</Btn></footer>
+ </div>
+}
+
 export function Suggestions({select,kind}){
  const {s}=useDesk()
  return Object.values(accounts).map(a=>{
