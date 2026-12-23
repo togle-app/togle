@@ -84,9 +84,17 @@ export function Field({title,children,help}){return <label className="field"><sp
 export function Empty({icon='inbox',title,text,children}){
  return <div className="empty"><span className="empty-mark">{icon==='orb'?<Orb s={52}/>:<I n={icon} s={29}/>}</span><h2>{title}</h2><p>{text}</p>{children}</div>
 }
+export function MobileActions({sessions=false}){
+ const {go,ask,narrow}=useDesk()
+ if(!narrow)return null
+ return <>
+ {sessions&&<Btn icon="terminal" size={19} label="Browse sessions" onClick={()=>go('agents')}/>}
+ <button type="button" className="mobile-geni" title="Ask Geni" aria-label="Ask Geni" onClick={()=>ask()}><Orb s={25}/></button>
+ </>
+}
 export function Top({children,detail=true,className=''}){
  const {navigate,v,narrow}=useDesk()
- return <div className={'top '+className}>{detail&&narrow&&<Btn icon="back" label="Back to list" onClick={()=>navigate({detail:false})}/>} {children}</div>
+ return <div className={'top '+className}>{detail&&narrow&&<Btn icon="back" label="Back to list" onClick={()=>navigate({detail:false})}/>} {children}{(v.page==='inbox'||v.page==='tasks')&&<MobileActions/>}</div>
 }
 export function Modal({title,children,close,wide=false,className='',footer}){
  const ref=useRef()

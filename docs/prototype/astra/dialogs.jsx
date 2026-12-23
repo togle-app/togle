@@ -51,7 +51,7 @@ function Palette(){
   ['geniSpark','Ask Geni','Alt G',()=>ask()],
   ['plus','New task','Tasks',()=>show('newTask')],
   ['terminal','New terminal','Shell',()=>show('newSession',{plain:true})],
-  ['bot','Start agent','Agents',()=>show('newSession')],
+  ['bot','Start agent','Sessions',()=>show('newSession')],
   ['calendar2','Find a meeting time','Meetings',()=>ask('Find an available time',{intent:'schedule',account:'work'})],
   ['plug','Choose inbox and calendar agents','MCP',()=>ask('Connect my inbox and calendar',{intent:'connect',feature:'both'})],
   ['usage','Agent usage','All devices',()=>show('usage')],
@@ -99,7 +99,7 @@ export function Dialogs(){
  if(name==='notes')return <Modal title="Start meeting notes?" close={close} footer={<><Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!!s.call} onClick={()=>{change(next=>{next.call={id:d.event.id,device}});close()}}>Start sample notes</Btn></>}>
  <p>Private notes stay on this device. The sample recap and accepted tasks will be available on paired devices.</p><p className="note"><I n="lock"/>Get everyone’s consent before recording a real call. This preview uses no microphone.</p></Modal>
  if(name==='commands')return <Modal title="Keyboard shortcuts" close={close}>
- {[[keyName+' K','Search and commands'],['Alt G','Ask Geni'],['Alt 1–6','Switch tabs'],['Esc','Close a panel or leave focus mode'],[keyName+' Shift P','Commands in terminal'],[keyName+' Shift D','Split right'],[keyName+' Shift E','Split down'],[keyName+' Shift M','Focus terminal'],[keyName+' Shift F','Find in terminal'],['↑ / ↓','Command history']].map(([key,name])=><div className="setting-row" key={key}><span className="grow">{name}</span><kbd>{key}</kbd></div>)}
+ {[[keyName+' K','Search and commands'],['Alt G','Ask Geni'],['Alt 1–6','Today, Tasks, Sessions, Inbox, Calendar, Devices'],['Esc','Close a panel or leave focus mode'],[keyName+' Shift P','Commands in terminal'],[keyName+' Shift D','Split right'],[keyName+' Shift E','Split down'],[keyName+' Shift M','Focus terminal'],[keyName+' Shift F','Find in terminal'],['↑ / ↓','Command history']].map(([key,name])=><div className="setting-row" key={key}><span className="grow">{name}</span><kbd>{key}</kbd></div>)}
  <p>Some browser and operating system shortcuts may take precedence. Every action is also available by clicking its control. Try “help” in a preview shell.</p></Modal>
  return null
 }

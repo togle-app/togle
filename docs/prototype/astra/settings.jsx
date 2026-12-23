@@ -13,7 +13,7 @@ export function Settings({tab='accounts',host}){
   if(!on)stopSession(d,selected)
  })
  return <Modal title="Settings" close={close} className="settings-dialog">
- <Seg options={[['accounts','Agents'],['devices','Devices'],['general','General']]} label="Settings page" value={part} set={set} className="fill"/>
+ <Seg options={[['accounts','Connections'],['devices','Devices'],['general','General']]} label="Settings page" value={part} set={set} className="fill"/>
  {part==='accounts'?<AgentSettings/>:part==='devices'?<div className="settings-rows">
  <div><h3>Paired devices</h3><p>Tasks and terminals run on the computer you choose. A phone can follow work from either computer.</p></div>
  <div className="device-select">{Object.entries(hosts).map(([id,h])=><button className={id===selected?'chosen':''} key={id} onClick={()=>setSelected(id)}><I n={h.icon} s={20}/><b>{h.name}</b><small><Dot color={s.live[id]?'teal':'grey'}/>{s.live[id]?'Online':'Offline'}</small></button>)}</div>

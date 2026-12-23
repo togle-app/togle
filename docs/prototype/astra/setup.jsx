@@ -61,7 +61,7 @@ export function Connection({entry,append}){
  const {s,go,setGeni}=useDesk()
  const [id,setId]=useState(entry.account||'')
  const [later,setLater]=useState(false)
- if(later)return <><h3>Setup paused</h3><p>You can keep working in Tasks and Agents. Your request is still here.</p><Btn kind="soft" onClick={()=>setLater(false)}>Resume setup</Btn><Btn kind="text" onClick={()=>{setGeni(false);go('tasks')}}>Open Tasks</Btn></>
+ if(later)return <><h3>Setup paused</h3><p>Your tasks and terminal sessions are still available. Your request is still here.</p><Btn kind="soft" onClick={()=>setLater(false)}>Resume setup</Btn><Btn kind="text" onClick={()=>{setGeni(false);go('tasks')}}>Open Tasks</Btn></>
  if(!id)return <><h3>Which account should I use?</h3><p>I found agents with mail or calendar tools on your computers.</p>
  <Suggestions select={setId} kind={entry.feature}/><Btn kind="text" onClick={()=>setLater(true)}>Maybe later</Btn></>
  return <Assign key={id} {...{entry,id,append,setId,setLater}}/>

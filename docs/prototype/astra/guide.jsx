@@ -47,10 +47,10 @@ export function Guide({close,jump}){
  <h2>What belongs where</h2>
  <p>Ask Geni coordinates the agents on your computers. They read messages, check calendars and carry out approved changes with their own MCP tools. Togle brings results together on desktop and phone. Tasks and terminals keep their specific host.</p>
  {[
- ['Today · What needs me','Show blocked agents first. A read email stays here until it is handled, snoozed or answered. The count changes on both screens.'],
+ ['Today · What needs me','On phones, keep Today, Tasks, Inbox and Calendar in the bottom bar. Ask Geni opens from the header. Show blocked agents first. A read email stays here until it is handled, snoozed or answered. The count changes on both screens.'],
  ['Devices · Where work lives','Show what goes offline with each computer. A remote view preserves the original session and its current input owner.'],
  ['Tasks · What I owe','A personal task needs a title and a home device. An agent is optional. Link one later without losing the original message. A working update disappears when the final reply arrives.'],
- ['Agents · Where code runs','Use the exact session on its host. Device access, current input owner and account limits are different things. Match verified account identities across devices before combining usage.'],
+ ['Sessions · Where code runs','Open a session from its computer in the sidebar or from a linked task. On a phone, use the terminal icon in Today or Tasks. Device access, current input owner and account limits are different things. Match verified account identities across devices before combining usage.'],
  ['Inbox · What needs a response','One queue across mailboxes reported by assigned agents. Filter by account and keep source identity attached through drafting and approval. Keep handled, snoozed and linked task states distinct.'],
  ['Calendar · When we meet','Put the calendar, availability, preparation and next steps together. Use private commitments only to block conflicting times across accounts.'],
  ['Ask Geni · How to get it done','The same action is available directly and through chat. Suggest a next step from the current item, ask about unresolved choices, then present an editable review. Make repeated checks opt-in.']

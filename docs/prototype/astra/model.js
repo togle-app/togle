@@ -1,5 +1,9 @@
 import {sampleAgents,readFeed} from './mcp.js'
-export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Agents','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both']]
+export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both']]
+// Sessions keep their keyboard shortcut and deep links, but live in the device tree.
+export function primaryPages(narrow){
+ return pages.filter(([id])=>id!=='agents'&&(!narrow||id!=='devices'))
+}
 export const accounts={
  work:{id:'work',name:'Work',owner:'Alex Morgan',address:'alex@northstar.example',provider:'Microsoft 365',color:'indigo'},
  personal:{id:'personal',name:'Personal',owner:'Alex Morgan',address:'alex.m@example.net',provider:'Google',color:'peach'}

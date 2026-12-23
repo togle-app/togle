@@ -1,5 +1,5 @@
 import React,{useState,useRef} from 'react'
-import {useDesk,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
+import {useDesk,MobileActions,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
 import {mailGroup,releaseState,watchRelease} from './attention'
 import {Suggestions} from './setup'
 import {AgentTag,problem} from './agents'
@@ -42,7 +42,7 @@ export function Inbox(){
  const m=rows.find(m=>m.id===v.mailId)||rows[0]
  React.useEffect(()=>{if(m?.id!==v.mailId)navigate({mailId:m?.id})},[m?.id,v.mailId])
  if(!Object.values(s.bindings).some(a=>a.mail||a.cal))return <section className="starter grow">
-  <div className="row"><h1 className="grow">Inbox</h1><Btn icon="settings" label="Manage connections" onClick={()=>show('settings')}/></div>
+  <div className="row"><h1 className="grow">Inbox</h1><Btn icon="settings" label="Manage connections" onClick={()=>show('settings')}/><MobileActions/></div>
   <section className="welcome">
    <div className="welcome-orb"><I n="mail" s={19}/><Orb s={78}/><I n="calendar2" s={19}/></div>
    <h2>Use the agents you already have</h2>
@@ -59,7 +59,7 @@ export function Inbox(){
  return <>
  <section className="listcol">
   <header className="listhead">
-   <div className="row"><h1 className="grow">Inbox</h1><Btn icon="search" label="Search inbox" onClick={()=>{setSearching(!searching);navigate({mailQuery:''})}}/><Btn icon="compose" label="Compose email" onClick={()=>connected?show('compose',{account:v.scope==='all'?Object.keys(s.access).find(k=>s.access[k].mail):v.scope}):openSetup()}/>{narrow&&<Btn icon="settings" label="Settings and connections" onClick={()=>show('settings')}/>}</div>
+   <div className="row"><h1 className="grow">Inbox</h1><Btn icon="search" label="Search inbox" onClick={()=>{setSearching(!searching);navigate({mailQuery:''})}}/><Btn icon="compose" label="Compose email" onClick={()=>connected?show('compose',{account:v.scope==='all'?Object.keys(s.access).find(k=>s.access[k].mail):v.scope}):openSetup()}/><MobileActions/></div>
    {searching?<label className="inline-search"><I n="search" s={15}/><input autoFocus placeholder="Search messages" aria-label="Search messages" value={v.mailQuery} onChange={e=>navigate({mailQuery:e.target.value})}/><button aria-label="Close search" onClick={()=>{navigate({mailQuery:''});setSearching(false)}}><I n="smallX" s={14}/></button></label>:<div className="row"><AccountChoice kind="Inbox" onSelect={changeScope}/><div className="grow"/><Btn kind="quiet" icon="sliders" label="Inbox connections" onClick={()=>show('settings')}/></div>}
    <div className="tabs">{[['focus','Priority'],['all','All'],['later','Later'],['handled','Handled']].map(([id,text])=><button key={id} className={v.mailbox===id?'active':''} onClick={()=>navigate({mailbox:id,mailId:null})}>{text}</button>)}</div>
   </header>

@@ -2,7 +2,7 @@ import React,{useState} from 'react'
 import {accounts,appointments,hosts,niceDate,time,visible} from './model'
 import {attention,dependencies,releaseState} from './attention'
 import {problem} from './agents'
-import {useDesk,Avatar,Badge,Btn,Dot,I,Orb,Status,ToolMark} from './ui'
+import {useDesk,MobileActions,Avatar,Badge,Btn,Dot,I,Orb,Status,ToolMark} from './ui'
 
 function Request({entry,expanded,toggle}){
  const {s,device,run,go,ask,show}=useDesk()
@@ -62,7 +62,7 @@ export function Today(){
  const sent=s.agentRuns.filter(r=>s.access[r.account][r.kind]?.id===r.agent)
  const done=s.tasks.filter(t=>t.status==='done'&&t.time==='now'&&visible(s,device,t.host))
  return <div className="day-scroll scroller grow"><div className="today-view">
- <div className="row day-stamp"><I n="sun" s={17}/>{niceDate(0,true)}<span className="grow"/>{narrow?<><Btn icon="both" label="Devices" onClick={()=>go('devices')}/><Btn icon="settings" label="Settings" onClick={()=>show('settings')}/></>:<>9:15 AM · Berlin</>}</div>
+ <div className="row day-stamp"><I n="sun" s={17}/>{niceDate(0,!narrow)}<span className="grow"/>{narrow?<><Btn icon="both" label="Devices" onClick={()=>go('devices')}/><Btn icon="settings" label="Settings" onClick={()=>show('settings')}/><MobileActions sessions/></>:<>9:15 AM · Berlin</>}</div>
  <div className="day-heading row wrap"><div className="grow"><h1>{list.length?list.length===1?'One thing needs you':list.length+' things need you':'You’re all caught up'}</h1>
  <p>{waiting?waiting===1?'One agent is waiting for an answer.':waiting+' agents are waiting for answers.':'No agents are waiting on you.'} {events[0]&&events[0].at>=555?events[0].title+' starts in '+(events[0].at-555)+' minutes.':''}</p></div>
  {!narrow&&<button className="brief-btn" onClick={()=>ask('What needs my attention?',{intent:'summary'})}><Orb s={21}/>Brief me</button>}</div>
@@ -83,7 +83,7 @@ export function DevicePage(){
  const {s,v,device,narrow,go,show,ask}=useDesk()
  const order=['pc','vps','phone'].sort((a,b)=>Number(b===v.deviceId)-Number(a===v.deviceId))
  return <div className="scroller grow day-scroll"><div className="today-view hardware">
- <div className="row wrap"><h1 className="grow">Devices</h1><Btn kind="outline" icon="usage" onClick={()=>show('usage')}>Agent usage</Btn>{narrow&&<Btn icon="settings" label="Settings" onClick={()=>show('settings')}/>}</div>
+ <div className="row wrap"><h1 className="grow">Devices</h1><Btn kind="outline" icon="usage" onClick={()=>show('usage')}>Agent usage</Btn>{narrow&&<MobileActions/>}</div>
  <p>Open a session from any paired screen. It keeps running on its original computer.</p>
  {order.map(id=>{
  const h=hosts[id],online=s.live[id],{sessions,active,feeds,routines}=dependencies(s,id,device)

@@ -5,7 +5,7 @@ import {selectedSources,SourceLinks} from './sources'
 import {accounts,people,visible,relative,niceDate,offsetDate,appointments,conflict,range,time,times,scheduleDefaults,uid} from './model'
 import {Week} from './week'
 import {AccountChoice,Connect} from './inbox'
-import {useDesk,Top,I,Choice,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
+import {useDesk,MobileActions,Top,I,Choice,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
 
 export function Meetings(){
  const {s,v,narrow,navigate,show,select,ask,remain,small}=useDesk()
@@ -28,7 +28,7 @@ export function Meetings(){
  return <>
  <section className="listcol agenda">
  <header className="listhead">
-  <div className="row"><h1 className="grow">Calendar</h1>{wide&&cal.length>0&&<Btn kind="quiet" onClick={()=>navigate({calMode:'week'})}>Week</Btn>}<Btn icon="plus" label="New meeting" kind="soft" onClick={add}/>{narrow&&<Btn icon="settings" label="Settings and connections" onClick={()=>show('settings')}/>}</div>
+  <div className="row"><h1 className="grow">Calendar</h1>{wide&&cal.length>0&&<Btn kind="quiet" onClick={()=>navigate({calMode:'week'})}>Week</Btn>}<Btn icon="plus" label="New meeting" kind="soft" onClick={add}/><MobileActions/></div>
   <div className="row"><AccountChoice kind="Calendar" onSelect={scope=>navigate({scope,eventId:null,detail:!narrow})}/><span className="grow"/><Btn icon="sliders" label="Calendar settings" onClick={()=>show('settings')}/></div>
  </header>
  <div className="scroller grow">

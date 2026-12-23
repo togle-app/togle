@@ -1,11 +1,11 @@
 import React,{useRef,useState,useEffect,useLayoutEffect} from 'react'
 import {hosts,accounts,uid,isAI,visible,states} from './model'
-import {useDesk,ToolMark,Btn,Empty,Top,Status,Host,Dot,Orb,I} from './ui'
+import {useDesk,MobileActions,ToolMark,Btn,Empty,Top,Status,Host,Dot,Orb,I} from './ui'
 import {finishRelease,releaseState} from './attention'
 import {Devices} from './tasks'
 
 export function Agents(){
- const {s,v,device,show,navigate,narrow,panel,setPanel,select}=useDesk()
+ const {s,v,device,show,navigate,narrow,go,select}=useDesk()
  const all=s.sessions.filter(x=>visible(s,device,x.host)&&(v.host==='all'||v.host===x.host))
  const status=x=>s.tasks.find(t=>t.id===x.taskId)?.status||'idle'
  const rows=all.filter(x=>(v.agentFilter==='all'||v.agentFilter===status(x))&&[x.title,x.project,x.tool,hosts[x.host].name].join(' ').toLowerCase().includes(v.agentQuery.toLowerCase()))
@@ -15,7 +15,7 @@ export function Agents(){
  return <>
  <section className="listcol agentcol">
  <header className="listhead">
- <div className="row"><h1 className="grow">Agents</h1><Btn label="Inbox and calendar agents" icon="plug" onClick={()=>show('settings')}/><Btn label="Agent usage" icon="usage" onClick={()=>show('usage')}/><Btn label="Manage devices" icon="settings" onClick={()=>show('settings',{tab:'devices'})}/></div>
+ <div className="row"><h1 className="grow">Sessions</h1><Btn label="Inbox and calendar agents" icon="plug" onClick={()=>show('settings')}/><Btn label="Manage devices" icon="both" onClick={()=>go('devices')}/><MobileActions/></div>
  <div className="row"><Devices/><span className="grow"/><Btn kind="quiet" icon="shell" label="New plain terminal" onClick={()=>launch(true)}>Shell</Btn></div>
  <button className="add-task" onClick={()=>launch(false)}><I n="plus"/>New session</button>
  <label className="inline-search"><I n="search"/><input value={v.agentQuery} aria-label="Search sessions" placeholder="Search projects or sessions" onChange={e=>navigate({agentQuery:e.target.value})}/>{v.agentQuery&&<button aria-label="Clear search" onClick={()=>navigate({agentQuery:''})}><I n="smallX"/></button>}</label>
@@ -105,6 +105,7 @@ function Terminal({x,status}){
  {narrow&&<div className="sessioninfo row">
  <Status value={status}/><span className="inline"><ToolMark name={x.tool}/>{x.tool}</span>
  <span className="grow"/>
+ <MobileActions/>
  {allowed&&online&&<Btn kind={mine?'outline':'primary'} onClick={control}>{mine?(device==='phone'?'Hand back':'Release input'):'Take control'}</Btn>}
  </div>}
  {!writer&&<div className="terminal-alert row"><I n={!online?'offline':'lock'}/><div className="grow">{!online?'Offline · Last screen only. Input is paused.':!allowed?'Read only · Terminal control is off.':'Viewing · '+(x.owner==='desk'?'Desktop controls input':x.owner==='phone'?'Phone controls input':'Input released')}</div>{(!allowed||!online)&&<Btn kind="text" onClick={()=>show('settings',{tab:'devices',host:x.host})}>Devices</Btn>}</div>}

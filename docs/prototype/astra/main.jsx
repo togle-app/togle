@@ -49,7 +49,7 @@ function Workspace({s,change,device,mode,tour,run,setActive,active,theme,setThem
  const remain=width-(geni&&!overlay?dock:0)
  // Keep the rail stable while the user drags Geni across a layout breakpoint.
  const availableWidth=geni&&!overlay?width-Math.min(565,width-752):width
- const small=focus||v.rail||availableWidth<(['today','devices','agents'].includes(v.page)?920:1170)
+ const small=focus||v.rail||(v.page==='agents'&&panel)||availableWidth<(['today','devices','agents'].includes(v.page)?920:1170)
  const navHidden=focus&&v.page==='agents'
  const navigate=useCallback(p=>setV(old=>({...old,...(typeof p==='function'?p(old):p)})),[])
  const show=useCallback((name,args={})=>setDialog({name,...args}),[])
@@ -57,14 +57,14 @@ function Workspace({s,change,device,mode,tour,run,setActive,active,theme,setThem
  function go(page,id,extra={}){
   setDialog(null)
   if(overlay||narrow)setGeni(false)
-  setFocus(false);setPanel(false)
+  setFocus(false);setPanel(page==='agents'&&!id&&!narrow)
   const arg=id?{[navIds[page]]:id}:{}
   if(id&&page==='inbox'){
    arg.scope='all';arg.mailbox=s.handled[id]?'handled':s.snoozed[id]?'later':'focus';arg.mailQuery=''
    change(d=>{d.seen[id]=true})
   }
   if(id&&page==='tasks'){arg.host='all';arg.taskTab='all';arg.taskQuery=''}
-  if(id&&page==='agents'){arg.host='all';arg.agentFilter='all';arg.agentQuery=''}
+  if(page==='agents'){arg.host='all';arg.agentFilter='all';arg.agentQuery=''}
   if(id&&page==='meetings'){arg.scope='all';arg.day=s.events.find(e=>e.id===id)?.day??0;arg.calMode='agenda'}
   navigate({page,detail:!!id||!narrow,...arg,...extra})
  }

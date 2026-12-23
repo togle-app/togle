@@ -1,5 +1,5 @@
 import React,{useState,useLayoutEffect,useRef} from 'react'
-import {useDesk,Top,Empty,Host,Orb,Btn,Choice,Seg,Field,Modal,Badge,ToolMark,Status,I} from './ui'
+import {useDesk,MobileActions,Top,Empty,Host,Orb,Btn,Choice,Seg,Field,Modal,Badge,ToolMark,Status,I} from './ui'
 import {briefReady} from './mcp'
 import {AgentSummary} from './agents'
 import {hosts,accounts,uid,visible,newSession,startTask,updateTask} from './model'
@@ -43,7 +43,7 @@ export function Tasks(){
  return <>
  <section className="listcol">
  <header className="listhead">
- <div className="row"><h1 className="grow">Tasks</h1>{all&&<Btn icon="search" label="Search tasks" onClick={()=>{setSearch(!search);navigate({taskQuery:''})}}/>}<Btn icon="plus" label="New task" kind="soft" onClick={open}/>{narrow&&<Btn icon="settings" label="Settings and connections" onClick={()=>show('settings')}/>}</div>
+ <div className="row"><h1 className="grow">Tasks</h1>{all&&<Btn icon="search" label="Search tasks" onClick={()=>{setSearch(!search);navigate({taskQuery:''})}}/>}<Btn icon="plus" label="New task" kind="soft" onClick={open}/><MobileActions sessions/></div>
  {search&&all?<label className="inline-search"><I n="search"/><input autoFocus value={v.taskQuery} aria-label="Search tasks" placeholder="Search tasks" onChange={e=>navigate({taskQuery:e.target.value})}/><button aria-label="Close search" onClick={()=>{setSearch(false);navigate({taskQuery:''})}}><I n="smallX"/></button></label>:<div className="row">{all||scheduled?<Devices/>:<span className="meta">From connected accounts</span>}</div>}
  <div className="tabs">{[['all','All'],['suggested','Suggested'],['scheduled','Scheduled']].map(([id,label])=><button className={id===v.taskTab?'active':''} key={id} onClick={()=>{navigate({taskTab:id,detail:!narrow,taskQuery:''});setPicked('')}}>{label}</button>)}</div>
  </header>

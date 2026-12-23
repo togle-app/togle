@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {seed,appointments,availableMail,conflict,times,visible,stopSession,updateTask,startTask,scheduleDefaults} from './model.js'
+import {seed,primaryPages,appointments,availableMail,conflict,times,visible,stopSession,updateTask,startTask,scheduleDefaults} from './model.js'
 import {agentView,bind,briefReady,candidates,canAct,execute,inspect,repair,unbind} from './mcp.js'
 import {attention,dependencies,releaseState,watchRelease,finishRelease,mailGroup} from './attention.js'
 import {routeText} from './intents.js'
@@ -268,4 +268,9 @@ test('a reviewed calendar invitation resolves the matching inbox request exactly
  assert.equal(mailGroup(s,m,'phone'),'Waiting on others')
  assert.ok(!attention(s,'desk').some(r=>r.mail?.id==='launch'))
  assert.equal(s.agentRuns[0].agent,'planner')
+})
+
+test('the sidebar and phone bar avoid duplicate terminal destinations',()=>{
+ assert.deepEqual(primaryPages(false).map(([id])=>id),['today','tasks','inbox','meetings','devices'])
+ assert.deepEqual(primaryPages(true).map(([id])=>id),['today','tasks','inbox','meetings'])
 })

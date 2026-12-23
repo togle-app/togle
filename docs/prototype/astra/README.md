@@ -26,10 +26,12 @@ The build includes the Togle and Geni artwork, two embedded fonts, CSS and one b
 | #terminal | Review the two local changes or split right. Try `git status`, `cargo test` or `npm run dev`. Start the same preview server in a second pane for help with the occupied port. |
 | #devices | See which checks depend on each computer. Try asking Geni “What pauses if TSOL goes offline?” |
 | #both | Answer a question on the phone. Check the count on both screens. Open Storefront on both sides to pass terminal control back and forth. |
-| #phone | Try the same flows using the phone alone. Devices is in the Today header. |
+| #phone | Try the same flows using the phone alone. Use the terminal icon in Today or Tasks for sessions. Ask Geni is in the header. Preview options contains the guided prompts and layout controls on a small screen. |
 | #missing or #expired | Open Storefront launch review. Repair only the Work calendar agent’s MCP connection in Claude Code. |
 | #offline | Reconnect TSOL from Devices and return to the original release session. |
 | #research | Review the evidence, open the linked examples and inspect the usability test plan. |
+
+On desktop, open a terminal directly under its computer in **Sessions**. The section heading opens the full list with search and status filters. The collapsed sidebar has a terminal shortcut for the same list. On a phone, the four destinations are Today, Tasks, Inbox and Calendar. Open **Sessions** and choose the devices icon to manage computers.
 
 Ctrl or Command K opens search outside the terminal. Ctrl or Command Shift P opens it from the terminal. Alt G toggles Ask Geni. Escape backs out of a dialog or panel. Use the preview bar for display size, theme, scenario and reset.
 
