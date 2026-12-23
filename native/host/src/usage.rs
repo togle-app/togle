@@ -11,6 +11,7 @@ mod transcripts;
 
 /// How long a count answers. The next one starts earlier and may still run
 /// when someone confirms what a review showed.
+#[cfg(feature = "geni-api")]
 const LASTS: Duration = Duration::from_secs(120);
 
 #[derive(Default)]

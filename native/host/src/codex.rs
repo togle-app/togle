@@ -6,9 +6,10 @@ pub(crate) mod device_login;
 #[cfg(feature = "geni-api")]
 pub(crate) mod geni;
 #[cfg(feature = "geni-api")]
-#[cfg(feature = "geni-api")]
-pub(crate) use geni::GeniProfile;
-pub(crate) use geni::allowance::{Allowance, Reading as AllowanceRead, allowance_key};
+pub(crate) use geni::{
+    GeniProfile,
+    allowance::{Allowance, Reading as AllowanceRead, allowance_key},
+};
 pub(crate) mod images;
 pub(crate) mod legacy;
 mod saved;

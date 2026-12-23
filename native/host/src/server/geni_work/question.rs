@@ -40,10 +40,10 @@ impl Viewer {
     }
 
     /// The only project that a phone may see.
+    #[cfg(feature = "reach-setup")]
     pub fn folder(&self) -> Option<&Path> {
         match self {
             Self::Window(_) => None,
-            #[cfg(feature = "reach-setup")]
             Self::Phone { folder, .. } => Some(folder),
         }
     }

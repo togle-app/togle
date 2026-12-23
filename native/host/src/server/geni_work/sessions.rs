@@ -10,6 +10,7 @@ use super::{
 use crate::geni::goals::{Sessions, act::Act};
 use anyhow::Result;
 use serde_json::{Value, json};
+#[cfg(feature = "reach-setup")]
 use std::time::Duration;
 use togle_session::{
     Action, GroupChange,

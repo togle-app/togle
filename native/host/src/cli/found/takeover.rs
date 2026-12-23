@@ -16,8 +16,10 @@ const SKIPS: &str = "--dangerously-skip-permissions";
 pub(crate) struct Takeover {
     pid: u32,
     began: Option<u64>,
+    #[cfg(feature = "reach-setup")]
     pub working: bool,
     /// It asks something, or a command that it started still runs.
+    #[cfg(feature = "reach-setup")]
     pub busy: bool,
     pub thread: String,
     /// Togle starts Claude Code the way the person had started it.
@@ -43,7 +45,9 @@ impl Takeover {
         Ok(Some(Self {
             pid: open.pid,
             began,
+            #[cfg(feature = "reach-setup")]
             working: open.working,
+            #[cfg(feature = "reach-setup")]
             busy: open.waiting || open.commands,
             thread: thread.to_owned(),
             flags: carried(&words),

@@ -19,6 +19,7 @@ pub(super) struct Open {
     pub working: bool,
     pub waiting: bool,
     /// The turn is over, and a command that it started still runs.
+    #[cfg(feature = "reach-setup")]
     pub commands: bool,
     /// Claude Code runs it in the background, and knows it by this name.
     pub job: Option<String>,
@@ -77,6 +78,7 @@ fn note_state(row: &Value, pid: u32) -> Open {
         pid,
         working: row["status"] == "busy",
         waiting: row["status"] == "waiting",
+        #[cfg(feature = "reach-setup")]
         commands: row["status"] == "shell",
         job: job.map(str::to_owned),
     }
@@ -155,6 +157,7 @@ pub(super) fn codex_state(path: &Path, size: u64, window: bool) -> Open {
         pid: 0,
         working: turn == Some(false),
         waiting: false,
+        #[cfg(feature = "reach-setup")]
         commands: false,
         job: None,
     }
@@ -168,6 +171,7 @@ pub(super) fn hermes(updated: u64, ended: bool) -> Option<Open> {
         pid: 0,
         working: true,
         waiting: false,
+        #[cfg(feature = "reach-setup")]
         commands: false,
         job: None,
     })
@@ -182,6 +186,7 @@ pub(super) fn now(home: &Path, provider: Provider, thread: &str) -> Option<Open>
             pid: 0,
             working: false,
             waiting: false,
+            #[cfg(feature = "reach-setup")]
             commands: false,
             job: None,
         }),

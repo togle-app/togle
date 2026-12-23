@@ -10,10 +10,11 @@ use super::{
 };
 use anyhow::Result;
 use serde_json::{Value, json};
+#[cfg(feature = "reach-setup")]
+use std::time::Duration;
 use std::{
     cmp::Reverse,
     path::{Path, PathBuf},
-    time::Duration,
 };
 use togle_session::{
     Action, AgentProfile, Reply, Schedule,
@@ -23,6 +24,7 @@ use togle_session::{
 };
 
 /// Allowances change slowly. Asking again costs the other computers a scan.
+#[cfg(feature = "reach-setup")]
 const AGE: Duration = Duration::from_secs(60);
 const MOST: usize = 20;
 const NOBODY: &str =

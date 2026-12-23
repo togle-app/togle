@@ -454,6 +454,7 @@ fn a_session_of_togle_that_goes_on_in_another_window_says_so() {
         pid: 0,
         working: true,
         waiting: false,
+        #[cfg(feature = "reach-setup")]
         commands: false,
         job: None,
     });
@@ -486,6 +487,7 @@ fn work_in_the_background_opens_here_and_a_closed_program_is_not_open() {
         pid: std::process::id(),
         working: false,
         waiting: true,
+        #[cfg(feature = "reach-setup")]
         commands: false,
         job: Some("3f9c01ab".into()),
     };

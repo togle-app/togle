@@ -11,11 +11,15 @@ use togle_session::{
 /// What one Inbox agent found last.
 pub struct InboxSource {
     pub job: u64,
+    #[cfg(feature = "geni-api")]
     pub service: togle_session::Service,
     /// The agent account that checks, by its key in a schedule.
+    #[cfg(feature = "geni-api")]
     pub account: String,
+    #[cfg(feature = "geni-api")]
     pub folder: PathBuf,
     pub label: String,
+    #[cfg(feature = "geni-api")]
     pub at: i64,
     pub text: String,
 }
@@ -123,6 +127,8 @@ impl Workspace {
                     return None;
                 };
                 let job = self.records.jobs.iter().find(|job| job.id == report.job)?;
+                // Even the basic meeting list only includes service accounts.
+                let _service = job.schedule.service?;
                 let mut text = items
                     .iter()
                     .map(|item| format!("{} — {}", item.title, item.next))
@@ -131,10 +137,14 @@ impl Workspace {
                 text.truncate(text.floor_char_boundary(600));
                 Some(InboxSource {
                     job: job.id,
-                    service: job.schedule.service?,
+                    #[cfg(feature = "geni-api")]
+                    service: _service,
+                    #[cfg(feature = "geni-api")]
                     account: job.schedule.profile.clone(),
+                    #[cfg(feature = "geni-api")]
                     folder: job.schedule.folder.clone(),
                     label: job.schedule.title.clone(),
+                    #[cfg(feature = "geni-api")]
                     at: report.updated_at,
                     text,
                 })

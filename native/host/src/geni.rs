@@ -231,6 +231,7 @@ pub(crate) struct Turn {
 
 impl Turn {
     /// The model request can go on for a moment. Nobody waits for it.
+    #[cfg(feature = "reach-setup")]
     pub fn stop(&self) {
         #[cfg(feature = "geni-api")]
         if let Some(work::Watch(live)) = &self.live {
