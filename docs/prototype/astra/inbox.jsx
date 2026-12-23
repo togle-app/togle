@@ -1,0 +1,136 @@
+import React,{useState,useRef} from 'react'
+import {useDesk,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
+import {Provider} from './setup'
+import {accounts,people,time,niceDate,range,availableMail,isNew,scheduleDefaults,times,visible} from './model'
+
+export function AccountChoice({kind,onSelect}){
+ const {v,navigate}=useDesk()
+ return <Choice label={kind+' account'} value={v.scope} options={[['all','All accounts'],['work','Work'],['personal','Personal']]} icon="agents" set={scope=>onSelect?onSelect(scope):navigate({scope})}/>
+}
+export function Connect({kind,account,title}){
+ const {ask,show,s}=useDesk()
+ const expired=s.expired&&account!=='personal'&&kind==='cal'
+ const only=kind==='cal'?'calendar':'inbox'
+ return <Empty icon="orb" title={title||(expired?'Reconnect your work calendar':'Bring your '+only+' into Togle')} text={expired?'Your saved meetings and mail are still here. Restore access to see the current calendar.':'Geni can set this up with one account. You decide what it can read.'}>
+ <Btn kind="primary" onClick={()=>ask(expired?'Reconnect my work calendar':'Set up my '+only,{intent:'connect',account:account==='all'?null:account,feature:kind,resume:kind==='cal'?'agenda':'summary'})}>{expired?'Reconnect with Geni':'Set up with Geni'} <I n="arrowRight"/></Btn>
+ <Btn kind="text" onClick={()=>show('settings')}>Manage connections</Btn></Empty>
+}
+function ThreadRow({m,selected}){
+ const {s,select,device}=useDesk()
+ const p=people[m.who],unread=isNew(s,m)
+ return <button className={'thread-row '+(selected?'selected':'')+(unread?' unread':'')} onClick={()=>select('mailId',m.id)} aria-pressed={selected}>
+ <Avatar who={m.who} size={35}/>
+ <span className="threadline">
+  <span className="row"><strong className="ellipsis">{p.name}</strong><span className="grow"/><time>{m.time}</time>{unread&&<i className="new-dot" title="Unread"/>}</span>
+  <b className="ellipsis">{m.subject}</b>
+  <span className="snippet ellipsis">{s.drafts[m.id]?<><em>Draft · </em>{s.drafts[m.id]}</>:s.replies[m.id]?.length?'You · '+s.replies[m.id].at(-1):m.preview}</span>
+  <span className="row rowmeta"><Badge id={m.account} short/>{s.snoozed[m.id]?<span className="inline"><I n="clock" s={12}/>{s.snoozed[m.id]}</span>:s.handled[m.id]?<span className="inline"><I n="check" s={13}/>Handled</span>:s.tasks.some(t=>t.link===m.id&&visible(s,device,t.host))?<span className="inline"><I n="tasks" s={12}/>Task</span>:m.id==='launch'?<span className="inline"><I n="calendar2" s={12}/>Meeting</span>:null}</span>
+ </span></button>
+}
+export function Inbox(){
+ const {s,v,show,narrow,navigate,ask}=useDesk()
+ const [searching,setSearching]=useState(false)
+ const list=availableMail(s).filter(m=>(v.scope==='all'||m.account===v.scope)&&[m.subject,m.preview,people[m.who].name,m.body.join(' ')].join(' ').toLowerCase().includes(v.mailQuery.toLowerCase()))
+ const active=list.filter(m=>!s.handled[m.id]&&!s.snoozed[m.id])
+ const needs=active.filter(m=>m.priority)
+ const sets={focus:[['Needs a reply',needs],['Everything else',active.filter(m=>!m.priority)]],all:[['All messages',list]],later:[['Snoozed',list.filter(m=>s.snoozed[m.id])]],handled:[['Handled',list.filter(m=>s.handled[m.id])]]}
+ const rows=sets[v.mailbox].flatMap(g=>g[1])
+ const m=rows.find(m=>m.id===v.mailId)||rows[0]
+ React.useEffect(()=>{if(m?.id!==v.mailId)navigate({mailId:m?.id})},[m?.id,v.mailId])
+ if(!Object.values(s.access).some(a=>a.mail||a.cal))return <section className="starter grow">
+  <div className="row"><h1 className="grow">Inbox</h1><Btn icon="settings" label="Manage connections" onClick={()=>show('settings')}/></div>
+  <section className="welcome">
+   <div className="welcome-orb"><I n="mail" s={19}/><Orb s={78}/><I n="calendar2" s={19}/></div>
+   <h2>Start your day with Geni</h2>
+   <p>See what needs a reply and find time to meet. Pick an account, then choose what Geni can read.</p>
+   {Object.keys(accounts).map(id=><button key={id} className="starter-account row" onClick={()=>ask('Connect my '+accounts[id].name+' inbox and calendar',{feature:'both',intent:'connect',account:id,resume:'summary'})}>
+    <Provider id={id} size={24}/><span className="grow"><b>{accounts[id].name} · {accounts[id].provider}</b><small>{accounts[id].address}</small></span><I n="right"/></button>)}
+   <Btn kind="text" icon="geniSpark" onClick={()=>ask()}>Ask Geni in your own words</Btn>
+   <div className="welcome-skip"><Btn kind="quiet" icon="terminal" onClick={()=>show('newSession',{plain:true})}>Skip setup and open a terminal</Btn></div>
+  </section>
+ </section>
+ const connected=Object.keys(s.access).some(id=>(v.scope==='all'||v.scope===id)&&s.access[id].mail)
+ const changeScope=scope=>navigate({scope,mailQuery:'',mailId:null,detail:!narrow})
+ const openSetup=()=>ask('Set up my inbox and calendar',{intent:'connect',feature:'both',resume:'summary'})
+ return <>
+ <section className="listcol">
+  <header className="listhead">
+   <div className="row"><h1 className="grow">Inbox</h1><Btn icon="search" label="Search inbox" onClick={()=>{setSearching(!searching);navigate({mailQuery:''})}}/><Btn icon="compose" label="Compose email" onClick={()=>connected?show('compose',{account:v.scope==='all'?Object.keys(s.access).find(k=>s.access[k].mail):v.scope}):openSetup()}/>{narrow&&<Btn icon="settings" label="Settings and connections" onClick={()=>show('settings')}/>}</div>
+   {searching?<label className="inline-search"><I n="search" s={15}/><input autoFocus placeholder="Search messages" aria-label="Search messages" value={v.mailQuery} onChange={e=>navigate({mailQuery:e.target.value})}/><button aria-label="Close search" onClick={()=>{navigate({mailQuery:''});setSearching(false)}}><I n="smallX" s={14}/></button></label>:<div className="row"><AccountChoice kind="Inbox" onSelect={changeScope}/><div className="grow"/><Btn kind="quiet" icon="sliders" label="Inbox connections" onClick={()=>show('settings')}/></div>}
+   <div className="tabs">{[['focus','Priority'],['all','All'],['later','Later'],['handled','Handled']].map(([id,text])=><button key={id} className={v.mailbox===id?'active':''} onClick={()=>navigate({mailbox:id,mailId:null})}>{text}</button>)}</div>
+  </header>
+  <div className="scroller grow">
+   {!connected?(narrow?<Connect kind="mail" account={v.scope}/>:<div className="empty-list"><I n="mail" s={21}/><b>No inbox connected</b><span>Add one account to get started.</span><Btn kind="soft" onClick={openSetup}>Connect account</Btn></div>):rows.length===0?<Empty title={v.mailQuery?'No messages found':v.mailbox==='later'?'Nothing snoozed':v.mailbox==='handled'?'Nothing handled yet':'You’re caught up'} text={v.mailQuery?'Try a different word or account.':'Other conversations are still in All.'}><Btn kind="soft" onClick={()=>navigate({mailbox:'all',mailQuery:''})}>See all mail</Btn></Empty>:sets[v.mailbox].map(([title,group])=>group.length>0&&<section key={title} className="mailgroup">
+   <div className="sectionCap">{title} <span>{group.length}</span></div>{group.map(item=><ThreadRow key={item.id} m={item} selected={(!narrow||v.detail)&&item.id===m?.id}/>)}</section>)}
+  </div>
+  {connected&&<div className="listfoot"><button className="row" onClick={()=>ask('What needs my attention?',{intent:'summary'})}><Orb s={20}/>Summarize inbox<span className="grow"/><I n="arrowNE" s={14}/></button></div>}
+ </section>
+ <section className="detail maildetail">
+ {m?<Message key={m.id} m={m} rows={rows}/>:<><Top><span className="muted">Inbox</span></Top>{!connected?<Connect kind="mail" account={v.scope}/>:<Empty title={v.mailQuery?'No matches':'Nothing to show'} text="Choose another view or search all messages."><Btn kind="soft" onClick={()=>navigate({mailbox:'all',mailQuery:''})}>Show all</Btn></Empty>}</>}
+ </section>
+ </>
+}
+export function TimeSuggestions({m,compact=false}){
+ const {s,change,show,go,ask}=useDesk()
+ const existing=s.events.find(e=>e.source===m.id&&e.invited)
+ const cal=s.access[m.account].cal
+ const draft=scheduleDefaults(m)
+ const options=times(s,1,30,null,draft.guests).filter(t=>!t.reason&&t.at>=840&&t.at%60===0).slice(0,2)
+ const slot=options.find(t=>t.at===s.slots[m.id])?.at??options[0]?.at
+ const review=(more=false)=>show('invite',{event:{...draft,at:slot??840},more})
+ const connect=()=>ask('Find a time with Maya and Leo',{intent:'connect',feature:'cal',account:m.account,resume:'schedule',mailId:m.id})
+ if(existing&&cal)return <div className="confirmed row"><span className="success-icon"><I n="checkCircle" s={20}/></span><div className="grow"><b>Invite sent in preview</b><p>{niceDate(existing.day)} · {range(existing.at,existing.duration)}</p></div><Btn kind="soft" onClick={()=>go('meetings',existing.id)}>Open meeting</Btn></div>
+ return <section className={'suggestion '+(compact?'mini':'')}>
+ {!compact&&<div className="suggestion-header"><Orb s={24}/>Geni<span className="suggestion-line"/> <span className="hint">Suggested from this email</span></div>}
+ {!cal?<><h3>{s.expired?'Your work calendar needs a quick sign-in.':'Find a time for all three of you'}</h3><p>I’ll keep Maya’s request here while you connect your work calendar.</p><Btn kind="primary" onClick={connect}>{s.expired?'Reconnect calendar':'Connect calendar'}</Btn></>:<>
+ <h3>{options.length?'Everyone’s free tomorrow afternoon':'Let’s check another time'}</h3>
+ <p>Wednesday, Sep 16 <span>·</span> 30 min <span>·</span> Berlin time</p>
+ <div className="pick-times" role="group" aria-label="Suggested meeting times">
+ {options.map(({at})=><button key={at} className={slot===at?'picked':''} aria-pressed={slot===at} onClick={()=>change(d=>{d.slots[m.id]=at})}><span className="slotradio"/>{range(at,30)}</button>)}
+ </div>
+ <div className="row wrap suggest-action"><Btn kind="primary" onClick={()=>review(slot==null)}>Review invite<I n="arrowRight" s={15}/></Btn><Btn kind="text" onClick={()=>review(true)}>More times</Btn><div className="grow"/><PeopleHint guests={['maya','leo','alex']}/></div>
+ </>}
+ </section>
+}
+function PeopleHint({guests}){return <div className="people">{guests.map(w=><Avatar key={w} who={w} size={25}/>)}</div>}
+function Message({m,rows}){
+ const {s,change,ask,show,go,notify,select,narrow,device}=useDesk()
+ const [showInfo,setInfo]=useState(false),[write,setWrite]=useState(false)
+ const box=useRef(null)
+ const contact=people[m.who],i=rows.indexOf(m),draft=s.drafts[m.id]||''
+ const linked=s.tasks.find(t=>t.link===m.id&&visible(s,device,t.host))
+ const setDraft=text=>change(d=>{d.drafts[m.id]=text})
+ const openReply=()=>{setWrite(true);requestAnimationFrame(()=>box.current?.focus())}
+ const makeDraft=()=>{if(!draft.trim())setDraft(m.draft);openReply()}
+ function handle(){
+  const state=s.handled[m.id]
+  change(d=>{d.handled[m.id]=!state;delete d.snoozed[m.id];d.seen[m.id]=true})
+  notify(state?'Returned to Priority':'Marked as handled',()=>change(d=>{d.handled[m.id]=state;d.seen[m.id]=s.seen[m.id];d.snoozed[m.id]=s.snoozed[m.id]}))
+ }
+ function openTask(){linked?go('tasks',linked.id):show('newTask',{mailId:m.id})}
+ return <>
+ <Top>
+  <Btn icon="clock" label={s.snoozed[m.id]?'Unsnooze':'Snooze'} onClick={()=>s.snoozed[m.id]?change(d=>{delete d.snoozed[m.id]}):show('snooze',{mailId:m.id})}/>
+  <Btn icon={linked?'tasks':'addTask'} label={linked?'Open task':'Make task'} onClick={openTask}><span className="optional">{linked?'Open task':'Make task'}</span></Btn>
+  <Btn icon={s.handled[m.id]?'retry':'checkCircle'} label={s.handled[m.id]?'Return to Priority':'Mark handled'} onClick={handle}><span className="optional">{s.handled[m.id]?'Reopen':'Mark handled'}</span></Btn>
+  <div className="grow"/>
+  <span className="muted counter">{i+1} of {rows.length}</span><Btn icon="left" label="Previous message" disabled={!i} onClick={()=>select('mailId',rows[i-1].id)}/><Btn icon="right" label="Next message" disabled={!rows[i+1]} onClick={()=>select('mailId',rows[i+1].id)}/>
+ </Top>
+ <div className="scroller reading grow"><article className="letter">
+ <header><div className="row wrap subject"><h1>{m.subject}</h1><Badge id={m.account} short/></div>
+ <div className="row from"><Avatar who={m.who} size={42}/><div className="grow"><b>{contact.name}</b><button className="meta" onClick={()=>setInfo(x=>!x)} aria-expanded={showInfo}>to {accounts[m.account].address}<I n="chevron" s={13}/></button></div>
+ <time>{m.time}</time><Btn icon="reply" label="Reply" onClick={openReply}/></div>
+ {showInfo&&<div className="sender-details"><b>From</b> {contact.email}<br/><b>To</b> {accounts[m.account].address}<br/><b>Mailbox</b> {accounts[m.account].provider}</div>}</header>
+ <div className="lettertext">{m.body.map((p,j)=><p key={j} className={j===m.body.length-1?'signature-line':''}>{p}</p>)}</div>
+ {m.id==='launch'?<TimeSuggestions m={m}/>:<section className="suggestion other-suggestion"><div className="suggestion-header"><Orb/>Geni</div><p>{m.summary}</p><div className="row wrap">{linked?<Btn kind="soft" icon="tasks" onClick={openTask}>{linked.title}</Btn>:<Btn kind="soft" icon="addTask" onClick={openTask}>Make task</Btn>}<Btn kind="text" onClick={()=>ask('Summarize this email',{intent:'thread',mailId:m.id})}>Ask about this</Btn></div></section>}
+ {s.replies[m.id]?.map((r,i)=><div className="mail-reply" key={i}><div className="row"><Avatar who="alex" size={26}/><b>You</b><Badge id={m.account} short/><span className="grow"/><span className="muted">Sent in preview</span></div><p>{r}</p></div>)}
+ </article></div>
+ <div className="reply-foot"><div className={'replybox '+(write||draft?'expanded':'')}>
+ {(write||draft)&&<div className="row reply-to"><I n="reply" s={15}/><span>To {contact.name}</span><span className="grow"/><Badge id={m.account} short/><Btn label="Discard draft" icon="trash" onClick={()=>{setDraft('');setWrite(false);notify('Draft discarded',()=>setDraft(draft))}}/></div>}
+ <div className="row replymain">{!write&&!draft&&<I n="reply"/>}<textarea rows={write||draft?3:1} value={draft} placeholder={'Reply to '+contact.name.split(' ')[0]+'…'} aria-label={'Reply to '+contact.name} ref={box} onFocus={()=>setWrite(true)} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'&&!draft)setWrite(false)}}/>
+ {!write&&!draft&&<button className="draft-geni" onClick={makeDraft}><Orb s={19}/>Draft with Geni</button>}
+ </div>
+ {(write||draft)&&<div className="row replytools"><button className="draft-geni" onClick={()=>draft?ask('Help with my draft',{intent:'revise',mailId:m.id}):makeDraft()}><Orb s={19}/>{draft?'Improve draft':'Draft with Geni'}</button><div className="grow"/><Btn kind="primary" disabled={!draft.trim()} onClick={()=>show('send',{mailId:m.id,text:draft,account:m.account})}>Review reply<I n="arrowRight" s={14}/></Btn></div>}
+ </div></div>
+ </>
+}

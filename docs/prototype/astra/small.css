@@ -1,0 +1,241 @@
+@container detail (max-width:660px){
+ .top{padding-inline:14px;gap:3px}
+ .top .btn{padding-inline:8px}
+ .top .btn.icon-only{width:29px}
+ .top .counter{font-size:11.5px;margin:0 3px}
+ .subject h1{font-size:26px}
+ .letter,.content{padding:27px 28px 24px}
+ .reply-foot{padding:8px 28px 21px}
+ .mini-context{gap:8px}
+ .mini-context>span+span{padding-left:8px}
+ .lettertext{font-size:14.5px}
+ .suggestion{padding:17px 18px}
+ .pick-times{gap:8px}
+ .pick-times button{padding:8px 12px;gap:8px;font-size:13px}
+ .term-scroll{font-size:13px;padding:15px}
+}
+@container detail (max-width:545px){
+ .optional,.top .counter{display:none}
+ .top{min-height:55px}
+ .top .btn.icon-only,.top .btn:has(.optional){width:34px;min-height:34px;padding:0;gap:0}
+ .top .btn:has(.optional) svg,.top .btn.icon-only svg{width:18px;height:18px}
+ .letter,.content{padding:22px 20px 19px}
+ .subject{margin-bottom:21px;gap:9px}
+ .subject h1{font-size:25px}
+ .lettertext{margin:20px 0 24px;line-height:1.58}
+ .from{gap:9px}
+ .from button.meta,.from time{font-size:11.5px}
+ .reply-foot{padding:9px 16px 15px}
+ .replybox{padding:8px 10px}
+ .draft-geni{font-size:12.5px;padding-inline:4px}
+ .pick-times{flex-wrap:wrap}
+ .pick-times button{flex:1;padding:8px 10px}
+ .suggest-action .people{display:none}
+ .sessioninfo{padding:8px 13px;gap:10px;font-size:12px}
+ .sessioninfo .status{font-size:11.5px}
+ .termfoot{gap:7px}
+ .sessiontop .headtitle .meta{font-size:11px;gap:4px}
+ .sessiontop .headtitle>strong{font-size:14.5px}
+ .term-scroll{font-size:13px;line-height:1.47}
+ .mini-context{font-size:12px;gap:7px}
+ .mini-context .inline{gap:4px}
+ .mini-context .inline svg{width:13px}
+ .taskbox{padding:7px 9px}
+ .content h1{font-size:25px}
+ .bubble{max-width:92%;padding:12px 16px;font-size:14px}
+}
+@container detail (max-width:395px){
+ .subject h1{font-size:23px}
+ .subject .account{font-size:10.5px;padding:2px 6px}
+ .letter,.content{padding:18px 16px}
+ .from .btn{display:none}
+ .lettertext{font-size:14px}
+ .suggestion{padding:14px}
+ .suggestion h3{font-size:15px}
+ .suggestion-header .hint{font-size:11px}
+ .pick-times{gap:6px;margin-block:12px 15px}
+ .pick-times button{font-size:12px;gap:5px;padding:8px 6px;min-width:122px}
+ .slotradio{width:12px;height:12px}
+ .top{padding-inline:8px}
+ .mini-context>span+span{font-size:11.5px}
+ .termfoot .dot{width:6px;height:6px}
+ .sessioninfo .btn{font-size:11.5px;padding-inline:7px}
+ .draft-geni{font-size:12px}
+ .replybox .row{gap:5px}
+ .replybox textarea{font-size:13px}
+ .replybox .btn.primary{font-size:12px;padding-inline:8px}
+ .from .grow{max-width:65%}
+ .meeting .facts{font-size:13px}
+}
+@container detail (max-width:350px){
+ .mini-context{flex-direction:column;align-items:flex-start;gap:3px}
+ .mini-context>span+span{border:none;padding-left:0}
+ .sessioninfo .status{font-size:0;gap:0}
+ .headtitle .meta>.inline svg{display:none}
+ .top .btn.icon-only,.top .btn:has(.optional){width:32px}
+ .subject h1{font-size:22px}
+ .replybox .replymain>svg{display:none}
+ .replybox .draft-geni .orb{width:15px!important;height:15px!important}
+ .g-option{font-size:12px}
+ .sessiontop .btn.soft{height:31px}
+}
+@container app (max-width:980px){
+ .listhead{padding-inline:15px}
+ .tabs{justify-content:space-between;gap:8px}
+ .tabs button{font-size:12.5px}
+ .thread-row{gap:9px;padding-inline:9px}
+ .threadline strong{font-size:13px}
+ .threadline b{font-size:13px}
+ .threadline .snippet{font-size:12px}
+ .taskrow{gap:9px;padding:11px 9px}
+ .taskrow b{font-size:13px}
+ .termtab button{font-size:11.5px}
+}
+.workspace.narrow{flex-direction:column}
+.narrow .rail{display:none}
+.narrow .work-row{width:100%;height:0;flex:1;min-height:0}
+.narrow .main{height:auto;width:100%;flex:1;min-height:0}
+.narrow .listcol{flex:1;width:100%;max-width:none;border:0}
+.narrow .listhead{padding:14px 17px 0;gap:6px}
+.narrow .listhead h1{font-size:26px}
+.narrow .listhead .btn.icon-only{width:37px;min-height:37px}
+.narrow .listhead .tabs{gap:5px;justify-content:flex-start}
+.narrow .tabs button{height:42px;min-width:17%;padding:0 6px;font-size:13px}
+.narrow .listhead .tabs button:first-child{padding-left:0}
+.narrow .thread-row{gap:11px;padding:13px}
+.narrow .threadline strong{font-size:14px}
+.narrow .threadline b{font-size:13.5px}
+.narrow .threadline .snippet{font-size:12.5px}
+.narrow .taskrow{padding:13px}
+.narrow .taskrow b{font-size:14px}
+.narrow .sectionCap{padding-top:15px}
+.narrow.detail-on .listcol,.narrow.list-on .detail{display:none}
+.narrow .phone-nav{display:flex;align-items:center;justify-content:space-evenly;padding:6px 2px max(8px,env(safe-area-inset-bottom));min-height:62px;border-top:1px solid var(--line);background:var(--rail);flex:none}
+.narrow .phone-nav .navitem{display:flex;flex-direction:column;flex:1 1 0;position:relative;gap:4px;font-size:11px;color:var(--muted);min-height:48px;padding:3px 2px;letter-spacing:-.15px}
+.narrow .phone-nav .chosen{color:var(--accent);background:var(--tint)}
+.phone-nav .count{position:absolute;top:1px;left:55%;min-width:15px;height:15px;padding:0 4px;font-size:9px}
+.narrow .phone-nav .ask-phone{gap:1px}
+.narrow .dock.overlay{width:100%;border:0}
+.narrow .geni>header{min-height:53px;padding:9px 13px}
+.narrow .geni-context{padding-block:8px}
+.narrow .g-welcome{padding-top:16px}
+.narrow .g-compose{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.narrow .listfoot{padding:5px 8px}
+.narrow .toast{bottom:151px;font-size:12px}
+.narrow .top .btn.icon-only,.narrow .top .btn:has(.optional){min-height:40px}
+.narrow .replybox .btn.send,.narrow .replybox .btn.stop{width:36px;min-height:36px}
+.narrow .account-option{min-height:58px}
+.swipe{display:none}
+.narrow .veil{padding:8px;align-items:end}
+.narrow .modal{max-width:100%;max-height:100%;border-radius:17px}
+.narrow .modalbody{padding:15px}
+.narrow .modal>header,.narrow .modal>footer{padding:11px 15px}
+.narrow .modal h2{font-size:19px}
+.narrow .modal .seg button{padding-inline:5px;font-size:12px}
+.narrow .modal .rows{gap:13px}
+.narrow .modal .block{padding:12px}
+.narrow .modal .identity{flex-wrap:wrap}
+.narrow .modal .timegrid button{font-size:11px}
+.narrow .modal .timegrid small{font-size:9.5px}
+.narrow .row.timeset{gap:6px}
+.narrow .modal .field :is(input,select){padding-inline:7px;font-size:13px}
+.narrow .terminalwrap .term-scroll{padding:13px;font-size:12.5px}
+.narrow .top .btn.icon-only,.narrow .top .btn:has(.optional){width:38px;height:38px}
+.narrow .listcol .choice{font-size:13.5px}
+.narrow .choice{min-height:35px}
+.narrow .geni .answer{font-size:14px}
+.tight:not(.narrow) .listhead{padding-inline:14px}
+.tight:not(.narrow) .tabs{gap:7px;justify-content:space-between}
+.tight:not(.narrow) .tabs button{font-size:12px}
+.tight:not(.narrow) .thread-row .avatar{width:30px!important;height:30px!important;font-size:11px!important}
+.tight:not(.narrow) .thread-row{padding-inline:8px;gap:8px}
+.tight:not(.narrow) .week{padding-inline:10px}
+.tight:not(.narrow) .week b{font-size:13px}
+.tight:not(.narrow) .rowmeta{gap:8px}
+@media (min-width:1780px){
+ .letter,.content,.reply-foot{max-width:938px}
+ .listcol{width:370px}
+ .letter{padding-top:50px}
+ .lettertext{font-size:16px}
+ .rail{flex-basis:216px}
+}
+@media (max-width:1120px){
+ .previewtools .guidebtn span,.previewlabel{display:none}
+ .previewtools .guidebtn{padding-inline:5px}
+ .previewbar{grid-template-columns:1fr auto 1fr}
+ .previewbar .seg button{padding-inline:10px}
+ .frame-phone{flex-basis:min(363px,100%)}
+}
+@media (max-width:990px){
+ .previewbar{display:flex;justify-content:space-between}
+ .previewbar .seg button{padding:5px 10px}
+ .devices-preview{gap:9px}
+ .both-view .frame-phone{flex-basis:40%}
+ .preview{padding-inline:9px}
+ .fullscreen{padding:0}
+}
+@media (max-width:790px){
+ .previewbar .seg button span{display:none}
+ .previewfoot>span:first-child{display:none}
+ .signature{font-size:16px}
+ .previewbar .seg button{padding:7px 12px}
+ .signature .astraGlyph svg{width:20px;height:20px}
+ .previewtools .btn.icon-only{width:29px}
+ .previewtools .choice{margin-right:0}
+ .both-view .frame-phone{flex-basis:46%}
+}
+@media (max-width:640px){
+ .preview{padding:0}
+ .previewbar{min-height:48px;gap:3px;padding:0 7px}
+ .previewbar .seg{padding:2px;gap:0}
+ .previewbar .seg button{padding:7px 9px}
+ .previewbar .signature{display:none}
+ .previewtools{gap:0}
+ .previewtools .btn.icon-only{width:29px}
+ .previewtools .choice{font-size:11px;gap:4px;padding:6px;margin-right:2px}
+ .previewtools .guidebtn{padding-inline:6px}
+ .frame-desk,.phone-view .frame-phone{width:100%;height:100%;max-height:none;flex-basis:100%;border-radius:0;border-width:1px 0 0}
+ .phone-view .phone-status{display:none}
+ .previewfoot{font-size:10px;justify-content:center;min-height:22px}
+ .previewfoot button{display:none}
+ .both-view .swipe{display:inline}
+ .both-view .devices-preview{justify-content:flex-start;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;gap:7px}
+ .both-view .frame-desk,.both-view .frame-phone{flex:0 0 95%;height:100%;max-height:none;scroll-snap-align:start}
+ .guide-veil .veil{padding:8px}
+ .guide .modalbody{padding:0 15px 15px}
+ .guide .seg{gap:0}
+ .guide .seg button{font-size:11.5px;padding:5px 6px}
+ .guideintro{align-items:flex-start;gap:11px}
+ .guideintro h2{font-size:19px}
+ .trials{grid-template-columns:1fr}
+}
+@media(max-width:380px){
+ .previewbar{padding:0 4px}
+ .previewtools .btn.icon-only:last-child{display:none}
+ .previewbar .seg button{padding:5px 7px}
+ .previewtools .choice{max-width:116px}
+ .previewtools .choice span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ .narrow .tabs button{padding:0 3px;font-size:12px}
+ .narrow .agentcol .tabs{justify-content:space-between}
+ .narrow .listhead{padding-inline:13px}
+}
+@media(max-height:700px){
+ .previewfoot{min-height:24px}
+ .previewbar{min-height:46px}
+ .rail .brand{height:56px}
+ .rail nav{margin-top:7px}
+ .devices{margin-top:12px;padding-bottom:6px}
+ .persona{min-height:50px}
+ .g-welcome{padding-top:0}
+ .g-welcome>.orb{display:none}
+ .phone-status{display:none}
+}
+@media(max-height:500px){
+ .previewfoot{display:none}
+ .narrow .phone-nav{min-height:45px;padding:0 3px}
+ .narrow .phone-nav .navitem{font-size:10px;min-height:40px;gap:1px}
+ .narrow .phone-nav .navitem svg{width:16px}
+ .top{min-height:40px;padding-block:3px}
+ .geni-context{display:none}
+}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

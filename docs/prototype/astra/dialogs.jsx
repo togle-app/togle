@@ -1,0 +1,97 @@
+import React,{useState} from 'react'
+import {useDesk,Modal,Btn,Field,Badge,I,keyName} from './ui'
+import {hosts,pages,people,accounts,availableMail,appointments,visible,time,uid,niceDate} from './model'
+import {Sources} from './sources'
+import {Invite} from './meetings'
+import {Settings,Usage} from './settings'
+import {Consent} from './setup'
+import {NewWork} from './new-work'
+
+function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=''}){
+ const {s,change,close,notify,show}=useDesk()
+ const m=s.mail.find(m=>m.id===mailId)
+ const [id,setId]=useState(account)
+ const [to,setTo]=useState(m?people[m.who].email:dest)
+ const [subject,setSubject]=useState(m?'Re: '+m.subject:header)
+ const [text,setText]=useState(body)
+ const [review,setReview]=useState(name==='send')
+ const valid=!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&s.access[id].mail
+ function next(){
+  if(!valid)return
+  if(!review){setReview(true);return}
+  change(d=>{
+   d.sent.unshift({id:uid(),account:id,subject,to,text})
+   if(m){d.replies[m.id]=[...(d.replies[m.id]||[]),text];delete d.drafts[m.id];d.seen[m.id]=true}
+  })
+  close();notify('Email sent in preview',()=>show('sent'),'View')
+ }
+ return <Modal title={review?'Review email':m?'Edit reply':'New email'} close={close} footer={<>
+ <Btn onClick={()=>review?setReview(false):close()}>{review?'Back to edit':'Cancel'}</Btn><Btn kind="primary" disabled={!valid} onClick={next}>{review?'Send email':'Review email'}<I n={review?'send':'arrowRight'} s={14}/></Btn></>}>
+ <div className="rows">
+ {review?<><div className="reviewbox"><small>Sending from {accounts[id].name}</small><b>{accounts[id].address}</b></div>
+ <div><small>To {to}</small><h3>{subject}</h3></div><div className="multiline">{text}</div><p className="note"><I n="shield"/>This confirms one message. No real email will be sent.</p></>:<>
+ <Field title="From"><select value={id} disabled={!!m} onChange={e=>setId(e.target.value)}>{Object.keys(accounts).filter(k=>s.access[k].mail).map(k=><option key={k} value={k}>{accounts[k].address}</option>)}</select></Field>
+ <Field title="To"><input data-start type="email" value={to} readOnly={!!m} placeholder="maya@northstar.example" onChange={e=>setTo(e.target.value)}/></Field>
+ <Field title="Subject"><input value={subject} onChange={e=>setSubject(e.target.value)} readOnly={!!m}/></Field>
+ <Field title="Message"><textarea rows={6} value={text} onChange={e=>setText(e.target.value)} placeholder="Write a message…"/></Field></>}
+ {!s.access[id].mail&&<p className="warning">This mailbox is disconnected.</p>}
+ </div></Modal>
+}
+function Palette(){
+ const {s,device,go,ask,show,close}=useDesk()
+ const [q,set]=useState(''),[idx,highlight]=useState(0)
+ const items=[
+  ['geniSpark','Ask Geni','Alt G',()=>ask()],
+  ['plus','New task','Tasks',()=>show('newTask')],
+  ['terminal','New terminal','Shell',()=>show('newSession',{plain:true})],
+  ['bot','Start agent','Agents',()=>show('newSession')],
+  ['calendar2','Find a meeting time','Meetings',()=>ask('Find an available time',{intent:'schedule',account:'work'})],
+  ['plug','Connect email and calendar','Connections',()=>ask('Connect my inbox and calendar',{intent:'connect',feature:'both'})],
+  ['usage','Agent usage','All devices',()=>show('usage')],
+  ['settings','Settings and devices','Settings',()=>show('settings',{tab:'devices'})],
+  ['mail','Sent messages','Inbox',()=>show('sent')],
+  ['keyboard','Keyboard shortcuts','Guide',()=>show('commands')],
+  ...pages.map(([id,label,icon],i)=>[icon,'Open '+label,'Alt '+(i+1),()=>go(id)]),
+  ...s.sessions.filter(e=>visible(s,device,e.host)).map(x=>['terminal',x.title+' · '+x.tool,hosts[x.host].name,()=>go('agents',x.id)]),
+  ...s.tasks.filter(e=>visible(s,device,e.host)).map(t=>['tasks',t.title,hosts[t.host].name,()=>go('tasks',t.id)]),
+  ...availableMail(s).map(m=>['mail',m.subject,people[m.who].name,()=>go('inbox',m.id)]),
+  ...appointments(s).map(e=>['calendar2',e.title,niceDate(e.day),()=>go('meetings',e.id)])
+ ].filter(([icon,name,detail])=>(name+' '+detail).toLowerCase().includes(q.toLowerCase()))
+ const choose=index=>{highlight(index);document.getElementById('suggest-'+device+'-'+index)?.scrollIntoView({block:'nearest'})}
+ return <Modal title="Search and commands" close={close} className="palette">
+ <label className="inline-search"><I n="search"/><input aria-label="Find commands, tasks, people or sessions" data-start placeholder="Find a command, task, person or session…" value={q} onChange={e=>{set(e.target.value);highlight(0)}} onKeyDown={e=>{
+   if(e.key==='Enter'){e.preventDefault();if(items[idx])items[idx][3]();else ask(q)}
+   if(items.length&&['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();choose((idx+(e.key==='ArrowUp'?-1:1)+items.length)%items.length)}
+ }}/></label>
+ <div className="scroller commandlist">
+ {items.map(([icon,name,detail,fn],i)=><button id={'suggest-'+device+'-'+i} className={'row '+(i===idx?'selected':'')} key={i+name} onClick={fn} onMouseMove={()=>highlight(i)}><I n={icon}/><span className="grow ellipsis">{name}</span><small>{detail}</small></button>)}
+ {!items.length&&<button onClick={()=>ask(q)}><I n="geniSpark"/>Ask Geni about “{q}”</button>}
+ </div></Modal>
+}
+export function Dialogs(){
+ const {s,dialog:d,change,close,show,notify,device,go}=useDesk()
+ const {name}=d
+ if(name==='settings')return <Settings {...d}/>
+ if(name==='usage')return <Usage/>
+ if(name==='consent')return <Consent {...d}/>
+ if(name==='palette')return <Palette/>
+ if(name==='sources')return <Sources {...d}/>
+ if(name==='invite')return <Invite {...d}/>
+ if(['newTask','newSession','linkAgent'].includes(name))return <NewWork {...d}/>
+ if(['send','compose'].includes(name))return <MailReview {...d}/>
+ if(name==='sent')return <Modal title="Sent in preview" close={close}><div className="rows">{s.sent.some(m=>s.access[m.account].mail)?s.sent.filter(m=>s.access[m.account].mail).map(m=><div key={m.id} className="block"><Badge id={m.account}/><h3>{m.subject}</h3><small>To {m.to}</small><p className="multiline">{m.text}</p></div>):<p>No messages sent yet.</p>}</div></Modal>
+ if(name==='snooze')return <Modal title="Snooze in Togle" close={close}><p>Move this conversation to Later on both devices. You can bring it back anytime.</p>
+ {['Later today · 3 PM','Tomorrow · 9 AM','Next Monday · 9 AM'].map(label=><button key={label} className="g-result" onClick={()=>{change(next=>{next.snoozed[d.mailId]=label;delete next.handled[d.mailId]});notify('Snoozed until '+label,()=>change(next=>{delete next.snoozed[d.mailId];next.handled[d.mailId]=s.handled[d.mailId]}));close()}}><I n="clock"/><span className="grow">{label}</span><I n="right"/></button>)}</Modal>
+ if(name==='handoff'){
+  const x=s.sessions.find(a=>a.id===d.session.id)
+  const enabled=x&&s.live[x.host]&&(device==='desk'||s.live.phone&&s.grants[x.host].terminal)
+  return <Modal title="Take terminal control?" close={close} footer={<><Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!enabled} onClick={()=>{change(next=>{next.sessions.find(k=>k.id===x.id).owner=device});close();notify('You control '+x.title)}}>Take control</Btn></>}>
+  <div className="rows"><div className="reviewbox"><b>{x.title}</b><small>{x.tool} · {hosts[x.host].name} · {accounts[x.account].name}</small></div><p>{device==='phone'?'Desktop':'Pixel 9'} will switch to view only. The session keeps running on {hosts[x.host].name}. Unsent text stays on the device where you typed it.</p></div></Modal>
+ }
+ if(name==='notes')return <Modal title="Start meeting notes?" close={close} footer={<><Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!!s.call} onClick={()=>{change(next=>{next.call={id:d.event.id,device}});close()}}>Start sample notes</Btn></>}>
+ <p>Private notes stay on this device. The sample recap and accepted tasks will be available on paired devices.</p><p className="note"><I n="lock"/>Get everyone’s consent before recording a real call. This preview uses no microphone.</p></Modal>
+ if(name==='commands')return <Modal title="Keyboard shortcuts" close={close}>
+ {[[keyName+' K','Search and commands'],['Alt G','Ask Geni'],['Alt 1–4','Switch tabs'],['Esc','Close a panel or leave focus mode'],[keyName+' Shift P','Commands in terminal'],[keyName+' Shift D','Split right'],[keyName+' Shift E','Split down'],[keyName+' Shift M','Focus terminal'],[keyName+' Shift F','Find in terminal'],['↑ / ↓','Command history']].map(([key,name])=><div className="setting-row" key={key}><span className="grow">{name}</span><kbd>{key}</kbd></div>)}
+ <p>Some browser and operating system shortcuts may take precedence. Every action is also available by clicking its control. Try “help” in a preview shell.</p></Modal>
+ return null
+}

@@ -1,0 +1,131 @@
+import React,{useState} from 'react'
+import {selectedSources,SourceLinks} from './sources'
+import {accounts,people,visible,relative,niceDate,offsetDate,appointments,conflict,range,time,times,scheduleDefaults,uid} from './model'
+import {AccountChoice,Connect} from './inbox'
+import {useDesk,Top,I,Choice,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
+
+export function Meetings(){
+ const {s,v,narrow,navigate,show,select,ask}=useDesk()
+ const days=Array.from({length:7},(_,i)=>v.day-(((v.day+8)%7+7)%7)+i)
+ const list=appointments(s).filter(e=>v.scope==='all'||e.account===v.scope)
+ const rows=list.filter(e=>e.day===v.day)
+ const e=rows.find(e=>e.id===v.eventId)||rows[0]
+ const cal=Object.keys(s.access).filter(id=>s.access[id].cal&&(v.scope==='all'||v.scope===id))
+ React.useEffect(()=>{if(e?.id!==v.eventId)navigate({eventId:e?.id})},[e?.id,v.eventId])
+ const changeDay=day=>navigate({day,eventId:null,detail:!narrow})
+ function add(){
+  if(!cal.length)return ask('Connect my calendar',{intent:'connect',feature:'cal',account:v.scope==='all'?null:v.scope,resume:'schedule'})
+  const draft={...scheduleDefaults(),title:'',guests:[],account:cal[0],day:Math.max(0,v.day)}
+  draft.at=times(s,draft.day,30,null,[]).find(x=>!x.reason&&x.at>=600)?.at||840
+  show('invite',{event:draft,more:true})
+ }
+ const issue=s.expired&&v.scope!=='personal'
+ return <>
+ <section className="listcol agenda">
+ <header className="listhead">
+  <div className="row"><h1 className="grow">Meetings</h1><Btn icon="plus" label="New meeting" kind="soft" onClick={add}/>{narrow&&<Btn icon="settings" label="Settings and connections" onClick={()=>show('settings')}/>}</div>
+  <div className="row"><AccountChoice kind="Calendar" onSelect={scope=>navigate({scope,eventId:null,detail:!narrow})}/><span className="grow"/><Btn icon="sliders" label="Calendar settings" onClick={()=>show('settings')}/></div>
+ </header>
+ <div className="scroller grow">
+ <div className="week"><div className="row"><b>{offsetDate(v.day).toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'})}</b><span className="grow"/><Btn kind="quiet" onClick={()=>changeDay(0)}>Today</Btn><Btn label="Previous week" icon="left" disabled={v.day<=-13} onClick={()=>changeDay(v.day-7)}/><Btn label="Next week" icon="right" disabled={v.day>20} onClick={()=>changeDay(v.day+7)}/></div>
+ <div className="days">{days.map(day=><button title={niceDate(day)} key={day} onClick={()=>changeDay(day)} aria-pressed={day===v.day} className={day===v.day?'today':''}><small>{['Mo','Tu','We','Th','Fr','Sa','Su'][((day+8)%7+7)%7]}</small><b>{offsetDate(day).getUTCDate()}</b><i className={list.some(e=>e.day===day)?'has-day':''}/></button>)}</div></div>
+ {issue&&<button className="warning box-link" onClick={()=>ask('Reconnect my work calendar',{intent:'connect',feature:'cal',account:'work',resume:'agenda'})}><I n="alert" s={16}/>Work calendar paused <b>Reconnect</b><I n="right" s={14}/></button>}
+ {cal.length===0?(narrow?<Connect kind="cal" account={v.scope}/>:<div className="empty-list">No calendar connected</div>):<>
+ <div className="sectionCap">{relative(v.day)} <span>{rows.length}</span></div>
+ {rows.map(row=><button key={row.id} className={'eventrow '+(e?.id===row.id&&(!narrow||v.detail)?'selected':'')} onClick={()=>select('eventId',row.id)}>
+ <time>{time(row.at).split(' ')[0]} <small>{time(row.at).split(' ')[1]}</small></time>
+ <span className={'event-rule '+row.tag}/><span className="grow"><b>{row.title}</b><span className="row meta"><Badge id={row.account} short/>{row.duration} min</span>{row.invited&&<small className="green">Invite sent</small>}</span></button>)}
+ {!rows.length&&<div className="empty-list"><b>No events {v.day===0?'today':'on this day'}</b><Btn kind="soft" onClick={add} icon="plus">New meeting</Btn></div>}</>}
+ </div>
+ <div className="listfoot"><button className="row" onClick={()=>ask('What’s on my calendar?',{intent:'agenda'})}><Orb s={20}/>Plan my day<span className="grow"/><I n="arrowNE" s={14}/></button></div>
+ </section>
+ <section className="detail">{e?<Meeting key={e.id} event={e}/>:<><Top>Calendar</Top>{cal.length?<Empty icon="calendar2" title={niceDate(v.day,true)} text="There’s nothing on this calendar for this day."><Btn kind="soft" onClick={add}>Plan a meeting</Btn></Empty>:<Connect kind="cal" account={v.scope}/>}</>}</section>
+ </>
+}
+export function briefFor(s,e,device){
+ const extra=selectedSources(s,e,device)
+ const mail=s.mail.find(m=>m.id===e.source&&extra.some(i=>i.page==='inbox'&&i.id===m.id))
+ const text=[e.note,...extra.map(i=>i.page==='tasks'?i.title+' — '+i.text:i.text)].filter(Boolean).join(' ')
+ return {mail,extra,text:text||'Check the attendee list, then agree on the next step.',ask:mail?.id==='launch'?'Who will verify the final export and sign off on the launch?':'What decision should everyone leave with?'}
+}
+function Meeting({event:e}){
+ const {s,change,show,go,ask,device,notify}=useDesk()
+ const {text,mail,extra,ask:question}=briefFor(s,e,device)
+ const prepared=!!s.briefs[e.id],live=s.call?.id===e.id,here=live&&s.call.device===device
+ const localKey=device+'-'+e.id,recap=s.recaps[e.id],task=s.tasks.find(t=>t.meeting===e.id&&visible(s,device,t.host))
+ function end(){
+  change(d=>{
+   d.call=null
+   d.recaps[e.id]={summary:e.source==='launch'?'The team agreed to check one last export before confirming a release date.':'The team reviewed “'+e.title+'” and agreed to share next steps.',device,action:e.source==='launch'?'Confirm the final CSV export with Leo':'Send a follow-up for '+e.title}
+   if(!d.suggestions.some(t=>t.meeting===e.id)&&!task)d.suggestions.unshift({id:'recap-'+e.id,meeting:e.id,account:e.account,title:d.recaps[e.id].action,detail:'From '+e.title})
+  });notify('Sample recap ready')
+ }
+ return <>
+ <Top><Badge id={e.account} short/><span className="grow"/>{!live&&<Btn icon="pencil" label="Edit meeting" onClick={()=>show('invite',{event:e,more:true})}>Edit</Btn>}<Btn icon="geniSpark" kind="soft" onClick={()=>ask('Prepare me for this meeting',{intent:'brief',eventId:e.id})}>Ask Geni</Btn></Top>
+ <div className="scroller grow"><article className="content meeting">
+ <div className="row eventtitle"><div className="date-stamp"><small>{offsetDate(e.day).toLocaleDateString('en-US',{month:'short',timeZone:'UTC'})}</small><b>{offsetDate(e.day).getUTCDate()}</b></div>
+ <div className="grow"><h1>{e.title}</h1><p className="muted">{niceDate(e.day,true)}</p></div></div>
+ <div className="facts"><div><I n="clock"/>{range(e.at,e.duration)} · Berlin</div><div><I n="calendar2"/>{accounts[e.account].address}</div>
+ <div><I n="agents"/><People ids={['alex',...e.guests]} small/><span>{['You',...e.guests.map(w=>people[w].name.split(' ')[0])].join(', ')}</span></div></div>
+ {e.invited&&<p className="green inline"><I n="checkCircle" s={16}/>Invite sent in preview</p>}
+ <p className="bodytext">{e.note||'No agenda added.'}</p>
+ <div className="row wrap">{!live&&!recap&&<Btn kind="primary" icon="video" disabled={!!s.call} onClick={()=>show('notes',{event:e})}>Start meeting notes</Btn>}{!!mail&&<Btn kind="outline" onClick={()=>go('inbox',mail.id)} icon="mail">Source email</Btn>}</div>
+ {s.call&&!live&&<div className="row wrap"><p className="muted">Finish the current meeting before starting another.</p><Btn kind="text" icon="arrowRight" onClick={()=>go('meetings',s.call.id)}>Return to meeting</Btn></div>}
+ {live&&(here?<section className="block rows"><div className="row"><DotLive/> Notes in progress <span className="grow"/><Btn kind="outline" onClick={end}>Finish</Btn></div><Field title="Private notes on this device"><textarea rows="4" placeholder="Type a decision or an action item…" value={s.localNotes[localKey]||''} onChange={x=>change(d=>{d.localNotes[localKey]=x.target.value})}/></Field><small>This demo uses a sample recap. It never captures audio.</small></section>:<p className="block">Notes are open on the other device. Private notes stay there.</p>)}
+ {recap?<section className="suggestion">
+  <div className="suggestion-header"><Orb/>Meeting recap</div><p>{recap.summary}</p><p><b>{recap.action}</b></p>
+  <Btn kind="soft" icon="tasks" onClick={()=>task?go('tasks',task.id):show('newTask',{suggestion:{id:'recap-'+e.id,title:recap.action,account:e.account,meeting:e.id}})}>{task?'Open task':'Add to Tasks'}</Btn>
+ </section>:<section className="suggestion">
+  <div className="suggestion-header"><Orb/>Meeting prep<span className="grow"/><Btn kind="text" icon="sliders" onClick={()=>show('sources',{event:e})}>Sources</Btn></div>
+  {prepared?<><h3>What to cover</h3><p>{text}</p><h3>One question to ask</h3><p>{question}</p><div className="row wrap meta"><I n="link" s={14}/>Invitation{extra.length?' and '+extra.length+(extra.length===1?' source':' sources'):''}</div><SourceLinks extra={extra}/></>:<><h3>Get a quick brief</h3><p>Geni will use this invitation{mail?' and the linked email from '+people[mail.who].name:''}.</p><Btn kind="soft" onClick={()=>change(d=>{d.briefs[e.id]=true})}>Prepare with Geni<I n="arrowRight" s={14}/></Btn></>}
+ </section>}
+ {!here&&s.localNotes[localKey]&&<div className="block"><b>Private notes · This device</b><p className="multiline">{s.localNotes[localKey]}</p></div>}
+ </article></div></>
+}
+function DotLive(){return <span className="dot teal"/>}
+
+export function Invite({event,more}){
+ const {s,change,go,close,notify,ask}=useDesk()
+ const [e,set]=useState(event),[moreTimes,setMore]=useState(!!more),[review,setReview]=useState(false)
+ const patch=fields=>set(o=>({...o,...fields}))
+ const err=conflict(s,e.day,e.at,e.duration,e.id,e.guests)
+ const blocked=!s.access[e.account].cal||err||!e.title.trim()||e.at<510||e.at+e.duration>1080
+ const options=times(s,e.day,e.duration,e.id,e.guests)
+ const existing=e.source&&s.events.find(i=>i.id!==e.id&&i.source===e.source&&i.invited)
+ const peopleList=Object.keys(people).filter(id=>id!=='alex'&&(e.account==='personal'?id==='avery':id!=='avery'))
+ function confirm(){
+  if(existing){go('meetings',existing.id);return}
+  if(blocked)return
+  if(!review){setReview(true);return}
+  const copy={...e,id:e.id||uid(),tag:e.account==='personal'?'peach':'indigo',invited:!!e.guests.length}
+  change(d=>{d.events=[...d.events.filter(x=>x.id!==copy.id),copy];if(e.source)d.seen[e.source]=true})
+  go('meetings',copy.id,{day:copy.day})
+  notify(e.guests.length?(e.id?'Update sent in preview':'Invite sent in preview'):'Added to calendar')
+ }
+ const action=e.guests.length?(e.id?'Send update':'Send invite'):'Save event'
+ return <Modal title={review?'Confirm calendar change':e.id?'Edit meeting':e.source?'Review invite':'New meeting'} close={close} className="invite" footer={<>
+  <Btn onClick={()=>review?setReview(false):close()}>{review?'Back to edit':'Cancel'}</Btn>
+  <Btn kind="primary" disabled={!!blocked&&!existing} onClick={confirm}>{existing?'Open existing meeting':review?action:e.guests.length?'Review recipients':'Review event'}<I n={review?'check':'arrowRight'} s={15}/></Btn>
+ </>}>
+ {!s.access[e.account].cal?<div className="warning">Calendar disconnected. Reconnect before saving.</div>:review?<div className="rows">
+ <div className="reviewbox"><small>From {accounts[e.account].name}</small><b>{accounts[e.account].address}</b></div>
+ <div><h2>{e.title}</h2><p>{niceDate(e.day,true)} · {range(e.at,e.duration)} · Berlin</p><p className="multiline">{e.note}</p></div>
+ <b>{e.guests.length?'Recipients':'Only on your calendar'}</b>
+ {e.guests.map(w=><div key={w} className="row"><Avatar who={w}/><div>{people[w].name}<small>{people[w].email}</small></div></div>)}
+ {err&&<p className="warning">{err}. Go back and choose another time.</p>}
+ <p className="note"><I n="shield"/>This approval covers one calendar change. This prototype won’t send anything.</p>
+ </div>:<div className="rows">
+ {!e.id&&!e.source&&s.access.work.cal&&s.access.personal.cal?<Field title="Calendar"><select value={e.account} onChange={x=>patch({account:x.target.value,guests:[]})}>{Object.values(accounts).map(a=><option value={a.id} key={a.id}>{a.name} · {a.address}</option>)}</select>{!!e.guests.length&&<small>Switching calendars clears the guest list.</small>}</Field>:<div className="row wrap"><Badge id={e.account}/><span className="grow"/><span className="meta">{accounts[e.account].provider}</span></div>}
+ <Field title="Meeting title"><input data-start value={e.title} onChange={x=>patch({title:x.target.value})} placeholder="What’s the meeting about?"/></Field>
+ <div><div className="field-title">Guests</div><div className="row wrap">
+ {peopleList.map(k=><button className={'guest '+(e.guests.includes(k)?'added':'')} key={k} aria-pressed={e.guests.includes(k)} onClick={()=>patch({guests:e.guests.includes(k)?e.guests.filter(w=>w!==k):[...e.guests,k]})}><Avatar who={k} size={21}/>{people[k].name.split(' ')[0]}<I n={e.guests.includes(k)?'check':'plus'} s={12}/></button>)}</div></div>
+ <div className="row timeset"><Field title="Date"><select value={e.day} onChange={x=>patch({day:+x.target.value})}>{Array.from({length:31},(_,d)=><option key={d} value={d}>{niceDate(d)}</option>)}</select></Field>
+ <Field title="Duration"><select value={e.duration} onChange={x=>patch({duration:+x.target.value})}>{[15,30,45,60].map(m=><option key={m} value={m}>{m} min</option>)}</select></Field></div>
+ <div><div className="row"><I n="clock" s={16}/><b>{range(e.at,e.duration)}</b><span className="meta">Berlin</span><span className="grow"/><Btn kind="text" onClick={()=>setMore(!moreTimes)}>{moreTimes?'Hide times':'Change time'}</Btn></div>
+ {err||e.at<510||e.at+e.duration>1080?<div className="warning">{err||'Outside meeting hours'}. Choose a different time.</div>:<div className="green inline meta"><I n="check" s={14}/>Free on {s.access.work.cal&&s.access.personal.cal?'both calendars':'the connected calendar'}{e.guests.length?' and for guests':''}</div>}
+ {s.expired&&<div className="warning">Work availability isn’t included while disconnected.</div>}
+ {(moreTimes||!!err||e.at<510||e.at+e.duration>1080)&&<div className="timegrid">{options.map(o=><button className={o.at===e.at?'chosen':''} aria-pressed={o.at===e.at} key={o.at} disabled={!!o.reason} title={o.reason||time(o.at)} onClick={()=>patch({at:o.at})}>{time(o.at)}{o.reason&&<small>{o.reason}</small>}</button>)}</div>}</div>
+ <Field title="Agenda"><textarea rows={2} placeholder="What should everyone prepare?" value={e.note} onChange={x=>patch({note:x.target.value})}/></Field>
+ </div>}
+ </Modal>
+}
