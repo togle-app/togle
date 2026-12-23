@@ -38,6 +38,11 @@ fn fold(text: &str) -> String {
         .to_owned()
 }
 
+/// Whether two to-dos say the same, apart from accents, capitals and a full stop at the end.
+pub fn same(a: &str, b: &str) -> bool {
+    fold(a.trim_end().trim_end_matches('.')) == fold(b.trim_end().trim_end_matches('.'))
+}
+
 /// Items under a "To do" heading that start with one of the person's names or "You", or sit under a sub-heading or a
 /// bold line with that name. Items for others, and items nobody owns, stay in the notes only.
 pub fn mine(notes: &str, names: &[&str]) -> Vec<String> {

@@ -28,8 +28,9 @@ struct View {
     cli_input: bool,
     local: bool,
     geni: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    subscription_tab: Option<bool>,
+    /// The list of all AI accounts in Settings is open.
+    #[serde(default)]
+    accounts: bool,
     geometry: Geometry,
 }
 
@@ -138,7 +139,9 @@ impl Launcher {
         self.local = view.local;
         self.tasks.restore_view(view.task);
         self.geni.restore(view.geni);
-        self.geni.restore_subscription_tab(view.subscription_tab);
+        if view.accounts {
+            self.geni.list_accounts();
+        }
         if let Some(paired) = view.paired {
             self.paired.restore_view(paired);
             return;
@@ -177,7 +180,6 @@ impl Launcher {
         // These operations normally refresh while their own page is open.
         // A completed operation must release the window even after navigation.
         self.devices.refresh_pending(&mut self.client);
-        self.preparation.poll_geni(&mut self.client);
         // Keep the notice in the layout during typing and pointer events.
         // Only closing the window needs to wait for the input grace period.
         if let Some(blocker) = self.reload_blocker(ctx) {
@@ -222,7 +224,7 @@ impl Launcher {
                     }),
                 local: self.local,
                 geni: self.geni.open,
-                subscription_tab: self.geni.subscription_tab(),
+                accounts: self.geni.accounts_listed(),
                 geometry: Geometry::capture(ctx),
             };
             if let Ok(file) = std::fs::File::create_new(request.with_extension("view")) {
@@ -274,7 +276,7 @@ mod tests {
             cli_input: true,
             local: true,
             geni: false,
-            subscription_tab: Some(false),
+            accounts: true,
             geometry: Geometry::default(),
         };
         let saved = serde_json::to_string(&view).unwrap();
@@ -287,7 +289,7 @@ mod tests {
         assert_eq!(restored.session, Some((4, 99)));
         assert_eq!(restored.project.as_deref(), Some(dir.path()));
         assert!(restored.cli_input);
-        assert_eq!(restored.subscription_tab, Some(false));
+        assert!(restored.accounts);
         assert!(selected_project(&dir.path().join("partially typed")).is_none());
         assert!(selected_project(Path::new(".")).is_none());
         let mut old: serde_json::Value = serde_json::to_value(restored).unwrap();
@@ -296,11 +298,11 @@ mod tests {
         old.as_object_mut().unwrap().remove("project");
         old.as_object_mut().unwrap().remove("cli_input");
         old.as_object_mut().unwrap().remove("usage");
-        old.as_object_mut().unwrap().remove("subscription_tab");
+        old.as_object_mut().unwrap().remove("accounts");
         let old: View = serde_json::from_value(old).unwrap();
         assert!(old.project.is_none() && !old.cli_input);
         assert!(!old.usage.0 && !old.usage.1.open);
-        assert!(old.subscription_tab.is_none());
+        assert!(!old.accounts);
         assert!(read_view(&request).is_none());
         std::fs::write(&path, b"outdated").unwrap();
         assert!(read_view(&request).is_none());

@@ -1,8 +1,11 @@
-use super::super::account::{account, digest};
+use super::super::{
+    account::{account, digest},
+    storage::{Kind, Record},
+};
 use super::{Audience, Geni, Source};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fs::File, io::ErrorKind, path::PathBuf};
+use std::{collections::BTreeSet, path::PathBuf};
 use togle_session::{
     GeniConnection,
     goals::{CHANGED, GoalTarget, GoalView, MAX_SOURCES, validate_title},
@@ -28,7 +31,7 @@ pub(super) struct Saved {
 }
 
 pub(super) struct Board {
-    path: PathBuf,
+    record: Record,
     assistant: Option<togle_session::assistant::Identity>,
     context: Option<String>,
     pub goal: Saved,
@@ -43,6 +46,40 @@ fn validate(title: &str) -> Result<()> {
     Ok(())
 }
 
+impl Saved {
+    pub(super) fn read(record: &Record) -> Result<Option<Self>> {
+        let check = |saved: &Self| {
+            let mut ids = BTreeSet::new();
+            ensure!(
+                saved.format == 1
+                    && !saved.version.is_empty()
+                    && saved.title.is_none() == saved.links.is_empty()
+                    && saved.links.len() <= MAX_SOURCES
+                    && saved.links.iter().all(|link| link.key.len() == 64
+                        && match &link.host {
+                            None => link.folder.is_absolute(),
+                            Some(host) =>
+                                host.len() == 22
+                                    && host
+                                        .bytes()
+                                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                                    && link.folder.as_os_str().is_empty(),
+                        }
+                        && ids.insert((&link.host, link.session))),
+                "Invalid saved goal."
+            );
+            saved.title.as_deref().map_or(Ok(()), validate)
+        };
+        // An older version that never saw this goal can't clear it.
+        record.adopt(check, |saved, later| {
+            if later.title.is_some() {
+                *saved = later;
+            }
+            true
+        })
+    }
+}
+
 impl Board {
     pub(super) fn open(
         geni: &Geni,
@@ -50,46 +87,13 @@ impl Board {
         audience: &Audience,
     ) -> Result<Self> {
         let owner = account(&geni.root, connection)?;
-        let path = geni.root.join(format!("geni-goal-{owner}.json"));
-        let goal = match File::open(&path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Saved {
-                format: 1,
-                version: owner,
-                title: None,
-                links: Vec::new(),
-            },
-            file => {
-                let file = file?;
-                ensure!(
-                    file.metadata()?.len() <= 256 * 1024,
-                    "The saved goal is too large."
-                );
-                let saved: Saved =
-                    serde_json::from_reader(file).context("Could not read the saved goal.")?;
-                let mut ids = BTreeSet::new();
-                ensure!(
-                    saved.format == 1
-                        && !saved.version.is_empty()
-                        && saved.title.is_none() == saved.links.is_empty()
-                        && saved.links.len() <= MAX_SOURCES
-                        && saved.links.iter().all(|link| link.key.len() == 64
-                            && match &link.host {
-                                None => link.folder.is_absolute(),
-                                Some(host) => host.len() == 22
-                                    && host
-                                        .bytes()
-                                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-                                    && link.folder.as_os_str().is_empty(),
-                            }
-                            && ids.insert((&link.host, link.session))),
-                    "Invalid saved goal."
-                );
-                if let Some(title) = &saved.title {
-                    validate(title)?;
-                }
-                saved
-            }
-        };
+        let record = Record::new(&geni.root, Kind::Goal, &owner);
+        let goal = Saved::read(&record)?.unwrap_or_else(|| Saved {
+            format: 1,
+            version: owner,
+            title: None,
+            links: Vec::new(),
+        });
         // Never reveal a mixed project title or overwrite the hidden part
         // of a desktop selection from a phone with a narrower grant.
         if let Some(root) = audience.limit() {
@@ -104,7 +108,7 @@ impl Board {
             );
         }
         Ok(Self {
-            path,
+            record,
             context: connection.context.clone(),
             assistant: connection.assistant.clone(),
             goal,
@@ -163,15 +167,7 @@ impl Board {
             title,
             links,
         };
-        let mut file =
-            tempfile::NamedTempFile::new_in(self.path.parent().context("No workspace")?)?;
-        serde_json::to_writer(file.as_file_mut(), &goal)?;
-        ensure!(
-            file.as_file().metadata()?.len() <= 256 * 1024,
-            "The goal is too large."
-        );
-        file.as_file().sync_all()?;
-        file.persist(&self.path)?;
+        self.record.write(&goal)?;
         self.goal = goal;
         Ok(())
     }

@@ -1,3 +1,4 @@
+use super::super::storage;
 use super::*;
 use chrono::TimeZone;
 
@@ -99,7 +100,7 @@ fn an_interrupted_claim_cannot_restart_the_same_task_or_reuse_a_review() -> Resu
         }),
     });
     store.save("Waiting", true)?;
-    assert!(!std::fs::read_to_string(&store.path)?.contains("Review the copy"));
+    assert!(!storage::words(&store.record).contains("Review the copy"));
     let mut store = open()?;
     let revision = store.at(None)?;
     assert!(!store.due(3699) && store.due(3700));

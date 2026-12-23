@@ -54,6 +54,37 @@ pub(in crate::phone) fn session_action(
     }
 }
 
+/// The issue that a session's task names, or plain words that lead there.
+pub(in crate::phone) fn link_label(
+    personal: Option<&PersonalTasks>,
+    device: &str,
+    session: &str,
+) -> String {
+    let items = personal.into_iter().flat_map(|list| list.items());
+    let mut linked = items.filter(|item| {
+        let link = item.link.as_ref();
+        link.is_some_and(|link| link.host == device && link.session == session)
+    });
+    let issue = linked.find_map(|item| issue(&item.title));
+    issue.unwrap_or("View task").to_owned()
+}
+
+/// "SHOP-12" in "Fix the cart (SHOP-12)".
+fn issue(text: &str) -> Option<&str> {
+    let letter = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-';
+    text.split(|ch| !letter(ch)).find(|word| {
+        let Some((project, number)) = word.rsplit_once('-') else {
+            return false;
+        };
+        let mut letters = project.chars();
+        letters.next().is_some_and(|ch| ch.is_ascii_uppercase())
+            && !letters.as_str().is_empty()
+            && letters.all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 /// A second tap on Tasks returns to the list. Keep the list's draft, query
 /// and filters. A task edit must survive a round trip to a different tab.
 pub(in crate::phone) fn select_review(
@@ -305,5 +336,26 @@ impl LinkedTask {
             }
         });
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_leads_there_with_the_name_of_its_issue() {
+        assert_eq!(issue("Fix the cart (SHOP-12)"), Some("SHOP-12"));
+        assert_eq!(issue("A_B2-7: later"), Some("A_B2-7"));
+        for text in [
+            "Fix the cart",
+            "shop-12",
+            "S-12",
+            "SHOP-",
+            "SHOP-1a",
+            "3D-12",
+        ] {
+            assert_eq!(issue(text), None, "{text}");
+        }
     }
 }

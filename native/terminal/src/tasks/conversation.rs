@@ -21,6 +21,28 @@ pub(crate) struct ReviewPane<'a> {
     pub(super) renames: bool,
 }
 
+/// Only omit the first message from the thread when it is already visible
+/// in the heading. Task notes can describe something else entirely.
+fn heading_brief<'a>(notes: &'a str, opening: Option<&'a str>) -> (Option<&'a str>, bool) {
+    let notes = notes.trim();
+    let brief = (!notes.is_empty()).then_some(notes).or(opening);
+    let shown = opening.is_some_and(|text| Some(text.trim()) == brief.map(str::trim));
+    (brief, shown)
+}
+
+#[test]
+fn task_notes_never_hide_a_different_first_message() {
+    let first = Some("Show the draft");
+    assert_eq!(
+        heading_brief("  Due Monday  ", first),
+        (Some("Due Monday"), false)
+    );
+    assert_eq!(heading_brief("Show the draft", first), (first, true));
+    assert_eq!(heading_brief("  ", first), (first, true));
+    assert_eq!(heading_brief("", None), (None, false));
+    assert_eq!(heading_brief("Notes", None), (Some("Notes"), false));
+}
+
 impl ReviewPane<'_> {
     pub(crate) fn resolved(&self) -> bool {
         self.task.done
@@ -69,15 +91,20 @@ impl ReviewPane<'_> {
         }
     }
 
-    pub(crate) fn heading(&mut self, ui: &mut egui::Ui, page: TaskPage, brief: Option<&str>) {
+    pub(crate) fn heading(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: TaskPage,
+        brief: Option<&str>,
+    ) -> bool {
         let task = self.task;
         let linked = !task.sessions.is_empty();
         let stamp = self.panel.status_stamps.get(&task.id);
         let age = task_age(task.updated_at.max(stamp.and_then(|stamp| stamp.at)));
-        let notes = task.notes.trim();
+        let (brief, shown) = heading_brief(&task.notes, brief);
         let intro = TaskIntro {
             title: &task.title,
-            brief: (!notes.is_empty()).then_some(notes).or(brief),
+            brief,
             status: self.status,
             age: age.as_deref(),
             note: None,
@@ -104,6 +131,7 @@ impl ReviewPane<'_> {
             menu(&opener, |ui| self.links(ui));
             ui.add_space(11.);
         }
+        shown
     }
 
     /// An agent that works or waits needs an answer, not a decision.

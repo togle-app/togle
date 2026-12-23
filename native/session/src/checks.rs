@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 pub const MAX_ITEMS: usize = 12;
-pub const RESERVE: u16 = 10;
+/// What Geni leaves of a plan until someone chooses another share.
+pub const RESERVE: u16 = crate::geni_manage::RESERVE as u16;
+/// The smallest share that can be chosen.
+pub const LEAST_RESERVE: u16 = crate::geni_manage::RESERVES[0] as u16;
 pub const CHANGED: &str = "To-do checks changed. Refresh before saving.";
 pub const TASK_CHANGED: &str = "A selected task changed. Review the list again.";
 pub const ALLOWANCE: &str =
@@ -70,7 +73,8 @@ impl Batch {
         {
             return Err("Choose between one and twelve different tasks.");
         }
-        if self.worker != worker.key || worker.remaining.is_some_and(|left| left <= RESERVE) {
+        // The computer compares the rest of the plan with the reserve that was chosen there.
+        if self.worker != worker.key || worker.remaining == Some(0) {
             return Err("Choose an available agent with a working folder.");
         }
         if self.items.len() > 1 {
@@ -170,9 +174,9 @@ mod tests {
         });
         assert_eq!(batch.validate(Frequency::Daily, &worker), Err(ALLOWANCE));
         worker.automatic = true;
-        worker.remaining = Some(RESERVE);
+        worker.remaining = Some(0);
         assert!(batch.validate(Frequency::Daily, &worker).is_err());
-        worker.remaining = Some(RESERVE + 1);
+        worker.remaining = Some(LEAST_RESERVE + 1);
         assert!(batch.validate(Frequency::Off, &worker).is_err());
         assert!(batch.validate(Frequency::Hourly, &worker).is_ok());
         batch.items[1].task = 1;

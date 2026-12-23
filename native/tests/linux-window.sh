@@ -122,6 +122,8 @@ window_pid=
 
 export TOGLE_NATIVE_DEV_DATA="$work/data"
 export TOGLE_GHOSTTY_VT="$ghostty"
+# The host runs with the real home folder. Keep the person's own agents out.
+export TOGLE_NATIVE_FIND_AGENTS=0 TOGLE_NATIVE_SHARE_ALL=0
 endpoint="$work/ipc/host.sock"
 "$host" "$endpoint" serve >"$work/host.log" 2>&1 &
 host_pid=$!
@@ -331,6 +333,9 @@ if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_GENI_REVIEW:-0}" = 1 ]; then
         tests=$1
         shift
         /usr/bin/python3 "$tests/linux-paired-tasks.py" "$@"
+        if [ -n "${TOGLE_NATIVE_TEST_MADE_UP_HOME:-}" ]; then
+            /usr/bin/python3 "$tests/linux-found-sessions.py" "$TOGLE_NATIVE_TEST_MADE_UP_HOME" "$@"
+        fi
         if [ -n "${TOGLE_NATIVE_TEST_GOAL_MODEL:-}" ] && command -v node >/dev/null &&
            [ -f "${TOGLE_TEST_VPS_SCRIPT:-$tests/../../scripts/dev-native-vps.mjs}" ]; then
             /usr/bin/python3 "$tests/linux-vps-setup.py" "$@"

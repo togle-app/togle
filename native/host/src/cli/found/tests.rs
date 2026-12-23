@@ -454,6 +454,8 @@ fn a_session_of_togle_that_goes_on_in_another_window_says_so() {
         pid: 0,
         working: true,
         waiting: false,
+        commands: false,
+        job: None,
     });
     let mut own = rows[0].session();
     own.id = 7;
@@ -472,6 +474,35 @@ fn a_session_of_togle_that_goes_on_in_another_window_says_so() {
     // While Togle runs it, the open program is Togle's own.
     own.ended = false;
     assert_eq!(shown(&own), (None, false, true, 1));
+}
+
+#[test]
+fn work_in_the_background_opens_here_and_a_closed_program_is_not_open() {
+    let home = Home::new();
+    write(&home.claude_file(ONE), &[home.asked(ONE, "Plant tulips")]);
+    let mut row = home.look().remove(0);
+    let mut open = open::Open {
+        how: Outside::Background,
+        pid: std::process::id(),
+        working: false,
+        waiting: true,
+        commands: false,
+        job: Some("3f9c01ab".into()),
+    };
+    row.open = Some(open.clone());
+    let shown = row.session();
+    assert_eq!(shown.outside, Some(Outside::Background));
+    assert!(shown.can_resume && shown.waiting == 1);
+    // Its agent did not name it, so nobody can open its screen.
+    open.job = None;
+    row.open = Some(open.clone());
+    assert!(!row.session().can_resume);
+    // The last look saw this program, and it has ended since.
+    open.pid = 4_294_967_294;
+    row.open = Some(open);
+    let shown = row.session();
+    assert_eq!(shown.outside, Some(Outside::Saved));
+    assert!(shown.can_resume && shown.waiting == 0);
 }
 
 #[test]

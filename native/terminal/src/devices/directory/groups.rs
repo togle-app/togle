@@ -192,10 +192,11 @@ impl List<'_> {
             title: ui::title_without_provider(title, provider),
             subtitle: if folder { &row.folder } else { "" },
             profile: ui::account_badge(row.profile_label.as_deref(), title, provider),
-            provider,
+            mark: ui::AgentMark::reported(&row.agent),
             status: status(row),
             updated: row.updated_at,
             elsewhere: row.elsewhere,
+            button: false,
         };
         let label = format!("{title} on {}", self.host);
         let button = ui

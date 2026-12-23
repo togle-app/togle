@@ -1,16 +1,19 @@
+mod details;
 mod invite;
 mod problem;
 mod request;
+mod standing;
 mod task_launch;
 use crate::{
     Courier, Identity, JoinedDevice, PeerExchange, PeerMessage, RelayAuthorization, RelayEndpoint,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+pub use details::{DeviceYolo, SessionUsage, UsageLimit, YoloToken};
 pub use invite::{DeviceInvite, InviteStep};
 pub use problem::{NotShared, Refused};
 use problem::{accepted, message};
-pub use request::{DevicePermission, DevicePrompt, DeviceRequest, DeviceReview};
+pub use request::{AppSignIn, DevicePermission, DevicePrompt, DeviceRequest, DeviceReview};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -53,11 +56,19 @@ pub struct DeviceTask {
     pub open_task: Option<bool>,
     #[serde(default, rename = "nativeNotice")]
     pub notice: Option<togle_session::DeviceNotice>,
-    /// Its agent runs in a window that Togle did not open.
+    /// Its agent runs in a window that Togle did not open, so other devices
+    /// only read along.
     #[serde(default, rename = "nativeElsewhere")]
     pub elsewhere: bool,
     #[serde(default)]
     background: bool,
+    /// The last words of the session, from a computer that shares no more.
+    #[serde(default)]
+    line: Option<String>,
+    #[serde(default, deserialize_with = "details::yolo")]
+    pub yolo: Option<DeviceYolo>,
+    #[serde(flatten)]
+    signs: standing::Signs,
 }
 
 impl DeviceTask {
@@ -96,6 +107,9 @@ pub struct DeviceTasks {
     pub agent_usage: Option<togle_session::AgentUsage>,
     #[serde(default, rename = "nativeGeniQueries")]
     geni_queries: bool,
+    /// Whether the limits of its accounts may show here.
+    #[serde(default, rename = "agentUsage")]
+    usage_shared: Option<bool>,
 }
 
 /// Validate identity across the complete report before either client picks a
@@ -147,7 +161,31 @@ pub fn session_rows(report: &Value) -> Result<&[Value]> {
     Ok(rows)
 }
 
+impl DeviceTask {
+    /// Its device does not answer. Old news can't say that an agent works or
+    /// waits, and it lets nobody act.
+    pub fn go_offline(&mut self) {
+        self.state = "offline".into();
+        self.can_stop = false;
+        self.waiting_for = None;
+        self.pending.clear();
+        self.notice = None;
+        if let Some(yolo) = &mut self.yolo {
+            yolo.token = None;
+        }
+    }
+
+    pub fn accepts_replies(&self) -> bool {
+        self.mine && self.can_send && !self.elsewhere
+    }
+}
+
 impl DeviceTasks {
+    /// Someone can keep the limits of their accounts on that computer.
+    pub fn shares_limits(&self) -> bool {
+        self.usage_shared != Some(false)
+    }
+
     fn from_reply(reply: Value) -> Result<Self> {
         session_rows(&reply)?;
         let can_act = reply["canAct"] != false;
@@ -166,12 +204,17 @@ impl DeviceTasks {
         );
         for task in &mut tasks.tasks {
             task.can_read |= task.mine;
-            if !can_act {
+            if !can_act || task.elsewhere {
                 task.mine = false;
                 task.can_send = false;
                 task.can_stop = false;
                 task.pending.clear();
             }
+            if task.elsewhere {
+                task.remote_terminal = false;
+                task.native_panes = None;
+            }
+            task.yolo = task.yolo.filter(|_| task.mine);
             task.notice = task.notice.filter(|notice| {
                 tasks.geni_queries
                     && task.mine
@@ -206,6 +249,7 @@ pub struct ProjectTasks {
     pub task_start: Option<togle_session::task_launch::Offer>,
 }
 
+pub use standing::Standing;
 pub use togle_session::schedules::remote::ProjectSchedule;
 
 pub use togle_session::group_reports::{
@@ -223,12 +267,15 @@ pub fn inbox_suggestion_key(item: &ProjectInboxItem, device: &str) -> String {
     format!("{:x}", key.finalize())
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct DeviceChat {
     #[serde(default)]
     pub native_terminal: Option<bool>,
     #[serde(default, rename = "native_continue")]
     pub continuation: Option<togle_session::CliContinuation>,
+    /// Its agent runs it without a window. Togle can open its screen.
+    #[serde(default, rename = "native_background")]
+    pub background: bool,
     #[serde(default)]
     pub state: Option<String>,
     #[serde(default)]
@@ -268,6 +315,12 @@ pub struct DeviceChat {
     pub native_quotes: bool,
     #[serde(default)]
     pub conversation: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default, deserialize_with = "details::usage")]
+    pub usage: Option<SessionUsage>,
+    #[serde(default, deserialize_with = "details::prompt")]
+    prompt: Option<ChatLine>,
 }
 
 /// A queue that this version cannot show must not hide the conversation.
@@ -277,6 +330,28 @@ fn readable_queue<'de, D: Deserializer<'de>>(input: D) -> Result<Option<PairedQu
 }
 
 impl DeviceChat {
+    /// The conversation of a session that this phone has not read yet.
+    pub fn unread(task: &str) -> Self {
+        Self {
+            task: task.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// This phone kept the conversation from an earlier visit. How its agent
+    /// stands comes from the list of sessions, which is newer.
+    pub fn follow_session(&mut self, row: &DeviceTask) {
+        self.state = Some(row.state.clone());
+        self.can_send = Some(row.can_send);
+        self.can_stop = Some(row.can_stop);
+        self.waiting_for.clone_from(&row.waiting_for);
+        self.pending = Some(row.pending.clone());
+        self.working = None;
+        self.progress = None;
+        self.stopping = false;
+        self.queue = None;
+    }
+
     /// Apply the current Chat report to this one session. Remote actions
     /// still need a current grant and the owning host's confirmation.
     pub fn update_session(&self, tasks: &mut [DeviceTask]) {
@@ -286,6 +361,13 @@ impl DeviceChat {
         else {
             return;
         };
+        if row.elsewhere {
+            // Only the list of sessions says when someone closed it there.
+            if let Some(state @ ("working" | "waiting" | "idle")) = self.state.as_deref() {
+                row.state = state.to_owned();
+            }
+            return;
+        }
         if let Some(available) = self.native_terminal {
             row.remote_terminal = available;
             if !available {
@@ -333,9 +415,10 @@ impl DeviceChat {
     }
 
     pub fn continue_offer(&self) -> Option<&togle_session::CliContinuation> {
+        let rests = self.working == Some(false) && self.state.as_deref().is_some_and(rests);
         self.continuation.as_ref().filter(|offer| {
-            self.state.as_deref().is_some_and(rests)
-                && self.working == Some(false)
+            // An agent without a window goes on while its screen opens.
+            (rests || self.background)
                 && self.can_send == Some(false)
                 && self.pending.as_ref().is_some_and(Vec::is_empty)
                 && offer.valid_for(self.conversation.as_deref())
@@ -401,6 +484,11 @@ pub enum DeviceAction {
         request: String,
         approval: String,
         allow: bool,
+    },
+    /// Changes whether the agent may act without asking.
+    Yolo {
+        enabled: bool,
+        token: YoloToken,
     },
 }
 
@@ -485,6 +573,11 @@ impl DeviceAction {
                 );
                 json!({"what": if allow { "allow-once" } else { "refuse-approval" },
                     "task": task, "request": request, "token": approval})
+            }
+            Self::Yolo { enabled, token } => {
+                let token = std::str::from_utf8(&token);
+                let token = token.context("Check the session before trying again.")?;
+                json!({"what": "set-yolo", "task": task, "enabled": enabled, "token": token})
             }
         };
         if let Some(tag) = conversation {
@@ -988,10 +1081,13 @@ impl DeviceReader {
         Ok(report)
     }
 
+    /// `most` is the size that this device still takes, when it wants less
+    /// than a computer may send.
     pub fn picture(
         &mut self,
         task: &str,
         picture: &str,
+        most: Option<usize>,
         canceled: impl Fn() -> bool,
     ) -> Result<DevicePicture> {
         ensure!(
@@ -1013,6 +1109,10 @@ impl DeviceReader {
             ensure!(reply["ok"] == true, "This image is unavailable");
             let (chunk_format, chunk_size, chunk) = picture_chunk(&reply["picture"], offset)?;
             if format.is_none() {
+                ensure!(
+                    most.is_none_or(|most| chunk_size <= most),
+                    "This image is too large"
+                );
                 format = Some(chunk_format);
                 size = chunk_size;
                 bytes.reserve_exact(size);
@@ -1294,6 +1394,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_session_from_outside_only_reads_along() {
+        let tasks = DeviceTasks::from_reply(json!({"canAct":true,"tasks":[
+            {"key":"7","title":"CLI","folder":"project","state":"stopped","agent":"claude",
+             "nativeElsewhere":true,"mine":true,"canSend":true,"canStop":true,"canRead":true,
+             "remoteTerminal":true,"nativePanes":[{"id":format!("pane/{}","a".repeat(22))}],
+             "pending":[{"id":"1","kind":"question"}]}]}))
+        .unwrap();
+        let mut rows = tasks.tasks;
+        let row = &rows[0];
+        assert!(row.can_read && !row.accepts_replies() && !row.can_stop);
+        assert!(!row.remote_terminal && row.native_panes.is_none() && row.pending.is_empty());
+        assert_eq!(row.standing().state, "idle", "nobody stopped it");
+        // Its conversation can't give this phone more than the list does.
+        let chat: DeviceChat = serde_json::from_value(json!({"task":"7","activity":[],
+            "state":"working","canSend":true,"canStop":true,"native_terminal":true}))
+        .unwrap();
+        chat.update_session(&mut rows);
+        let row = &mut rows[0];
+        assert_eq!(row.state, "working");
+        assert!(!row.accepts_replies() && !row.can_stop && !row.remote_terminal);
+        row.go_offline();
+        assert!(row.elsewhere && !row.accepts_replies());
+    }
+
+    #[test]
+    fn a_kept_conversation_stands_as_the_list_says() {
+        let mut chat: DeviceChat = serde_json::from_value(json!({"task":"7","activity":[
+            {"kind":"agent","text":"Done"}],"state":"working","working":true,"progress":"Testing",
+            "canSend":true,"canStop":true,"native_stopping":true}))
+        .unwrap();
+        let mut row: DeviceTask = serde_json::from_value(json!({"key":"7","title":"CLI",
+            "folder":"project","state":"waiting","waitingFor":"approval","mine":true,
+            "canSend":true,"canRead":true,"pending":[{"id":"1","kind":"command"}]}))
+        .unwrap();
+        chat.follow_session(&row);
+        assert_eq!(chat.state.as_deref(), Some("waiting"));
+        assert!(chat.working.is_none() && chat.progress.is_none() && !chat.stopping);
+        assert!(!chat.can_stop(Some(&row)) && chat.pending.as_ref().unwrap().len() == 1);
+        assert_eq!(chat.activity[0].text, "Done");
+        // Its computer went away. Someone may still write, and nothing else.
+        row.go_offline();
+        chat.follow_session(&row);
+        assert_eq!(chat.state.as_deref(), Some("offline"));
+        assert!(chat.asks(Some(&row)).is_none() && chat.pending.as_ref().unwrap().is_empty());
+        assert!(row.accepts_replies() && !row.can_stop);
+    }
+
+    #[test]
     fn continue_requires_the_current_idle_saved_thread_and_updates_its_terminal() {
         let tag = "e".repeat(64);
         let mut report = json!({"task":"7","activity":[],"conversation":tag,
@@ -1319,6 +1467,15 @@ mod tests {
         assert!(rows.iter().all(DeviceTask::is_saved));
         rows[1].elsewhere = true;
         assert!(!rows[1].is_saved());
+        // One that runs without a window opens at any time.
+        for (state, working) in [("working", true), ("waiting", false), ("idle", false)] {
+            let mut open = report.clone();
+            open["native_background"] = json!(true);
+            (open["state"], open["working"]) = (json!(state), json!(working));
+            assert!(read(open.clone()).continue_offer().is_some());
+            open["canSend"] = json!(true);
+            assert!(read(open).continue_offer().is_none());
+        }
         for (field, value) in [
             ("state", json!("waiting")),
             ("working", json!(true)),

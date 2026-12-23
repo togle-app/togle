@@ -1,31 +1,23 @@
 """Exercise the Dev VPS form with a real Rust window and the real Node
 launcher. Stand-ins handle only SSH, manager approvals and model replies.
+The first window gets its server from the launcher. The second one asks for
+an SSH name and connects it with one button.
 All values are synthetic and the X11 test runs without an external network.
 """
-import json
 import os
 from pathlib import Path
 import runpy
 import shutil
-import socket
 import subprocess
 import sys
 import threading
 import time
 
 import pyatspi
-from linux_ui import activate, focus_window, until, visible
+from linux_ui import activate, ask_geni, focus_window, open_geni, rpc, runs_on, until, visible
 
 helpers = runpy.run_path(str(Path(__file__).with_name("linux-paired-tasks.py")))
 result = helpers["result"]
-
-
-def rpc(endpoint, action, **kwargs):
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(5)
-        client.connect(str(endpoint))
-        helpers["send_packet"](client, json.dumps(dict(version=1, action=dict(action=action, **kwargs))).encode())
-        return json.loads(helpers["read_packet"](client.makefile("rb")))
 
 
 ALIAS = "fixture-server"
@@ -70,22 +62,29 @@ def press(label):
     activate(until(lambda: visible(label), label, timeout=22)[0])
 
 
+def type_in(label, text):
+    """Type into a field of the private form. Its title has the same name and
+    stands above it."""
+    field = until(lambda: visible(label), label)[-1]
+    rect = field.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    subprocess.run(["xdotool", "mousemove", str(rect.x+38), str(rect.y+rect.height//2), "click", "1",
+                    "type", "--delay", "50", "--", text], check=True)
+
+
+def open_setup():
+    """The shortcut opens the private form without a question to the model."""
+    open_geni()
+    until(lambda: runs_on("Codex · ChatGPT account"), "Geni ready", timeout=24)
+    ask_geni("/setup-vps", 32)
+
+
 def exercise(relay, data):
-    press("Ask Geni")
-    until(lambda: visible("Codex · ChatGPT account"), "Geni ready", timeout=24)
-    button = until(lambda: visible("Send"), "the composer")[-1]
-    rect = button.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x-65), str(rect.y+rect.height//2),
-                    "click", "1", "type", "--delay", "32", "--", "/setup-vps"], check=True)
-    subprocess.run(["xdotool", "key", "Return"], check=True)
+    open_setup()
     until(lambda: visible("SSH destination · "+ALIAS), "review the approved SSH destination")
     assert not (data / "steps").exists()
     press("Check VPS sign-in")
     press("Email me a sign-in code")
-    code = until(lambda: visible("Code from your email"), "the private sign-in field")[0]
-    rect = code.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x+38), str(rect.y+rect.height+12), "click", "1",
-                    "type", "--delay", "50", "--", "123456"], check=True)
+    type_in("Code from your email", "123456")
     time.sleep(.22)
     assert not visible("123456")
     press("Sign in on the VPS")
@@ -146,12 +145,29 @@ def exercise(relay, data):
     assert not visible("VPS confirmed these permissions")
     press("Read project tasks")
     press("Discard changes and choose another device")
-    press("Back to Geni")
-    until(lambda: visible("Send"), "Geni after setup")
+    press("Back to Ask Geni")
+    until(lambda: not visible("Back to Ask Geni"), "the closed setup page")
+    open_geni()
     assert not relay.errors
     assert (data / "steps").read_text().splitlines() == ["inspect", "send_code", "verify", "join", "share", "share"] + ["assistant"] * 6 + ["share", "share"]
-    assert len((data / "workspace-requests.jsonl").read_text().splitlines()) == 1
-    print("Desktop VPS setup used one model request and private stdin. Pairing, project permissions, assistant connection and phone history stayed separate. Cancel discarded the pending change.", flush=True)
+    assert not (data / "workspace-requests.jsonl").exists()
+    print("Desktop VPS setup asked the model nothing and sent the code through private stdin. Pairing, project permissions, assistant connection and phone history stayed separate. Cancel discarded the pending change.", flush=True)
+
+
+def connect_by_name(relay, data):
+    """Type the SSH name, press one button and reach the server's sign-in."""
+    open_setup()
+    until(lambda: visible("SSH name"), "the private form")
+    assert not visible("Check VPS sign-in") and not (data / "watched").exists()
+    type_in("SSH name", ALIAS)
+    press("Connect " + ALIAS)
+    until(lambda: visible("SSH destination · " + ALIAS), "the chosen SSH destination")
+    until(lambda: visible("Installing Togle on " + ALIAS + "…"), "the first installation")
+    (data / "ready").touch()
+    # The server is asked for its sign-in without another press.
+    until(lambda: visible("Email me a sign-in code"), "the sign-in of the connected server")
+    assert (data / "watched").read_text().split() == ["--watch", ALIAS, "--progress"]
+    assert (data / "steps").read_text().splitlines()[-1] == "inspect"
 
 
 def main():
@@ -218,6 +234,7 @@ else:
     assert node and script.name == "dev-native-vps.mjs"
     env = dict(os.environ, TOGLE_NATIVE_DEV_DATA=str(data), TOGLE_GHOSTTY_VT=library, TOGLE_RELEASE_CHANNEL="dev",
                TOGLE_NATIVE_HEADLESS="1", XDG_CONFIG_HOME=str(root / "config"),
+               TOGLE_NATIVE_FIND_AGENTS="0", TOGLE_NATIVE_SHARE_ALL="0",
                TOGLE_NATIVE_CODEX=os.environ["TOGLE_NATIVE_TEST_GOAL_MODEL"])
     with (root / "host.log").open("w") as log:
         server = subprocess.Popen([host, str(backend), "serve"], env=env, stdout=log, stderr=log)
@@ -240,6 +257,41 @@ else:
                 finally:
                     app.terminate()
                     app.wait(timeout=10)
+                # Only the connection itself is a stand-in. The steps after it
+                # still go through the real script.
+                named = root / "named"
+                named.mkdir()
+                stand_in = named / script.name
+                stand_in.write_text("""
+import { spawnSync } from 'node:child_process'
+import { existsSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+const data = process.env.TOGLE_NATIVE_DEV_DATA
+const args = process.argv.slice(2)
+if (args[0] === '--watch') {
+  writeFileSync(path.join(data, 'watched'), args.join(' '))
+  const say = state => process.stdout.write(JSON.stringify({ state }) + '\\n')
+  say('connecting')
+  say('installing')
+  const wait = setInterval(() => {
+    if (existsSync(path.join(data, 'ready'))) { clearInterval(wait); say('ready') }
+  }, 100)
+  process.stdin.once('end', () => { writeFileSync(path.join(data, 'closed'), ''); process.exit() }).resume()
+} else process.exitCode = spawnSync(process.execPath, [process.env.REAL_VPS_SCRIPT, ...args], { stdio: 'inherit' }).status
+""")
+                (data / "steps").unlink()
+                relay.approved = False
+                named_env = dict(env, REAL_VPS_SCRIPT=str(script), TOGLE_NATIVE_PAIR_SCRIPT=str(stand_in))
+                del named_env["TOGLE_NATIVE_PAIR_ALIAS"]
+                app = subprocess.Popen([window, library, "workspace", str(proxy)], cwd=data,
+                                       env=named_env, stdout=log, stderr=log)
+                try:
+                    until(focus_window, "the desktop without a server")
+                    connect_by_name(relay, data)
+                finally:
+                    app.terminate()
+                    app.wait(timeout=10)
+                    until((data / "closed").exists, "the connection closes with its window")
                     relay.shutdown()
         finally:
             server.terminate()

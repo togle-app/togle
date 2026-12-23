@@ -9,6 +9,13 @@ use egui::ViewportId;
 #[cfg(feature = "accesskit")]
 use egui_winit::accesskit_winit;
 
+/// Togle: hidden or minimized on Windows, which then asks for no picture of
+/// it. Other systems send what is asked for.
+pub fn nobody_sees(window: &Window) -> bool {
+    cfg!(target_os = "windows")
+        && (window.is_visible() == Some(false) || window.is_minimized() == Some(true))
+}
+
 /// Create an egui context, restoring it from storage if possible.
 pub fn create_egui_context(storage: Option<&dyn crate::Storage>) -> egui::Context {
     profiling::function_scope!();

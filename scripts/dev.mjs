@@ -89,9 +89,13 @@ function nativeToolEnvironment() {
 
 function nativeEnvironment(config = devConfig(root)) {
   const env = nativeToolEnvironment()
-  for (const name of ['TOGLE_GHOSTTY_VT', 'CARGO_TARGET_DIR', 'TOGLE_NATIVE_SHARED_FOLDER', 'TOGLE_NATIVE_FIND_AGENTS', 'TOGLE_NATIVE_SHARE_ALL']) {
+  for (const name of ['TOGLE_GHOSTTY_VT', 'TOGLE_NATIVE_VPS_GHOSTTY_VT', 'CARGO_TARGET_DIR', 'TOGLE_NATIVE_SHARED_FOLDER', 'TOGLE_NATIVE_FIND_AGENTS', 'TOGLE_NATIVE_SHARE_ALL']) {
     if (tools[name]) env[name] ??= tools[name]
   }
+  // The desktop connects a VPS with this script. The SSH name comes from its private form or from the
+  // command line below, never from chat.
+  env.TOGLE_NATIVE_PAIR_NODE = node
+  env.TOGLE_NATIVE_PAIR_SCRIPT = path.join(root, 'scripts', 'dev-native-vps.mjs')
   const account = accountConfig(config.accountUrl, config.key, true)
   if (account) {
     env.TOGLE_NATIVE_ACCOUNT_URL = account.url
@@ -136,13 +140,6 @@ function reversePorts(config) {
     if (!port) throw Error('Use explicit local Dev ports.')
     return port
   })
-}
-function tunnel(target, config) {
-  const ports = reversePorts(config)
-  if (!ports.length) throw Error('Hosted Dev services need no tunnel.')
-  console.log('Connecting Dev services to ' + target + ' for this session.')
-  return run('ssh', ['-NT', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15',
-    ...ports.flatMap(port => ['-R', '127.0.0.1:' + port + ':127.0.0.1:' + port]), target])
 }
 
 function configurePhone() {
@@ -329,11 +326,8 @@ async function allNative({ target, watch, serial, lan }) {
   if (target) {
     const { watchNativeHost } = await import('./dev-native-vps.mjs')
     jobs.push(watchNativeHost(target, nativeOptions([], config)))
-    // A local Dev window may enroll only the SSH target the developer has
-    // already selected for this stack. Never take an address from chat.
+    // The desktop doesn't start a second connection to this server.
     env.TOGLE_NATIVE_PAIR_ALIAS = target
-    env.TOGLE_NATIVE_PAIR_NODE = node
-    env.TOGLE_NATIVE_PAIR_SCRIPT = path.join(root, 'scripts', 'dev-native-vps.mjs')
   }
   jobs.push(watch ? nativeWatchedDesktop(env) : nativeDesktop([], env))
   const optional = (label, work) => work.catch(error => {
@@ -446,7 +440,10 @@ async function main() {
   }
   const host = args.find(arg => arg !== '--lan')
   const target = host ? destination(host) : undefined
-  if (action === 'tunnel') return tunnel(destination(target), devConfig(root))
+  if (action === 'tunnel') {
+    const { watchNativeTunnel } = await import('./dev-native-vps.mjs')
+    return watchNativeTunnel(destination(target), nativeOptions([]))
+  }
   if (action === 'legacy-watch') return watchHost(destination(target), reversePorts(devConfig(root)))
   if (action !== 'legacy-all' && action !== 'legacy-mobile') throw Error('Unknown Dev command.')
   const jobs = []

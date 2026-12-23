@@ -6,9 +6,14 @@ mod controls;
 mod day;
 mod dialog;
 mod menu;
+pub mod motion;
+pub mod phone_page;
+pub mod roster;
 pub mod schedule;
 mod shadow;
 mod sheet;
+#[cfg(feature = "window")]
+pub mod show;
 pub use banner::{BannerButton, banner};
 pub use dialog::{Answer, Answers, Dialog, dialog, touch_sheet};
 pub use menu::{MenuItem, menu, menu_divider, menu_heading, show_menu};
@@ -29,45 +34,72 @@ mod toast;
 pub use ticks::Ticks;
 #[cfg(feature = "window")]
 pub use toast::toast;
+#[cfg(feature = "window")]
+mod pane_note;
+#[cfg(feature = "window")]
+pub use pane_note::{NoteAction, PaneNote};
 mod icon;
+#[cfg(feature = "window")]
+pub mod keys;
 mod lines;
+pub mod typing;
+#[cfg(feature = "window")]
+pub mod voice_bar;
+#[cfg(feature = "window")]
+pub mod voice_settings;
 pub use icon::Icon;
 pub use lines::paragraph;
 mod geni_mark;
 pub use geni_mark::GeniMark;
 mod conversation;
 mod dock;
+mod edges;
 mod glyph;
 mod markdown;
 mod message;
 mod queue;
 mod replies;
-pub use conversation::{ComposerResponse, MessageAction, MessageComposer, ReplyBox, Turn};
+pub use conversation::{ComposerResponse, MessageAction, MessageComposer, ReplyBox, TalkKey, Turn};
 pub use dock::ReplyDock;
+pub use edges::{Edges, set_edges};
 pub use queue::{MessageQueue, QueueAction, Waiting};
+mod queued;
+pub use queued::{QueuedReply, QueuedState, queued_replies};
 mod attached;
 mod file_tag;
 pub use attached::{AttachedPicture, PictureAction};
 pub use file_tag::{FileAction, FileTag};
 #[cfg(feature = "window")]
 mod talk;
+#[cfg(feature = "window")]
+pub mod task_box;
 pub use replies::{Earlier, draw_chat_header, quote_bar, reply_quote};
 #[cfg(feature = "window")]
 pub use replies::{ReplyAction, Uncertain, YouCard, unconfirmed_note};
 #[cfg(feature = "window")]
 pub use talk::{Said, Talk, agent_pane, chat_band, chat_foot, foot_line};
 pub mod agenda;
+#[cfg(feature = "window")]
+mod agent_line;
+mod agent_mark;
 mod agent_row;
+#[cfg(feature = "window")]
+pub use agent_line::{AgentChoice, AgentLine, LineAction};
+pub use agent_mark::AgentMark;
 pub mod assistant;
 pub mod group;
 pub mod page;
+#[cfg(test)]
+pub(crate) mod probe;
 pub use agent_row::{
-    SessionRow, account_badge, age, agent_caption, choice_button, is_agent_report, provider_button,
-    provider_for, single_line, title_without_provider,
+    SessionRow, account_badge, age, agent_button, agent_caption, choice_button, is_agent_report,
+    provider_button, provider_for, single_line, title_without_provider,
 };
 mod session;
 mod yolo;
 pub use yolo::{CLI_PERMISSIONS, PHONE_PERMISSIONS, STOPPED_PERMISSIONS, YoloControl, YoloMode};
+#[cfg(feature = "window")]
+pub mod meetings;
 mod session_names;
 pub use session_names::SessionNames;
 mod terminal_tab;
@@ -78,8 +110,11 @@ mod review;
 pub use review::{ReviewAction, completion_icon, profile_mark, review_actions};
 mod reply_notice;
 pub use reply_notice::{
-    Asks, ChatHost, Reopen, ReplyNotice, TerminalQuestion, continue_session, terminal_need,
+    Asks, Background, ChatHost, Reopen, ReplyNotice, TerminalQuestion, continue_session,
+    terminal_need,
 };
+#[cfg(feature = "window")]
+pub mod request;
 pub use usage::{UsagePanel, UsageReading, UsageSource};
 mod inbox;
 pub use inbox::rows as inbox_rows;

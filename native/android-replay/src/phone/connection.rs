@@ -2,7 +2,7 @@
 use super::vault::{Record, Vault};
 use super::{
     ACCOUNT, Drafts, EXPO_BETA_SCOPE, Operation, PUBLIC, RELAY, ResumeView, Update, attachment,
-    device_scope, now, picture, read_project, task_list,
+    device_scope, now, read_project, task_list,
 };
 use anyhow::{Context, Result, ensure};
 use std::{path::PathBuf, time::Duration};
@@ -279,18 +279,19 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
             })
         }
         Operation::Picture(request) => {
-            let picture = reader.picture(&request.task, &request.picture, || request.canceled());
+            let canceled = || request.canceled();
+            let picture = reader.picture(&request.task, &request.picture, request.most(), canceled);
             if picture
                 .as_ref()
                 .is_err_and(|error| error.is::<togle_native_reach::DeviceUpdateRequired>())
             {
                 return Err(picture.err().expect("a protocol update was required"));
             }
-            let image = picture
+            let picture = picture
                 .ok()
                 .filter(|_| !request.canceled())
-                .and_then(|picture| picture::decode(picture).ok());
-            Ok(Update::Picture(request, image))
+                .and_then(|picture| request.read(picture).ok());
+            Ok(Update::Picture(request, picture))
         }
         Operation::SendPicture(request) => {
             let attempt = &request.attempt;

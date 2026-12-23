@@ -155,6 +155,13 @@ impl ServicePanel {
         }
     }
 
+    /// Nothing stays behind a closed dialog. A form that nobody sees would keep the window from taking a new version.
+    fn close_calendar_settings(&mut self) {
+        self.calendar.settings_open = false;
+        self.calendar.disconnect = None;
+        self.editor = None;
+    }
+
     pub fn show_scope_dots(&self, ui: &mut egui::Ui) {
         let jobs = self.jobs.iter().flat_map(|current| &current.jobs);
         let visible = jobs.filter(|job| {
@@ -243,6 +250,9 @@ impl ServicePanel {
         }
         if let Some(name) = self.group.feed.unavailable(Instant::now()).next() {
             ui.weak(format!("Couldn’t refresh {name}. Checking again…"));
+        }
+        if let Some(error) = self.group.error.as_ref().filter(|_| remote.is_none()) {
+            ui.colored_label(theme::palette(ui.visuals()).danger, error);
         }
         if self.calendar.unavailable {
             ui.weak("Could not read your calendars.");
@@ -515,16 +525,16 @@ impl ServicePanel {
                 }
             }
             CalendarDialog::CancelDisconnect => self.calendar.disconnect = None,
-            CalendarDialog::Close => self.calendar.settings_open = false,
+            CalendarDialog::Close => self.close_calendar_settings(),
             CalendarDialog::Open if reply.should_close() => {
                 if self.calendar.disconnect.take().is_none() {
-                    self.calendar.settings_open = false;
+                    self.close_calendar_settings();
                 }
             }
             CalendarDialog::Open => {}
         }
         if destination.is_some() {
-            self.calendar.settings_open = false;
+            self.close_calendar_settings();
         }
         if let Some(action) = action {
             self.apply(ctx, client, action);
@@ -873,6 +883,21 @@ mod tests {
             "id": id, "version": 1, "title": title, "starts_at": starts_at, "sources": [],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn only_an_open_calendars_dialog_holds_the_window() {
+        let mut panel = ServicePanel::default();
+        assert!(!panel.has_unfinished_input());
+        panel.open_calendar_settings();
+        assert!(panel.has_unfinished_input());
+        panel.close_calendar_settings();
+        assert!(!panel.has_unfinished_input());
+        // Geni opens the same dialog.
+        panel.configure(Service::Calendar);
+        assert!(panel.has_unfinished_input());
+        panel.close_calendar_settings();
+        assert!(!panel.has_unfinished_input());
     }
 
     #[test]

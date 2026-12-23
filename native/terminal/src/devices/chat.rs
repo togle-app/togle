@@ -1,11 +1,13 @@
 //! What this computer keeps about the Chat of an agent on a paired device: its
 //! last report, the draft and the reply that is on its way.
 mod history;
+mod reopen;
 #[cfg(test)]
 mod tests;
 mod view;
 
 use history::History;
+pub(super) use reopen::RunBy;
 use togle_session::{
     PairedChat, PairedChatAction, PairedChatDraft, PairedChatPage, PairedReplyState,
 };
@@ -25,6 +27,8 @@ pub(super) struct ChatControls {
     /// The device answered. Its next report says what it takes now.
     settling: bool,
     history: History,
+    /// Someone reads what taking control ends over there.
+    confirms: bool,
     /// The agent asks something, and the person writes a reply for later.
     queue_box: bool,
     /// The keys go into the reply box in the next frame.
@@ -76,6 +80,7 @@ impl ChatControls {
         if !verified && self.local.saved.is_some() {
             view.can_send = false;
             view.continuation = None;
+            view.takeover = None;
             if view.draft_error.is_none() {
                 view.draft_error =
                     Some("The paired host could not verify the saved conversation.".into());
@@ -111,6 +116,7 @@ impl ChatControls {
         if view.asks.is_none() {
             self.queue_box = false;
         }
+        self.confirms &= view.takeover.is_some() && view.conversation == self.view.conversation;
         self.history.follow(&mut self.view, &view);
         self.view = view;
     }

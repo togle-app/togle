@@ -1,6 +1,7 @@
 //! VPS project permissions and the phone's Ask Geni access are independent.
 //! The review names both participants. Each click sends at most one action.
-use super::{ButtonStyle, Density, Link, Operation, Ui, button, theme};
+use super::{ButtonStyle, DESKTOP, Link, Operation, Ui, confirmed, note, page};
+use togle_native_terminal::ui::page::{Card, Confirm, Item, SmallStyle, Tip, Words, small_button};
 use togle_session::server_setup::assistant::{Access, Action, Change, Connection, Request, Review};
 
 #[derive(Default)]
@@ -23,13 +24,47 @@ impl Link {
     }
 }
 
-fn press(ui: &mut Ui, text: &str, primary: bool) -> bool {
-    let style = if primary {
-        ButtonStyle::Primary
-    } else {
-        ButtonStyle::Secondary
-    };
-    button(ui, Density::Desktop, text, style, true).clicked()
+/// A question about one change, before the server takes it.
+struct Question {
+    title: String,
+    text: &'static str,
+    apply: &'static str,
+}
+
+impl Question {
+    fn new(action: Action, review: &Review, phone: &str, server: &str) -> Option<Self> {
+        let (title, text, apply) = match action {
+            Action::Connect { index } => {
+                let name = review.profiles.get(index as usize)?;
+                (
+                    format!("Use {name} for Geni on {server}?"),
+                    "This selects an existing Codex sign-in on the VPS. Phone access stays off. No question is sent.",
+                    "Connect profile",
+                )
+            }
+            Action::Allow {} => (
+                format!("Allow {phone} to use Geni on {server}?"),
+                "Questions use the VPS AI account, its allowance and assistant settings. Saved history stays private. Project permissions stay the same.",
+                "Allow Ask Geni",
+            ),
+            Action::Revoke {} => (
+                format!("Remove access for {phone} on {server}?"),
+                "This also removes access to saved history and To-do checks through Geni. Project permissions and the VPS connection stay the same.",
+                "Remove access",
+            ),
+            Action::ShareHistory {} => (
+                format!("Share saved Geni history from {server} with {phone}?"),
+                "This phone can read, add to and clear the saved conversation for the selected assistant account.",
+                "Share history",
+            ),
+            Action::HideHistory {} => (
+                format!("Stop sharing saved Geni history from {server} with {phone}?"),
+                "The phone can still ask questions. Its next conversation stays separate from the saved history.",
+                "Stop sharing",
+            ),
+        };
+        Some(Self { title, text, apply })
+    }
 }
 
 impl Assistant {
@@ -54,70 +89,52 @@ impl Assistant {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, link: &Link) -> Option<Operation> {
-        ui.add_space(8.);
-        ui.strong("Ask Geni on this VPS");
-        let Some(review) = self.review.as_ref() else {
-            ui.label("Couldn’t verify Ask Geni. Check the VPS and phone pairing, then read the current settings again.");
-            return press(ui, "Check Geni access again", false).then(|| link.assistant(None));
+        page::section(ui, DESKTOP, "Ask Geni on this VPS", None);
+        let Some(review) = self.review.clone() else {
+            Tip::Warning.show(ui, DESKTOP, "Couldn’t read the Geni settings. Check the VPS and the phone pairing, then read them again.");
+            let again = "Check Geni access again";
+            return small_button(ui, DESKTOP, again, SmallStyle::Main, true)
+                .clicked()
+                .then(|| link.assistant(None));
         };
-        let colors = theme::palette(ui.visuals());
         let phone = &link.recipient.name;
         let server = &link.name;
-        ui.label(match review.connection {
-            Connection::Api => "VPS connection · API model",
-            Connection::Codex => "VPS connection · Codex",
-            Connection::Empty => "No AI connection on this VPS",
-            Connection::Unavailable => "Check the AI connection on this VPS",
-        });
-        ui.weak(match review.access {
-            Access::Off => "Phone access off",
-            Access::Ask => "Ask Geni allowed · Saved history private",
-            Access::History => "Ask Geni allowed · Saved history shared",
+        Card::Plain.show(ui, DESKTOP, |ui| {
+            let connection = match review.connection {
+                Connection::Api => "VPS connection · API model",
+                Connection::Codex => "VPS connection · Codex",
+                Connection::Empty => "No AI connection on this VPS",
+                Connection::Unavailable => "Check the AI connection on this VPS",
+            };
+            Words::Title.show(ui, DESKTOP, connection);
+            note(
+                ui,
+                match review.access {
+                    Access::Off => "Phone access off",
+                    Access::Ask => "Ask Geni allowed · Saved history private",
+                    Access::History => "Ask Geni allowed · Saved history shared",
+                },
+            );
         });
         if let Some(action) = self.choice {
-            ui.add_space(10.);
-            let apply = match action {
-                Action::Connect { index } => {
-                    let name = review.profiles.get(index as usize)?;
-                    ui.label(format!("Use {name} for Geni on {server}?"));
-                    ui.weak("This selects an existing Codex sign-in on the VPS. Phone access stays off. No question is sent.");
-                    "Connect profile"
-                }
-                Action::Allow {} => {
-                    ui.label(format!("Allow {phone} to use Geni on {server}?"));
-                    ui.weak("Questions use the VPS AI account, its allowance and assistant settings. Saved history stays private. Project permissions stay the same.");
-                    "Allow Ask Geni"
-                }
-                Action::Revoke {} => {
-                    ui.label(format!("Remove access for {phone} on {server}?"));
-                    ui.weak("This also removes access to saved history and To-do checks through Geni. Project permissions and the VPS connection stay the same.");
-                    "Remove access"
-                }
-                Action::ShareHistory {} => {
-                    ui.label(format!(
-                        "Share saved Geni history from {server} with {phone}?"
-                    ));
-                    ui.weak("This phone can read, add to and clear the saved conversation for the selected assistant account.");
-                    "Share history"
-                }
-                Action::HideHistory {} => {
-                    ui.label(format!(
-                        "Stop sharing saved Geni history from {server} with {phone}?"
-                    ));
-                    ui.weak("The phone can still ask questions. Its next conversation stays separate from the saved history.");
-                    "Stop sharing"
-                }
+            let question = Question::new(action, &review, phone, server)?;
+            let apply = format!("{} on {server}", question.apply);
+            let ask = Confirm {
+                title: &question.title,
+                text: question.text,
+                yes: &apply,
+                no: "Cancel",
             };
-            ui.add_space(8.);
-            if press(ui, &format!("{apply} on {server}"), true) {
-                self.saving = true;
-                return Some(link.assistant(Some(Change {
-                    review: review.review.clone(),
-                    action,
-                })));
-            }
-            if press(ui, "Cancel", false) {
-                self.choice = None;
+            match ask.show(ui, DESKTOP, true) {
+                Some(true) => {
+                    self.saving = true;
+                    return Some(link.assistant(Some(Change {
+                        review: review.review,
+                        action,
+                    })));
+                }
+                Some(false) => self.choice = None,
+                None => {}
             }
             return None;
         }
@@ -129,20 +146,10 @@ impl Assistant {
                 Action::ShareHistory {} => "VPS shared saved Geni history with this phone.",
                 Action::HideHistory {} => "VPS stopped sharing saved Geni history with this phone.",
             };
-            ui.colored_label(colors.ok, message);
+            confirmed(ui, message);
         }
-        ui.add_space(8.);
         if review.connection == Connection::Empty {
-            if review.profiles.is_empty() {
-                ui.weak("Set up a signed-in Codex profile or an API model on the VPS. Check any earlier phone permissions there first.");
-            } else {
-                ui.label("Choose an existing Codex sign-in for Geni on this VPS.");
-                for (index, name) in review.profiles.iter().enumerate() {
-                    if press(ui, &format!("Use {name}"), false) {
-                        self.choice = Some(Action::Connect { index: index as u8 });
-                    }
-                }
-            }
+            self.offer_profiles(ui, &review);
         }
         for (action, label) in [
             (Action::Allow {}, "Allow Ask Geni on this phone"),
@@ -150,14 +157,38 @@ impl Assistant {
             (Action::HideHistory {}, "Stop sharing saved Geni history"),
             (Action::Revoke {}, "Remove Ask Geni access"),
         ] {
-            if review.allows(action) && press(ui, label, action == Action::Allow {}) {
+            let style = match action {
+                Action::Allow {} => ButtonStyle::Primary,
+                Action::Revoke {} => ButtonStyle::Danger,
+                _ => ButtonStyle::Secondary,
+            };
+            if review.allows(action) && super::press(ui, label, style, true) {
                 self.choice = Some(action);
             }
         }
-        ui.add_space(8.);
-        if press(ui, "Refresh Geni access", false) {
-            return Some(link.assistant(None));
+        small_button(ui, DESKTOP, "Refresh Geni access", SmallStyle::Quiet, true)
+            .clicked()
+            .then(|| link.assistant(None))
+    }
+
+    /// The signed-in profiles of a server that has no connection for Geni.
+    fn offer_profiles(&mut self, ui: &mut Ui, review: &Review) {
+        if review.profiles.is_empty() {
+            note(
+                ui,
+                "Set up a signed-in Codex profile or an API model on the VPS. Check any earlier phone permissions there first.",
+            );
+            return;
         }
-        None
+        note(ui, "Choose an existing Codex sign-in for Geni on this VPS.");
+        Card::Rows.show(ui, DESKTOP, |ui| {
+            for (index, name) in review.profiles.iter().enumerate() {
+                let label = format!("Use {name}");
+                let row = Item::new(name, "").label(&label).divided(index > 0);
+                if row.show(ui, DESKTOP, true).clicked() {
+                    self.choice = Some(Action::Connect { index: index as u8 });
+                }
+            }
+        });
     }
 }

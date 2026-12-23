@@ -42,6 +42,13 @@ impl Request {
     pub fn len(&self) -> usize {
         self.samples.len()
     }
+    pub fn same(&self, other: &Self) -> bool {
+        self.fingerprint == other.fingerprint && self.template == other.template
+    }
+    pub fn join(&mut self, later: Self) {
+        self.muted |= later.muted;
+        self.samples.join(&later.samples);
+    }
 
     fn resolve(
         &self,

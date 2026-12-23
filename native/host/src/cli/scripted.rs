@@ -47,6 +47,7 @@ pub(crate) struct Program {
 pub(crate) struct Cli {
     pub journal: Journal,
     pub program: Program,
+    pub(super) requests: Arc<super::requests::Requests>,
 }
 
 impl Program {
@@ -124,11 +125,14 @@ impl Cli {
         });
         let session = archive.session.clone();
         let path = root.path().join("7.json");
+        let last = archive.next_review;
+        let requests = Arc::new(super::requests::Requests::new(last, true));
         let journal = Journal {
             since: 0,
             session,
             port,
-            state: Mutex::new(State::new(path, archive)),
+            state: Mutex::new(State::new(path, archive, requests.clone())),
+            _address: None,
         };
         // A turn that Togle never saw is not one that it can stop.
         journal.chat();
@@ -137,7 +141,11 @@ impl Cli {
             stage,
             root,
         };
-        Self { journal, program }
+        Self {
+            journal,
+            program,
+            requests,
+        }
     }
 
     /// Changes what the program does. The host sees it at once.

@@ -5,25 +5,45 @@
 mod contact;
 #[path = "chat/history.rs"]
 mod history;
+#[path = "chat/kept.rs"]
+mod kept;
 #[path = "chat/outbox.rs"]
 mod outbox;
+#[path = "chat/pictures.rs"]
+mod pictures;
+#[path = "chat/queued.rs"]
+mod queued;
 #[path = "chat/submit.rs"]
 mod submit;
 #[path = "chat/view.rs"]
 mod view;
-pub(super) use self::{contact::Contact, history::History, outbox::Outbox};
+pub(super) use self::{
+    contact::{Contact, is_offline},
+    history::History,
+    kept::Kept,
+    outbox::Outbox,
+    pictures::Pictures,
+    queued::{Queue, queued_card},
+};
 use super::{
-    Operation, Phone, Project, agents, attachment, chat_draft, session_bar::SessionBar, task_list,
-    task_review::ReviewPane,
+    DeviceChat, DeviceTask, Operation, Phone, Project, agents, attachment, chat_draft,
+    session_bar::SessionBar, task_list, task_review::ReviewPane,
 };
 use eframe::egui::{self, Context, Ui};
-use std::time::{Duration, Instant};
-use togle_native_terminal::ui::{
-    BarTone, CLI_PERMISSIONS, Density, PHONE_PERMISSIONS, STOPPED_PERMISSIONS, SessionStatus,
-    YoloControl, YoloMode, bar_button, bar_button_width,
-    thread::{BarAction, at_row_end},
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
 };
-use view::{ChatPane, Image, Upload};
+use togle_native_reach::{DeviceAction, UsageLimit, YoloToken};
+use togle_native_terminal::ui::{
+    BarTone, CLI_PERMISSIONS, Density, SessionStatus, YoloControl, YoloMode, bar_button,
+    bar_button_width, dialog,
+    page::{ButtonStyle, Words, button},
+    provider_for,
+    roster::DeviceLink,
+    thread::{AccountLimit, BarAction, SessionFacts, SessionReadings, at_row_end},
+};
+use view::{ChatPane, Event, Image, Upload};
 pub(super) use view::{Host, unread};
 
 const TOUCH: Density = Density::Touch;
@@ -31,6 +51,41 @@ const TOUCH: Density = Density::Touch;
 const OPENS: Duration = Duration::from_secs(10);
 
 impl Phone {
+    /// Opens a conversation with what this phone read last. The next report
+    /// of its computer takes the place of that.
+    pub(super) fn open_conversation(&mut self, host: &str, task: &str) {
+        if self.contact.is_with(host, task) {
+            return;
+        }
+        if self.contact.is_open() {
+            self.leave_chat();
+        }
+        self.contact.with(host, task);
+        if let Some((mut chat, history)) = self.agents.kept.take(host, task) {
+            if let Some(row) = self.agents.session(host, task) {
+                chat.follow_session(row);
+            }
+            self.chat = Some(chat);
+            self.history = history;
+            self.contact.remembered();
+        }
+        match self.agents.link(host, Instant::now()) {
+            DeviceLink::Offline => self.contact.away(),
+            DeviceLink::Update => self.contact.outdated(),
+            DeviceLink::Online | DeviceLink::Connecting => {}
+        }
+        self.needs_refresh = true;
+        self.last_chat_check = None;
+    }
+
+    /// Its computer does not share the open conversation any more.
+    pub(super) fn chat_unshared(&mut self) {
+        self.last_chat_check = Some(Instant::now());
+        self.contact.unshared();
+        self.chat = None;
+        self.history = History::default();
+    }
+
     pub(super) fn leave_chat(&mut self) {
         self.open_after_chat = None;
         if let Some((host, task)) = self.contact.of() {
@@ -43,8 +98,12 @@ impl Phone {
             self.checkpoint_drafts();
         }
         self.picture = None;
-        self.chat = None;
-        self.history = History::default();
+        self.pictures.leave();
+        self.signing = None;
+        let history = std::mem::take(&mut self.history);
+        if let Some((chat, (host, _))) = self.chat.take().zip(self.contact.of()) {
+            self.agents.kept.keep(host.to_owned(), chat, history);
+        }
         self.contact = Contact::default();
         self.view_request = None;
     }
@@ -59,79 +118,116 @@ impl Phone {
         let chat = self.chat.as_ref();
         let row = self.tasks.iter().find(|row| row.key == task).cloned();
         let row = row.as_ref();
+        let action = row.and_then(|row| {
+            task_list::session_action(ui.ctx(), self.personal_tasks.as_ref(), &host, row)
+        });
+        let linked = action == Some(task_list::SessionAction::Open);
+        let label =
+            linked.then(|| task_list::link_label(self.personal_tasks.as_ref(), &host, &task));
         let bar = SessionBar {
             host: self.agents.host(&host),
             task: row,
+            linked: label.as_deref(),
         };
-        let status = if self.contact.is_offline() {
-            SessionStatus::Offline
+        // The row follows the open conversation.
+        let standing = row.map(DeviceTask::standing);
+        let (status, says) = if self.contact.is_offline() || self.contact.is_outdated() {
+            (SessionStatus::Offline, None)
+        } else if let Some(standing) = &standing {
+            let status = SessionStatus::from_report(standing.state, false);
+            (status, standing.says.as_deref())
         } else {
             let state = chat.and_then(|chat| chat.state.as_deref());
-            let state = state.or(row.map(|row| row.state.as_str()));
-            let asks = chat.and_then(|chat| chat.pending.as_ref());
-            let asks = asks.or(row.map(|row| &row.pending));
-            let asks = asks.is_some_and(|asks| !asks.is_empty());
-            SessionStatus::from_report(state.unwrap_or_default(), asks)
+            (
+                SessionStatus::from_report(state.unwrap_or_default(), false),
+                None,
+            )
         };
         let back = if matches!(self.project, Some(Project::Tasks)) {
             "Back to Tasks"
         } else {
             "Back to Agents"
         };
+        let reachable = self.contact.is_reachable();
         let mut terminal = false;
+        let mut yolo = None;
+        let presses = self.outbox.of(&host, &task);
         let pressed = bar.show(ui, back, true, |ui| {
-            status.pill(ui, TOUCH);
+            match says {
+                Some(says) => status.pill_saying(ui, TOUCH, says),
+                None => status.pill(ui, TOUCH),
+            }
             let Some(row) = row else {
                 return;
             };
-            let why = if row.state == "ended" || row.is_saved() {
-                STOPPED_PERMISSIONS
-            } else if row.native_panes.is_some() || row.elsewhere {
-                CLI_PERMISSIONS
-            } else if row.remote_terminal {
-                "Open the agent terminal to review permission controls."
-            } else {
-                PHONE_PERMISSIONS
+            let control = permissions(row, bar.host.name, reachable && chat.is_some());
+            let mode = YoloMode {
+                enabled: row.yolo.is_some_and(|yolo| yolo.enabled),
+                control: control.as_ref().copied().map_err(|why| why.as_ref()),
             };
-            let mode = YoloMode::unavailable(why);
+            let changes = presses.yolo().is_some();
+            let switch = if changes { "Updating…" } else { mode.label() };
             let open = "Open terminal";
             const GAP: f32 = 7.;
-            let mut width = bar_button_width(ui, mode.label());
-            if row.remote_terminal {
+            let mut width = bar_button_width(ui, switch);
+            let opens = row.remote_terminal && reachable;
+            if opens {
                 width += GAP + bar_button_width(ui, open);
             }
             at_row_end(ui, width);
             ui.spacing_mut().item_spacing.x = GAP;
-            let id = egui::Id::new(("chat-yolo", &host, &task));
-            let kept = ui.data(|data| data.get_temp::<YoloControl<()>>(id));
-            let mut yolo = kept.unwrap_or_default();
-            let session = format!("{} · {}", bar.host.title(row), bar.host.name);
-            yolo.show(ui, TOUCH, mode, &session);
-            ui.data_mut(|data| data.insert_temp(id, yolo));
-            terminal = row.remote_terminal && bar_button(ui, open, BarTone::Link, true).clicked();
+            if changes {
+                bar_button(ui, switch, BarTone::Plain, false);
+            } else {
+                let id = egui::Id::new(("chat-yolo", &host, &task));
+                let kept = ui.data(|data| data.get_temp::<YoloControl<YoloToken>>(id));
+                let mut control = kept.unwrap_or_default();
+                let session = format!("{} · {}", bar.host.title(row), bar.host.name);
+                yolo = control.show(ui, TOUCH, mode, &session);
+                ui.data_mut(|data| data.insert_temp(id, control));
+            }
+            terminal = opens && bar_button(ui, open, BarTone::Link, true).clicked();
         });
         let sheet = egui::Id::new(("chat-details", &host, &task));
         let mut details = ui
             .data(|data| data.get_temp::<bool>(sheet))
             .unwrap_or_default();
         details |= pressed == Some(BarAction::Details);
-        let mut linked = None;
+        let ready = self.pending.is_none() || self.refresh_in_background;
+        let mut linked = action.filter(|_| ready && pressed == Some(BarAction::Task));
         if details {
-            let action = row.and_then(|row| {
-                task_list::session_action(ui.ctx(), self.personal_tasks.as_ref(), &host, row)
-            });
-            let ready = self.pending.is_none() || self.refresh_in_background;
-            let closed = bar.sheet(ui, |ui| {
+            let away = Host::of(&self.devices, &self.agents, &host).silence(&self.contact);
+            let facts = SessionFacts {
+                model: chat.and_then(|chat| chat.model.as_deref()),
+                updated: row.map(|row| row.updated_at),
+                away: away.as_deref(),
+                usage: chat.map(|chat| self.readings(&host, row, chat)),
+            };
+            let closed = bar.sheet(ui, &facts, |ui| {
                 linked = action.filter(|action| action.button(ui, ready));
                 linked.is_some()
             });
             details = !closed;
+        }
+        if let Some(problem) = presses.yolo_trouble() {
+            let id = egui::Id::new("chat-yolo-problem");
+            let shown = dialog(ui.ctx(), id, TOUCH, |ui| {
+                Words::Problem.show(ui, TOUCH, problem);
+                button(ui, TOUCH, "Done", ButtonStyle::Link, true).clicked()
+            });
+            if shown.inner || shown.should_close() {
+                self.outbox.calm();
+            }
         }
         let leaves = pressed == Some(BarAction::Back);
         ui.data_mut(|data| data.insert_temp(sheet, details && !leaves));
         if leaves {
             self.leave_chat();
             return;
+        }
+        if let Some((token, enabled)) = yolo {
+            let action = DeviceAction::Yolo { enabled, token };
+            self.chat_pressed(ui.ctx(), frame, Event::Act(action), false);
         }
         if let Some((action, row)) = linked.zip(row) {
             self.session_task(ui.ctx(), host, row.clone(), action);
@@ -143,6 +239,36 @@ impl Phone {
         }
         if !self.open_waiting_terminal(ui.ctx()) {
             self.conversation(ui, frame, None);
+        }
+    }
+
+    /// What this session and its account used, as far as its computer says.
+    fn readings<'a>(
+        &'a self,
+        host: &str,
+        row: Option<&DeviceTask>,
+        chat: &'a DeviceChat,
+    ) -> SessionReadings<'a> {
+        let usage = chat.usage.as_ref();
+        let report = self.agents.last_report(host);
+        let shared = report.is_none_or(|report| report.shares_limits());
+        let limit = |limit: &'a UsageLimit| AccountLimit {
+            label: Cow::Borrowed(&limit.label),
+            used: limit.used_percent,
+            resets_at: limit.resets_at,
+        };
+        let limits = usage.filter(|_| shared).map(|usage| usage.limits.iter());
+        let mut limits: Vec<_> = limits.into_iter().flatten().map(limit).collect();
+        if limits.is_empty()
+            && let Some(row) = row
+            && let Some(provider) = provider_for(&row.agent)
+            && let Some(usage) = report.and_then(|report| report.agent_usage.as_ref())
+        {
+            limits = AccountLimit::of(usage, provider, row.profile_label.as_deref());
+        }
+        SessionReadings {
+            session: usage.map_or(&[], |usage| &usage.readings),
+            limits,
         }
     }
 
@@ -182,7 +308,17 @@ impl Phone {
         let Some((host, task)) = open.map(|(host, task)| (host.to_owned(), task.to_owned())) else {
             return;
         };
-        let Some(chat) = &self.chat else {
+        let row = self.tasks.iter().find(|row| row.key == task);
+        // Someone can leave a reply for a computer that is away, though this
+        // phone has nothing of the conversation.
+        let away = self.contact.is_offline() || self.contact.is_outdated();
+        let away = away && self.chat.is_none();
+        let empty = row.filter(|row| away && row.can_read).map(|row| {
+            let mut chat = DeviceChat::unread(&task);
+            chat.follow_session(row);
+            chat
+        });
+        let Some(chat) = self.chat.as_ref().or(empty.as_ref()) else {
             if unread(
                 ui,
                 Host::of(&self.devices, &self.agents, &host),
@@ -197,7 +333,6 @@ impl Phone {
             return;
         };
         let key = chat.draft_key();
-        let row = self.tasks.iter().find(|row| row.key == task);
         let pictures = self.picture_drafts.as_ref();
         let picture = pictures.and_then(|pictures| pictures.get(&host, &key));
         let pane = ChatPane {
@@ -211,11 +346,16 @@ impl Phone {
             dismissed: &self.dismissed,
             presses: self.outbox.of(&host, &task),
             contact: &self.contact,
+            pictures: &self.pictures,
+            signing: self.signing.as_deref(),
             image: picture.map(|picture| Image {
                 name: &picture.name,
                 upload: upload(picture, self.picture_upload.as_ref()),
             }),
             can_attach: pictures.is_some() && self.picker.is_none(),
+            may_queue: self.may_queue(&host, &task),
+            went_out: self.queue.says_sent(&host, &key),
+            queue_problem: self.queue.problem(),
         };
         let draft = chat_draft::open(&mut self.drafts, &host, &key);
         let shown = pane.show(ui, draft, review.as_deref_mut());
@@ -244,12 +384,42 @@ impl Phone {
         let since = self.last_chat_check.map(|last| last.elapsed());
         let left = pause.saturating_sub(since.unwrap_or(pause));
         let touched = ctx.input(|input| input.pointer.any_down() || input.pointer.any_released());
-        if self.pending.is_none() && self.resume_view.is_none() && left.is_zero() && !touched {
-            self.last_chat_check = Some(Instant::now());
-            self.run_quietly(Operation::Chat(host.to_owned(), task.to_owned()));
+        if self.pending.is_none() && self.resume_view.is_none() && !touched {
+            if self.outbox.of(host, task).yolo() == Some(true) {
+                // The computer took it. Its list shows how YOLO stands now.
+                self.refresh_agent_report(host.to_owned());
+            } else if left.is_zero() {
+                self.last_chat_check = Some(Instant::now());
+                self.run_quietly(Operation::Chat(host.to_owned(), task.to_owned()));
+            } else if self.contact.is_reachable()
+                && let Some(request) = self.pictures.next()
+            {
+                self.run_quietly(Operation::Picture(request));
+            }
         }
         ctx.request_repaint_after(left.max(Duration::from_millis(250)));
     }
+}
+
+/// What this phone can change about the permissions of an agent, or what
+/// someone has to do first. `reads` says that its computer answers.
+fn permissions(row: &DeviceTask, host: &str, reads: bool) -> Result<YoloToken, Cow<'static, str>> {
+    if row.elsewhere {
+        return Err(CLI_PERMISSIONS.into());
+    }
+    if !reads {
+        return Err(format!("Reconnect to {host} first.").into());
+    }
+    if !row.mine {
+        return Err(format!("Continue this session on {host} first.").into());
+    }
+    if let Some(token) = row.yolo.and_then(|yolo| yolo.token) {
+        return Ok(token);
+    }
+    if row.native_panes.is_some() {
+        return Err(CLI_PERMISSIONS.into());
+    }
+    Err(format!("On the managing computer, open Settings → Devices. Select this phone and {host}, then allow Terminal and YOLO for the project folder.").into())
 }
 
 /// How far the picture of a reply got.
@@ -262,5 +432,37 @@ fn upload(picture: &attachment::Attachment, attempt: Option<&attachment::Attempt
         Some(_) => Upload::Running,
         None if pending.acknowledged => Upload::Queued,
         None => Upload::Unconfirmed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn row(extra: Value) -> DeviceTask {
+        let mut row = json!({"key": "7", "title": "CLI", "folder": "", "state": "idle",
+            "mine": true});
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        serde_json::from_value(row).unwrap()
+    }
+
+    #[test]
+    fn yolo_says_what_stands_in_its_way() {
+        let token = "a".repeat(43);
+        let ready = json!({"yolo": {"enabled": false, "token": token}});
+        assert_eq!(permissions(&row(ready.clone()), "PC", true), Ok([b'a'; 43]));
+        let refused = |extra: Value, reads| {
+            let refused = permissions(&row(extra), "PC", reads).unwrap_err();
+            refused.into_owned()
+        };
+        assert_eq!(refused(ready, false), "Reconnect to PC first.");
+        let saved = "Continue this session on PC first.";
+        assert_eq!(refused(json!({"mine": false}), true), saved);
+        assert_eq!(refused(json!({"nativePanes": []}), true), CLI_PERMISSIONS);
+        let outside = json!({"mine": false, "nativeElsewhere": true});
+        assert_eq!(refused(outside, true), CLI_PERMISSIONS);
+        assert!(refused(json!({}), true).contains("Select this phone and PC"));
     }
 }

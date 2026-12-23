@@ -6,10 +6,16 @@ use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_session::{Action, Reply, Session, UpdateTerminal};
 
+#[path = "session/agent_programs.rs"]
+mod agent_programs;
 #[path = "session/codex_terminal.rs"]
 mod codex_terminal;
+#[path = "session/found.rs"]
+mod found;
 #[path = "session/hand_back.rs"]
 mod hand_back;
+#[path = "session/togle_command.rs"]
+mod togle_command;
 
 struct Running(Child);
 
@@ -58,6 +64,29 @@ fn list(client: &mut Client) -> Vec<Session> {
     }
 }
 
+/// The host program. It leaves the agents and projects of the person who runs
+/// this test alone, also when a terminal of Togle runs it.
+fn fixture_host() -> Command {
+    let mut host = Command::new(env!("CARGO_BIN_EXE_togle-native-host"));
+    host.env("TOGLE_NATIVE_FIND_AGENTS", "0")
+        .env("TOGLE_NATIVE_SHARE_ALL", "0");
+    host
+}
+
+/// A program that stands for Claude Code, Codex and Hermes.
+fn test_agent(dir: &Path) -> PathBuf {
+    let agent = dir.join(format!("test-agent{}", std::env::consts::EXE_SUFFIX));
+    let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg("--edition=2024")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/terminal-agent.rs"))
+        .arg("-o")
+        .arg(&agent)
+        .status()
+        .unwrap();
+    assert!(build.success());
+    agent
+}
+
 #[test]
 fn copied_one_shot_schedules_with_no_future_occurrence_need_review() -> anyhow::Result<()> {
     use chrono::DateTime;
@@ -69,7 +98,6 @@ fn copied_one_shot_schedules_with_no_future_occurrence_need_review() -> anyhow::
 
     let dir = tempfile::tempdir()?;
     let endpoint = endpoint(dir.path());
-    let binary = Path::new(env!("CARGO_BIN_EXE_togle-native-host"));
     let profiles = dir.path().join("profiles.json");
     fs::write(
         &profiles,
@@ -100,7 +128,7 @@ fn copied_one_shot_schedules_with_no_future_occurrence_need_review() -> anyhow::
     )?;
 
     let call = |action: &str, path: &Path, arg: Option<&str>| -> anyhow::Result<Value> {
-        let output = Command::new(binary)
+        let output = fixture_host()
             .arg(&endpoint)
             .arg(action)
             .arg(path)
@@ -146,18 +174,9 @@ fn provider_clis_open_in_real_terminals_and_keep_profiles_separate() -> anyhow::
     let root = dir.path().join("data");
     std::fs::create_dir(&folder)?;
     let endpoint = endpoint(dir.path());
-    let exe = dir
-        .path()
-        .join(format!("test-agent{}", std::env::consts::EXE_SUFFIX));
-    let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .arg("--edition=2024")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/terminal-agent.rs"))
-        .arg("-o")
-        .arg(&exe)
-        .status()?;
-    assert!(build.success());
+    let exe = test_agent(dir.path());
     let start = || -> io::Result<Running> {
-        let mut host = Command::new(env!("CARGO_BIN_EXE_togle-native-host"));
+        let mut host = fixture_host();
         for provider in Provider::ALL {
             host.env(
                 format!("TOGLE_NATIVE_{}", provider.key().to_ascii_uppercase()),
@@ -335,7 +354,8 @@ fn provider_clis_open_in_real_terminals_and_keep_profiles_separate() -> anyhow::
                 client.call(Action::Screen {
                     session: id,
                     revision: None,
-                    history_rows: 0
+                    history_rows: 0,
+                    packed: false,
                 })?,
                 Reply::Screen(_)
             );
@@ -663,7 +683,7 @@ fn host_versions_are_checked_before_decoding_or_dispatching_actions() -> anyhow:
     let dir = tempfile::tempdir()?;
     let endpoint = endpoint(dir.path());
     let mut host = Running(
-        Command::new(env!("CARGO_BIN_EXE_togle-native-host"))
+        fixture_host()
             .arg(&endpoint)
             .arg("serve")
             .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("data"))
@@ -811,7 +831,15 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 geni_goals: false,
                 geni_checks: false,
                 geni_workspace: false,
+                geni_work: false,
+                geni_setup: 0,
                 chat_quotes: false,
+                agent_directory: false,
+                agent_start: false,
+                saved_calls: false,
+                meeting_planner: false,
+                voice: false,
+                take_over: true,
             },
         )
         .unwrap();
@@ -840,7 +868,7 @@ fn update_review_closes_only_the_confirmed_terminal_and_respects_input_ownership
     let dir = tempfile::tempdir()?;
     let endpoint = endpoint(dir.path());
     let mut host = Running(
-        Command::new(env!("CARGO_BIN_EXE_togle-native-host"))
+        fixture_host()
             .arg(&endpoint)
             .arg("serve")
             .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("data"))
@@ -1007,7 +1035,7 @@ fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyh
     fs::write(&rollout, &original)?;
     let binary = env!("CARGO_BIN_EXE_togle-native-host");
     let call = || {
-        let mut command = Command::new(binary);
+        let mut command = fixture_host();
         command
             .arg(&endpoint)
             .env("TOGLE_NATIVE_DEV_DATA", &data)
@@ -1116,7 +1144,7 @@ fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyh
         assert!(old_host.0.wait()?.success());
         assert_eq!(fs::read(checkpoint)?, staged);
     }
-    codex_terminal::check(call(), &endpoint, &data, &home, id, thread)?;
+    codex_terminal::check(&endpoint, &data, &home, id, thread)?;
     Ok(())
 }
 
@@ -1126,11 +1154,10 @@ fn headless_geni_key_stays_sealed_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = endpoint(dir.path());
     let data = dir.path().join("data");
-    let binary = env!("CARGO_BIN_EXE_togle-native-host");
     let connect = || until(|| Client::connect(&endpoint).ok());
     let start = || {
         Running(
-            Command::new(binary)
+            fixture_host()
                 .arg(&endpoint)
                 .arg("serve")
                 .env("TOGLE_NATIVE_DEV_DATA", &data)
@@ -1151,7 +1178,7 @@ fn headless_geni_key_stays_sealed_across_restart() {
         })
         .unwrap();
     assert!(matches!(reply, Reply::GeniConnection(data) if data.connected()));
-    let sealed = std::fs::read(data.join("reach-geni-connection.sealed")).unwrap();
+    let sealed = std::fs::read(data.join("geni-connections.sealed")).unwrap();
     assert!(
         !sealed
             .windows(sentinel.len())
@@ -1172,8 +1199,7 @@ fn headless_geni_key_stays_sealed_across_restart() {
 fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = endpoint(dir.path());
-    let binary = Path::new(env!("CARGO_BIN_EXE_togle-native-host"));
-    let parent = Command::new(binary)
+    let parent = fixture_host()
         .arg(&endpoint)
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
@@ -1185,7 +1211,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
     let mut host = Running(parent);
     let mut new_client = || Client::connect(&endpoint).ok();
     let mut observer = until(&mut new_client);
-    let duplicate = Command::new(binary)
+    let duplicate = fixture_host()
         .arg(endpoint.with_extension("duplicate"))
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
@@ -1341,6 +1367,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                     session: id,
                     revision: None,
                     history_rows: 0,
+                    packed: false,
                 })
                 .unwrap();
             let Reply::Screen(screen) = reply else {
@@ -1358,7 +1385,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                 .then_some(screen)
         });
         assert!(matches!(
-            screen_client.call(Action::Screen { session: id, revision: Some(screen.revision), history_rows: 0 }).unwrap(),
+            screen_client.call(Action::Screen { session: id, revision: Some(screen.revision), history_rows: 0, packed: false }).unwrap(),
             Reply::Screen(screen) if screen.frame.is_none() && screen.exit_code.is_none()
         ));
         let Reply::Screen(history) = screen_client
@@ -1366,6 +1393,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                 session: id,
                 revision: None,
                 history_rows: 20,
+                packed: false,
             })
             .unwrap()
         else {
@@ -1373,18 +1401,20 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         };
         assert_eq!(history.history_rows, 20);
         assert!(history.frame.unwrap().cursor.is_none());
-        let Reply::Screen(latest) = restored
+        let Reply::Screen(mut latest) = restored
             .call(Action::Screen {
                 session: id,
                 revision: None,
                 history_rows: 0,
+                packed: true,
             })
             .unwrap()
         else {
             panic!("Missing live viewport")
         };
         assert_eq!(latest.history_rows, 0);
-        assert!(latest.frame.unwrap().cursor.is_some());
+        assert!(latest.frame.is_none() && latest.view.is_some());
+        assert!(latest.picture().unwrap().unwrap().cursor.is_some());
     }
     let split = match restored.call(Action::OpenShell { parent: id }).unwrap() {
         Reply::Started(split) => split,
@@ -1472,7 +1502,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
             })
             .is_err()
     );
-    let replacement = Command::new(binary)
+    let replacement = fixture_host()
         .arg(&endpoint)
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))

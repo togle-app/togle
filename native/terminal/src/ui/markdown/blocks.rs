@@ -13,10 +13,11 @@ use crate::{
     },
 };
 use egui::{
-    Align, CornerRadius, FontId, Frame, Label, Margin, Rect, RichText, ScrollArea, Sense, Shape,
-    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, text::LayoutJob, vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Label, Margin, Rect, RichText, ScrollArea, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, text::LayoutJob, vec2,
 };
 use pulldown_cmark::{Alignment, HeadingLevel};
+use togle_session::calls::notes::SectionKind;
 
 #[derive(Clone, Copy)]
 pub(super) struct Page {
@@ -24,6 +25,8 @@ pub(super) struct Page {
     /// Quoted words use the muted ink.
     quoted: bool,
     depth: usize,
+    /// The next words belong to a to-do, which starts with its owner.
+    owner: bool,
 }
 
 struct Columns {
@@ -55,6 +58,7 @@ impl Page {
             prose,
             quoted: false,
             depth: 0,
+            owner: false,
         }
     }
 
@@ -65,7 +69,9 @@ impl Page {
     /// The space above and below a block.
     fn margins(self, block: &Block) -> (f32, f32) {
         match block {
-            Block::Text(_) if self.prose.talks() => (0., 8.),
+            Block::Heading(..) if self.prose == Prose::Brief => (20., 8.),
+            Block::Heading(..) if self.section().is_some() => (10., 4.),
+            Block::Text(_) if self.prose.talks() || self.prose == Prose::Brief => (0., 8.),
             Block::Text(_) | Block::List { .. } => (0., 6.),
             Block::Heading(level, _) if self.prose == Prose::Panel && title(*level) => (9., 4.),
             Block::Heading(..) => (12., 5.),
@@ -96,7 +102,11 @@ impl Page {
             if let Some(above) = above.replace(block) {
                 ui.add_space(self.between(above, block));
             }
-            ui.push_id(index, |ui| self.block(ui, block));
+            let page = Self {
+                owner: self.owner && index == 0,
+                ..self
+            };
+            ui.push_id(index, |ui| page.block(ui, block));
         }
     }
 
@@ -139,9 +149,20 @@ impl Page {
         }
     }
 
+    /// The kind of the notes' section that this belongs to.
+    fn section(self) -> Option<SectionKind> {
+        match self.prose {
+            Prose::Section(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
     fn words<'a>(self, ui: &Ui, text: &'a Inline, heading: Option<HeadingLevel>) -> Words<'a> {
         let (size, line) = match (self.prose, heading) {
             (prose, None) => (prose.size(), prose.line()),
+            (Prose::Brief, Some(level)) if title(level) => (18., 24.3),
+            (Prose::Brief, Some(_)) => (15., 21.),
+            (Prose::Section(_), Some(_)) => (12., 16.8),
             (Prose::Phone, Some(_)) => (16., Prose::Phone.line()),
             (Prose::Panel, Some(level)) if title(level) => (14., 19.6),
             (prose, Some(HeadingLevel::H1)) if prose.talks() => (15.12, 21.2),
@@ -164,7 +185,8 @@ impl Page {
             size,
             line,
             strong,
-            ink: if self.quoted {
+            owner: self.owner,
+            ink: if self.quoted || (strong && self.section().is_some() && size < 13.) {
                 colors.muted
             } else {
                 colors.ink
@@ -190,8 +212,10 @@ impl Page {
 
     fn list(self, ui: &mut Ui, start: Option<u64>, items: &[Item]) {
         let colors = palette(ui.visuals());
+        let section = self.section();
         let page = Self {
             depth: self.depth + 1,
+            owner: section == Some(SectionKind::Todo),
             ..self
         };
         let font = FontId::proportional(self.prose.size());
@@ -199,10 +223,18 @@ impl Page {
             |index: usize| start.map(|first| format!("{}.", first.saturating_add(index as u64)));
         // Where a browser puts the marks.
         let dot = if self.touch() { 9. } else { 13.5 };
-        let (indent, gap) = self.indent(ui, start, items.len());
+        let (mut indent, gap) = self.indent(ui, start, items.len());
+        let checks = items.iter().any(|item| item.done.is_some());
+        if section.is_some() {
+            indent = match (start, checks) {
+                (Some(_), _) => 24.,
+                (None, true) => 22.,
+                (None, false) => 16.,
+            };
+        }
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
-                ui.add_space(4.);
+                ui.add_space(if section.is_some() { 7. } else { 4. });
             }
             let top = ui.cursor().min;
             let body = Rect::from_min_max(top + vec2(indent, 0.), ui.max_rect().max);
@@ -228,6 +260,9 @@ impl Page {
                     };
                     WidgetInfo::selected(WidgetType::Checkbox, false, done, label)
                 });
+            } else if let Some(kind) = section {
+                let number = start.map(|first| first.saturating_add(index as u64));
+                mark(ui, line - vec2(indent, 0.), kind, number);
             } else if let Some(number) = number(index) {
                 let text = ui
                     .painter()
@@ -559,6 +594,33 @@ impl Page {
 /// The two levels that a reply uses for its main headings.
 fn title(level: HeadingLevel) -> bool {
     matches!(level, HeadingLevel::H1 | HeadingLevel::H2)
+}
+
+/// The color of a section of the notes, and a soft one behind its signs.
+pub(crate) fn section_colors(ui: &Ui, kind: SectionKind) -> (Color32, Color32) {
+    let colors = palette(ui.visuals());
+    match kind {
+        SectionKind::Marked => (colors.wait, colors.wait_soft),
+        SectionKind::Decided => (colors.ok, colors.ok_soft),
+        SectionKind::Todo => (colors.accent, colors.accent_soft),
+        SectionKind::Open | SectionKind::Topic => (colors.muted, colors.raised),
+    }
+}
+
+/// The dot or the number of one point, in the color of its section. `at` is the left end of its first line.
+fn mark(ui: &Ui, at: egui::Pos2, kind: SectionKind, number: Option<u64>) {
+    let (ink, soft) = section_colors(ui, kind);
+    let Some(number) = number else {
+        let dot = ink.gamma_multiply(0.85);
+        ui.painter().circle_filled(at + vec2(6., 0.), 3., dot);
+        return;
+    };
+    let center = at + vec2(8.5, 0.);
+    ui.painter().circle_filled(center, 8.5, soft);
+    let center_text = egui::Align2::CENTER_CENTER;
+    let font = semibold(10.);
+    ui.painter()
+        .text(center, center_text, number.to_string(), font, ink);
 }
 
 fn checkbox(ui: &Ui, rect: Rect, done: bool) {

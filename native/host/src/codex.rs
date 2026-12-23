@@ -4,8 +4,10 @@ use control_socket::ControlSocket;
 #[cfg(feature = "reach-setup")]
 pub(crate) mod device_login;
 #[cfg(feature = "geni-api")]
-mod geni;
+pub(crate) mod geni;
 #[cfg(feature = "geni-api")]
+#[cfg(feature = "geni-api")]
+pub(crate) use geni::GeniProfile;
 pub(crate) use geni::allowance::{Allowance, Reading as AllowanceRead, allowance_key};
 pub(crate) mod images;
 pub(crate) mod legacy;

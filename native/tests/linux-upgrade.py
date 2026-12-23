@@ -34,6 +34,10 @@ def main():
     for path in (unit_path, data_path, state_path):
         if path.exists() or path.is_symlink():
             raise RuntimeError(f"The fixture path {path} already exists")
+    # The service runs with the real home folder. Keep the person's own agents
+    # and projects out of it.
+    state_path.mkdir(mode=0o700, parents=True)
+    (state_path / "reach.env").write_text("TOGLE_NATIVE_FIND_AGENTS=0\nTOGLE_NATIVE_SHARE_ALL=0\n")
 
     def command(*argv, **kwargs):
         return subprocess.run(argv, env=env, text=True, **kwargs)

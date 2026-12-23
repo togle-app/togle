@@ -81,8 +81,9 @@ use togle_native_terminal::agent_setup::{
     AgentSetup, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup,
 };
 use togle_native_terminal::ui::{
-    Answer as Pressed, Answers, Density, dialog,
+    Answer as Pressed, Answers, Density, Edges, dialog,
     page::{ButtonStyle, Words},
+    set_edges,
     thread::thread_page,
 };
 use togle_session::DeviceMeetingResult;
@@ -241,7 +242,7 @@ enum Update {
     Chat(String, Box<DeviceChat>),
     EarlierChat(String, Box<DeviceChat>),
     ChatUnshared(String, String),
-    Picture(picture::Request, Option<egui::ColorImage>),
+    Picture(picture::Request, Option<picture::Picked>),
     PictureSent(attachment::Attempt, PictureSubmission),
     /// The computer answered a press, with its reason when it said no.
     Acted(Option<String>),
@@ -287,6 +288,8 @@ pub struct Phone {
     resume_view: Option<ResumeView>,
     store: PathBuf,
     pending: Option<Receiver<Answer>>,
+    /// The device that the running request goes to.
+    asked: Option<String>,
     pairing: Option<pairing::Attempt>,
     refresh_in_background: bool,
     last_chat_check: Option<Instant>,
@@ -318,7 +321,13 @@ pub struct Phone {
     history: chat::History,
     contact: Contact,
     outbox: chat::Outbox,
+    /// Replies that wait on this phone for their computers.
+    queue: chat::Queue,
     picture: Option<picture::Viewer>,
+    /// The small pictures of the open conversation.
+    pictures: chat::Pictures,
+    /// The request whose app someone opened to sign in.
+    signing: Option<String>,
     picture_drafts: Option<attachment::Drafts>,
     picker: Option<attachment::Picker>,
     #[cfg(target_os = "android")]
@@ -394,6 +403,7 @@ impl Phone {
             resume_view: None,
             store,
             pending: None,
+            asked: None,
             pairing: None,
             refresh_in_background: false,
             last_chat_check: None,
@@ -424,7 +434,10 @@ impl Phone {
             history: Default::default(),
             contact: Default::default(),
             outbox: Default::default(),
+            queue: Default::default(),
             picture: None,
+            pictures: Default::default(),
+            signing: None,
             picture_drafts: None,
             picker: None,
             #[cfg(target_os = "android")]
@@ -475,7 +488,7 @@ impl Phone {
             self.inbox.close();
             self.meetings = Default::default();
             self.task_feeds.reset();
-            self.agents.clear_reports();
+            self.agents.ask_again();
             if let Some(navigation) = self.navigation.as_mut() {
                 navigation.clear_pending();
             }
@@ -513,11 +526,10 @@ impl Phone {
                 if self.drafts_changed.is_some() {
                     self.checkpoint_drafts();
                 }
-                self.chat = None;
-                self.history = Default::default();
-                self.contact = Default::default();
+                // Someone reads on where they were, and the page asks for what
+                // changed since then.
+                self.contact.remembered();
                 self.project = None;
-                self.tasks.clear();
                 self.services = Default::default();
                 self.agent_setup_allowed = false;
             }
@@ -566,6 +578,30 @@ impl Phone {
             ));
         }
         self.terminal_visible = true;
+    }
+}
+
+impl Phone {
+    /// What the phone's own bars cover of the place that egui draws in.
+    fn edges(&self, ctx: &egui::Context, typing: bool) -> Edges {
+        #[cfg(target_os = "android")]
+        let (top, bottom) = {
+            let pixels = ctx.pixels_per_point();
+            let top = self.android.content_rect().top as f32 / pixels;
+            let keys = navigation::android_bottom_inset(&self.android) / pixels;
+            (top.max(24.0), if typing { 0.0 } else { keys })
+        };
+        // egui leaves out the safe area of an iPhone as soon as it knows it.
+        #[cfg(target_os = "ios")]
+        let (top, bottom) = {
+            let known = ctx.content_rect().top() > ctx.viewport_rect().top();
+            (if known { 0.0 } else { 54.0 }, 0.0)
+        };
+        Edges {
+            top,
+            bottom,
+            typing,
+        }
     }
 }
 
@@ -621,6 +657,9 @@ impl eframe::App for Phone {
         }
         self.poll(ctx);
         self.next_request();
+        if active {
+            self.send_waiting(ctx);
+        }
         self.start_invitation();
         if !self.contact.is_open() || self.terminal_visible {
             self.open_after_chat = None;
@@ -637,9 +676,15 @@ impl eframe::App for Phone {
                 self.open_phone_tasks()
             }
             Some(ResumeView::Project(page)) => self.open_services(page, true),
-            Some(view) => {
+            Some(view @ ResumeView::Terminal { .. }) => {
                 if let Some(host) = self.active.clone() {
                     self.run(Operation::Resume(host, view));
+                }
+            }
+            // The page shows what this phone kept, and stays usable.
+            Some(view) => {
+                if let Some(host) = self.active.clone() {
+                    self.run_quietly(Operation::Resume(host, view));
                 }
             }
             _ => {}
@@ -654,6 +699,8 @@ impl eframe::App for Phone {
         let typing = navigation::android_keyboard_open(&self.android);
         #[cfg(target_os = "ios")]
         let typing = self.keyboard.is_open();
+        let edges = self.edges(ctx, typing);
+        set_edges(ctx, edges);
         if active
             && !typing
             && self.account.is_some()
@@ -675,10 +722,6 @@ impl eframe::App for Phone {
                         }),
                 }
             };
-            #[cfg(target_os = "android")]
-            let bottom = navigation::android_bottom_inset(&self.android) / ctx.pixels_per_point();
-            #[cfg(target_os = "ios")]
-            let bottom = 0.0; // egui positions panels within UIKit's safe area.
             let available = self.project_access(Instant::now());
             let input = self.tab_input(ctx);
             let state = navigation::TabState {
@@ -689,42 +732,36 @@ impl eframe::App for Phone {
             let tab = self
                 .navigation
                 .get_or_insert_with(|| navigation::Navigation::new(ctx))
-                .show(ctx, bottom, selected, input, state);
+                .show(ctx, edges.bottom, selected, input, state);
             if let Some(tab) = tab {
                 self.select_tab(ctx, tab);
             }
         } else if let Some(navigation) = self.navigation.as_mut() {
             navigation.clear_pending();
         }
-        #[cfg(target_os = "android")]
-        let top = self.android.content_rect().top as f32 / ctx.pixels_per_point();
-        #[cfg(target_os = "ios")]
-        let top = 54.0_f32;
-        let status = ctx.viewport_rect();
+        let mut status = ctx.viewport_rect();
+        status.max.y = ctx.content_rect().top() + edges.top;
         ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::new("status-bar"),
         ))
-        .rect_filled(
-            egui::Rect::from_min_size(status.min, egui::vec2(status.width(), top.max(24.0))),
-            0.0,
-            egui::Color32::from_rgb(39, 40, 62),
-        );
+        .with_clip_rect(status)
+        .rect_filled(status, 0.0, egui::Color32::from_rgb(39, 40, 62));
         let first_use = !self.terminal_visible
             && (self.account.is_none()
                 || self.replacing_group
                 || self.devices.is_empty() && !matches!(self.project, Some(Project::Tasks)));
         let colors = togle_native_terminal::theme::palette(&ctx.style().visuals);
         let session = self.shows_session(ctx);
-        let mut panel = egui::CentralPanel::default();
-        if first_use {
-            panel = panel.frame(egui::Frame::NONE.fill(colors.bg));
-        } else if session || self.geni.open {
-            // These pages keep their own space at both sides.
-            panel = panel.frame(egui::Frame::NONE.fill(colors.surface));
-        }
+        let fill = if !first_use && (session || self.geni.open) {
+            colors.surface
+        } else {
+            colors.bg
+        };
+        // Every page keeps its own space at both sides.
+        let panel = egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill));
         panel.show(ctx, |ui| {
-            ui.add_space(top.max(24.0));
+            ui.add_space(edges.top);
             if !active {
                 return;
             }
@@ -764,7 +801,7 @@ impl eframe::App for Phone {
                     Some(ViewAction::Chat) => {
                         let (host, task) = terminal.session();
                         self.leave_terminal();
-                        self.contact.with(&host, &task.key);
+                        self.open_conversation(&host, &task.key);
                         ctx.request_repaint();
                     }
                     Some(ViewAction::Back) => self.leave_terminal(),
@@ -864,28 +901,35 @@ impl eframe::App for Phone {
                 });
                 return;
             }
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            let has_form = self.new_session && self.agent_setup.is_some();
-            let busy = self.pending.is_some() && !self.refresh_in_background;
-            if busy && !has_form {
-                ui.spinner();
-            }
             let interactive = self.pending.is_none() || self.refresh_in_background;
-            ui.add_enabled_ui(interactive, |ui| {
-                if matches!(self.project, Some(Project::Tasks)) {
-                    self.show_phone_tasks(ui, frame);
-                } else if self.project.is_some() {
-                    self.show_project(ui);
-                } else if !matches!(self.view_request, Some(ResumeView::Project(_))) {
-                    self.show_agents(ui);
+            let opens = matches!(self.view_request, Some(ResumeView::Project(_)));
+            let starts = self.new_session && self.agent_setup_allowed;
+            if self.project.is_none() && !opens && !starts {
+                ui.add_enabled_ui(interactive, |ui| self.show_agents(ui));
+                return;
+            }
+            egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                let has_form = self.new_session && self.agent_setup.is_some();
+                if !interactive && !has_form {
+                    ui.spinner();
+                }
+                ui.add_enabled_ui(interactive, |ui| {
+                    if matches!(self.project, Some(Project::Tasks)) {
+                        self.show_phone_tasks(ui, frame);
+                    } else if self.project.is_some() {
+                        self.show_project(ui);
+                    } else if !opens {
+                        self.show_agents(ui);
+                    }
+                });
+                // Keep profile buttons stationary while the host refreshes.
+                if !interactive && has_form {
+                    ui.spinner();
                 }
             });
-            // Keep profile buttons stationary while the host refreshes.
-            if busy && has_form {
-                ui.spinner();
-            }
         });
         if let Some(viewer) = &mut self.picture {
             if !active
@@ -898,10 +942,14 @@ impl eframe::App for Phone {
                 || viewer.show(ctx)
             {
                 self.picture = None;
-            } else if self.pending.is_none()
-                && let Some(request) = viewer.start()
-            {
-                self.run(Operation::Picture(request));
+            } else if let Some(wanted) = viewer.wants() {
+                if let Some(picture) = self.pictures.source(wanted) {
+                    viewer.take(ctx, picture);
+                } else if self.pending.is_none()
+                    && let Some(request) = viewer.start()
+                {
+                    self.run_quietly(Operation::Picture(request));
+                }
             }
         }
         if let Some(text) = clipboard::take_text(ctx) {

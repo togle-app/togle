@@ -14,12 +14,17 @@ pub fn now() -> i64 {
         .map_or(0, |time| time.as_secs() as i64)
 }
 
+/// The time zone of this computer.
+pub fn zone() -> Tz {
+    iana_time_zone::get_timezone()
+        .ok()
+        .and_then(|zone| zone.parse::<Tz>().ok())
+        .unwrap_or(chrono_tz::UTC)
+}
+
 impl Workspace {
     pub fn scheduled_jobs(&self, at: i64) -> ScheduledJobs {
-        let zone = iana_time_zone::get_timezone()
-            .ok()
-            .and_then(|zone| zone.parse::<Tz>().ok())
-            .unwrap_or(chrono_tz::UTC);
+        let zone = zone();
         let today = DateTime::from_timestamp(at, 0).map_or_else(String::new, |stamp| {
             stamp.with_timezone(&zone).date_naive().to_string()
         });

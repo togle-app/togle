@@ -1,6 +1,6 @@
 //! Recreate the styled grid on the viewer. Keep defaults and palette
 //! indices symbolic so a light phone can read a dark desktop's session.
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use std::fmt::Write as _;
 use togle_session::{Cell, CellStyle, ColorSource, Frame, Rgb};
 use unicode_width::UnicodeWidthStr;
@@ -65,10 +65,6 @@ pub fn ansi(frame: Frame) -> Result<String> {
                 text.push_str(&glyph);
                 skip = glyph.width().saturating_sub(1);
             }
-            ensure!(
-                text.len() <= 384 * 1024,
-                "This terminal screen is too large"
-            );
         }
     }
     text.push_str("\x1b[0m");

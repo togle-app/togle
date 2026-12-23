@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 use togle_native_host::{Client, terminal_ansi};
-use togle_session::{Action, INPUT_BYTES, Reply, TERMINAL_CELLS};
+use togle_session::{Action, INPUT_BYTES, LARGE_TERMINAL_CELLS, Reply, TERMINAL_SIDE};
 
 pub(super) fn run(mut client: Client, session: u64, pid: u32) -> Result<()> {
     ensure!(
@@ -46,11 +46,11 @@ impl Drop for ScreenGuard {
 }
 
 fn geometry(width: u16, height: u16) -> (u16, u16) {
-    let cols = width.clamp(1, 160);
+    let cols = width.clamp(1, TERMINAL_SIDE);
     let rows = height
         .saturating_sub(1)
-        .clamp(1, 80)
-        .min((TERMINAL_CELLS / u32::from(cols)) as u16);
+        .clamp(1, TERMINAL_SIDE)
+        .min((LARGE_TERMINAL_CELLS / u32::from(cols)) as u16);
     (cols, rows)
 }
 
@@ -149,15 +149,23 @@ fn view(client: &mut Client, session: u64, mut sequence: u64) -> Result<()> {
             size = Some((width, height));
             revision = None;
         }
-        let Reply::Screen(screen) = checked(client.call(Action::Screen {
+        let Reply::Screen(mut screen) = checked(client.call(Action::Screen {
             session,
             revision,
             history_rows: 0,
+            packed: true,
         })?)?
         else {
             bail!("The original terminal screen is unavailable")
         };
-        if let Some(frame) = screen.frame {
+        if let Some(frame) = screen.picture()? {
+            // The shell around this takes a paste as the agent does.
+            let whole = screen.view.is_none_or(|view| view.pastes);
+            output.write_all(if whole {
+                b"\x1b[?2004h"
+            } else {
+                b"\x1b[?2004l"
+            })?;
             output.write_all(terminal_ansi(frame)?.as_bytes())?;
             revision = Some(screen.revision);
             interval = Duration::from_millis(32);
@@ -227,10 +235,11 @@ mod tests {
     #[test]
     fn viewer_reserves_a_status_row_without_overflowing_the_host_grid() {
         assert_eq!(geometry(80, 25), (80, 24));
+        assert_eq!(geometry(320, 90), (320, 89));
         for (w, h) in [(0, 0), (1, 2), (96, 51), (160, 180), (u16::MAX, u16::MAX)] {
             let (cols, rows) = geometry(w, h);
             assert!(cols > 0 && rows > 0);
-            assert!(u32::from(cols) * u32::from(rows) <= TERMINAL_CELLS);
+            assert!(u32::from(cols) * u32::from(rows) <= LARGE_TERMINAL_CELLS);
             assert!(rows < h || h <= 1);
         }
     }

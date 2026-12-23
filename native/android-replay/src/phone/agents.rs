@@ -1,81 +1,38 @@
 //! Per-device session reports. A tap refers to both the host and the session
 //! and is checked against a fresh report before opening Chat or Terminal.
-use super::{DeviceTask, DeviceTasks, Operation, Phone};
+use super::{DeviceTask, DeviceTasks, Operation, Phone, chat::Kept, device_channel};
 use eframe::egui;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     time::{Duration, Instant},
 };
+#[cfg(target_os = "android")]
+use togle_native_terminal::ui::SessionFilter;
 use togle_native_terminal::{
     agent_setup::{AgentSetup, DeviceAgentRequest},
-    ui::{SessionFilter, SessionNames, is_agent_report},
+    ui::{
+        is_agent_report,
+        roster::{DeviceLink, Roster, UpdateHelp},
+    },
 };
 
+#[path = "agents/device.rs"]
+mod device;
 #[path = "agents/list.rs"]
 mod list;
+pub(super) use device::SessionHost;
+use device::{Device, owns_pane};
 pub(super) use list::program;
+use list::{Page, PageAction};
 #[cfg(test)]
 #[path = "agents/tests.rs"]
 mod tests;
 
 const POLL: Duration = Duration::from_secs(8);
-const EXPIRE: Duration = Duration::from_secs(24);
+/// A device that runs another version is asked less often.
+const OUTDATED: Duration = Duration::from_secs(30);
 const BETWEEN: Duration = Duration::from_millis(350);
-
-#[derive(Default)]
-struct Device {
-    name: String,
-    names: SessionNames,
-    server: bool,
-    checked: Option<Instant>,
-    report: Option<DeviceTasks>,
-    selected_panes: BTreeMap<String, String>,
-    failed: bool,
-}
-
-/// A title is meaningful only within one host's report. Keep it separate
-/// from DeviceTask, whose unmodified title can be used to make a task.
-#[derive(Clone, Copy)]
-pub(super) struct SessionHost<'a> {
-    pub name: &'a str,
-    pub names: Option<&'a SessionNames>,
-}
-
-impl SessionHost<'_> {
-    pub(super) fn title<'a>(&'a self, row: &'a DeviceTask) -> &'a str {
-        let title = if row.title.trim().is_empty() {
-            program(row)
-        } else {
-            &row.title
-        };
-        self.names
-            .map_or(title, |names| names.display(&row.key, title))
-    }
-}
-
-fn owns_pane(task: &DeviceTask, id: &str) -> bool {
-    task.remote_terminal
-        && task
-            .native_panes
-            .as_ref()
-            .is_some_and(|panes| panes.iter().any(|pane| pane.id == id))
-}
-
-impl Device {
-    fn fresh(&self, now: Instant) -> Option<&DeviceTasks> {
-        self.report.as_ref().filter(|_| {
-            self.checked
-                .is_some_and(|at| now.saturating_duration_since(at) < EXPIRE)
-        })
-    }
-}
-
-/// What the title row of the Agents page asked for.
-pub(super) enum Header {
-    None,
-    Replace,
-    AddDevice,
-}
+const CHANGED: &str = "This session or permission changed. Refresh agents and try again.";
 
 enum Open {
     Chat(String),
@@ -91,36 +48,52 @@ struct Selection {
     open: Open,
 }
 
+impl Selection {
+    fn session(&self) -> Option<&str> {
+        match &self.open {
+            Open::Chat(key) | Open::Terminal(key) | Open::Master { key, .. } => Some(key),
+            Open::Review(_) | Open::New | Open::Select => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Agents {
     hosts: BTreeMap<String, Device>,
     reading: Option<String>,
     last: Option<Instant>,
     queued: Option<Selection>,
-    folded: BTreeSet<(String, String)>,
-    query: String,
-    filter: SessionFilter,
-    priority: bool,
-    pub(super) usage: togle_native_terminal::ui::UsagePanel,
-    error: Option<&'static str>,
+    pub(super) roster: Roster,
+    /// The conversations that this phone showed last.
+    pub(super) kept: Kept,
+    /// The sheet with the commands for all devices is open.
+    choosing: bool,
+    error: Option<String>,
 }
 
 impl Agents {
+    /// `same` says that this phone still belongs to the same account and
+    /// group. Otherwise nothing that it knew stays.
     pub(super) fn configure(
         &mut self,
         devices: &[(String, String)],
         computers: &[(String, String)],
+        same: bool,
     ) {
-        *self = Self::default();
+        let mut before = std::mem::take(self);
+        if same {
+            self.roster = before.roster;
+            self.kept = before.kept;
+            self.kept.only(devices);
+        } else {
+            before.hosts.clear();
+        }
         for (id, name) in devices {
-            self.hosts.insert(
-                id.clone(),
-                Device {
-                    name: name.clone(),
-                    server: !computers.iter().any(|(computer, _)| computer == id),
-                    ..Device::default()
-                },
-            );
+            let mut device = before.hosts.remove(id).unwrap_or_default();
+            device.name.clone_from(name);
+            device.server = !computers.iter().any(|(computer, _)| computer == id);
+            device.ask_again();
+            self.hosts.insert(id.clone(), device);
         }
     }
 
@@ -132,31 +105,31 @@ impl Agents {
         let host = self.hosts.get(device);
         SessionHost {
             name: host.map_or("Paired device", |host| &host.name),
+            server: host.is_some_and(|host| host.server),
             names: host.map(|host| &host.names),
         }
     }
 
-    pub(super) fn clear_reports(&mut self) {
+    /// Nothing opens before its device answered once more. What the devices
+    /// said last stays on the page until then.
+    pub(super) fn ask_again(&mut self) {
         self.reading = None;
         self.queued = None;
         self.last = None;
         self.error = None;
         for host in self.hosts.values_mut() {
-            host.checked = None;
-            host.report = None;
-            host.names = SessionNames::default();
-            host.failed = false;
+            host.ask_again();
         }
     }
 
     #[cfg(target_os = "android")]
     pub(super) fn dev_view(&self) -> (SessionFilter, bool) {
-        (self.filter, self.priority)
+        (self.roster.filter, self.roster.priority)
     }
 
     #[cfg(target_os = "android")]
     pub(super) fn restore_view(&mut self, view: (SessionFilter, bool)) {
-        (self.filter, self.priority) = view;
+        (self.roster.filter, self.roster.priority) = view;
     }
 
     #[cfg(target_os = "android")]
@@ -177,7 +150,7 @@ impl Agents {
 
     #[cfg(target_os = "android")]
     pub(super) fn busy(&self) -> bool {
-        self.queued.is_some()
+        self.queued.is_some() || self.choosing
     }
 
     pub(super) fn reading(&self) -> bool {
@@ -204,7 +177,7 @@ impl Agents {
         terminal: bool,
     ) -> Option<String> {
         if self.reading.is_some() || !self.hosts.contains_key(&device) {
-            self.error = Some("Refresh agents and open the session again.");
+            self.error = Some("Refresh agents and open the session again.".into());
             return None;
         }
         self.reading = Some(device.clone());
@@ -250,31 +223,49 @@ impl Agents {
         }
     }
 
-    pub(super) fn task_report(&self, device: &str) -> Option<DeviceTasks> {
-        self.hosts.get(device)?.fresh(Instant::now()).cloned()
+    /// What this device said last. Whoever opens something from it asks the
+    /// device again.
+    pub(super) fn last_report(&self, device: &str) -> Option<&DeviceTasks> {
+        self.hosts.get(device)?.report.as_ref()
     }
 
+    /// How this phone stands with a device.
+    pub(super) fn link(&self, device: &str, now: Instant) -> DeviceLink {
+        let host = self.hosts.get(device);
+        host.map_or(DeviceLink::Connecting, |host| host.link(now))
+    }
+
+    /// A session as its device listed it last.
+    pub(super) fn session(&self, device: &str, key: &str) -> Option<&DeviceTask> {
+        self.hosts.get(device)?.session(key)
+    }
+
+    /// The last list of the device let this phone write to the session.
+    pub(super) fn takes_replies(&self, device: &str, key: &str) -> bool {
+        let host = self.hosts.get(device).filter(|host| !host.is_outdated());
+        let row = host.and_then(|host| host.session(key));
+        row.is_some_and(DeviceTask::accepts_replies)
+    }
+
+    /// The agent of a task. It stays on the page of its task while its device
+    /// is offline.
     pub(super) fn task_agent(&self, device: &str, key: &str) -> Option<&DeviceTask> {
-        self.hosts
-            .get(device)?
-            .fresh(Instant::now())?
-            .tasks
-            .iter()
-            .find(|task| {
-                task.key == key
-                    && (task.can_read || task.remote_terminal)
-                    && togle_native_terminal::ui::is_agent_report(&task.agent, task.can_read)
-            })
+        self.hosts.get(device)?.session(key).filter(|task| {
+            (task.can_read || task.remote_terminal) && is_agent_report(&task.agent, task.can_read)
+        })
     }
 
     pub(super) fn open_task_agent(&mut self, device: String, key: String) -> bool {
+        let silent = self.hosts.get(&device).is_some_and(Device::is_silent);
         let Some(task) = self.task_agent(&device, &key) else {
             return false;
         };
-        let open = if task.remote_terminal {
+        let open = if task.remote_terminal && !silent {
             Open::Terminal(key)
-        } else {
+        } else if task.can_read {
             Open::Chat(key)
+        } else {
+            return false;
         };
         self.queued = Some(Selection { device, open });
         true
@@ -282,15 +273,14 @@ impl Agents {
 
     pub(super) fn leave(&mut self) {
         self.queued = None;
+        self.choosing = false;
     }
 
     /// Recheck the returned ID against the launching host's next report.
     /// A setup grant alone never lets this phone control the terminal.
     pub(super) fn started(&mut self, host: &str, key: String) {
         if let Some(device) = self.hosts.get_mut(host) {
-            device.report = None;
-            device.names = SessionNames::default();
-            device.checked = None;
+            device.ask_again();
             self.queued = Some(Selection {
                 device: host.to_owned(),
                 open: Open::Terminal(key),
@@ -332,22 +322,8 @@ impl Agents {
     pub(super) fn receive(&mut self, id: &str, report: &DeviceTasks) {
         if let Some(host) = self.hosts.get_mut(id) {
             let now = Instant::now();
-            host.checked = Some(now);
-            host.failed = false;
-            host.selected_panes.retain(|key, id| {
-                report
-                    .tasks
-                    .iter()
-                    .any(|task| task.key == *key && owns_pane(task, id))
-            });
-            host.names = SessionNames::new(
-                report
-                    .tasks
-                    .iter()
-                    .filter(|task| is_agent_report(&task.agent, task.can_read))
-                    .map(|task| (&task.key, &task.title)),
-            );
-            host.report = Some(report.clone());
+            host.received(report, now);
+            self.kept.follow(id, report);
             self.last = Some(now);
         }
         if self.reading.as_deref() == Some(id) {
@@ -363,22 +339,39 @@ impl Agents {
 
     pub(super) fn unavailable(&mut self, id: &str) {
         if let Some(host) = self.hosts.get_mut(id) {
-            host.checked = Some(Instant::now());
-            host.failed = true;
-            host.report = None;
-            host.names = SessionNames::default();
-            self.last = host.checked;
+            let now = Instant::now();
+            host.lost(now);
+            self.last = Some(now);
+        }
+    }
+
+    /// The device answered something else, so its list can come again.
+    pub(super) fn answered(&mut self, id: &str) {
+        if let Some(host) = self.hosts.get_mut(id).filter(|host| host.is_silent()) {
+            host.back();
+        }
+    }
+
+    /// The two versions of Togle can't talk with each other.
+    pub(super) fn needs_update(&mut self, id: &str) {
+        if let Some(host) = self.hosts.get_mut(id) {
+            host.needs_update(Instant::now());
         }
     }
 
     /// While Geni is open keep only its selected desktop fresh. Replacing
     /// the connection with a different host can invalidate a pending answer.
     pub(super) fn poll_host(&mut self, id: &str, now: Instant) -> Option<String> {
+        self.ask(id, POLL, now)
+    }
+
+    /// Reads the list of one device, at most this often.
+    pub(super) fn ask(&mut self, id: &str, every: Duration, now: Instant) -> Option<String> {
         let host = self.hosts.get(id)?;
         if self.reading.is_some()
             || host
                 .checked
-                .is_some_and(|at| now.saturating_duration_since(at) < POLL)
+                .is_some_and(|at| now.saturating_duration_since(at) < every)
         {
             return None;
         }
@@ -387,10 +380,22 @@ impl Agents {
     }
 
     fn next(&mut self, active: Option<&str>, now: Instant) -> Option<String> {
-        if self.reading.is_some()
-            || self
-                .last
-                .is_some_and(|at| now.saturating_duration_since(at) < BETWEEN)
+        if self.reading.is_some() {
+            return None;
+        }
+        // The device of what someone chose comes first.
+        let chosen = self.queued.as_ref().map(|chosen| &chosen.device);
+        let chosen = chosen.filter(|id| {
+            let host = self.hosts.get(*id);
+            host.is_some_and(|host| host.fresh(now).is_none() && !host.is_silent())
+        });
+        if let Some(id) = chosen {
+            self.reading = Some(id.clone());
+            return self.reading.clone();
+        }
+        if self
+            .last
+            .is_some_and(|at| now.saturating_duration_since(at) < BETWEEN)
         {
             return None;
         }
@@ -398,8 +403,9 @@ impl Agents {
             .hosts
             .iter()
             .filter(|(_, host)| {
+                let pause = if host.is_outdated() { OUTDATED } else { POLL };
                 host.checked
-                    .is_none_or(|at| now.saturating_duration_since(at) >= POLL)
+                    .is_none_or(|at| now.saturating_duration_since(at) >= pause)
             })
             .min_by_key(|(id, host)| (host.checked, active != Some(id.as_str())))?;
         self.reading = Some(device.clone());
@@ -411,20 +417,26 @@ impl Agents {
     /// else needs the connection first.
     fn resolve(&mut self, now: Instant, busy: bool) -> Option<(String, DeviceTasks, Open)> {
         let selection = self.queued.as_ref()?;
-        let host = self.hosts.get(&selection.device);
-        let report = host.and_then(|host| host.fresh(now));
+        let Some(host) = self.hosts.get(&selection.device) else {
+            self.queued = None;
+            return None;
+        };
+        if host.is_silent() {
+            return self.resolve_offline();
+        }
+        // Without a current list, its next answer says what still opens.
+        let report = host.fresh(now)?;
         let waits = busy || self.reading.is_some();
-        if waits && (report.is_none() || !matches!(selection.open, Open::Chat(_))) {
+        if waits && !matches!(selection.open, Open::Chat(_)) {
             return None;
         }
-        let selection = self.queued.take()?;
-        let Some(report) = report.filter(|report| match &selection.open {
+        let allowed = match &selection.open {
             Open::Select => true,
             Open::New => report.agent_setup,
             Open::Master { key, terminal } => report.tasks.iter().any(|task| {
                 task.key == *key
                     && task.can_read
-                    && togle_native_terminal::ui::is_agent_report(&task.agent, task.can_read)
+                    && is_agent_report(&task.agent, task.can_read)
                     && (!terminal || (task.remote_terminal && task.mine))
             }),
             Open::Review(id) => report.tasks.iter().any(|task| {
@@ -441,12 +453,36 @@ impl Agents {
                 .tasks
                 .iter()
                 .any(|task| task.key == *key && task.remote_terminal),
-        }) else {
-            self.error = Some("This session or permission changed. Refresh agents and try again.");
-            return None;
         };
-        self.error = None;
-        Some((selection.device, report.clone(), selection.open))
+        let report = report.clone();
+        let selection = self.queued.take()?;
+        self.error = (!allowed).then(|| CHANGED.into());
+        allowed.then_some((selection.device, report, selection.open))
+    }
+
+    /// Its device does not answer. Someone can read what this phone kept of
+    /// the session, and nothing else opens.
+    fn resolve_offline(&mut self) -> Option<(String, DeviceTasks, Open)> {
+        let selection = self.queued.take()?;
+        let host = self.hosts.get(&selection.device)?;
+        let key = selection.session();
+        let readable = key.and_then(|key| host.session(key));
+        if let Some(row) = readable.filter(|row| row.can_read) {
+            let open = Open::Chat(row.key.clone());
+            let report = host.report.clone()?;
+            self.error = None;
+            return Some((selection.device, report, open));
+        }
+        let name = &host.name;
+        self.error = Some(if host.is_outdated() {
+            let help = UpdateHelp::of(device_channel());
+            help.text(host.server).to_owned()
+        } else if key.is_some() {
+            format!("Reconnect to {name} to see this terminal.")
+        } else {
+            format!("{name} is offline.")
+        });
+        None
     }
 }
 
@@ -487,16 +523,17 @@ impl Phone {
             return;
         }
         ui.ctx().request_repaint_after(BETWEEN);
-        match self.agents.show(ui, self.active.as_deref()) {
-            Header::Replace => {
+        match self.agents_page(ui) {
+            Some(PageAction::Replace) => {
                 self.replacing_group = true;
                 return;
             }
-            Header::AddDevice => {
+            Some(PageAction::AddDevice) => {
                 self.add_device();
                 return;
             }
-            Header::None => {}
+            Some(PageAction::Unqueue(id)) => self.remove_queued(&id),
+            None => {}
         }
         if !ui.is_enabled() {
             return;
@@ -525,7 +562,7 @@ impl Phone {
                     key,
                     terminal: false,
                 } => {
-                    self.contact.with(&device, &key);
+                    self.open_conversation(&device, &key);
                     ui.ctx().request_repaint();
                 }
                 Open::Master {
@@ -547,6 +584,20 @@ impl Phone {
         } else if !busy && let Some(device) = self.agents.next(self.active.as_deref(), now) {
             self.refresh_agent_report(device);
         }
+    }
+
+    fn agents_page(&mut self, ui: &mut egui::Ui) -> Option<PageAction> {
+        let queued = self.outgoing.iter().filter(|reply| reply.queued);
+        let queued = queued.map(|reply| (reply, self.outbox.sends(&reply.id)));
+        let queued: Vec<_> = queued.collect();
+        let page = Page {
+            active: self.active.as_deref(),
+            adds: self.invite.is_none() && !self.agents.hosts.is_empty(),
+            problem: self.error.as_deref(),
+            queued: &queued,
+            queue_problem: self.queue.problem(),
+        };
+        self.agents.show(ui, page)
     }
 
     pub(super) fn refresh_agent_report(&mut self, device: String) {

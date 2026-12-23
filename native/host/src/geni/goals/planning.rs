@@ -59,7 +59,7 @@ fn plain(text: &str) -> String {
         .to_owned()
 }
 
-pub(super) fn clean_text(text: &str) -> Result<()> {
+pub(crate) fn clean_text(text: &str) -> Result<()> {
     ensure!(
         !text.trim().is_empty() && togle_session::quote::fits_reply(text),
         "Enter a message up to 4,000 characters."

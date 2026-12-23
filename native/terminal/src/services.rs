@@ -203,6 +203,12 @@ impl ServicePanel {
             || self.group.has_input()
     }
 
+    /// Clears a request to a paired device when the connection that asked has closed.
+    pub fn settle(&mut self, client: &Client) {
+        self.group
+            .settle(client.generation(), client.update_required());
+    }
+
     pub fn sync_group(
         &mut self,
         ctx: &egui::Context,

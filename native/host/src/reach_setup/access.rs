@@ -198,11 +198,11 @@ impl Access {
             .is_some_and(|grant| grant.terminal))
     }
 
+    /// A phone needs its own yes for it. A computer has it with the terminal.
     pub fn yolo(&mut self, roster: &Roster, pass: &Pass) -> Result<bool> {
-        Ok(pass.role == DeviceKind::Phone
-            && self
-                .current(roster, pass)?
-                .is_some_and(|grant| grant.terminal && grant.yolo))
+        Ok(self
+            .current(roster, pass)?
+            .is_some_and(|grant| grant.terminal && (grant.yolo || pass.role != DeviceKind::Phone)))
     }
 
     fn project_grants(&mut self) -> Result<&BTreeMap<String, ProjectGrant>> {

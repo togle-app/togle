@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { nativeHostCli, snapshotNativeHost, syncNativeHost } from '../scripts/dev-native-vps.mjs'
+import { connectionProblem, nativeHostCli, snapshotNativeHost, syncNativeHost, watchNativeHost, watchNativeTunnel } from '../scripts/dev-native-vps.mjs'
 
 test('VPS setup rejects an unknown alias and accepts no additional commands', () => {
   for (const args of [['different'], ['approved', 'device-grant'], ['-oBadOption'], []]) {
@@ -14,21 +16,160 @@ test('VPS setup rejects an unknown alias and accepts no additional commands', ()
   }
 })
 
+test('the desktop gets a reason for a failed connection and never the words of the server', () => {
+  for (const [code, output, reason] of [
+    [255, 'ssh: Could not resolve hostname my-vps: No such host is known.', 'unknown_name'],
+    [255, 'Host key verification failed.', 'host_key'],
+    [255, 'me@my-vps: Permission denied (publickey,password).', 'sign_in'],
+    [255, 'ssh: connect to host 192.0.2.4 port 22: Connection timed out', 'unreachable'],
+    [255, '', 'unreachable'],
+    [255, 'Error: remote port forwarding failed for listen port 18787', 'forwarding'],
+    [1, 'The Native Dev VPS must run Linux.', 'not_linux'],
+    [1, 'Start the Linux systemd user manager for this SSH user.', 'user_session'],
+    [1, 'Install Rust 1.92 or later on the VPS.', 'no_rust'],
+    [1, 'The Ghostty Linux library is missing on the VPS.', 'no_ghostty'],
+    [undefined, 'Start the local Dev services or set the Dev account and relay in .env.dev.', 'dev_services'],
+    [1, 'error[E0308]: mismatched types', 'install']
+  ]) assert.equal(connectionProblem(code, output), reason, output)
+})
+
+test('a watcher without Dev services says so in one line and ends', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'togle-vps-progress-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const states = []
+  await assert.rejects(watchNativeHost('my-vps', { root, env: {}, report: state => states.push(state),
+    config: { accountUrl: '', key: '', relay: '', local: false } }), /Dev services/)
+  assert.deepEqual(states, [])
+  const child = spawn(process.execPath, [path.resolve(import.meta.dirname, '../scripts/dev-native-vps.mjs'),
+    '--watch', '-oBad', '--progress'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  const lines = (await child.stdout.toArray()).join('').trim().split('\n')
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [{ state: 'failed', reason: 'install' }])
+})
+
+const local = { local: true, accountUrl: 'http://127.0.0.1:55431', key: 'sb_publishable_fixture',
+  relay: 'ws://127.0.0.1:18787/v1' }
+
+test('the one-off tunnel reconnects both ports after a drop without sending a host command', async () => {
+  const stop = new AbortController()
+  const waits = []
+  let count = 0
+  await watchNativeTunnel('my-vps', {
+    config: local, signal: stop.signal,
+    start(command, args, { signal }) {
+      const child = new EventEmitter()
+      assert.equal(command, 'ssh')
+      assert.equal(args.at(-1), 'my-vps')
+      assert.ok(args.includes('-N') && args.includes('ExitOnForwardFailure=yes'))
+      assert.deepEqual(args.slice(-5, -1), ['-R', '127.0.0.1:55431:127.0.0.1:55431', '-R', '127.0.0.1:18787:127.0.0.1:18787'])
+      const attempt = ++count
+      queueMicrotask(() => {
+        if (attempt === 3) stop.abort()
+        child.emit('close', signal.aborted ? null : attempt === 1 ? 255 : 0, 'SIGTERM')
+      })
+      return child
+    },
+    async wait(ms) { waits.push(ms) }
+  })
+  assert.equal(count, 3)
+  assert.deepEqual(waits, [10_000, 10_000])
+  await assert.rejects(watchNativeTunnel('my-vps', { config: { local: false } }), /need no tunnel/)
+})
+
+test('losing a ready desktop tunnel reconnects it and closing the window stops the retry', { timeout: 15_000 }, async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'togle-vps-drop-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, 'native'))
+  await mkdir(path.join(root, 'scripts'))
+  await writeFile(path.join(root, 'native/Cargo.toml'), 'baseline\n')
+  await writeFile(path.join(root, 'scripts/dev-native-host.sh'), 'exit 0\n')
+  execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true })
+  const stop = new AbortController()
+  t.after(() => stop.abort())
+  const events = []
+  const tunnels = []
+  await watchNativeHost('my-vps', {
+    config: local, root, signal: stop.signal,
+    start(command, args, { signal }) {
+      assert.equal(command, 'ssh')
+      const child = new EventEmitter()
+      if (args.includes('-N')) {
+        tunnels.push({ child, signal })
+        signal.addEventListener('abort', () => child.emit('close', null, 'SIGTERM'), { once: true })
+      } else {
+        child.stdin = new PassThrough()
+        child.stdin.resume()
+        child.stdin.once('finish', () => child.emit('close', 0))
+      }
+      return child
+    },
+    async wait(ms) { assert.equal(ms, 10_000) },
+    report(event) {
+      events.push(event)
+      if (event.state !== 'ready') return
+      if (tunnels.length === 1) tunnels[0].child.emit('close', 255)
+      else stop.abort()
+    }
+  })
+  assert.equal(tunnels.length, 2)
+  assert.ok(tunnels.every(tunnel => tunnel.signal.aborted))
+  assert.deepEqual(events.map(event => event.reason ?? event.state),
+    ['connecting', 'installing', 'ready', 'unreachable', 'connecting', 'installing', 'ready'])
+})
+
+test('the desktop follows a server from the first connection to a busy host, and closing it ends SSH', {
+  skip: process.platform === 'win32', timeout: 60_000
+}, async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'togle-vps-watch-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = path.join(home, 'checkout')
+  await mkdir(path.join(root, 'native'), { recursive: true })
+  await mkdir(path.join(root, 'scripts'))
+  await writeFile(path.join(root, 'native/Cargo.toml'), 'baseline\n')
+  await writeFile(path.join(root, 'scripts/dev-native-host.sh'), 'exit 0\n')
+  execFileSync('git', ['init', '-q'], { cwd: root })
+  const bin = path.join(home, 'bin')
+  await mkdir(bin)
+  // The first upload meets a key that SSH refuses. The next one finds a host that works for someone.
+  await writeFile(path.join(bin, 'ssh'), `#!/bin/sh
+    cat >/dev/null
+    echo run >>"$HOME/runs"
+    if [ "$(wc -l <"$HOME/runs")" -eq 1 ]; then
+      echo 'me@my-vps: Permission denied (publickey).' >&2
+      exit 255
+    fi
+    echo 'Welcome to the server'
+    exit 75
+  `, { mode: 0o700 })
+  const stop = new AbortController()
+  const states = []
+  const env = { ...process.env, HOME: home, PATH: bin + ':' + process.env.PATH }
+  await watchNativeHost('my-vps', { root, env, signal: stop.signal, report: state => {
+    states.push(state)
+    if (state.state === 'busy') stop.abort()
+  }, config: { accountUrl: 'https://account.example.test', key: 'sb_publishable_fixture',
+    relay: 'wss://relay.togle.app/v1', local: false } })
+  assert.deepEqual(states, [{ state: 'connecting' }, { state: 'installing' }, { state: 'failed', reason: 'sign_in' },
+    { state: 'installing' }, { state: 'busy' }])
+})
+
 test('host source revisions skip timestamp-only saves and UI changes', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'togle-host-archive-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true })
   const host = path.join(root, 'native/host/src')
   const desktop = path.join(root, 'native/terminal/src/bin')
-  await Promise.all([host, desktop].map(folder => mkdir(folder, { recursive: true })))
+  const examples = path.join(root, 'native/terminal/examples')
+  await Promise.all([host, desktop, examples].map(folder => mkdir(folder, { recursive: true })))
   const program = path.join(host, 'main.rs')
   const preview = path.join(desktop, 'preview.rs')
   await writeFile(program, 'host')
   await writeFile(preview, 'unrelated')
+  await writeFile(path.join(examples, 'gallery.rs'), 'gallery')
   const take = previous => snapshotNativeHost(root, undefined, process.env, previous)
   const original = await take()
   await writeFile(program, 'host')
   await writeFile(preview, 'new UI code')
+  await writeFile(path.join(examples, 'gallery.rs'), 'new gallery')
   assert.equal(await take(original), original)
   await writeFile(program, 'edit')
   const edited = await take(original)

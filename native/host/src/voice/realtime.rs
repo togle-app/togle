@@ -326,7 +326,7 @@ fn connect(credential: Credential) -> Result<WebSocket<MaybeTlsStream<TcpStream>
     let mut request = ENDPOINT.into_client_request()?;
     request
         .headers_mut()
-        .insert("Authorization", credential.authorization().parse()?);
+        .insert("Authorization", credential.authorization()?.parse()?);
     let stream = ("api.openai.com", 443)
         .to_socket_addrs()?
         .take(4)

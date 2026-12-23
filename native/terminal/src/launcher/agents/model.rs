@@ -129,6 +129,9 @@ impl<'a> Directory<'a> {
                     text.push_str(&format!(" {} {}", profile.provider.label(), profile.name));
                 } else if let Some(profile) = &row.codex_profile {
                     text.push_str(&format!(" Codex {profile}"));
+                } else if let Some(program) = &row.program {
+                    text.push(' ');
+                    text.push_str(&program.name);
                 }
                 if let Some(heading) = groups.subject(row) {
                     text.push(' ');

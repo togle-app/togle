@@ -10,7 +10,7 @@ pub(super) fn resume(host: &Mutex<Host>, id: u64) -> Result<Reply> {
         let mut host = host.lock().unwrap();
         host.check_continuation()?;
         if crate::cli::has_continued_codex(&root, id)? {
-            return host.resume_cli(id);
+            return host.resume_cli(id, Vec::new());
         }
         let saved = host
             .saved
@@ -46,7 +46,7 @@ pub(super) fn resume(host: &Mutex<Host>, id: u64) -> Result<Reply> {
         host.check_continuation()?;
         host.ensure_sign_in_idle(home)?;
         if crate::cli::has_continued_codex(&root, id)? {
-            return host.resume_cli(id);
+            return host.resume_cli(id, Vec::new());
         }
     }
     let verified = verified?;
@@ -58,7 +58,7 @@ pub(super) fn resume(host: &Mutex<Host>, id: u64) -> Result<Reply> {
     // Two windows may have requested the same thread before either check
     // completed. Once promoted, only the terminal journal is authoritative.
     if crate::cli::has_continued_codex(&root, id)? {
-        return host.resume_cli(id);
+        return host.resume_cli(id, Vec::new());
     }
     ensure!(
         !host.sessions.contains_key(&id) && !host.cli.contains_key(&id),
@@ -72,6 +72,23 @@ pub(super) fn resume(host: &Mutex<Host>, id: u64) -> Result<Reply> {
     host.insert(process)
 }
 
+/// What a device hears about an action.
+#[cfg(feature = "reach-setup")]
+pub(super) fn acted(
+    note: &serde_json::Value,
+    now: u64,
+    problem: Option<String>,
+) -> serde_json::Value {
+    let mut reply = serde_json::json!({
+        "kind":"acted", "n":note["n"].as_str().filter(|id| id.len() <= 40).unwrap_or_default(),
+        "ok":problem.is_none(), "at":now
+    });
+    if let Some(problem) = problem {
+        reply["message"] = problem.into();
+    }
+    reply
+}
+
 impl Host {
     #[cfg(feature = "reach-setup")]
     pub(super) fn continue_from_device(
@@ -83,13 +100,23 @@ impl Host {
     ) -> serde_json::Value {
         // The reply never includes a path, profile, process id or local error.
         // A stale request cannot attach to an already running terminal.
+        let mut message =
+            "Could not continue the saved session. Check its profile on the original computer."
+                .to_owned();
         let result = (|| -> Result<()> {
             ensure!(
                 terminal && self.reach_setup.access.allowed(peer.book, peer.pass)?,
                 "Check access"
             );
-            let reviewed = self.device_control.take_continuation(peer, folder, note)?;
+            let (reviewed, flags) = self.device_control.take_continuation(peer, folder, note)?;
             let id = reviewed.session();
+            if !flags.is_empty() {
+                // The person's own program has ended by now.
+                let thread = reviewed.thread();
+                message = format!(
+                    "The conversation did not open. Reopen it on that device with claude --resume {thread}"
+                );
+            }
             self.ensure_job_idle(id)?;
             ensure!(
                 self.sessions
@@ -106,22 +133,45 @@ impl Host {
             let (process, journal) = reviewed.start(
                 &crate::codex::dev_home()?,
                 folder,
+                flags,
                 |home, profile, thread| self.ensure_thread_free(home, profile, thread),
             )?;
             self.cli.insert(id, journal);
             self.insert(process)?;
             Ok(())
         })();
-        let mut reply = serde_json::json!({
-            "kind":"acted", "n":note["n"].as_str().filter(|id| id.len() <= 40).unwrap_or_default(),
-            "ok":result.is_ok(), "at":peer.now
-        });
-        if result.is_err() {
-            reply["message"] = serde_json::json!(
-                "Could not continue the saved session. Check its profile on the original computer."
-            );
-        }
-        reply
+        acted(note, peer.now, result.err().map(|_| message))
+    }
+
+    /// The program that ends here because another device takes its
+    /// conversation over. Everything is checked before it does.
+    #[cfg(feature = "reach-setup")]
+    pub(super) fn terminal_for_device(
+        &mut self,
+        folder: &std::path::Path,
+        from: &crate::reach_setup::Caller<'_>,
+        note: &serde_json::Value,
+    ) -> Result<crate::cli::found::Takeover> {
+        let now = crate::reach_setup::now()?;
+        let pass = from.book.trusted(from.device, now);
+        let peer = crate::reach_setup::Peer {
+            book: from.book,
+            pass: pass.context("Device membership expired")?,
+            now,
+            connection: from.connection,
+        };
+        let access = &mut self.reach_setup.access;
+        ensure!(
+            access.allowed(peer.book, peer.pass)? && access.terminal(peer.book, peer.pass)?,
+            "Terminal access changed on the host."
+        );
+        let id = note["act"]["task"].as_str().and_then(|id| id.parse().ok());
+        let id = id.context("Select a session")?;
+        let terminal = self.in_terminal(&crate::codex::dev_home()?, id)?;
+        let terminal = terminal.context("This session changed. Check it and try again.")?;
+        self.device_control
+            .review_takeover(&peer, folder, note, &terminal)?;
+        Ok(terminal)
     }
 
     pub(super) fn ensure_thread_free(

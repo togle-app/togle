@@ -98,6 +98,47 @@ impl Held {
     }
 }
 
+/// What a program gets for pasted words. When it takes a paste as one piece,
+/// the line breaks stay in it. In any other program a line break would press
+/// Enter, so it becomes a space.
+pub fn paste(words: &str, whole: bool) -> String {
+    let mut text = String::with_capacity(words.len());
+    let mut letters = words.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '\r' | '\n' => {
+                if letter == '\r' {
+                    letters.next_if_eq(&'\n');
+                }
+                text.push(if whole { '\r' } else { ' ' });
+            }
+            '\t' => text.push(letter),
+            _ if letter.is_control() => {}
+            _ => text.push(letter),
+        }
+    }
+    if whole && !text.is_empty() {
+        text = format!("\x1b[200~{text}\x1b[201~");
+    }
+    text
+}
+
+/// A path as it goes to a program: in quotes when it has a space, as a
+/// terminal puts a file that someone dropped on it.
+pub fn path_words(path: &std::path::Path) -> Result<String> {
+    let plain = path
+        .to_str()
+        .filter(|path| !path.is_empty() && !path.chars().any(char::is_control));
+    let Some(path) = plain else {
+        anyhow::bail!("Rename the file to remove control characters before attaching it.");
+    };
+    Ok(if path.contains(char::is_whitespace) {
+        format!("\"{path}\"")
+    } else {
+        path.to_owned()
+    })
+}
+
 pub fn capture(events: &[Event], composing: &mut bool, held: &mut Held) -> Result<String> {
     let ime = *composing
         || events.iter().any(|event| {
@@ -187,6 +228,30 @@ mod tests {
         assert_eq!(held.press(Key::ArrowRight, Modifiers::NONE), "\x1b[1;5C");
         assert_eq!(held.press(Key::D, Modifiers::CTRL), "\x04");
     }
+    #[test]
+    fn a_paste_keeps_its_lines_only_where_the_program_takes_it_as_one() {
+        let words = "one\r\n\ttwo\rthree\n\x1b[201~four\x07\u{85}";
+        assert_eq!(
+            paste(words, true),
+            "\x1b[200~one\r\ttwo\rthree\r[201~four\x1b[201~"
+        );
+        assert_eq!(paste(words, false), "one \ttwo three [201~four");
+        assert_eq!(paste("\x1b\x07", true), "");
+        let long = "Zeile äöü\n".repeat(9000);
+        assert_eq!(paste(&long, true).matches("Zeile äöü\r").count(), 9000);
+    }
+
+    #[test]
+    fn a_path_with_a_space_is_quoted() {
+        let words = |path: &str| path_words(std::path::Path::new(path));
+        assert_eq!(words("/tmp/a.png").unwrap(), "/tmp/a.png");
+        assert_eq!(
+            words("C:\\My files\\a.png").unwrap(),
+            "\"C:\\My files\\a.png\""
+        );
+        assert!(words("/tmp/a\x1b.png").is_err());
+    }
+
     #[test]
     fn composition_is_not_duplicated_or_split_by_paste() {
         let mut composing = false;

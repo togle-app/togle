@@ -137,6 +137,7 @@ fn sessions_are_opened_only_after_a_matching_reply_while_visible() {
                 updated_at: 0,
                 session: row.clone(),
                 detail: None,
+                marks: None,
             }],
         });
         panel.queued = Some(opening());
@@ -272,6 +273,7 @@ fn an_ambiguous_or_refreshed_session_cannot_receive_an_old_click() {
         updated_at: 0,
         session: view("1", true).sessions[0].clone(),
         detail: None,
+        marks: None,
     };
     panel.take_request(false);
     panel.receive(Reply::Updates {
@@ -487,6 +489,7 @@ fn narrow_screens_keep_the_selection_and_review_inside_the_panel() {
                     updated_at: 0,
                     session,
                     detail: Some("A long detail ".repeat(26)),
+                    marks: None,
                 })
                 .collect(),
         );

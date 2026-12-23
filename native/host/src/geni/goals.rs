@@ -8,14 +8,22 @@ use std::{collections::BTreeMap, path::Path};
 use storage::Board;
 use togle_session::goals::{CHANGED, GoalCommand, GoalResult};
 
+pub(crate) mod act;
 #[cfg(feature = "reach-setup")]
 pub(crate) mod peer;
-pub(super) mod planning;
+pub(crate) mod planning;
 #[cfg(feature = "reach-setup")]
 pub(crate) mod remote;
 pub(crate) use planning::schema as plan_schema;
 mod sessions;
 mod storage;
+pub(super) fn take_over(record: &super::storage::Record) -> Result<()> {
+    storage::Saved::read(record).map(drop)
+}
+#[cfg(test)]
+pub(super) fn reopen(geni: &Geni) -> Result<()> {
+    storage::Board::open(geni, &geni.connection()?, &Audience::Desktop(0)).map(|_| ())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Audience {
@@ -31,7 +39,7 @@ pub(crate) enum Audience {
 }
 
 impl Audience {
-    fn folder(&self) -> Option<&Path> {
+    pub(crate) fn folder(&self) -> Option<&Path> {
         match self {
             Self::Desktop(_) => None,
             #[cfg(feature = "reach-setup")]
@@ -48,7 +56,7 @@ impl Audience {
         self.folder()
     }
 
-    fn terminal(&self) -> bool {
+    pub(crate) fn terminal(&self) -> bool {
         match self {
             Self::Desktop(_) => true,
             #[cfg(feature = "reach-setup")]
@@ -94,6 +102,26 @@ impl Geni {
             .retain(|audience, _| !matches!(audience,Audience::Phone{device,..} if device == id));
     }
 
+    /// The title of the saved goal and the sessions that belong to it, if
+    /// this audience may see all of it.
+    pub(crate) fn goal_brief(
+        &self,
+        audience: &Audience,
+    ) -> Option<(String, Vec<togle_session::goals::GoalTarget>)> {
+        let connection = self.connection().ok()?;
+        let goal = Board::open(self, &connection, audience).ok()?.goal;
+        let members = goal
+            .links
+            .iter()
+            .map(|link| togle_session::goals::GoalTarget {
+                host: link.host.clone(),
+                session: link.session,
+                version: String::new(),
+            })
+            .collect();
+        Some((goal.title?, members))
+    }
+
     pub(crate) fn goal(
         &mut self,
         audience: Audience,
@@ -111,7 +139,7 @@ impl Geni {
             Err(_)
                 if context.is_none()
                     && audience.folder().is_none()
-                    && self.selection()?.profile.is_none()
+                    && super::selection(&self.root)?.profile.is_none()
                     && matches!(
                         command,
                         GoalCommand::View
@@ -132,6 +160,7 @@ impl Geni {
                     model: None,
                     profile: None,
                     context: None,
+                    storage: None,
                 }
             }
             Err(error) => return Err(error),

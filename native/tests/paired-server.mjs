@@ -122,6 +122,7 @@ try:
     cli.chmod(0o700)
     env = dict(os.environ, TOGLE_NATIVE_DEV_DATA=str(data), XDG_CONFIG_HOME=str(root / "config"),
         TOGLE_NATIVE_SHARED_FOLDER=str(data / "shared"), TOGLE_NATIVE_HEADLESS="1",
+        TOGLE_NATIVE_FIND_AGENTS="0", TOGLE_NATIVE_SHARE_ALL="0",
         TOGLE_NATIVE_ACCOUNT_URL="${settings.accountUrl}", TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY="${settings.key}",
         TOGLE_NATIVE_RELAY_URL="${settings.relay}", TOGLE_NATIVE_CODEX=str(cli),
         TOGLE_GHOSTTY_VT=str(version / "libghostty-vt.so"))

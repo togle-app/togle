@@ -147,6 +147,11 @@ impl Catalog {
             .map(|entry| entry.host.name.as_str())
     }
 
+    pub(super) fn is_server(&self, device: &str) -> bool {
+        let entry = self.entries.get(device);
+        entry.is_some_and(|entry| entry.host.server)
+    }
+
     /// Retire every cache and pending ticket when membership changes, even if
     /// a replacement device uses the same name and public device ID.
     fn replace(&mut self, hosts: Vec<PairedHost>) -> BTreeSet<String> {

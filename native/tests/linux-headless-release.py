@@ -97,6 +97,11 @@ def main():
                 script, url = revision
                 return command("env", f"TOGLE_INSTALL_RELEASES={url}", "sh", script, *options, check=check)
 
+            # The service runs with the real home folder. Keep the person's own
+            # agents and projects out of it. The workspace has to stay empty.
+            switches = unit_file.with_name(unit + ".d") / "fixture.conf"
+            switches.parent.mkdir(parents=True)
+            switches.write_text("[Service]\nEnvironment=TOGLE_NATIVE_FIND_AGENTS=0 TOGLE_NATIVE_SHARE_ALL=0\n")
             try:
                 first = release("v0.3.0-beta.101", previous)
                 next_release = release("v0.3.0-beta.102", candidate)
@@ -141,6 +146,8 @@ def main():
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
+                switches.unlink()
+                switches.parent.rmdir()
                 if (not unit_file.is_symlink() and unit_file.is_file()
                         and f'Environment="TOGLE_NATIVE_DEV_DATA={workspace}"'
                         in unit_file.read_text(encoding="utf-8").splitlines()):

@@ -4,7 +4,7 @@
 //! so its links, its name and its place in a group stay.
 use super::{Archive, ResumeRecord, history, profile};
 use crate::local::{self, accounts};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -22,10 +22,12 @@ mod codex;
 mod hermes;
 mod open;
 mod reader;
+mod takeover;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use reader::settle;
+pub(crate) use takeover::Takeover;
 
 /// Numbers of these conversations. Togle's own sessions count up below them
 /// and imported ones lie above.
@@ -273,40 +275,41 @@ impl Row {
             sign_in: false,
             waiting: 0,
             working: false,
+            commands_running: false,
             new_turn: None,
             background_job: None,
             can_resume: self.continues,
             legacy_chat: false,
             imported: None,
             outside: Some(Outside::Saved),
+            program: None,
         };
         self.opened(&mut session);
         session
     }
 
-    /// Somebody has the conversation open outside Togle.
+    /// Somebody has the conversation open outside Togle. The look can be a
+    /// few seconds old, and the program can have ended since.
     fn opened(&self, session: &mut Session) {
-        if let Some(open) = &self.open {
+        if let Some(open) = self.open.as_ref().filter(|open| open.runs()) {
             session.outside = Some(open.how);
             session.waiting = u16::from(open.waiting);
             session.working = open.working;
-            session.can_resume = false;
+            // Only work in the background has a screen that anyone can open.
+            session.can_resume = open.job.is_some() && self.continues;
             session.updated_at = session.updated_at.max(self.updated);
         }
     }
 
     fn source(&self, root: &Path) -> Result<ResumeRecord> {
         let account = local::account_in(root, self.profile.provider, &self.profile.id)?;
+        let folder = self.folder.canonicalize();
+        let folder = folder.unwrap_or_else(|_| self.folder.clone());
+        let binding = profile::Binding::record(&account)?;
         Ok(ResumeRecord {
-            thread: self.thread.clone(),
-            folder: self
-                .folder
-                .canonicalize()
-                .unwrap_or_else(|_| self.folder.clone()),
-            binding: profile::Binding::record(&account)?,
             rollout: self.file.clone(),
-            original_header: None,
             found: true,
+            ..ResumeRecord::new(self.thread.clone(), folder, binding)
         })
     }
 
@@ -428,11 +431,14 @@ pub(super) fn identity(root: &Path, id: u64) -> Result<Option<Archive>> {
     row.archive(root).map(Some)
 }
 
-/// Right before Togle starts the agent: nobody else may have it open.
-pub(super) fn check_free(home: &Path, provider: Provider, thread: &str) -> Result<()> {
-    ensure!(
-        open::now(home, provider, thread).is_none(),
-        "This conversation is open in another window. Close it there first."
-    );
-    Ok(())
+const ELSEWHERE: &str = "This conversation is open in another window. Close it there first.";
+
+/// Right before Togle starts the agent: nobody else may have it open. What
+/// Claude Code runs in the background has no window, so its name comes back:
+/// Togle opens the screen of that one.
+pub(super) fn free(home: &Path, provider: Provider, thread: &str) -> Result<Option<String>> {
+    match open::now(home, provider, thread) {
+        None => Ok(None),
+        Some(open) => open.job.context(ELSEWHERE).map(Some),
+    }
 }

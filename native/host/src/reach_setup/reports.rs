@@ -1,3 +1,4 @@
+mod approvals;
 mod continuation;
 mod groups;
 pub(crate) use groups::organize::{Decision as GroupDecision, authorize};
@@ -11,11 +12,12 @@ mod scope;
 mod uploads;
 pub(crate) use project::{
     ViewGrant, change_task, project_report, request_id as project_request_id, shared_schedule,
+    shared_tasks,
 };
 use scope::state;
 pub(crate) use scope::{in_scope, scope_sessions};
 
-use super::{access::Access, broker::shares, vault::Vault};
+use super::{access::Access, broker::shares, files, vault::Vault};
 pub(crate) use crate::credentials::redacted;
 use crate::server::SessionState;
 use crate::{chat_history::display, cli, codex};
@@ -28,8 +30,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use togle_native_reach::{DeviceKind, Pass, Roster};
 use togle_session::{
-    Chat, ChatMessage, ChatPage, Delivery, PairedQueue, PairedReply, Service, ServiceRows, Session,
-    TurnControl, WorkspaceView,
+    Chat, ChatMessage, ChatPage, Delivery, Outside, PairedQueue, PairedReply, Service, ServiceRows,
+    Session, TurnControl, WorkspaceView,
 };
 use uploads::Uploads;
 
@@ -153,6 +155,13 @@ impl Shared<'_> {
     }
 }
 
+/// Who sent a request, before anything about it is checked.
+pub struct Caller<'a> {
+    pub book: &'a Roster,
+    pub device: &'a str,
+    pub connection: &'a str,
+}
+
 pub struct Peer<'a> {
     pub book: &'a Roster,
     pub pass: &'a Pass,
@@ -162,9 +171,11 @@ pub struct Peer<'a> {
 
 #[derive(Default)]
 pub struct Control {
+    approvals: approvals::Approvals,
     continuations: BTreeMap<(String, u64), continuation::Offer>,
     pictures: Pictures,
     uploads: Uploads,
+    files: files::Inbox,
 }
 
 /// The same message came before, and no agent has a clear record of it.
@@ -184,6 +195,7 @@ impl Control {
         self.continuations.retain(|(peer, _), _| peer != device);
         self.pictures.clear(device);
         self.uploads.clear(device);
+        self.files.clear(device);
     }
 }
 
@@ -214,6 +226,22 @@ pub fn response(
                 let picture = chat_picture(&mut control.pictures, &shared, &peer, can_act, &act);
                 return Ok(Some(json!({"kind": "acted", "n": n, "ok": true,
                     "picture": picture, "at": now})));
+            }
+            if files::handles(&act) {
+                let received = control.terminal_files(&shared, &peer, can_act, &act);
+                return Ok(Some(match received {
+                    Ok(paths) => {
+                        let mut reply = json!({"kind": "acted", "n": n, "ok": true, "at": now});
+                        if let Some(paths) = paths {
+                            reply["paths"] = json!(paths);
+                        }
+                        reply
+                    }
+                    Err(error) => {
+                        json!({"kind": "acted", "n": n, "ok": false, "message": error.to_string(),
+                        "at": now})
+                    }
+                }));
             }
             let image_reply = act["what"] == "send-message" && !act["attachments"].is_null();
             let dispatch = if can_act {
@@ -337,9 +365,13 @@ pub fn response(
                     if chat.can_interrupt {
                         row["canStop"] = json!(true);
                     }
-                    if let Some(need) = chat.asks.filter(|_| !chat.disconnected) {
+                    let need = chat.asks.or_else(|| approvals::need(&chat.pending));
+                    if let Some(need) = need.filter(|_| !chat.disconnected) {
                         row["waitingFor"] = json!(need.words());
                     }
+                    let approvals = &control.approvals;
+                    row["pending"] =
+                        json!(approvals.offer(&peer, shared.folder, session.id, &chat.pending));
                 }
                 if let Some(terminals) = shared.available_terminals(session) {
                     row["remoteTerminal"] = json!(true);
@@ -352,6 +384,9 @@ pub fn response(
                 "nativeProjectCalendar": calendar, "nativeAgentSetup": agent_setup,
                 "nativeGeniQueries": geni_queries,
                 "nativeDesktopTerminal": desktop_terminal, "tasks": tasks});
+            if can_act && shared.terminals.is_some() {
+                reply["fileActions"] = json!(true);
+            }
             if groups && peer.pass.role == DeviceKind::Computer {
                 if let Some(library) = shared.groups
                     && let Some(authority) = groups::organize::authority(
@@ -522,13 +557,28 @@ pub fn response(
                 report["native_terminal"] =
                     json!(shared.available_terminals(shared_session).is_some());
             }
+            // Its agent runs it without a window, so opening its screen stops
+            // nothing.
+            let background = shared_session.outside == Some(Outside::Background);
+            if background {
+                report["native_background"] = json!(true);
+            }
             if let Some(tag) = identity {
+                if native_continue
+                    && can_act
+                    && shared.terminals.is_some()
+                    && task == id.to_string()
+                    && let Some(takeover) =
+                        control.offer_takeover(&peer, &scope, shared_session, &tag)
+                {
+                    report["native_takeover"] = json!(takeover);
+                }
                 if native_continue
                     && can_act
                     && shared.terminals.is_some()
                     && chat.disconnected
                     && chat.can_resume
-                    && !chat.working
+                    && (background || !chat.working)
                     && !chat.ready
                     && chat.pending.is_empty()
                     && task == id.to_string()
@@ -559,7 +609,8 @@ pub fn response(
             report["canStop"] = json!(can_send && chat.can_interrupt);
             report["native_stopping"] = json!(can_send && chat.queue.stopping);
             report["native_holds"] = json!(chat.queue.holds);
-            if can_send && let Some(need) = chat.asks {
+            let need = chat.asks.or_else(|| approvals::need(&chat.pending));
+            if can_send && let Some(need) = need {
                 report["waitingFor"] = json!(need.words());
             }
             if let Some(queue) = queue {
@@ -592,7 +643,12 @@ pub fn response(
             {
                 report["native_image_upload"] = json!(true);
             }
-            report["pending"] = json!([]);
+            report["pending"] = json!(if can_send && shared.terminals.is_some() {
+                let approvals = &control.approvals;
+                approvals.offer(&peer, shared.folder, id, &chat.pending)
+            } else {
+                Vec::new()
+            });
             json!({"kind": "phone-report", "n": n, "report": report})
         }
     };
@@ -719,6 +775,16 @@ enum RemoteAct {
         quote: Option<togle_session::Quote>,
     },
     Stop,
+    ReplyChoice {
+        choice: usize,
+    },
+    AllowOnce {
+        token: String,
+    },
+    RefuseApproval {
+        token: String,
+    },
+    EndCommands,
     ManageQueue {
         revision: String,
         action: QueueAct,
@@ -734,6 +800,33 @@ enum QueueAct {
 }
 
 impl Control {
+    /// Files for a terminal that this device can type into. They become
+    /// files here, and the device pastes their paths itself.
+    fn terminal_files(
+        &mut self,
+        shared: &Shared<'_>,
+        peer: &Peer<'_>,
+        can_act: bool,
+        act: &Value,
+    ) -> Result<Option<Vec<String>>> {
+        let open = read_id(act, "task").filter(|id| {
+            shared
+                .terminals
+                .and_then(|terminals| terminals.get(id))
+                .is_some_and(|state| in_scope(&state.process.session, shared.folder))
+        });
+        let session = open
+            .filter(|_| can_act)
+            .context("This device is not accepting files for this session.")?;
+        let sender = files::Sender {
+            device: peer.pass.keys.device.clone(),
+            revision: peer.book.revision(),
+            session,
+        };
+        let root = codex::dev_home()?;
+        self.files.receive(&root, sender, peer.now, act)
+    }
+
     fn dispatch(
         &mut self,
         access: &mut Access,
@@ -745,9 +838,17 @@ impl Control {
         let agent = shared
             .agent(session)
             .context("This conversation is unavailable or outside the shared folder")?;
+        let decides = matches!(
+            act["what"].as_str(),
+            Some("reply-choice" | "allow-once" | "refuse-approval")
+        );
         ensure!(
             shared.terminals.is_some(),
-            "Terminal input access is required"
+            if decides {
+                approvals::NO_ACCESS
+            } else {
+                "Terminal input access is required"
+            }
         );
         if let Some(tag) = act.get("conversation") {
             ensure!(
@@ -763,8 +864,6 @@ impl Control {
                 && act["ifLogin"].is_null(),
             "This host cannot accept that type of reply"
         );
-        // Questions and command approvals stay in the original terminal.
-        // Reject old approval actions before reserving a reply or writing.
         let (id, created_at, text, quote) = match RemoteAct::deserialize(&act)
             .context("Use the agent terminal for this action")?
         {
@@ -776,6 +875,28 @@ impl Control {
             } => (id, created_at, text, quote),
             RemoteAct::Stop => {
                 agent.control(TurnControl::Stop)?;
+                return Ok(None);
+            }
+            RemoteAct::ReplyChoice { choice } => {
+                let choice = approvals::Decision::Choice(choice);
+                self.approvals
+                    .decide(peer, shared.folder, agent, &act, choice)?;
+                return Ok(None);
+            }
+            RemoteAct::AllowOnce { token } => {
+                let yes = approvals::Decision::Approve(&token);
+                self.approvals
+                    .decide(peer, shared.folder, agent, &act, yes)?;
+                return Ok(None);
+            }
+            RemoteAct::RefuseApproval { token } => {
+                let no = approvals::Decision::Refuse(&token);
+                self.approvals
+                    .decide(peer, shared.folder, agent, &act, no)?;
+                return Ok(None);
+            }
+            RemoteAct::EndCommands => {
+                agent.end_commands()?;
                 return Ok(None);
             }
             RemoteAct::ManageQueue {
@@ -863,9 +984,14 @@ fn task(session: &Session, custom_title: Option<&str>, updated_at: u64) -> Value
         .filter(|_| session.agent_item())
         .or(session.label.as_deref())
         .unwrap_or("Project terminal");
+    // Another agent has only its own name.
+    let program = session
+        .program
+        .as_ref()
+        .map(|program| redacted(&program.name, 40));
     let mut result = json!({"key": session.id.to_string(), "title": redacted(title, 150), "folder": redacted(folder, 120),
-        "agent": if let Some(cli) = &session.cli { cli.provider.key() } else if session.codex_profile.is_some() { "codex" } else if session.terminal_history() { "archive" } else { "terminal" },
-        "state": state(session), "line": "", "pending": [], "mine": false, "commandsRunning": false,
+        "agent": if let Some(cli) = &session.cli { cli.provider.key() } else if let Some(program) = &program { program } else if session.codex_profile.is_some() { "codex" } else if session.terminal_history() { "archive" } else { "terminal" },
+        "state": state(session), "line": "", "pending": [], "mine": false, "commandsRunning": session.commands_running,
         "updatedAt": updated_at,
         "canRead": session.codex_profile.is_some() || session.terminal_history()});
     // Never send a profile path, sign-in identifier or a local profile ID.
@@ -1114,11 +1240,12 @@ fn receipt(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn old_approval_actions_cannot_be_treated_as_terminal_input() {
+    fn a_decision_never_turns_into_a_message() {
         let mut act = serde_json::json!({
             "what": "send-message", "id":"reply-1", "createdAt":100, "text":"yes"
         });
         assert!(RemoteAct::deserialize(&act).is_ok());
+        // A decision without its token, and one that this host doesn't know.
         for kind in [
             "reply-choice",
             "allow-once",
@@ -1128,6 +1255,10 @@ mod tests {
             act["what"] = serde_json::json!(kind);
             assert!(RemoteAct::deserialize(&act).is_err());
         }
+        act["what"] = serde_json::json!("allow-once");
+        act["token"] = serde_json::json!("T".repeat(43));
+        let allow = RemoteAct::deserialize(&act);
+        assert!(matches!(allow, Ok(RemoteAct::AllowOnce { .. })));
     }
 
     #[test]
@@ -1386,6 +1517,7 @@ mod tests {
             "Private question".into(),
             "Private answer".into(),
             "fixture-connection".into(),
+            false,
         )?;
         let event = &report(&workspace, true)?["items"][0];
         assert!(event.get("meeting_chat").is_none() && event.get("captions").is_none());

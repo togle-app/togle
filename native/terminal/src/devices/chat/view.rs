@@ -1,18 +1,20 @@
 //! The Chat of an agent on a paired device. It has the parts of the Chat of an
 //! agent here, and shows only what that device reported.
-use super::{ChatControls, LocalDelivery};
+use super::{ChatControls, LocalDelivery, RunBy};
 use crate::devices::project_tasks::Conversation;
-use eframe::egui::{Frame, Id, Label, RichText, Ui};
+use eframe::egui::{Id, Ui};
 use togle_native_terminal::ui::{
-    self as shared, Asks, Density, Earlier, MessageAction, MessageQueue, QueueAction, Reopen,
-    ReplyAction, ReplyBox, ReplyDock, Said, Talk, TerminalQuestion, Ticks, Turn, Uncertain,
-    Waiting, chat_band, chat_foot, foot_line,
+    self as shared, Asks, Density, Earlier, MessageAction, MessageQueue, QueueAction, ReplyAction,
+    ReplyBox, ReplyDock, Said, Talk, TalkKey, TerminalQuestion, Ticks, Turn, Uncertain, Waiting,
+    chat_band, chat_foot, foot_line,
     page::{SmallStyle, Words, small_button},
+    request::{Asker, Decision, Offered, RequestCard},
+    typing::{press_talk, talk},
     unconfirmed_note,
 };
 use togle_session::{
-    ChatMeta, CliContinuation, PairedChatAction, PairedChatMessage, PairedChatPrompt,
-    PairedChatRequest, PairedQueue, PairedReplyState, Quote,
+    ChatMeta, PairedChatAction, PairedChatMessage, PairedChatPrompt, PairedChatRequest,
+    PairedQueue, PairedReplyState, Quote, SecretText, connector_title,
 };
 
 const DESKTOP: Density = Density::Desktop;
@@ -29,11 +31,14 @@ pub(in crate::devices) struct ChatPane<'a> {
     pub chat: &'a mut ChatControls,
     pub agent: &'a str,
     pub device: &'a str,
+    /// It is a server without a person in front of it.
+    pub server: bool,
     pub report: Report<'a>,
     /// This computer may open the agent's terminal.
     pub terminal: bool,
     /// The host on this computer can send a quote along.
     pub quotes: bool,
+    pub run_by: RunBy,
 }
 
 /// What a person did in one frame.
@@ -62,12 +67,12 @@ struct Outgoing<'a> {
 }
 
 impl ChatPane<'_> {
-    fn fresh(&self) -> bool {
+    pub(super) fn fresh(&self) -> bool {
         self.report == Report::Current
     }
 
     /// The draft here is the one that the host keeps for this conversation.
-    fn settled(&self) -> bool {
+    pub(super) fn settled(&self) -> bool {
         let chat = &self.chat;
         !chat.check_send && !chat.local.changed_scope && !chat.draft_unsaved()
     }
@@ -104,18 +109,6 @@ impl ChatPane<'_> {
             && (self.chat.local.quote.is_none() || self.can_quote())
     }
 
-    /// The device can open the saved conversation again.
-    fn offer(&self) -> Option<&CliContinuation> {
-        let view = &self.chat.view;
-        view.continuation.as_ref().filter(|offer| {
-            self.fresh()
-                && !view.working
-                && !view.can_send
-                && view.pending.is_empty()
-                && offer.valid_for(view.conversation.as_deref())
-        })
-    }
-
     /// Whether the reply box shows. A question of the agent takes its place
     /// until someone wants to write a reply for later.
     fn writes(&self) -> bool {
@@ -131,7 +124,7 @@ impl ChatPane<'_> {
         }
         let scope = ui.id().with(("paired-chat", &self.chat.view.conversation));
         let quote = self.chat.local.quote.is_some();
-        let estimate = match (self.offer().is_some(), self.writes()) {
+        let estimate = match (self.reopens(), self.writes()) {
             (true, _) => 100.,
             (_, true) if quote => 110.,
             (_, true) => 60.,
@@ -326,18 +319,9 @@ impl ChatPane<'_> {
                 self.request(ui, request, pressed);
             }
         }
-        let offered = self.offer().is_some();
-        if let Some(offer) = self.offer() {
-            let opens = matches!(self.chat.doing, Some(PairedChatAction::Continue { .. }));
-            let reopen = match (self.chat.sending || opens, self.settled()) {
-                (true, _) => Reopen::Running,
-                (false, true) => Reopen::Offered,
-                (false, false) => Reopen::Waits,
-            };
-            if shared::continue_session(ui, DESKTOP, None, reopen, None) {
-                let offer = offer.clone();
-                pressed.action = Some(PairedChatAction::Continue { offer });
-            }
+        let reopens = self.reopens();
+        if reopens {
+            self.reopen(ui, pressed);
         }
         let problems = [&self.chat.notice, &self.chat.view.draft_error];
         for problem in problems.into_iter().flatten() {
@@ -345,73 +329,138 @@ impl ChatPane<'_> {
         }
         self.recovery(ui);
         if self.fresh() {
-            self.question(ui, pressed);
+            if !reopens {
+                self.question(ui, pressed);
+            }
             self.queue(ui, pressed);
         }
-        if self.writes() && !offered {
+        if reopens {
+            return;
+        }
+        if self.writes() {
             if self.may_write() && self.is_full() {
                 foot_line(ui, Words::Note, PairedQueue::FULL);
             }
             self.compose(ui, field, task, pressed);
+        } else if self.fresh() && !self.chat.view.can_send && self.chat.view.asks.is_none() {
+            self.read_only(ui);
         }
     }
 
     /// What the agent asks through Togle on that device.
     fn request(&self, ui: &mut Ui, row: &PairedChatRequest, pressed: &mut Pressed) {
-        let ready = !self.chat.sending;
-        let choice = |ui: &mut Ui, label: &str, style| {
-            small_button(ui, DESKTOP, label, style, ready).clicked()
+        let asker = Asker::Device {
+            name: self.device,
+            server: self.server,
         };
-        let card = Frame::group(ui.style());
-        ui.push_id(("request", &row.id), |ui| {
-            card.show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 6.;
-                Words::Small.show(ui, DESKTOP, format!("On {}", self.device));
-                let title = match &row.prompt {
-                    PairedChatPrompt::Question { .. } => "Question for you",
-                    PairedChatPrompt::Command { .. } => "Command approval",
+        let base = RequestCard {
+            asker,
+            ..RequestCard::default()
+        };
+        let action = ui.push_id(("request", &row.id), |ui| match &row.prompt {
+            PairedChatPrompt::Question { question, choices } => {
+                let card = RequestCard {
+                    name: "The agent asks",
+                    title: "Asks",
+                    ..base
                 };
-                ui.strong(title);
-                match &row.prompt {
-                    PairedChatPrompt::Question { question, choices } => {
-                        ui.add(Label::new(question.as_str()).wrap());
-                        ui.horizontal_wrapped(|ui| {
-                            for (index, label) in choices.iter().enumerate() {
-                                if choice(ui, label, SmallStyle::Plain) {
-                                    let request = row.id.clone();
-                                    pressed.action =
-                                        Some(PairedChatAction::Choice { request, index });
-                                }
-                            }
-                        });
+                let sending = match &self.chat.doing {
+                    Some(PairedChatAction::Choice { request, index }) if *request == row.id => {
+                        Some(*index)
                     }
-                    PairedChatPrompt::Command {
-                        command,
-                        folder,
-                        approval,
-                    } => {
-                        Words::Small.show(ui, DESKTOP, folder.as_str());
-                        let command = RichText::new(command).monospace();
-                        ui.add(Label::new(command).selectable(true).wrap());
-                        ui.horizontal(|ui| {
-                            for (allow, label, style) in [
-                                (true, "Approve once", SmallStyle::Main),
-                                (false, "Deny", SmallStyle::Plain),
-                            ] {
-                                if choice(ui, label, style) {
-                                    pressed.action = Some(PairedChatAction::Decide {
-                                        request: row.id.clone(),
-                                        approval: approval.clone(),
-                                        allow,
-                                    });
-                                }
-                            }
-                        });
+                    _ => None,
+                };
+                let index = card.show(ui, |ui| {
+                    card.question(ui, question, false);
+                    card.answers(ui, choices, sending, !self.chat.sending)
+                });
+                index.map(|index| PairedChatAction::Choice {
+                    request: row.id.clone(),
+                    index,
+                })
+            }
+            PairedChatPrompt::Command {
+                command,
+                folder,
+                approval,
+                danger,
+                connector,
+            } => {
+                let tool = connector.as_deref();
+                let title = tool.and_then(connector_title);
+                let card = RequestCard {
+                    name: match tool {
+                        Some(_) => "Connector approval",
+                        None => "The agent wants to run a command",
+                    },
+                    title: title.as_deref().unwrap_or("Allow this action?"),
+                    hint: tool.unwrap_or_default(),
+                    folder,
+                    danger: danger.as_deref(),
+                    ..base
+                };
+                // The tool stands before what it gets.
+                let sends = tool.and_then(|tool| command.strip_prefix(tool)?.strip_prefix('\n'));
+                card.show(ui, |ui| {
+                    match sends {
+                        Some(sends) => card.arguments(ui, sends),
+                        None => card.command(ui, command),
                     }
-                }
-            });
+                    self.decide(ui, card, row, approval)
+                })
+            }
+            PairedChatPrompt::Edit {
+                files,
+                folder,
+                approval,
+                danger,
+            } => {
+                let card = RequestCard {
+                    name: "The agent wants to change files",
+                    title: "Allow file changes?",
+                    folder,
+                    danger: danger.as_deref(),
+                    ..base
+                };
+                card.show(ui, |ui| {
+                    card.files(ui, files);
+                    self.decide(ui, card, row, approval)
+                })
+            }
         });
+        if action.inner.is_some() {
+            pressed.action = action.inner;
+        }
+    }
+
+    fn decide(
+        &self,
+        ui: &mut Ui,
+        card: RequestCard<'_>,
+        row: &PairedChatRequest,
+        approval: &SecretText,
+    ) -> Option<PairedChatAction> {
+        let sending = match &self.chat.doing {
+            Some(PairedChatAction::Decide { request, allow, .. }) if *request == row.id => {
+                Some(if *allow {
+                    Decision::Approve
+                } else {
+                    Decision::Deny
+                })
+            }
+            _ => None,
+        };
+        let offered = Offered {
+            approve: true,
+            deny: true,
+            always: None,
+        };
+        let decision = card.decide(ui, offered, sending, !self.chat.sending)?;
+        Some(PairedChatAction::Decide {
+            request: row.id.clone(),
+            approval: approval.clone(),
+            allow: decision == Decision::Approve,
+        })
     }
 
     /// A draft that differs from the copy that the host keeps.
@@ -453,8 +502,10 @@ impl ChatPane<'_> {
             return;
         };
         let mut text = shared::terminal_need(self.agent, need, false);
-        if !self.terminal {
-            let device = self.device;
+        let device = self.device;
+        if self.run_by == RunBy::Person {
+            text += &format!(" It runs in its own window on {device}, where it is answered.");
+        } else if !self.terminal {
             text += &format!(" Continue on {device} or enable Terminal access there.");
         }
         let banner = TerminalQuestion {
@@ -534,6 +585,7 @@ impl ChatPane<'_> {
         shared::reply_quote(ui, field, &mut self.chat.local.quote);
         let view = &self.chat.view;
         let stops = self.fresh() && view.can_stop && view.asks.is_none();
+        let voice = talk(ui.ctx());
         let reply = ReplyBox {
             agent: self.agent,
             can_attach: false,
@@ -545,7 +597,7 @@ impl ChatPane<'_> {
                 interrupts: false,
             }),
             task,
-            talk: None,
+            talk: voice.as_ref().map(TalkKey::from),
         };
         let draft = &mut self.chat.local.draft;
         match reply.show(ui, DESKTOP, field, draft, |_| {}).action {
@@ -556,6 +608,7 @@ impl ChatPane<'_> {
                 });
             }
             Some(MessageAction::Stop) => pressed.action = Some(PairedChatAction::Stop),
+            Some(MessageAction::Talk) => press_talk(ui.ctx(), field),
             _ => {}
         }
     }

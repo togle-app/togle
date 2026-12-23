@@ -1,9 +1,55 @@
 //! The host owns the set of shells. A local layout only chooses where to
 //! draw those shells. Discovering a remote split never takes local input.
 use crate::{Pane, PaneId, Window, Workspace};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use togle_native_host::Client;
 use togle_session::{Action, Reply, Session};
+
+const UNCONFIRMED: &str = "Could not confirm the original agent terminal. Reopen it from Agents.";
+
+/// A conversation on its way into the window. The host reads all of it first,
+/// and a program in a terminal takes a moment to close. The window goes on
+/// meanwhile.
+pub(crate) struct Opening {
+    answer: Receiver<Result<Session>>,
+}
+
+impl Opening {
+    /// `take_over` moves it here from a terminal.
+    pub fn start(
+        ctx: &eframe::egui::Context,
+        client: &Client,
+        original: &Session,
+        take_over: bool,
+    ) -> Result<Self> {
+        let mut client = client.another()?;
+        let (tell, answer) = sync_channel(1);
+        let (ctx, original) = (ctx.clone(), original.clone());
+        std::thread::Builder::new()
+            .name("togle-continue".into())
+            .spawn(move || {
+                let started = if take_over {
+                    let session = original.id;
+                    started(&mut client, &original, Action::TakeOver { session })
+                } else {
+                    continue_agent(&mut client, &original)
+                };
+                let _ = tell.send(started);
+                ctx.request_repaint();
+            })?;
+        Ok(Self { answer })
+    }
+
+    /// The session that opened, or why it did not.
+    pub fn poll(&self) -> Option<Result<Session>> {
+        match self.answer.try_recv() {
+            Ok(started) => Some(started),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(anyhow!(UNCONFIRMED))),
+        }
+    }
+}
 
 /// A Continue click can overlap a resume on another device. Keep the exact
 /// master returned by the host through to focus, including its process id.
@@ -18,10 +64,14 @@ pub(crate) fn continue_agent(client: &mut Client, original: &Session) -> Result<
     } else {
         Action::ResumeCodex { session }
     };
+    started(client, original, request)
+}
+
+fn started(client: &mut Client, original: &Session, request: Action) -> Result<Session> {
     match client.call(request)? {
         Reply::Started(started) if same_agent(original, &started) => Ok(started),
         Reply::Error(error) => bail!("{error}"),
-        _ => bail!("Could not confirm the original agent terminal. Reopen it from Agents."),
+        _ => bail!(UNCONFIRMED),
     }
 }
 
@@ -176,6 +226,7 @@ impl Window {
         if root.ended && root.pid == workspace.master.pid {
             workspace.master.ended = true;
         }
+        workspace.master.program.clone_from(&root.program);
         // Someone can open a saved conversation in their own terminal.
         workspace.master.outside = root.outside;
         workspace.master.can_resume = root.can_resume;

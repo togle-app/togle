@@ -17,9 +17,11 @@ pub(in crate::launcher) enum Blocker {
     Meetings,
     Inbox,
     AgentProfile,
+    AgentCommand,
     Devices,
     Program,
     Folder,
+    Voice,
     Wait(&'static str),
 }
 
@@ -39,9 +41,11 @@ impl Blocker {
             Self::Meetings => "Finish the edit or request in Meetings",
             Self::Inbox => "Finish the edit in Inbox",
             Self::AgentProfile => "Save or cancel the agent profile",
+            Self::AgentCommand => "Save or cancel the agent in Settings",
             Self::Devices => "Finish device setup in Settings",
             Self::Program => "Finish or clear Other program under Local terminals in Settings",
             Self::Folder => "Select an existing project folder in New session",
+            Self::Voice => "Save or cancel the edit under Voice in Settings",
         }
     }
 
@@ -108,6 +112,16 @@ impl Launcher {
         if self.preparation.is_recording() {
             return Some(Blocker::Wait("Finish recording"));
         }
+        if self.voice.as_ref().is_some_and(crate::voice::Voice::busy) {
+            return Some(Blocker::Wait("Finish dictation"));
+        }
+        if self
+            .voice
+            .as_ref()
+            .is_some_and(crate::voice::Voice::unfinished)
+        {
+            return Some(Blocker::Voice);
+        }
         if let Some(edit) = self.unfinished_area() {
             return Some(edit);
         }
@@ -120,12 +134,15 @@ impl Launcher {
         if self.edit.is_some() {
             return Some(Blocker::AgentProfile);
         }
+        if self.agent_settings.has_unfinished_input() {
+            return Some(Blocker::AgentCommand);
+        }
         if self.devices.has_unfinished_input() {
             return Some(Blocker::Devices);
         }
         if self.geni.settings_edited() {
             return Some(Blocker::Connection(
-                "Save or revert the Geni connection in Settings",
+                "Finish the edit under Accounts in Settings",
             ));
         }
         if !self.program.is_empty() || !self.arguments.is_empty() {
@@ -141,7 +158,7 @@ impl Launcher {
         if self.active.as_ref().is_some_and(|(_, window)| {
             std::iter::once(&window.primary)
                 .chain(&window.shells)
-                .any(|pane| pane.composing)
+                .any(|pane| pane.typing())
         }) {
             return Some(Blocker::Wait("Finish typing in Terminal"));
         }
@@ -157,23 +174,25 @@ impl Launcher {
         match edit {
             Wait(_) => {}
             Geni(_) => self.geni.reveal_edit(),
-            Quick => self.quick_task.open = true,
+            Quick => self.quick_task.reopen(),
             Tasks(edit) => {
                 self.page = Page::Tasks;
                 self.tasks.reveal_edit(edit);
             }
             Meetings => self.page = Page::Meetings,
             Inbox => self.page = Page::Inbox,
-            Devices | Connection(_) | Program => {
+            Devices | Connection(_) | Program | AgentCommand | Voice => {
                 self.page = Page::AiConnection;
                 self.settings_jump = Some(match edit {
                     Devices => SettingsSection::Devices,
+                    AgentCommand => SettingsSection::Agents,
                     Program => {
                         self.custom_program = true;
                         SettingsSection::Terminals
                     }
+                    Voice => SettingsSection::Voice,
                     _ => {
-                        self.geni.reveal_connection_edit();
+                        self.geni.list_accounts();
                         SettingsSection::Connection
                     }
                 });

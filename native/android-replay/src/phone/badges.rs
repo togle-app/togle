@@ -129,7 +129,7 @@ mod tests {
             ("desktop".into(), "Laptop".into()),
             ("vps".into(), "Server".into()),
         ];
-        agents.configure(&hosts, &hosts);
+        agents.configure(&hosts, &hosts, true);
         let mut report: DeviceTasks = serde_json::from_value(json!({
             "nativeProjectInbox":true, "nativeOpenInbox":3, "nativeProjectTasks":true,
             "tasks":[

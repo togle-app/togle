@@ -13,6 +13,8 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Computer {
     pub name: String,
+    /// A VPS, which stays on.
+    pub server: bool,
     binding: PeerBinding,
     phone: Option<(String, u64)>,
 }
@@ -49,6 +51,7 @@ impl Setup {
             })
             .map(|p| Computer {
                 name: p.name.clone(),
+                server: p.role == DeviceKind::Server,
                 phone: viewer.clone(),
                 binding: PeerBinding {
                     account: group.relay_pass.account_id().into(),
@@ -106,10 +109,16 @@ pub(crate) struct GoalRead {
 
 impl GoalRead {
     pub fn poll(&self) -> Option<peer::Report> {
+        self.answer()
+            .map(|report| report.unwrap_or(peer::Report::Denied))
+    }
+
+    /// `Some(None)` when the computer did not answer at all.
+    pub fn answer(&self) -> Option<Option<peer::Report>> {
         match self.wait.try_recv() {
-            Ok(Ok(ReadReply::Goal(report))) => Some(report),
+            Ok(Ok(ReadReply::Goal(report))) => Some(Some(report)),
             Err(TryRecvError::Empty) if self.requested.elapsed() < TIMEOUT => None,
-            _ => Some(peer::Report::Denied),
+            _ => Some(None),
         }
     }
 }

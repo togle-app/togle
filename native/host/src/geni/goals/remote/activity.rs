@@ -96,7 +96,7 @@ impl Pending {
     }
 }
 
-fn validate(
+pub(super) fn validate(
     rows: &mut [SessionUpdate],
     computer: &GoalComputer,
     terminal: bool,
@@ -109,6 +109,12 @@ fn validate(
         let row = &mut entry.session;
         collect::bind(row, computer, terminal, &mut assigned)?;
         entry.updated_at = entry.updated_at.min(now);
+        entry.marks.take_if(|marks| !marks.valid());
+        if let Some(marks) = &mut entry.marks
+            && !terminal
+        {
+            marks.read_only();
+        }
         if let Some(text) = &entry.detail {
             ensure!(
                 target.is_none()

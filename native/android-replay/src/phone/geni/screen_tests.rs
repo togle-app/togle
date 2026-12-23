@@ -23,7 +23,7 @@ impl Screen {
         };
         let hosts = vec![("pc".into(), "Laptop".into())];
         let mut agents = Agents::default();
-        agents.configure(&hosts, &hosts);
+        agents.configure(&hosts, &hosts, true);
         let chat = Panel {
             open: true,
             verified: true,

@@ -87,6 +87,7 @@ impl Host {
         peer: &crate::reach_setup::Peer<'_>,
         mut note: serde_json::Value,
         input: bool,
+        yolo: bool,
     ) -> Result<Vec<serde_json::Value>> {
         let change = if input && note["request"]["op"] == "change-pane" {
             let result = self
@@ -100,9 +101,14 @@ impl Host {
         } else {
             None
         };
+        let access = crate::reach_setup::TerminalAccess {
+            input,
+            yolo,
+            agents: &self.cli,
+        };
         let mut replies =
             self.device_terminals
-                .request(&self.sessions, folder, peer, input, note)?;
+                .request(&self.sessions, folder, peer, &access, note)?;
         if let Some(change) = change
             && let Some(frame) = replies.last_mut().and_then(|reply| reply.get_mut("frame"))
         {

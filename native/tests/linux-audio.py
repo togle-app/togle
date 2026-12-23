@@ -96,7 +96,8 @@ def main():
                "XDG_DATA_HOME": str(root / "share"), "XDG_CONFIG_HOME": str(root / "config"),
                "ALSA_CONFIG_PATH": str(config), "PULSE_SERVER": f"unix:{pulse_socket}",
                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}",
-               "TOGLE_NATIVE_DEV_DATA": str(root / "workspace")}
+               "TOGLE_NATIVE_DEV_DATA": str(root / "workspace"),
+               "TOGLE_NATIVE_FIND_AGENTS": "0", "TOGLE_NATIVE_SHARE_ALL": "0"}
         for key in ("TOGLE_NATIVE_UPDATE_GATE", "TOGLE_NATIVE_SHARED_FOLDER", "TOGLE_NATIVE_HEADLESS"):
             env.pop(key, None)
 

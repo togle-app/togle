@@ -11,14 +11,11 @@ const ID: &str = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
 const OTHER: &str = "01234567-89ab-cdef-0123-456789abcdef";
 
 fn input(home: &Path, provider: Provider, thread: &str) -> Result<Read> {
-    let source = ResumeRecord {
-        binding: profile::Binding::record(&crate::local::Account::own(provider, home))?,
-        folder: home.canonicalize()?,
-        thread: thread.into(),
-        rollout: None,
-        original_header: None,
-        found: false,
-    };
+    let source = ResumeRecord::new(
+        thread.into(),
+        home.canonicalize()?,
+        profile::Binding::record(&crate::local::Account::own(provider, home))?,
+    );
     let mut cursor = Cursor::default();
     cursor.bind(&source)?;
     Ok(Read {

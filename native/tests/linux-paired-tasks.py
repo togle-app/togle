@@ -15,10 +15,8 @@ import struct
 import subprocess
 import sys
 import threading
-import time
 
-import pyatspi
-from linux_ui import activate, focus_window, until, visible
+from linux_ui import editor, focus_window, press, type_in, until, visible
 from linux_group_services import Services, check_services
 from linux_group_schedules import setup_model, check_schedules
 
@@ -176,24 +174,6 @@ class Forward(socketserver.BaseRequestHandler):
                         raise
 
 
-def press(label):
-    activate(until(lambda: visible(label), label)[0])
-
-
-def editor(label):
-    return next((node for node in visible(label)
-                 if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
-
-
-def type_in(label, value):
-    node = until(lambda: editor(label), label)
-    box = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(box.x + 16), str(box.y + box.height // 2),
-                    "click", "1"], check=True)
-    until(lambda: editor(label) and editor(label).getState().contains(pyatspi.STATE_FOCUSED), "focus on " + label)
-    subprocess.run(["xdotool", "key", "ctrl+a", "type", "--delay", "32", "--", value], check=True)
-
-
 def review(relay):
     lab, office = relay.pairs.values()
     until(focus_window, "the private paired review window")
@@ -281,7 +261,8 @@ def main():
     work.mkdir(mode=0o700)
     backend, proxy = work / "host.sock", work / "pairs.sock"
     env = dict(os.environ, TOGLE_NATIVE_DEV_DATA=str(work / "data"), TOGLE_GHOSTTY_VT=library,
-               TOGLE_NATIVE_HEADLESS="1", XDG_CONFIG_HOME=str(work / "configuration"))
+               TOGLE_NATIVE_HEADLESS="1", XDG_CONFIG_HOME=str(work / "configuration"),
+               TOGLE_NATIVE_FIND_AGENTS="0", TOGLE_NATIVE_SHARE_ALL="0")
     model = setup_model(os.environ.get("TOGLE_NATIVE_TEST_GOAL_MODEL"), work, env)
     with (work / "desktop.log").open("w") as log:
         server = subprocess.Popen([host, str(backend), "serve"], env=env, stdout=log, stderr=log)

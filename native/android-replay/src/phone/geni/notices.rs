@@ -130,7 +130,7 @@ mod tests {
             ("pc".into(), "Laptop".into()),
             ("other".into(), "Desktop".into()),
         ];
-        agents.configure(&hosts, &hosts);
+        agents.configure(&hosts, &hosts, true);
         let mut panel = Panel {
             hosts,
             ..Panel::default()

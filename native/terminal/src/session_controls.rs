@@ -111,6 +111,16 @@ impl Workspace {
             Some(Intent::Task(id)) => self.open_task = Some(id),
             Some(Intent::Archive(value)) => self.archive_session = Some(value),
             Some(Intent::Stop) => self.controls = Controls::ConfirmFinish,
+            Some(Intent::EndCommands) => {
+                let Some(live) = live else { return };
+                let session = live.session;
+                self.heading.commands = false;
+                self.message = Some(match live.client.call(Action::EndCommands { session }) {
+                    Ok(Reply::CommandsEnded(count)) => crate::session_header::ended(count),
+                    Ok(Reply::Error(error)) => error,
+                    _ => "The host could not end the command.".to_owned(),
+                });
+            }
             Some(Intent::HandBack) => {
                 let Some(live) = live else { return };
                 match live.hand_back(&self.endpoint, self.master.pid) {

@@ -12,6 +12,7 @@ fn connection(context: &str) -> GeniConnection {
         chat_model: None,
         assistant: None,
         context: Some(context.into()),
+        storage: None,
     }
 }
 
@@ -97,7 +98,7 @@ fn choices_are_versioned_account_scoped_and_reset_works_offline() -> Result<()> 
     loaded.save(&loaded.at()?, None, &Catalog::default())?;
     assert!(loaded.save(&at, choice, &list).is_err());
     assert_eq!(current(root, &first)?.id, None);
-    std::fs::write(loaded.file, b"{}")?;
+    loaded.record.write(&json!({}))?;
     assert!(current(root, &first).is_err());
     Ok(())
 }

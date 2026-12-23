@@ -1,443 +1,11 @@
 use anyhow::{Context, Result, bail};
 use eframe::egui::{self, Key};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use terminal_layout::{Command as PaneCommand, Controls as PaneControls, PaneId, Tree};
+use terminal_pane::{Live, Pane, PaneView};
 use togle_native_host::Client;
-use togle_native_terminal::{
-    Frame, Recording, Terminal,
-    canvas::{Selection, draw_selectable_terminal},
-};
+use togle_native_terminal::{Recording, Terminal};
 use togle_session::{Action, Reply, Session};
-
-struct Live {
-    client: Client,
-    session: u64,
-    agent_pid: Option<u32>,
-    output: u64,
-    revision: Option<u64>,
-    host_screen: bool,
-    history_rows: u32,
-    grid: Option<(u16, u16)>,
-    input: Option<u64>,
-    ended: bool,
-}
-
-impl Live {
-    fn refresh(&mut self, terminal: &mut Terminal, frame: &mut Frame) -> Result<()> {
-        if self.ended && (!self.host_screen || self.revision.is_some()) {
-            return Ok(());
-        }
-        if self.host_screen {
-            match self.client.call(Action::Screen {
-                session: self.session,
-                revision: self.revision,
-                history_rows: self.history_rows,
-            })? {
-                Reply::Screen(screen) => {
-                    self.revision = Some(screen.revision);
-                    self.history_rows = screen.history_rows;
-                    if let Some(next) = screen.frame {
-                        *frame = next;
-                    }
-                    self.ended = screen.exit_code.is_some();
-                    if self.ended {
-                        self.input = None;
-                    }
-                    return Ok(());
-                }
-                Reply::ScreenUnavailable => self.host_screen = false,
-                Reply::Error(error) if error == "Ghostty renderer is busy" => return Ok(()),
-                Reply::Error(error) => bail!("{error}"),
-                _ => bail!("Could not read the host terminal screen"),
-            }
-        }
-        let Reply::Output(output) = self.client.call(Action::Read {
-            session: self.session,
-            after: self.output,
-        })?
-        else {
-            bail!("Could not read terminal output")
-        };
-        if output.start != self.output {
-            bail!("This session exceeded its retained output. A fresh screen is required.");
-        }
-        self.output = output.next;
-        self.ended = output.exit_code.is_some();
-        if self.ended {
-            self.input = None;
-        }
-        terminal.write(&output.bytes);
-        if !output.bytes.is_empty() {
-            *frame = terminal.frame()?;
-        }
-        Ok(())
-    }
-
-    fn release(&mut self) -> Result<()> {
-        self.input = None;
-        match self.client.call(Action::Release {
-            session: self.session,
-        })? {
-            Reply::Ok => Ok(()),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not release input"),
-        }
-    }
-
-    fn send(&mut self, bytes: Vec<u8>) -> Result<Option<String>> {
-        let Some(sequence) = self.input.take() else {
-            return Ok(None);
-        };
-        match self.client.call(Action::Input {
-            session: self.session,
-            sequence,
-            bytes,
-        })? {
-            Reply::Queued => {
-                self.input = Some(sequence + 1);
-                Ok(None)
-            }
-            Reply::InputNotice(note) => {
-                self.input = Some(sequence + 1);
-                Ok(Some(note))
-            }
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not confirm terminal input"),
-        }
-    }
-
-    fn finish_agent(&mut self, pid: u32) -> Result<()> {
-        let temporary_input = self.input.is_none();
-        if temporary_input {
-            self.take_input()?;
-        }
-        let sequence = self
-            .input
-            .context("Take input on the agent terminal first")?;
-        let result = self.client.call(Action::FinishAgent {
-            session: self.session,
-            pid,
-            sequence,
-        });
-        if matches!(result, Ok(Reply::Queued)) {
-            self.input = Some(sequence + 1);
-        }
-        if temporary_input {
-            let _ = self.release();
-        }
-        match result? {
-            Reply::Queued => Ok(()),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not confirm the agent exit"),
-        }
-    }
-
-    fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
-        if self.input.is_none() || self.grid == Some((cols, rows)) {
-            return Ok(());
-        }
-        self.grid = Some((cols, rows));
-        match self.client.call(Action::Resize {
-            session: self.session,
-            cols,
-            rows,
-        })? {
-            Reply::Ok => Ok(()),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not resize the terminal"),
-        }
-    }
-
-    fn history(&mut self, rows: u32) {
-        if self.history_rows != rows {
-            self.history_rows = rows;
-            self.revision = None;
-        }
-    }
-
-    fn stop(&mut self) -> Result<()> {
-        let temporary_input = self.input.is_none();
-        if temporary_input {
-            self.take_input()?;
-        }
-        let result = match self.client.call(Action::Stop {
-            session: self.session,
-        }) {
-            Ok(Reply::Ok) => Ok(()),
-            Ok(Reply::Error(error)) => Err(anyhow::anyhow!("{error}")),
-            Ok(_) => Err(anyhow::anyhow!("Could not close the shell pane")),
-            Err(error) => Err(error.into()),
-        };
-        if temporary_input && result.is_err() {
-            let _ = self.release();
-        }
-        result
-    }
-}
-
-struct Pane {
-    terminal: Terminal,
-    frame: Frame,
-    live: Option<Live>,
-    message: Option<String>,
-    shell_title: Option<String>,
-    follow_failed: bool,
-    selection: Selection,
-    composing: bool,
-}
-
-struct PaneView {
-    master_title: Option<&'static str>,
-    index: usize,
-    active: bool,
-    focus: bool,
-    zoom: Option<PaneCommand>,
-    controls: Option<PaneControls>,
-}
-
-impl Pane {
-    fn new(mut terminal: Terminal, live: Option<Live>) -> Result<Self> {
-        let frame = terminal.frame()?;
-        Ok(Self {
-            terminal,
-            frame,
-            live,
-            message: None,
-            shell_title: None,
-            follow_failed: false,
-            selection: Selection::default(),
-            composing: false,
-        })
-    }
-
-    fn shell(ghostty: &Path, endpoint: &Path, session: &Session) -> Result<Self> {
-        let mut pane = Self::attach(ghostty, endpoint, session)?;
-        pane.shell_title = session.label.clone();
-        Ok(pane)
-    }
-
-    fn attach(ghostty: &Path, endpoint: &Path, session: &Session) -> Result<Self> {
-        let live = Live {
-            client: Client::connect(endpoint)?,
-            session: session.id,
-            agent_pid: (session.agent_item() && session.cli.is_some()).then_some(session.pid),
-            output: 0,
-            revision: None,
-            host_screen: true,
-            history_rows: 0,
-            grid: None,
-            input: None,
-            ended: false,
-        };
-        let terminal = unsafe { Terminal::load(ghostty, 80, 24)? };
-        Self::new(terminal, Some(live))
-    }
-
-    fn refresh(&mut self, ctx: &egui::Context) {
-        if self.follow_failed {
-            return;
-        }
-        let Some(live) = &mut self.live else { return };
-        let before = (live.revision, live.output);
-        let update = live.refresh(&mut self.terminal, &mut self.frame);
-        if before != (live.revision, live.output) {
-            self.selection.clear();
-        }
-        if let Err(error) = update {
-            // Release the lease on a connection that can no longer show fresh output.
-            if live.input.is_some() {
-                let _ = live.release();
-            }
-            self.follow_failed = true;
-            self.message = Some(error.to_string());
-        } else if live.ended {
-            // A resize or acquire can race the last screen. The status below
-            // already conveys that result. Keep unrelated errors visible.
-            if self.message.as_deref() == Some("Session ended") {
-                self.message = None;
-            }
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(40));
-        }
-    }
-
-    fn ended(&self) -> bool {
-        self.live.as_ref().is_some_and(|live| live.ended)
-    }
-
-    fn show(
-        &mut self,
-        parent: &mut egui::Ui,
-        bounds: egui::Rect,
-        view: Option<PaneView>,
-    ) -> (bool, Option<PaneCommand>) {
-        let session = self
-            .live
-            .as_ref()
-            .map(|live| (live.session, live.agent_pid));
-        let mut child = terminal_layout::pane_ui(
-            parent,
-            ("terminal-pane", session),
-            bounds,
-            view.as_ref().map(|v| v.active),
-        );
-        let ui = &mut child;
-        let index = view.as_ref().map_or(0, |view| view.index);
-        let title = if view
-            .as_ref()
-            .is_some_and(|pane| pane.master_title.is_some())
-        {
-            "Agent terminal".to_owned()
-        } else if index == 0 {
-            "Terminal".to_owned()
-        } else {
-            self.shell_title
-                .clone()
-                .unwrap_or_else(|| format!("Terminal {}", index + 1))
-        };
-        let mut focus = view.as_ref().is_some_and(|view| view.focus);
-        let mut command = None;
-        let mut toggle = false;
-        let has_header = view.is_some();
-        if let Some(view) = view {
-            let input = self
-                .live
-                .as_ref()
-                .filter(|live| !live.ended && !self.follow_failed)
-                .map(|live| live.input.is_some());
-            let action = terminal_layout::pane_header(
-                ui,
-                view.master_title.unwrap_or(&title),
-                view.zoom,
-                view.controls,
-                input,
-            );
-            focus |= action.focus;
-            command = action.command;
-            toggle = action.toggle_input;
-        }
-        if let Some(live) = &mut self.live {
-            if self.follow_failed {
-                ui.label("Disconnected");
-            } else if live.ended {
-                ui.label("Session ended");
-            } else if !has_header {
-                toggle = ui
-                    .button(if live.input.is_some() {
-                        "Release input"
-                    } else {
-                        "Take input"
-                    })
-                    .clicked();
-            }
-            if toggle {
-                if live.input.is_some() {
-                    self.message = live.release().err().map(|error| error.to_string());
-                } else {
-                    self.message = live.take_input().err().map(|error| error.to_string());
-                    focus = self.message.is_none();
-                }
-            }
-            if live.history_rows > 0 && ui.button("Jump to latest").clicked() {
-                live.history(0);
-            }
-        }
-        if let Some(message) = &self.message {
-            ui.label(message);
-        }
-        let authoritative = self.live.as_ref().is_some_and(|live| live.host_screen);
-        let response = if authoritative {
-            if let Some(live) = &mut self.live
-                && !self.follow_failed
-                && live.input.is_some()
-            {
-                let width =
-                    ui.fonts_mut(|fonts| fonts.glyph_width(&egui::FontId::monospace(15.0), 'M'));
-                let cols = ((ui.available_width() / width) as u16).clamp(20, 150);
-                let rows = ((ui.available_height() / 19.0) as u16).clamp(8, 32);
-                if let Err(error) = live.resize(cols, rows) {
-                    self.message = Some(error.to_string());
-                }
-            }
-            draw_selectable_terminal(ui, &self.frame, true, &mut self.selection, &title)
-        } else {
-            egui::ScrollArea::both()
-                .show(ui, |ui| {
-                    draw_selectable_terminal(ui, &self.frame, false, &mut self.selection, &title)
-                })
-                .inner
-        };
-        if let Some(live) = &mut self.live {
-            if response.clicked()
-                && has_header
-                && !self.follow_failed
-                && !live.ended
-                && live.input.is_none()
-            {
-                self.message = live.take_input().err().map(|error| error.to_string());
-                focus = self.message.is_none();
-            }
-            if response.clicked() || focus {
-                response.request_focus();
-            }
-            if authoritative && response.hovered() {
-                let delta = ui.input(|input| input.smooth_scroll_delta.y);
-                if delta.abs() >= 1.0 {
-                    let rows = (delta / 16.0).round() as i32;
-                    let rows = if rows == 0 {
-                        delta.signum() as i32
-                    } else {
-                        rows
-                    };
-                    live.history(live.history_rows.saturating_add_signed(rows).min(50_000));
-                    ui.ctx().request_repaint();
-                }
-            }
-            // Keyboard activation of a pane control must never send the same key to the PTY.
-            if !focus
-                && command.is_none()
-                && !self.follow_failed
-                && response.has_focus()
-                && live.input.is_some()
-            {
-                let rect = response.rect;
-                if let Some((x, y)) = self.frame.cursor {
-                    let cols = self.frame.rows.first().map_or(1, |row| row.len().max(1)) as f32;
-                    let row_height = rect.height() / self.frame.rows.len().max(1) as f32;
-                    let pos = rect.min
-                        + egui::vec2(
-                            f32::from(x) * rect.width() / cols,
-                            f32::from(y) * row_height,
-                        );
-                    ui.ctx().output_mut(|output| {
-                        output.ime = Some(egui::output::IMEOutput {
-                            rect,
-                            cursor_rect: egui::Rect::from_min_size(
-                                pos,
-                                egui::vec2(1.0, row_height),
-                            ),
-                        });
-                    });
-                }
-                match input_bytes(ui.ctx(), &mut self.composing) {
-                    Ok(bytes) if !bytes.is_empty() => {
-                        live.history(0);
-                        self.selection.clear();
-                        self.message = live
-                            .send(bytes)
-                            .unwrap_or_else(|error| Some(error.to_string()));
-                    }
-                    Err(error) => self.message = Some(error.to_string()),
-                    _ => {}
-                }
-            } else {
-                self.composing = false;
-            }
-        }
-        (response.has_focus(), command)
-    }
-}
 
 struct Workspace {
     ghostty: PathBuf,
@@ -492,6 +60,11 @@ struct Window {
 }
 
 impl Window {
+    /// The conversation of the agent in this window.
+    fn chat(&mut self) -> Option<&mut chat::ChatPanel> {
+        self.workspace.as_mut()?.codex.as_mut()
+    }
+
     fn suspend_input(&mut self) {
         for pane in std::iter::once(&mut self.primary).chain(&mut self.shells) {
             if let Some(live) = &mut pane.live
@@ -522,7 +95,9 @@ impl Window {
         let first = if show_chat {
             Pane::new(unsafe { Terminal::load(ghostty, 80, 24)? }, None)?
         } else {
-            Pane::attach(ghostty, endpoint, session)?
+            let mut pane = Pane::attach(ghostty, endpoint, session)?;
+            pane.shell_title = session.program.as_ref().map(|agent| agent.name.clone());
+            pane
         };
         let shells = open_shells
             .map(|session| Pane::shell(ghostty, endpoint, session))
@@ -566,11 +141,10 @@ impl Window {
     /// Enter the existing CLI when it is available. A second window or a
     /// paired device may already have the keyboard, so acquire only once.
     fn focus_cli(&mut self) {
-        let Some(workspace) = self
-            .workspace
-            .as_mut()
-            .filter(|workspace| workspace.terminal_history && !workspace.master.ended)
-        else {
+        let Some(workspace) = self.workspace.as_mut().filter(|workspace| {
+            (workspace.terminal_history || workspace.master.program.is_some())
+                && !workspace.master.ended
+        }) else {
             return;
         };
         let Some(live) = self.primary.live.as_mut().filter(|live| !live.ended) else {
@@ -819,6 +393,7 @@ impl eframe::App for Window {
             self.save_layout();
         }
         let mut resumed = None;
+        let mut type_in = false;
         togle_native_terminal::ui::agent_pane(ctx).show(ctx, |ui| {
             if let Some(workspace) = &mut self.workspace {
                 if self.primary.ended() {
@@ -855,6 +430,7 @@ impl eframe::App for Window {
                     });
                 }
                 workspace.control_notice(ui, self.primary.ended());
+                type_in = workspace.agent_terminal(ui, self.primary.live.as_mut());
                 if workspace.show_chat
                     && let Some(chat) = &mut workspace.codex
                 {
@@ -872,8 +448,8 @@ impl eframe::App for Window {
                     return;
                 }
                 if let Some(chat) = &mut workspace.codex {
-                    chat.cancel_dictation(&mut workspace.browser, workspace.master.id);
                     chat.show_usage(ui);
+                    chat.show_approvals(ui, &mut workspace.browser, &workspace.master);
                 }
                 if let Some(message) = &workspace.message {
                     ui.label(message);
@@ -890,6 +466,9 @@ impl eframe::App for Window {
             }
             self.show_panes(ui);
         });
+        if type_in {
+            self.focus_cli();
+        }
         // Attach the returned master before the next launcher poll. A second
         // lookup on the following frame could select a different process.
         if let Some(started) = resumed
@@ -905,13 +484,6 @@ impl eframe::App for Window {
             }
         }
     }
-}
-
-fn input_bytes(ctx: &egui::Context, composing: &mut bool) -> Result<Vec<u8>> {
-    ctx.input(|input| {
-        togle_native_terminal::keyboard::capture(&input.events, composing, &mut Default::default())
-            .map(String::into_bytes)
-    })
 }
 
 fn main() -> Result<()> {
@@ -961,6 +533,12 @@ fn main() -> Result<()> {
     let app: Box<dyn eframe::App> = match mode.to_str() {
         Some("workspace") => {
             let endpoint = args.next().map(PathBuf::from).context("Missing endpoint")?;
+            // Dev reload opens the new window before it closes this one.
+            if std::env::var_os("TOGLE_NATIVE_DEV_RELOAD").is_none()
+                && launcher::raise_open_window(&endpoint)
+            {
+                return Ok(());
+            }
             Box::new(launcher::Launcher::connect(
                 ghostty,
                 endpoint,
@@ -1101,7 +679,9 @@ fn check_desktop(ghostty: &Path, mut args: impl Iterator<Item = std::ffi::OsStri
 }
 
 mod agent_group;
+mod agent_terminal;
 mod chat;
+mod clipboard;
 #[cfg(target_os = "linux")]
 mod desktop_linux;
 #[cfg(target_os = "macos")]
@@ -1113,6 +693,8 @@ mod geni;
 mod host_update;
 mod jobs;
 mod launcher;
+#[cfg(test)]
+mod look;
 #[cfg(target_os = "macos")]
 mod macos_bundle;
 mod meetings;
@@ -1125,7 +707,9 @@ mod session_controls;
 mod session_header;
 mod tasks;
 mod terminal_layout;
+mod terminal_pane;
 #[cfg(windows)]
 mod tray;
 #[cfg(unix)]
 mod unix_dev;
+mod voice;

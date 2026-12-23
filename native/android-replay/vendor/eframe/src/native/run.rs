@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::{
     application::ApplicationHandler,
@@ -8,7 +8,7 @@ use winit::{
 
 use ahash::HashMap;
 
-use super::winit_integration::{UserEvent, WinitApp};
+use super::winit_integration::{UserEvent, WinitApp, nobody_sees};
 use crate::{
     Result, epi,
     native::{event_loop_context, winit_integration::EventResult},
@@ -67,6 +67,8 @@ fn with_event_loop<R>(
 /// some events, but otherwise forwards events to the [`WinitApp`].
 struct WinitAppWrapper<T: WinitApp> {
     windows_next_repaint_times: HashMap<WindowId, Instant>,
+    /// Togle: when a window that nobody sees last ran.
+    unseen_runs: HashMap<WindowId, Instant>,
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
@@ -76,6 +78,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
     fn new(winit_app: T, run_and_return: bool) -> Self {
         Self {
             windows_next_repaint_times: HashMap::default(),
+            unseen_runs: HashMap::default(),
             winit_app,
             return_result: Ok(()),
             run_and_return,
@@ -174,13 +177,70 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         self.check_redraw_requests(event_loop);
     }
 
+    /// Togle: Windows never asks a window that nobody sees to paint, so a
+    /// redraw request for it is lost. The app runs without one, because a
+    /// hidden main window still opens other windows. It runs slowly, unless
+    /// another window is there that needs it to draw.
+    fn run_unseen(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) {
+        let mut result = Ok(EventResult::Wait);
+        let mut run = || result = self.winit_app.run_ui_and_paint(event_loop, window_id);
+        if event_loop_context::with_current_event_loop(|_| ()).is_some() {
+            run();
+        } else {
+            event_loop_context::with_event_loop_context(event_loop, run);
+        }
+        let now = Instant::now();
+        let (window_id, next) = match result {
+            Ok(EventResult::Wait) => {
+                // The time that woke the loop is over.
+                if event_loop.control_flow() != ControlFlow::Poll {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                }
+                return;
+            }
+            Ok(EventResult::RepaintNow(id) | EventResult::RepaintNext(id)) => (id, now),
+            Ok(EventResult::RepaintAt(id, next)) => (id, next),
+            // Saving, closing and errors go the usual way.
+            result => return self.handle_event_result(event_loop, result),
+        };
+        let time = self
+            .windows_next_repaint_times
+            .entry(window_id)
+            .or_insert(next);
+        *time = (*time).min(next);
+    }
+
+    /// Togle: how long a window that nobody sees waits between two runs.
+    fn unseen_pause(&self) -> Duration {
+        let windows = self
+            .winit_app
+            .egui_ctx()
+            .map_or(1, |ctx| ctx.input(|input| input.raw.viewports.len()));
+        Duration::from_millis(if windows > 1 { 16 } else { 200 })
+    }
+
     fn check_redraw_requests(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        let pause = self.unseen_pause();
+        let mut unseen = Vec::new();
 
         self.windows_next_repaint_times
             .retain(|window_id, repaint_time| {
                 if now < *repaint_time {
                     return true; // not yet ready
+                }
+
+                if let Some(window) = self.winit_app.window(*window_id)
+                    && nobody_sees(&window)
+                {
+                    let last = self.unseen_runs.get(window_id);
+                    let next = last.map_or(now, |last| *last + pause);
+                    if now < next {
+                        *repaint_time = next;
+                        return true;
+                    }
+                    unseen.push(*window_id);
+                    return false;
                 }
 
                 event_loop.set_control_flow(ControlFlow::Poll);
@@ -193,6 +253,11 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 }
                 false
             });
+
+        for window_id in unseen {
+            self.unseen_runs.insert(window_id, now);
+            self.run_unseen(event_loop, window_id);
+        }
 
         let next_repaint_time = self.windows_next_repaint_times.values().min().copied();
         if let Some(next_repaint_time) = next_repaint_time {

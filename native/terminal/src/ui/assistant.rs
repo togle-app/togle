@@ -4,6 +4,10 @@ mod checks;
 pub use checks::{Checks, checks_command};
 mod computers;
 pub use computers::{Computer, computers};
+#[cfg(feature = "window")]
+mod connections;
+#[cfg(feature = "window")]
+pub use connections::{Connections, Wish};
 mod draft;
 pub use draft::PromptDraft;
 mod flash;

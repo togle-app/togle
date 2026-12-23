@@ -20,6 +20,7 @@ struct Transcript {
     manual_edit: bool,
     /// How often a person pressed Escape or Ctrl+C.
     interrupts: u64,
+    interrupted: Option<std::time::SystemTime>,
     exit_code: Option<u32>,
 }
 
@@ -65,6 +66,7 @@ pub struct Process {
     live: Arc<Mutex<Option<LiveProcess>>>,
     input: Option<mpsc::SyncSender<Vec<u8>>>,
     renderer: Option<Renderer>,
+    stopped: bool,
 }
 
 /// The agent and Terminal share one PTY. This handle cannot launch a shell or
@@ -156,6 +158,31 @@ impl AgentPort {
         output.pending_input = true;
         Ok(true)
     }
+}
+
+/// Ctrl+C shortly before the end was a wish to stop the program, whatever its
+/// exit code says.
+fn ending(code: u32, stopped: bool, since: Option<Duration>) -> togle_session::ProgramExit {
+    use togle_session::ProgramExit;
+    match code {
+        _ if stopped || since.is_some_and(|since| since < Duration::from_secs(10)) => {
+            ProgramExit::Stopped
+        }
+        0 => ProgramExit::Done,
+        code => ProgramExit::Failed(code),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_program_that_someone_stopped_did_not_fail() {
+    use togle_session::ProgramExit;
+    let seconds = |count| Some(Duration::from_secs(count));
+    assert_eq!(ending(0, false, None), ProgramExit::Done);
+    assert_eq!(ending(3, false, None), ProgramExit::Failed(3));
+    assert_eq!(ending(1, true, None), ProgramExit::Stopped);
+    assert_eq!(ending(130, false, seconds(2)), ProgramExit::Stopped);
+    assert_eq!(ending(130, false, seconds(40)), ProgramExit::Failed(130));
 }
 
 /// The screen of a pretend agent. A test draws it.
@@ -455,12 +482,14 @@ impl Process {
                 label: None,
                 sign_in: false,
                 waiting: 0,
+                commands_running: false,
                 new_turn: None,
                 working: false,
                 background_job: None,
                 can_resume: false,
                 legacy_chat: false,
                 cli: None,
+                program: None,
                 updated_at: 0,
                 imported: None,
                 outside: None,
@@ -471,6 +500,7 @@ impl Process {
             live,
             input: Some(input),
             renderer,
+            stopped: false,
         })
     }
 
@@ -490,6 +520,15 @@ impl Process {
 
     pub fn ended(&self) -> bool {
         self.transcript.lock().unwrap().exit_code.is_some()
+    }
+
+    /// How the program ended.
+    pub(crate) fn exit(&self) -> Option<togle_session::ProgramExit> {
+        let transcript = self.transcript.lock().unwrap();
+        let code = transcript.exit_code?;
+        let last = transcript.interrupted.zip(transcript.updated);
+        let since = last.and_then(|(at, end)| end.duration_since(at).ok());
+        Some(ending(code, self.stopped, since))
     }
 
     pub fn screen(&self, revision: Option<u64>, history_rows: u32) -> Result<Option<Screen>> {
@@ -546,6 +585,7 @@ impl Process {
         output.pending_input = true;
         if interrupts {
             output.interrupts = output.interrupts.wrapping_add(1);
+            output.interrupted = Some(std::time::SystemTime::now());
         }
         if let Some(editing) = editing {
             output.manual_edit = editing;
@@ -559,7 +599,7 @@ impl Process {
         let live = live.as_ref().context("Session ended")?;
         if let Some(renderer) = &self.renderer {
             anyhow::ensure!(
-                u32::from(cols) * u32::from(rows) <= togle_session::TERMINAL_CELLS,
+                u32::from(cols) * u32::from(rows) <= togle_session::LARGE_TERMINAL_CELLS,
                 "Terminal grid is too large"
             );
             let mut output = self.transcript.lock().unwrap();
@@ -572,6 +612,7 @@ impl Process {
     pub fn stop(&mut self) -> Result<()> {
         if let Some(live) = self.live.lock().unwrap().as_mut() {
             live.stop()?;
+            self.stopped = true;
         }
         self.input.take();
         Ok(())

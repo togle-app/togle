@@ -8,6 +8,9 @@ use egui::{
 #[derive(Clone, Copy)]
 pub enum ToolbarIcon {
     Back,
+    /// To what comes before or after, such as the week around this one.
+    Previous,
+    Next,
     Settings,
     StopTyping,
     TextSelect,
@@ -80,6 +83,8 @@ impl ToolbarIcon {
         }
         response.widget_info(|| match self {
             Self::Back
+            | Self::Previous
+            | Self::Next
             | Self::Settings
             | Self::StopTyping
             | Self::TextSelect
@@ -184,6 +189,15 @@ impl ToolbarIcon {
             Self::Edit => {
                 let place = Rect::from_center_size(rect.center(), vec2(16., 16.));
                 Glyph::Pencil.paint(painter, place, color);
+            }
+            Self::Previous | Self::Next => {
+                let place = Rect::from_center_size(rect.center(), vec2(16., 16.));
+                let arrow = if matches!(self, Self::Next) {
+                    Glyph::After
+                } else {
+                    Glyph::Before
+                };
+                arrow.paint(painter, place, color);
             }
             Self::MarkDone => {
                 painter.add(Shape::line(

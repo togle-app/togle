@@ -138,3 +138,82 @@ impl Host {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::Workspace;
+    use std::fs;
+    use togle_native_reach::{BookData, DeviceKind, Roster};
+    use togle_session::{DeviceAgentRequest, DeviceAgentResult, Provider, WorkspaceView};
+
+    #[test]
+    fn another_device_sees_and_makes_folders_only_in_the_shared_one() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().join("data");
+        fs::create_dir(&root)?;
+        fs::create_dir_all(home.path().join("Shared/web"))?;
+        let shared = home.path().join("Shared").canonicalize()?;
+        let mut host = Host::new(Workspace::open(&root)?, root)?;
+
+        let fixture = include_str!("../../../../reach/tests/legacy-phone-fixture.json");
+        let fixture: Value = serde_json::from_str(fixture)?;
+        let now = fixture["now"].as_u64().unwrap();
+        let book: BookData = serde_json::from_value(fixture["membership"]["book"].clone())?;
+        let mut members = book.members.iter();
+        let owner = members.find(|pass| Some(&pass.keys.device) == book.owner.as_ref());
+        let keys = owner.unwrap().keys.clone();
+        let book = Roster::open(keys, book, now)?;
+        let mut devices = book.devices(now);
+        let pass = devices.find(|pass| pass.role == DeviceKind::Phone).unwrap();
+        let peer = Peer {
+            book: &book,
+            pass,
+            now,
+            connection: "test",
+        };
+        let mut asked = 0;
+        let mut ask = |host: &mut Host, request: &DeviceAgentRequest| {
+            asked += 1;
+            let note = json!({"n": format!("{asked:0>24}"), "at": now, "request": request});
+            host.device_agent_request(&shared, &peer, &note)
+        };
+        let folders = |folder: &str| DeviceAgentRequest::Folders {
+            folder: folder.into(),
+            offset: 0,
+        };
+        let refused = ask(&mut host, &folders(""))?;
+        assert!(matches!(refused, DeviceAgentResult::Unavailable));
+
+        let access = &mut host.reach_setup.access;
+        let view = WorkspaceView::AgentSetup;
+        access.set_project(&book, &pass.keys.device, shared.clone(), view, true, now)?;
+        let new = DeviceAgentRequest::CreateFolder {
+            parent: "web".into(),
+            name: "site".into(),
+        };
+        let made = ask(&mut host, &new)?;
+        assert!(matches!(made, DeviceAgentResult::FolderCreated(folder) if folder == "web/site"));
+        assert!(shared.join("web").join("site").is_dir());
+        let DeviceAgentResult::Folders(list) = ask(&mut host, &folders("web"))? else {
+            panic!("no list")
+        };
+        assert_eq!(
+            (list.path.as_str(), list.names),
+            ("web", vec!["site".into()])
+        );
+
+        for outside in ["..", "../data", "web/../../data", "gone"] {
+            assert!(ask(&mut host, &folders(outside)).is_err(), "{outside}");
+            let start = DeviceAgentRequest::Start {
+                provider: Provider::Claude,
+                profile: "personal".into(),
+                folder: outside.into(),
+            };
+            let problem = ask(&mut host, &start).err().unwrap().to_string();
+            assert!(problem.contains("shared"), "{outside}: {problem}");
+        }
+        assert!(host.cli.is_empty(), "no agent started");
+        Ok(())
+    }
+}

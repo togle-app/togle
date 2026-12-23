@@ -1,3 +1,5 @@
+//! One picture of a conversation, or of a reply that someone writes, over the
+//! whole page.
 use anyhow::{Result, ensure};
 use eframe::egui;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -7,17 +9,77 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use togle_native_reach::{DeviceChat, DevicePicture, PictureFormat};
+use togle_native_terminal::ui::thread::{Loaded, PictureView, picture_page};
+
+/// A larger one only opens on a press.
+const SMALL_BYTES: usize = 1024 * 1024;
+/// No screen shows more of one.
+const SIDES: [u32; 2] = [2048; 2];
+/// The edges of a small one on the sharpest screens.
+const SMALL_SIDES: [u32; 2] = [768, 448];
+
+/// A picture that its computer sent, ready to draw.
+pub(super) struct Picked {
+    pub image: egui::ColorImage,
+    /// All of it, when `image` is only a small one.
+    pub source: Option<DevicePicture>,
+}
 
 #[derive(Clone)]
 pub(super) struct Request {
     pub host: String,
     pub task: String,
     pub picture: String,
+    small: bool,
     canceled: Arc<AtomicBool>,
     generation: u32,
 }
 
 impl Request {
+    fn new(host: String, task: String, picture: String) -> Self {
+        Self {
+            host,
+            task,
+            picture,
+            small: false,
+            canceled: Arc::default(),
+            generation: crate::foreground::generation(),
+        }
+    }
+
+    /// One that shows with its message.
+    pub fn small(host: String, task: String, picture: String) -> Self {
+        Self {
+            small: true,
+            ..Self::new(host, task, picture)
+        }
+    }
+
+    pub fn is_small(&self) -> bool {
+        self.small
+    }
+
+    /// The most bytes that this phone takes for it.
+    pub fn most(&self) -> Option<usize> {
+        self.small.then_some(SMALL_BYTES)
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.canceled, &other.canceled)
+    }
+
+    pub fn cancel(&self) {
+        self.canceled.store(true, Ordering::Release);
+    }
+
+    pub fn read(&self, picture: DevicePicture) -> Result<Picked> {
+        let most = if self.small { SMALL_SIDES } else { SIDES };
+        Ok(Picked {
+            image: decode(&picture, most)?,
+            source: self.small.then_some(picture),
+        })
+    }
+
     pub fn canceled(&self) -> bool {
         self.canceled.load(Ordering::Acquire) || self.generation != crate::foreground::generation()
     }
@@ -43,13 +105,7 @@ impl Viewer {
         Self {
             conversation: chat.conversation.clone(),
             draft: None,
-            request: Request {
-                host,
-                task: chat.task.clone(),
-                picture,
-                canceled: Arc::default(),
-                generation: crate::foreground::generation(),
-            },
+            request: Request::new(host, chat.task.clone(), picture),
             name,
             state: State::Loading,
             started: false,
@@ -113,22 +169,32 @@ impl Viewer {
         viewer
     }
 
-    pub fn load(
-        &mut self,
-        ctx: &egui::Context,
-        request: &Request,
-        image: Option<egui::ColorImage>,
-    ) {
-        if Arc::ptr_eq(&self.request.canceled, &request.canceled) && !request.canceled() {
-            self.state = match image {
-                Some(image) => {
-                    let texture = ctx.load_texture("paired-chat-image", image, Default::default());
-                    log::info!("Paired Chat image loaded");
-                    State::Ready(texture)
-                }
-                None => State::Unavailable,
-            };
+    pub fn load(&mut self, ctx: &egui::Context, request: &Request, picture: Option<Picked>) {
+        if self.request.is(request) && !request.canceled() {
+            self.show_loaded(ctx, picture.map(|picture| picture.image));
         }
+    }
+
+    fn show_loaded(&mut self, ctx: &egui::Context, image: Option<egui::ColorImage>) {
+        self.state = match image {
+            Some(image) => {
+                let texture = ctx.load_texture("paired-chat-image", image, Default::default());
+                log::info!("Paired Chat image loaded");
+                State::Ready(texture)
+            }
+            None => State::Unavailable,
+        };
+    }
+
+    /// Names the picture that it still has to read.
+    pub fn wants(&self) -> Option<&str> {
+        (!self.started).then_some(self.request.picture.as_str())
+    }
+
+    /// This phone has the whole picture already.
+    pub fn take(&mut self, ctx: &egui::Context, picture: &DevicePicture) {
+        self.started = true;
+        self.show_loaded(ctx, whole(picture).ok());
     }
 
     /// The request for this picture did not get through.
@@ -139,60 +205,30 @@ impl Viewer {
     }
 
     pub fn show(&self, ctx: &egui::Context) -> bool {
-        let bounds = ctx.content_rect().size();
-        let modal = egui::Modal::new(egui::Id::new("paired-chat-image-viewer")).show(ctx, |ui| {
-            let width = (bounds.x - 40.0).clamp(100.0, 560.0);
-            ui.set_width(width);
-            let row_size = egui::vec2(width, ui.spacing().interact_size.y);
-            let closed = ui
-                .allocate_ui_with_layout(
-                    row_size,
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let closed = ui.button("Close image").clicked();
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&self.name).strong())
-                                    .truncate(),
-                            );
-                        });
-                        closed
-                    },
-                )
-                .inner;
-            ui.separator();
-            match &self.state {
-                State::Loading => {
-                    ui.spinner();
-                }
-                State::Unavailable => {
-                    ui.label("This image is unavailable.");
-                }
-                State::Ready(texture) => {
-                    let original = texture.size_vec2();
-                    let scale = (width / original.x).min((bounds.y * 0.72) / original.y);
-                    ui.vertical_centered(|ui| {
-                        ui.add(
-                            egui::Image::from_texture(texture)
-                                .fit_to_exact_size(original * scale)
-                                .alt_text(&self.name),
-                        );
-                    });
-                }
-            }
-            closed
-        });
-        modal.inner || modal.should_close()
+        let view = match &self.state {
+            State::Loading => PictureView::Loading,
+            State::Unavailable => PictureView::Unavailable,
+            State::Ready(texture) => PictureView::Ready(Loaded {
+                texture: texture.id(),
+                size: texture.size(),
+            }),
+        };
+        let id = egui::Id::new("paired-chat-image-viewer");
+        picture_page(ctx, id, &self.name, view)
     }
 }
 
 impl Drop for Viewer {
     fn drop(&mut self) {
-        self.request.canceled.store(true, Ordering::Release);
+        self.request.cancel();
     }
 }
 
-pub(super) fn decode(picture: DevicePicture) -> Result<egui::ColorImage> {
+pub(super) fn whole(picture: &DevicePicture) -> Result<egui::ColorImage> {
+    decode(picture, SIDES)
+}
+
+fn decode(picture: &DevicePicture, most: [u32; 2]) -> Result<egui::ColorImage> {
     let format = match picture.format {
         PictureFormat::Png => ImageFormat::Png,
         PictureFormat::Jpeg => ImageFormat::Jpeg,
@@ -210,8 +246,8 @@ pub(super) fn decode(picture: DevicePicture) -> Result<egui::ColorImage> {
         "This image is too large"
     );
     let image = DynamicImage::from_decoder(decoder)?;
-    let pixels = if width > 2048 || height > 2048 {
-        image.thumbnail(2048, 2048).into_rgba8()
+    let pixels = if width > most[0] || height > most[1] {
+        image.thumbnail(most[0], most[1]).into_rgba8()
     } else {
         image.into_rgba8()
     };

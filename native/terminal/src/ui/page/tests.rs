@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::Icon;
+use crate::ui::{Icon, probe::Probe};
 use egui::{CentralPanel, Context, Event, Modifiers, PointerButton, Pos2, RawInput};
 
 /// Draws two frames, or a press and a release at `at`.
@@ -185,5 +185,40 @@ fn back_waits_while_a_change_is_saved() {
         });
         assert_eq!(back, !locked);
         assert!(shown <= 390.);
+    }
+}
+
+#[test]
+fn a_secret_field_takes_words_and_never_says_them() {
+    let mut code = String::new();
+    let mut probe = Probe::new(Density::Desktop);
+    let mut form = |ui: &mut Ui| {
+        let field = Field::line("Code from your email", "", 64).secret();
+        field.show(ui, Density::Desktop, &mut code);
+    };
+    probe.show(&mut form);
+    probe.write("Code from your email", "123456", &mut form);
+    assert!(!probe.says("123456"));
+    assert_eq!(code, "123456");
+}
+
+#[test]
+fn a_screen_reader_can_switch_a_setting_and_see_that_it_is_on() {
+    for density in [Density::Desktop, Density::Touch] {
+        let mut on = false;
+        let mut probe = Probe::new(density);
+        let mut page = |ui: &mut Ui| {
+            let title = "Learn from my choices";
+            let toggle = Toggle {
+                title,
+                detail: "",
+                on,
+            };
+            on ^= toggle.show(ui, density, true);
+        };
+        probe.show(&mut page);
+        assert!(!probe.is_on("Learn from my choices"));
+        probe.press("Learn from my choices", &mut page);
+        assert!(probe.is_on("Learn from my choices"), "{density:?}");
     }
 }

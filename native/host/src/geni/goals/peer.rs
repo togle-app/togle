@@ -1,7 +1,7 @@
 //! The computer that owns an agent resolves every session locally. A
 //! manager can request status, evidence for explicit links, or one reviewed
 //! handoff. The owner never forwards a request to another computer.
-use super::{Sessions, planning};
+use super::{Sessions, act::Act, planning};
 use crate::geni::account::digest;
 use crate::reach_setup::{Peer, Setup};
 use anyhow::{Context, Result, ensure};
@@ -11,6 +11,8 @@ use std::path::Path;
 use togle_native_reach::DeviceKind;
 use togle_session::{
     PairedReply,
+    checks::Worker,
+    geni_work::Detail,
     goals::{CHANGED, GoalSession, GoalTarget, MAX_SOURCES, SessionUpdate},
 };
 
@@ -55,6 +57,110 @@ pub(crate) enum Query {
         name: String,
         text: String,
     },
+    /// One session with its last messages, or those before a message.
+    Read {
+        target: GoalTarget,
+        before: Option<String>,
+    },
+    /// One reviewed change in one session.
+    Act {
+        target: GoalTarget,
+        turn: Option<String>,
+        name: String,
+        act: Act,
+    },
+    /// Agents that can take new work in the shared project.
+    Workers,
+    /// Starts one of them with its first message.
+    Start {
+        worker: String,
+        text: String,
+    },
+    /// Saves a schedule for one of them, in the time zone of the person.
+    Plan {
+        worker: String,
+        plan: Box<Plan>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Plan {
+    pub title: String,
+    pub text: String,
+    pub first_day: String,
+    pub time: String,
+    pub timezone: String,
+    pub repeat: togle_session::Repeat,
+}
+
+/// A scheduled job of the shared project: its times, never its text.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Job {
+    pub title: String,
+    pub repeat: togle_session::Repeat,
+    pub time: String,
+    pub timezone: String,
+    pub next_at: Option<i64>,
+    pub paused: bool,
+    pub last: Option<togle_session::JobState>,
+}
+
+impl Job {
+    pub fn new(job: &togle_session::ScheduledJob) -> Self {
+        let schedule = &job.schedule;
+        Self {
+            title: crate::credentials::redacted(&schedule.title, 120),
+            repeat: schedule.repeat,
+            time: schedule.time.clone(),
+            timezone: schedule.timezone.clone(),
+            next_at: job.next_at,
+            paused: !job.enabled,
+            last: job.latest.as_ref().map(|run| run.state),
+        }
+    }
+}
+
+impl Query {
+    /// These need the whole host of the computer that owns the agents.
+    pub fn work(&self) -> bool {
+        matches!(
+            self,
+            Self::Read { .. }
+                | Self::Act { .. }
+                | Self::Workers
+                | Self::Start { .. }
+                | Self::Plan { .. }
+        )
+    }
+}
+
+/// A request that is not older than a few seconds. Its number also keeps a
+/// second delivery of the same change out.
+pub(crate) struct Fresh<'a> {
+    pub id: &'a str,
+    pub at: u64,
+    pub request: Request,
+}
+
+impl<'a> Fresh<'a> {
+    pub fn read(note: &'a serde_json::Value, now: u64) -> Result<Self> {
+        let id = note["n"].as_str().context(CHANGED)?;
+        let at = note["at"].as_u64().context(CHANGED)?;
+        ensure!(
+            id.len() == 24
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && now.saturating_sub(at) <= 20_000
+                && at <= now.saturating_add(10_000),
+            CHANGED
+        );
+        Ok(Self {
+            id,
+            at,
+            request: serde_json::from_value(note["request"].clone())?,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,20 +188,41 @@ pub(crate) enum Report {
     Delivered {
         target: GoalTarget,
     },
+    Session {
+        terminal: bool,
+        detail: Box<Detail>,
+    },
+    Acted {
+        target: GoalTarget,
+    },
+    Workers {
+        folder: String,
+        workers: Vec<Worker>,
+        jobs: Vec<Job>,
+    },
+    /// An agent that has not named itself yet has no target.
+    Started {
+        target: Option<GoalTarget>,
+    },
+    Planned,
+    /// Why nothing happened, in words for a person.
+    Refused {
+        text: String,
+    },
 }
 
 pub(super) fn token(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-struct Access {
+pub(crate) struct Access {
     group: String,
     action: String,
-    terminal: bool,
+    pub terminal: bool,
 }
 
 impl Access {
-    fn current(
+    pub fn current(
         setup: &mut Setup,
         peer: &Peer<'_>,
         folder: &Path,
@@ -138,43 +265,68 @@ impl Access {
     fn link_key(&self, key: &str) -> Result<String> {
         digest((&self.group, key))
     }
-    fn version(&self, version: &str) -> Result<String> {
+    /// Another computer sees its own name for a version, never the local one.
+    pub fn version(&self, version: &str) -> Result<String> {
         digest((&self.action, version))
     }
 }
 
+/// Whether the asking computer, and the phone it asks for, may start agents.
+pub(crate) fn can_start(
+    setup: &mut Setup,
+    peer: &Peer<'_>,
+    folder: &Path,
+    request: &Request,
+) -> Result<bool> {
+    let book = peer.book;
+    let mut passes = vec![peer.pass];
+    if let Some(phone) = &request.phone {
+        passes.push(
+            book.trusted(&phone.device, peer.now)
+                .filter(|pass| pass.membership() == phone.membership)
+                .context(CHANGED)?,
+        );
+    }
+    for pass in passes {
+        if setup
+            .access
+            .task_access(book, pass, folder, false)?
+            .is_none()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl Sessions<'_> {
+    /// Whether a paired computer may know about this agent at all.
+    pub(crate) fn shared(&self, journal: &crate::cli::Journal, folder: &Path) -> bool {
+        let id = &journal.session.id;
+        !self.groups.archived.contains(id)
+            && !self.active_jobs.contains(id)
+            && crate::reach_setup::in_scope(&journal.session, folder)
+            && journal.session.agent_item()
+    }
+
     /// Grants and the exact process are rechecked on the owner's host
     /// loop. A previous response is never an authorization to write.
+    /// `resting` holds the shared conversations that no agent runs now.
     pub(crate) fn share_goals(
         &self,
         setup: &mut Setup,
         folder: &Path,
         peer: &Peer<'_>,
-        note: &serde_json::Value,
+        fresh: Fresh<'_>,
+        resting: Vec<SessionUpdate>,
     ) -> Result<Report> {
-        let id = note["n"].as_str().context(CHANGED)?;
-        let at = note["at"].as_u64().context(CHANGED)?;
-        ensure!(
-            id.len() == 24
-                && id.bytes().all(|b| b.is_ascii_hexdigit())
-                && peer.now.saturating_sub(at) <= 20_000
-                && at <= peer.now.saturating_add(10_000),
-            CHANGED
-        );
-        let request: Request = serde_json::from_value(note["request"].clone())?;
+        let Fresh { id, at, request } = fresh;
         let access = Access::current(setup, peer, folder, &request)?;
-        let eligible = |id: &u64, journal: &crate::cli::Journal| {
-            !self.groups.archived.contains(id)
-                && !self.active_jobs.contains(id)
-                && crate::reach_setup::in_scope(&journal.session, folder)
-                && journal.session.agent_item()
-        };
         let (selected, only, evidence) = match request.query {
             Query::Updates { only } => {
                 let mut rows = Vec::new();
                 for (id, journal) in self.journals {
-                    if only.is_some_and(|n| n != *id) || !eligible(id, journal) {
+                    if only.is_some_and(|n| n != *id) || !self.shared(journal, folder) {
                         continue;
                     }
                     let Some(mut item) = self.recent(journal, access.terminal, only.is_none())
@@ -182,8 +334,13 @@ impl Sessions<'_> {
                         continue;
                     };
                     item.session.review = None;
-                    item.session.target.version = access.version(&item.session.target.version)?;
                     rows.push(item);
+                }
+                let wanted =
+                    |row: &SessionUpdate| only.is_none_or(|id| id == row.session.target.session);
+                rows.extend(resting.into_iter().filter(wanted));
+                for item in &mut rows {
+                    item.session.target.version = access.version(&item.session.target.version)?;
                 }
                 let partial = super::sessions::bound(&mut rows);
                 return Ok(Report::Updates {
@@ -209,7 +366,7 @@ impl Sessions<'_> {
                 let journal = self
                     .journals
                     .get(&target.session)
-                    .filter(|j| eligible(&target.session, j))
+                    .filter(|journal| self.shared(journal, folder))
                     .context(CHANGED)?;
                 let current = journal.goal_source(self.groups, |_| true, true)?;
                 ensure!(
@@ -242,6 +399,12 @@ impl Sessions<'_> {
                 ensure!(!selected.is_empty(), CHANGED);
                 (selected, None, true)
             }
+            // `Host::goal_request` answers these.
+            Query::Read { .. }
+            | Query::Act { .. }
+            | Query::Workers
+            | Query::Start { .. }
+            | Query::Plan { .. } => anyhow::bail!(CHANGED),
         };
         let mut ids = BTreeSet::new();
         ensure!(
@@ -253,7 +416,7 @@ impl Sessions<'_> {
         );
         let mut entries = vec![];
         for (id, journal) in self.journals {
-            if !eligible(id, journal)
+            if !self.shared(journal, folder)
                 || only.is_some_and(|n| n != *id)
                 || (evidence && !ids.contains(id))
             {
@@ -322,6 +485,15 @@ impl std::fmt::Debug for Report {
                 .field("count", &entries.len())
                 .finish(),
             Self::Delivered { .. } => f.write_str("Handoff accepted"),
+            Self::Session { .. } => f.write_str("Shared session"),
+            Self::Acted { .. } => f.write_str("Change accepted"),
+            Self::Workers { workers, .. } => f
+                .debug_struct("Shared workers")
+                .field("count", &workers.len())
+                .finish(),
+            Self::Started { .. } => f.write_str("Agent started"),
+            Self::Planned => f.write_str("Schedule saved"),
+            Self::Refused { .. } => f.write_str("Change refused"),
         }
     }
 }

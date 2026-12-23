@@ -30,11 +30,18 @@ fn summary(steps: ChatSteps) -> String {
     .join(" · ")
 }
 
-/// A quiet line that opens what stands below it.
-fn disclosure(ui: &mut Ui, height: f32, font: FontId, heading: &str, body: impl FnOnce(&mut Ui)) {
+/// A quiet line that opens what stands below it. `opened` is how it starts.
+pub(super) fn disclosure(
+    ui: &mut Ui,
+    height: f32,
+    font: FontId,
+    heading: &str,
+    opened: bool,
+    body: impl FnOnce(&mut Ui),
+) {
     let colors = palette(ui.visuals());
     let id = ui.make_persistent_id("earlier-steps");
-    let mut open = ui.data(|data| data.get_temp(id)).unwrap_or(false);
+    let mut open = ui.data(|data| data.get_temp(id)).unwrap_or(opened);
     let words = Passage::new(ui, heading, font, Color32::PLACEHOLDER, 18., f32::INFINITY);
     let size = vec2(19. + words.width(), height);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -77,7 +84,7 @@ pub(super) fn chat_steps(ui: &mut Ui, steps: ChatSteps, review: bool) {
     } else {
         (12., "Activity".into())
     };
-    disclosure(ui, 24., FontId::proportional(size), &title, |ui| {
+    disclosure(ui, 24., FontId::proportional(size), &title, false, |ui| {
         ui.add(Label::new(summary(steps)).wrap().selectable(true));
     });
 }
@@ -85,7 +92,7 @@ pub(super) fn chat_steps(ui: &mut Ui, steps: ChatSteps, review: bool) {
 /// Everything that the agent did in one turn, on a phone. `rows` are the
 /// words of a computer that describes the work itself.
 pub(super) fn turn_work(ui: &mut Ui, steps: ChatSteps, rows: &[&str]) {
-    disclosure(ui, 36., semibold(12.), "Activity", |ui| {
+    disclosure(ui, 36., semibold(12.), "Activity", false, |ui| {
         ui.spacing_mut().item_spacing.y = 4.;
         ui.add_space(4.);
         let muted = palette(ui.visuals()).muted;

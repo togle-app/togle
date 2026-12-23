@@ -133,6 +133,8 @@ pub(in crate::geni) fn prepare(
         #[cfg(feature = "reach-setup")]
         AskMode::Phone => Area::Agents,
         AskMode::Meeting => Area::Meeting,
+        #[cfg(feature = "voice")]
+        AskMode::Dictation => return Ok(None),
         AskMode::Skill if source.skill.is_some() => Area::Agents,
         AskMode::Workspace
         | AskMode::Goal

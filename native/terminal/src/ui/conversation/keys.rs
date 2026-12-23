@@ -3,7 +3,7 @@
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Pressed {
+pub(crate) enum Pressed {
     /// Enter.
     Send,
     /// Ctrl+Enter, or Command+Enter on a Mac.
@@ -21,7 +21,7 @@ pub(super) fn pressed(ui: &Ui, id: Id, empty: bool) -> Option<Pressed> {
 }
 
 /// Enter with or without Ctrl. Shift+Enter starts a new line.
-pub(super) fn submitted(ui: &Ui, id: Id) -> Option<Pressed> {
+pub(crate) fn submitted(ui: &Ui, id: Id) -> Option<Pressed> {
     let state = id.with("ime-preedit");
     if !ui.is_enabled() || !ui.memory(|memory| memory.has_focus(id)) || !ui.input(|i| i.focused) {
         ui.data_mut(|data| data.remove::<bool>(state));

@@ -9,6 +9,7 @@ use crate::theme::{palette, semibold};
 use egui::{Align, Frame, Id, Layout, RichText, Ui, WidgetInfo, WidgetType};
 use std::collections::BTreeMap;
 use togle_session::{AgentUsage, LimitWindow, Provider};
+mod phone;
 mod rows;
 
 #[derive(Clone, Copy)]
@@ -16,6 +17,8 @@ pub enum UsageReading<'a> {
     Loading,
     Private,
     Unavailable,
+    /// The device does not answer this phone.
+    Offline,
     Report(&'a AgentUsage),
 }
 
@@ -116,6 +119,9 @@ impl UsagePanel {
                             let id = ui.id().with((index, profile.provider.key(), &profile.name));
                             rows::profile(ui, density, id, profile, now, &mut self.expanded);
                         }
+                    }
+                    UsageReading::Offline => {
+                        ui.weak("Usage is unavailable while this device is offline.");
                     }
                     _ => {
                         ui.weak("Couldn’t read usage from this device.");
@@ -250,7 +256,7 @@ fn compact(tokens: u64) -> String {
     format!("{}{suffix}", (value * factor).round() / factor)
 }
 
-fn window_label(window: &LimitWindow) -> String {
+pub(super) fn window_label(window: &LimitWindow) -> String {
     match window.duration_mins {
         Some(10_080) => "Weekly".into(),
         Some(1_440) => "Daily".into(),
@@ -260,7 +266,7 @@ fn window_label(window: &LimitWindow) -> String {
     }
 }
 
-fn countdown(seconds: u64) -> String {
+pub(super) fn countdown(seconds: u64) -> String {
     let minutes = seconds.div_ceil(60);
     if minutes >= 1440 {
         format!("{}d {}h", minutes / 1440, minutes / 60 % 24)

@@ -7,17 +7,23 @@ use std::path::{Path, PathBuf};
 use togle_session::{JobRun, JobState, Meeting, ScheduledJob, ServiceReport, Task};
 
 mod agent_tasks;
+mod checklist;
+pub(crate) use checklist::Checklist;
 mod follow_ups;
 pub(crate) mod inbox;
 mod meetings;
 mod migration;
 mod phone_jobs;
+#[cfg_attr(not(feature = "geni-api"), allow(dead_code))]
+mod planner;
 mod scheduling;
 pub(crate) use phone_jobs::PhoneJob;
 mod services;
 #[cfg(feature = "reach-setup")]
 pub(crate) use phone_jobs::PHONE_PROFILE;
-pub use scheduling::now;
+#[cfg(feature = "geni-api")]
+pub(crate) use planner::CHANGED as MEETING_CHANGED;
+pub use scheduling::{now, zone};
 #[cfg(feature = "geni-api")]
 pub(crate) use services::{SERVICE_INSTRUCTIONS, service_time};
 
@@ -64,6 +70,9 @@ struct Records {
     next_follow_up: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     meeting_follow_ups: BTreeMap<u64, Vec<follow_ups::FollowUp>>,
+    /// Which agent accounts may tell something about the meetings of a calendar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    calendar_access: BTreeMap<String, planner::Access>,
 }
 
 fn is_zero(id: &u64) -> bool {
@@ -119,6 +128,7 @@ impl Workspace {
                 preparation_reviews: BTreeMap::new(),
                 next_follow_up: 0,
                 meeting_follow_ups: BTreeMap::new(),
+                calendar_access: BTreeMap::new(),
             },
             Err(error) => return Err(error.into()),
         };
@@ -480,6 +490,7 @@ mod tests {
             "Question".into(),
             "Answer".into(),
             "fixture".into(),
+            false,
         )?;
         let mut records = workspace.records.clone();
         let saved = &mut records.meetings[0];

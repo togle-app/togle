@@ -33,6 +33,13 @@ impl Usage {
     pub fn latest(&self) -> u64 {
         self.samples.latest()
     }
+    pub fn same(&self, other: &Self) -> bool {
+        self.skill == other.skill
+    }
+    pub fn join(&mut self, later: Self) {
+        self.muted |= later.muted;
+        self.samples.join(&later.samples);
+    }
 
     pub fn view(&self, key: &str) -> Habit {
         Habit {

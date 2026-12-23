@@ -164,6 +164,7 @@ impl Panel {
             model: self.model.as_deref(),
             state: "Connected",
             links: &links,
+            notice: None,
         };
         // A tap during an access check waits. It is never lost.
         let messages = &mut self.messages;

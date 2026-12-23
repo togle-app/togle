@@ -1,6 +1,8 @@
 mod access;
 mod broker;
 mod drafts;
+mod files;
+pub(crate) mod folders;
 mod manager;
 mod paired_geni;
 mod reads;
@@ -13,11 +15,11 @@ pub(crate) use paired_geni::{Assistant, PairedGeni};
 #[cfg(feature = "geni-api")]
 pub(crate) use reads::goals::{Computer as GoalComputer, GoalRead};
 pub(crate) use reports::{
-    Control, GroupDecision, Peer, Shared, ViewGrant, authorize as authorize_group, change_task,
-    in_scope, project_report, project_request_id, read_id, redacted, response, scope_sessions,
-    shared_schedule,
+    Caller, Control, GroupDecision, Peer, Shared, ViewGrant, authorize as authorize_group,
+    change_task, in_scope, project_report, project_request_id, read_id, redacted, response,
+    scope_sessions, shared_schedule, shared_tasks,
 };
-pub(crate) use terminal::{PaneEdit, Terminals, pane_key};
+pub(crate) use terminal::{PaneEdit, TerminalAccess, Terminals, pane_key};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use std::path::{Path, PathBuf};
@@ -696,6 +698,29 @@ impl Setup {
             return Ok(None);
         };
         self.access.geni_epoch(peer.book, host, peer.pass, folder)
+    }
+
+    /// A paired phone as it is right now. Its question goes on while the
+    /// phone itself is not connected, so every step asks again.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn with_phone<T>(
+        &mut self,
+        device: &str,
+        run: impl FnOnce(&mut Self, &Peer<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let (_, joined, now) = self.membership()?;
+        let pass = joined
+            .roster
+            .trusted(device, now)
+            .filter(|pass| pass.role == DeviceKind::Phone)
+            .context("The phone is no longer paired.")?;
+        let peer = Peer {
+            book: &joined.roster,
+            pass,
+            now,
+            connection: "",
+        };
+        run(self, &peer)
     }
 
     fn membership(&self) -> Result<(Identity, JoinedDevice, u64)> {

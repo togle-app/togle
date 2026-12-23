@@ -34,6 +34,7 @@ fn a_geni_review_does_not_select_a_different_pending_request() {
             folder: "fixture".into(),
             approve: true,
             deny: true,
+            details: Default::default(),
         },
     };
     let mut requests = Requests::default();
@@ -55,4 +56,49 @@ fn provider_costs_do_not_round_a_small_amount_to_zero() {
     assert_eq!(usage::amount(0.00004), "<0.0001");
     assert_eq!(usage::amount(0.0034), "0.0034");
     assert_eq!(usage::amount(1.239), "1.24");
+}
+
+/// A session of Claude Code here.
+pub(super) fn session() -> Session {
+    serde_json::from_value(serde_json::json!({
+        "id": 3, "pid": 302, "folder": "/work/project",
+        "cli": {"id": "profile-1", "name": "Work", "provider": "claude"}
+    }))
+    .unwrap()
+}
+
+/// What its host reports while it works.
+pub(super) fn working(pending: Vec<ChatRequest>) -> Chat {
+    let mut view: Chat = serde_json::from_value(serde_json::json!({
+        "ready": true, "working": true, "disconnected": false, "messages": [],
+        "pending": [], "notice": null, "draft": {"text": "", "version": 1},
+        "queued": [], "can_interrupt": true
+    }))
+    .unwrap();
+    view.queue.accepts = true;
+    view.pending = pending;
+    view
+}
+
+#[test]
+fn yolo_can_be_switched_only_where_togle_hears_the_agent() {
+    let mut master = session();
+    let mut view = working(Vec::new());
+    let control = |master: &Session, view: &Chat| yolo_mode(master, Some(view)).control;
+    assert_eq!(control(&master, &view), Err(shared::CLI_PERMISSIONS));
+    view.yolo = togle_session::Yolo {
+        enabled: true,
+        version: 9,
+        available: true,
+    };
+    let mode = yolo_mode(&master, Some(&view));
+    assert!(mode.enabled);
+    assert_eq!(mode.control, Ok((3, 302, 9)));
+    // Without a report nobody knows how it stands.
+    assert!(yolo_mode(&master, None).control.is_err());
+    view.disconnected = true;
+    assert!(!yolo_mode(&master, Some(&view)).enabled);
+    view.disconnected = false;
+    master.ended = true;
+    assert_eq!(control(&master, &view), Err(shared::STOPPED_PERMISSIONS));
 }

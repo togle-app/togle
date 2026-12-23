@@ -248,6 +248,7 @@ mod tests {
         let offer = Offer {
             setup: Setup {
                 managed: vec![],
+                reserve: 10,
                 grant: "a".repeat(32),
                 day: "2040-06-15".into(),
                 time: "10:00".into(),

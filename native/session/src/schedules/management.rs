@@ -70,6 +70,7 @@ mod tests {
             can_refresh: false,
             workers: vec![],
             managed: vec![target.clone()],
+            reserve: crate::checks::RESERVE,
         };
         let mut job = Managed {
             target,

@@ -1,13 +1,14 @@
 //! Local preferences per assistant account. All updates run on the host
 //! thread, alongside connection changes and revocation of paired access.
-use super::account::{account, digest, write_setting};
+use super::account::{account, digest};
+use super::storage::{self, Kind, Record};
 use super::{AskMode, Geni, GeniChatMessage, GeniConnection, new_context};
 use anyhow::{Context, Result, ensure};
 use learning::{Pattern, Style};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 use togle_session::memory::{
     Area, CHANGED, Command, Habit, MAX_NOTES, NOTE_LIMIT, Preference, View,
@@ -109,6 +110,59 @@ impl Book {
                 self.rows.pop();
             }
         }
+    }
+
+    /// An older version of Togle started from an empty memory and learned again.
+    fn join(&mut self, later: Self) -> bool {
+        // Learning stays off when someone paused it in either.
+        self.enabled &= later.enabled;
+        for note in later.notes.into_iter().rev() {
+            let words = normalize(&note.text);
+            if !self.notes.iter().any(|kept| {
+                kept.id == note.id || kept.area == note.area && normalize(&kept.text) == words
+            }) {
+                self.notes.insert(0, note);
+            }
+        }
+        Self::join_rows(
+            &mut self.rows,
+            later.rows,
+            Pattern::same,
+            Pattern::join,
+            Pattern::latest,
+        );
+        Self::join_rows(
+            &mut self.requests,
+            later.requests,
+            requests::Request::same,
+            requests::Request::join,
+            requests::Request::latest,
+        );
+        Self::join_rows(
+            &mut self.shortcuts,
+            later.shortcuts,
+            shortcuts::Usage::same,
+            shortcuts::Usage::join,
+            shortcuts::Usage::latest,
+        );
+        self.limit();
+        self.notes.len() <= MAX_NOTES
+    }
+
+    fn join_rows<T>(
+        rows: &mut Vec<T>,
+        later: Vec<T>,
+        same: fn(&T, &T) -> bool,
+        join: fn(&mut T, T),
+        latest: fn(&T) -> u64,
+    ) {
+        for row in later {
+            match rows.iter_mut().find(|kept| same(kept, &row)) {
+                Some(kept) => join(kept, row),
+                None => rows.push(row),
+            }
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse(latest(row)));
     }
 
     fn validate(&self) -> Result<()> {
@@ -254,8 +308,12 @@ impl Book {
     }
 }
 
+pub(super) fn take_over(record: &Record) -> Result<()> {
+    record.adopt(Book::validate, Book::join).map(drop)
+}
+
 struct Store {
-    path: PathBuf,
+    record: Record,
     owner: String,
     book: Book,
     keys: std::collections::BTreeMap<SkillRevision, String>,
@@ -268,36 +326,9 @@ impl Store {
     }
 
     fn load(root: &Path, owner: String) -> Result<Self> {
-        let folder = root.join("geni-memory");
-        let path = folder.join(format!("{owner}.json"));
-        for item in [&folder, &path] {
-            match item.symlink_metadata() {
-                Ok(data) => ensure!(
-                    if item == &path {
-                        data.is_file()
-                    } else {
-                        data.is_dir()
-                    },
-                    "Invalid assistant memory location."
-                ),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        let mut book = match std::fs::File::open(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Book::blank(true),
-            input => {
-                let file = input?;
-                ensure!(
-                    file.metadata()?.len() <= 128 * 1024,
-                    "Assistant memory is too large."
-                );
-                let book: Book = serde_json::from_reader(file)
-                    .map_err(|_| anyhow::anyhow!("Could not read assistant memory."))?;
-                book.validate()?;
-                book
-            }
-        };
+        let record = Record::new(root, Kind::Memory, &owner);
+        let saved = record.adopt(Book::validate, Book::join)?;
+        let mut book = saved.unwrap_or(Book::blank(true));
         let at = now();
         let mut changed = false;
         // An edit or deletion invalidates the old version in every account,
@@ -334,11 +365,11 @@ impl Store {
             keep
         });
         if changed {
-            write_setting(&path, &book)?;
+            record.write(&book)?;
         }
         Ok(Self {
             owner,
-            path,
+            record,
             book,
             keys,
         })
@@ -354,7 +385,7 @@ impl Store {
         }
         self.book.limit();
         self.book.validate()?;
-        write_setting(&self.path, &self.book)
+        self.record.write(&self.book)
     }
 }
 
@@ -364,41 +395,25 @@ impl Store {
 #[derive(Default)]
 pub(super) struct Expiry {
     checked: Option<std::time::Instant>,
-    remaining: Option<std::fs::ReadDir>,
+    remaining: Vec<String>,
 }
 
 impl Geni {
     pub(crate) fn expire_habits(&mut self) {
         use std::time::{Duration, Instant};
         let expiry = &mut self.expiry;
-        if expiry.remaining.is_none()
+        if expiry.remaining.is_empty()
             && expiry
                 .checked
                 .is_none_or(|last| last.elapsed() >= Duration::from_secs(3600))
         {
             expiry.checked = Some(Instant::now());
-            let dir = self.root.join("geni-memory");
-            if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-                expiry.remaining = std::fs::read_dir(dir).ok();
-            }
+            expiry.remaining = storage::owners(&self.root, Kind::Memory)
+                .into_iter()
+                .collect();
         }
-        let Some(files) = &mut expiry.remaining else {
-            return;
-        };
-        let Some(entry) = files.next() else {
-            expiry.remaining = None;
-            return;
-        };
-        let Ok(entry) = entry else {
-            return;
-        };
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "json")
-            && let Some(key) = path.file_stem().and_then(|n| n.to_str())
-            && key.len() == 64
-            && key.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            let _ = Store::load(&self.root, key.into());
+        if let Some(owner) = expiry.remaining.pop() {
+            let _ = Store::load(&self.root, owner);
         }
     }
 

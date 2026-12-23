@@ -10,6 +10,9 @@ use togle_session::{GeniChatMessage, GeniResponse, Provider};
 use tungstenite::{Error as WireError, Message, WebSocket};
 
 pub(super) mod allowance;
+mod work;
+#[cfg(feature = "geni-api")]
+mod writing;
 
 pub struct GeniProfile {
     account: crate::local::Account,
@@ -74,6 +77,18 @@ impl GeniProfile {
         model: Option<String>,
         name: &str,
     ) -> Result<GeniResponse> {
+        self.ask_later(move || Ok(messages), mode, model, name)
+    }
+
+    /// Opens the conversation first and asks for its messages when it is
+    /// ready to answer.
+    pub(crate) fn ask_later(
+        self,
+        messages: impl FnOnce() -> Result<Vec<GeniChatMessage>>,
+        mode: AskMode,
+        model: Option<String>,
+        name: &str,
+    ) -> Result<GeniResponse> {
         let wire = connect(&self.socket, &self.server)?;
         ask_on(
             wire,
@@ -125,7 +140,7 @@ fn ask_on(
     mut wire: WebSocket<UnixStream>,
     account: &crate::local::Account,
     scratch: &std::path::Path,
-    messages: Vec<GeniChatMessage>,
+    messages: impl FnOnce() -> Result<Vec<GeniChatMessage>>,
     mode: AskMode,
     model: Option<&str>,
     name: &str,
@@ -142,39 +157,40 @@ fn ask_on(
     } else {
         "The screen field must be null."
     };
-    let mut params = json!({
+    let messages_are = match mode {
+        #[cfg(feature = "voice")]
+        AskMode::Dictation => {
+            "The user message is a JSON array with one entry. Its text is the JSON to edit. Put the cleaned text in the text field."
+        }
+        _ => {
+            "The user message is a JSON array ordered from oldest to newest. Answer the final user message."
+        }
+    };
+    let params = json!({
         "cwd": folder.path(), "ephemeral": true, "approvalPolicy": "never",
         "sandbox": "read-only", "environments": [], "dynamicTools": [], "isolatedDynamicTools": true,
         "baseInstructions": "You are the Togle workspace assistant.",
         "developerInstructions": format!(
-            "{} The user message is a JSON array ordered from oldest to newest. Answer the final user message. {navigation}",
+            "{} {messages_are} {navigation}",
             crate::geni::api::instructions(mode,name),
         ),
     });
-    if let Some(choice) = model {
-        params["model"] = json!(choice);
-    }
-    let answer = request(&mut wire, setup, 3, "thread/start", params)?;
-    if let Some(choice) = model {
-        ensure!(
-            answer["model"] == choice,
-            "The selected chat model is unavailable. Open /models and choose again."
-        );
-    }
+    let answer = open_thread(&mut wire, setup, params, model)?;
     let thread = isolated_thread(&answer)?;
-    let prompt = serde_json::to_string(&messages)?;
+    let prompt = serde_json::to_string(&messages()?)?;
     let deadline = Instant::now() + Duration::from_secs(75);
-    let result = request(
-        &mut wire,
-        deadline,
-        4,
-        "turn/start",
-        json!({
-            "threadId": thread, "environments": [],
-            "input": [{"type": "text", "text": prompt, "text_elements": []}],
-            "outputSchema": response_schema(mode),
-        }),
-    )?;
+    #[cfg_attr(not(feature = "voice"), expect(unused_mut))]
+    let mut turn = json!({
+        "threadId": thread, "environments": [],
+        "input": [{"type": "text", "text": prompt, "text_elements": []}],
+        "outputSchema": response_schema(mode),
+    });
+    #[cfg(feature = "voice")]
+    if mode == AskMode::Dictation {
+        // Someone waits for these words with the cursor in their text.
+        turn["effort"] = json!("low");
+    }
+    let result = request(&mut wire, deadline, 4, "turn/start", turn)?;
     let turn = result["turn"]["id"]
         .as_str()
         .context("Could not start Geni's Codex turn")?;
@@ -208,6 +224,24 @@ fn ask_on(
             );
         }
     }
+}
+
+/// Opens a thread with the chosen model, and never with another one.
+fn open_thread(
+    wire: &mut WebSocket<UnixStream>,
+    deadline: Instant,
+    mut params: Value,
+    model: Option<&str>,
+) -> Result<Value> {
+    if let Some(choice) = model {
+        params["model"] = json!(choice);
+    }
+    let answer = request(wire, deadline, 3, "thread/start", params)?;
+    ensure!(
+        model.is_none_or(|choice| answer["model"] == choice),
+        "The selected chat model is unavailable. Open /models and choose again."
+    );
+    Ok(answer)
 }
 
 fn isolated_thread(result: &Value) -> Result<&str> {
@@ -247,6 +281,13 @@ fn response_schema(mode: AskMode) -> Value {
         "required": ["text", "screen"], "additionalProperties": false})
 }
 
+/// What a model may return. Sources and reviews come from the host alone.
+#[derive(serde::Deserialize)]
+struct Answer {
+    text: String,
+    screen: Option<togle_session::GeniScreen>,
+}
+
 fn parse_answer(text: &str, mode: AskMode) -> Result<GeniResponse> {
     if matches!(mode, AskMode::Goal | AskMode::Subjects) {
         // Both providers use the same validators, tied to the exact local
@@ -254,9 +295,10 @@ fn parse_answer(text: &str, mode: AskMode) -> Result<GeniResponse> {
         return Ok(GeniResponse {
             text: text.into(),
             screen: None,
+            work: None,
         });
     }
-    let answer: GeniResponse =
+    let answer: Answer =
         serde_json::from_str(text).context("Codex returned an invalid Geni answer")?;
     ensure!(
         !answer.text.trim().is_empty() || answer.screen.is_some(),
@@ -266,7 +308,11 @@ fn parse_answer(text: &str, mode: AskMode) -> Result<GeniResponse> {
         mode == AskMode::Desktop || answer.screen.is_none(),
         "This conversation cannot open workspace screens"
     );
-    Ok(answer)
+    Ok(GeniResponse {
+        text: answer.text,
+        screen: answer.screen,
+        work: None,
+    })
 }
 
 fn request(
@@ -290,27 +336,37 @@ fn request(
 
 fn receive(wire: &mut WebSocket<UnixStream>, deadline: Instant) -> Result<Value> {
     while Instant::now() < deadline {
-        match wire.read() {
-            Ok(Message::Text(text)) => {
-                let packet: Value = serde_json::from_str(&text)?;
-                ensure!(
-                    packet["method"] != "account/updated",
-                    "The selected Codex account changed"
-                );
-                ensure!(
-                    packet["method"].is_null() || packet["id"].is_null(),
-                    "The isolated Geni thread requested an unexpected action"
-                );
-                return Ok(packet);
-            }
-            Ok(Message::Close(_)) => bail!("Codex closed Geni's connection"),
-            Ok(_) => {}
-            Err(WireError::Io(error))
-                if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
-            Err(error) => return Err(error.into()),
+        if let Some(packet) = poll(wire)? {
+            ensure!(
+                packet["method"].is_null() || packet["id"].is_null(),
+                "The isolated Geni thread requested an unexpected action"
+            );
+            return Ok(packet);
         }
     }
     bail!("Codex did not answer before the Geni request expired")
+}
+
+/// One packet, or nothing when none came in for a moment.
+fn poll(wire: &mut WebSocket<UnixStream>) -> Result<Option<Value>> {
+    match wire.read() {
+        Ok(Message::Text(text)) => {
+            let packet: Value = serde_json::from_str(&text)?;
+            ensure!(
+                packet["method"] != "account/updated",
+                "The selected Codex account changed"
+            );
+            Ok(Some(packet))
+        }
+        Ok(Message::Close(_)) => bail!("Codex closed Geni's connection"),
+        Ok(_) => Ok(None),
+        Err(WireError::Io(error))
+            if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(test)]

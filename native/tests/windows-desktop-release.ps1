@@ -20,8 +20,12 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('desktop-' + $id.Substring(0, 12))
 $workspace = Join-Path $root 'workspace'
 $original = $env:TOGLE_NATIVE_DEV_DATA
 $originalCache = $env:LOCALAPPDATA
+$originalFind, $originalShare = $env:TOGLE_NATIVE_FIND_AGENTS, $env:TOGLE_NATIVE_SHARE_ALL
 $env:TOGLE_NATIVE_DEV_DATA = $workspace
 $env:LOCALAPPDATA = Join-Path $root 'local-app-data'
+# A release looks for the person's own agents unless this says no.
+$env:TOGLE_NATIVE_FIND_AGENTS = '0'
+$env:TOGLE_NATIVE_SHARE_ALL = '0'
 $shell = $null
 
 function Request($Action) {
@@ -326,4 +330,6 @@ try {
     & $FirstHost $endpoint shutdown 2>$null | Out-Null
     $env:TOGLE_NATIVE_DEV_DATA = $original
     $env:LOCALAPPDATA = $originalCache
+    $env:TOGLE_NATIVE_FIND_AGENTS = $originalFind
+    $env:TOGLE_NATIVE_SHARE_ALL = $originalShare
 }

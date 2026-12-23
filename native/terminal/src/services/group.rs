@@ -14,6 +14,8 @@ use togle_session::{
 };
 
 const MAX_PENDING: usize = 3;
+const UNCONFIRMED: &str =
+    "Couldn’t confirm that action. Check the latest report before trying again.";
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Member {
     label: String,
@@ -58,6 +60,23 @@ impl Group {
         self.action.is_none()
     }
 
+    /// The host answers only the connection that asked. A new connection starts with nothing, and a request that
+    /// still waited is reported on its page.
+    pub fn settle(&mut self, connection: u64, unavailable: bool) {
+        if self.generation == connection && !unavailable {
+            return;
+        }
+        let error = match self.action {
+            Some(_) => Some(UNCONFIRMED.into()),
+            None => self.error.take(),
+        };
+        *self = Self {
+            generation: connection,
+            error,
+            ..Default::default()
+        };
+    }
+
     pub fn sync(
         &mut self,
         ctx: &egui::Context,
@@ -66,13 +85,7 @@ impl Group {
         page: Page,
         active: bool,
     ) {
-        let generation = client.generation();
-        if self.generation != generation || !client.supports_paired_services() {
-            *self = Self {
-                generation,
-                ..Default::default()
-            };
-        }
+        self.settle(client.generation(), !client.supports_paired_services());
         if !client.supports_paired_services() {
             return;
         }
@@ -130,7 +143,7 @@ impl Group {
             }
         }
         if self.generation != client.generation() || !client.supports_paired_services() {
-            *self = Self::default();
+            self.settle(client.generation(), true);
             return;
         }
         if !self.pending.is_empty() || !self.ready() {
@@ -238,9 +251,7 @@ impl Group {
     fn changed(&mut self, device: &str) {
         self.feed.failed(device, Instant::now());
         self.feed.refresh(Some(device));
-        self.error = Some(
-            "Couldn’t confirm that action. Check the latest report before trying again.".into(),
-        );
+        self.error = Some(UNCONFIRMED.into());
         if self.chat.selected().is_some_and(|(id, _)| id == device) {
             self.chat.close()
         }
@@ -328,6 +339,35 @@ mod tests {
             },
         })
     }
+    #[test]
+    fn a_request_whose_connection_closed_frees_the_window_with_a_message() {
+        let waiting = || {
+            let mut g = group();
+            g.action = Some(Ticket {
+                request: Request::Prepare(togle_session::group_reports::Preparation {
+                    meeting: 7,
+                    version: 1,
+                    grant: "a".repeat(32),
+                }),
+                ..ticket("a")
+            });
+            g
+        };
+        let mut g = waiting();
+        g.settle(0, false);
+        assert!(g.has_input() && g.error.is_none());
+        g.settle(1, false);
+        assert!(!g.has_input() && g.ready());
+        assert_eq!(g.error.as_deref(), Some(UNCONFIRMED));
+        // The message stays while the new connection starts.
+        g.settle(1, true);
+        g.settle(1, false);
+        assert_eq!(g.error.as_deref(), Some(UNCONFIRMED));
+        let mut outdated = waiting();
+        outdated.settle(0, true);
+        assert!(!outdated.has_input() && outdated.error.is_some());
+    }
+
     #[test]
     fn only_the_matching_device_and_pairing_can_publish_a_result() {
         let mut g = group();

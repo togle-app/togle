@@ -75,6 +75,15 @@ pub struct ChatHost<'a> {
     pub name: &'a str,
     pub server: bool,
     pub codex: bool,
+    /// The agent runs there without a window.
+    pub background: Option<Background>,
+}
+
+/// What an agent without a window does now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Background {
+    Runs,
+    Waits,
 }
 
 /// Whether a saved conversation can open again.
@@ -97,7 +106,17 @@ pub fn continue_session(
     problem: Option<&str>,
 ) -> bool {
     let icon = Icon::host(host.as_ref().is_some_and(|host| host.server));
+    let background = host.as_ref().and_then(|host| host.background);
+    let title = match background {
+        None => "Saved conversation",
+        Some(Background::Runs) => "Runs in the background",
+        Some(Background::Waits) => "Waits for you in the background",
+    };
     let (detail, label) = match host {
+        Some(host) if background.is_some() => (
+            std::format!("Open this session on {} to reply here.", host.name),
+            "Open session",
+        ),
         Some(host) if !(host.server && host.codex) => (
             std::format!("Continue this session on {} to reply here.", host.name),
             "Continue session",
@@ -109,7 +128,7 @@ pub fn continue_session(
     };
     ReplyNotice {
         icon,
-        title: "Saved conversation",
+        title,
         detail: &detail,
     }
     .show(ui, density, |ui| {
@@ -321,6 +340,7 @@ mod tests {
                     name: "Studio Laptop",
                     server,
                     codex,
+                    background: None,
                 });
                 continue_session(ui, density, host, reopen, problem)
             }
@@ -349,6 +369,29 @@ mod tests {
                 assert_eq!(shown.buttons(), [("Opening…", false)]);
                 assert!(shown.has("It did not open."));
             }
+        }
+    }
+
+    #[test]
+    fn an_agent_without_a_window_opens_on_its_device() {
+        for (background, title) in [
+            (Background::Runs, "Runs in the background"),
+            (Background::Waits, "Waits for you in the background"),
+        ] {
+            let card = |ui: &mut Ui| {
+                let host = ChatHost {
+                    name: "Studio Server",
+                    server: true,
+                    codex: false,
+                    background: Some(background),
+                };
+                continue_session(ui, Density::Touch, Some(host), Reopen::Offered, None)
+            };
+            let stage = Stage::new(340.);
+            let shown = stage.show(card);
+            assert!(shown.has(title) && !shown.has("Saved conversation"));
+            assert!(shown.has("Open this session on Studio Server to reply here."));
+            assert!(stage.press("Open session", card));
         }
     }
 }

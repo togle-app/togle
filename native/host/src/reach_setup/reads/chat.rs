@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use togle_session::{
-    PairedChat, PairedChatAction, PairedChatMessage, PairedChatPage, PairedChatPrompt,
+    CliTakeover, PairedChat, PairedChatAction, PairedChatMessage, PairedChatPage, PairedChatPrompt,
     PairedChatReceipt, PairedChatRequest, PairedQueue, Reply, TerminalNeed,
 };
 
@@ -30,6 +30,7 @@ pub(super) fn earlier(id: &str, task: &str, at: u64, before: &str) -> Value {
 pub(super) fn action(id: &str, task: &str, at: u64, operation: &PairedChatAction) -> Value {
     let act = match operation {
         PairedChatAction::Continue { offer } => offer.action(task),
+        PairedChatAction::TakeOver { takeover } => takeover.action(task).unwrap_or_default(),
         PairedChatAction::Send { text, quote } => {
             togle_session::quote::send_message(task, id, at, text, quote.as_ref())
         }
@@ -62,6 +63,13 @@ pub(super) fn validate(operation: &PairedChatAction) -> Result<()> {
             offer.valid_for(Some(&offer.conversation)),
             "Refresh the saved session before continuing"
         ),
+        PairedChatAction::TakeOver { takeover } => {
+            let offer = takeover.offer.as_ref();
+            ensure!(
+                offer.is_some_and(|offer| offer.valid_for(Some(&offer.conversation))),
+                "Refresh the session before you take control"
+            )
+        }
         PairedChatAction::Send { text, .. } => ensure!(
             !text.trim().is_empty() && togle_session::quote::fits_reply(text) && safe(text),
             "Enter a message up to 4,000 characters"
@@ -166,7 +174,25 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
                     command,
                     folder,
                     approval,
-                } => display(command, 2400) && display(folder, 400) && token(&approval.0),
+                    danger,
+                    connector,
+                } => {
+                    display(command, 8_000)
+                        && place(folder, danger.as_deref())
+                        && connector.as_ref().is_none_or(|tool| line(tool, 256))
+                        && token(&approval.0)
+                }
+                PairedChatPrompt::Edit {
+                    files,
+                    folder,
+                    approval,
+                    danger,
+                } => {
+                    (1..=20).contains(&files.len())
+                        && files.iter().all(|file| line(file, 400))
+                        && place(folder, danger.as_deref())
+                        && token(&approval.0)
+                }
             };
             valid.then_some(pending)
         })
@@ -188,13 +214,19 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
             Some(receipt)
         })
         .collect();
-    let continuation = if note["canSend"] == false
+    // An agent without a window goes on while its screen opens.
+    let background = note["native_background"] == true;
+    let rests = note["working"] == false
         && note["state"]
             .as_str()
-            .is_some_and(togle_native_reach::rests)
-        && note["working"] == false
-        && note["pending"].as_array().is_some_and(Vec::is_empty)
-    {
+            .is_some_and(togle_native_reach::rests);
+    let free = note["canSend"] == false && note["pending"].as_array().is_some_and(Vec::is_empty);
+    let takeover = serde_json::from_value::<CliTakeover>(note["native_takeover"].clone());
+    let takeover = takeover.ok().filter(|takeover| {
+        let offer = takeover.offer.as_ref();
+        free && offer.is_none_or(|offer| offer.valid_for(note["conversation"].as_str()))
+    });
+    let continuation = if free && (rests || background) {
         serde_json::from_value::<togle_session::CliContinuation>(note["native_continue"].clone())
             .ok()
             .filter(|offer| offer.valid_for(note["conversation"].as_str()))
@@ -218,6 +250,8 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
             .filter(|state| matches!(*state, "idle" | "waiting" | "working" | "stopped"))
             .map(str::to_owned),
         continuation,
+        background,
+        takeover,
         working: note["working"]
             .as_bool()
             .unwrap_or_else(|| note["progress"].is_string()),
@@ -250,14 +284,25 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
 
 pub(super) fn authorize(view: &PairedChat, operation: &PairedChatAction) -> Result<()> {
     let allowed = match operation {
-        PairedChatAction::Continue { offer } => !view.can_send && !view.working
+        PairedChatAction::Continue { offer } => !view.can_send && (view.background || !view.working)
             && view.pending.is_empty() && offer.valid_for(view.conversation.as_deref())
             && view.continuation.as_ref().is_some_and(|current| current.token.0 == offer.token.0),
+        PairedChatAction::TakeOver { takeover } => !view.can_send && view.pending.is_empty()
+            && view.takeover.as_ref().is_some_and(|current| {
+                let offers = |takeover: &CliTakeover| takeover
+                    .offer_for(view.conversation.as_deref())
+                    .map(|offer| offer.token.0.clone());
+                let offer = offers(takeover);
+                // A turn that began since then needs another look.
+                (takeover.interrupts || !current.interrupts)
+                    && offer.is_some() && offer == offers(current)
+            }),
         PairedChatAction::Send { quote,.. } => view.can_send && (quote.is_none() || view.accepts_quotes),
         PairedChatAction::Choice { request, index } => view.pending.iter().any(|item| item.id == *request
             && matches!(&item.prompt, PairedChatPrompt::Question { choices, .. } if *index < choices.len())),
         PairedChatAction::Decide { request, approval, .. } => view.pending.iter().any(|item| item.id == *request
-            && matches!(&item.prompt, PairedChatPrompt::Command { approval: current, .. } if current.0 == approval.0)),
+            && matches!(&item.prompt, PairedChatPrompt::Command { approval: current, .. }
+                | PairedChatPrompt::Edit { approval: current, .. } if current.0 == approval.0)),
         PairedChatAction::Stop => view.can_stop,
         PairedChatAction::SendQueued { revision } => view.can_send
             && view.queue.as_ref().is_some_and(|queue| queue.can_send && queue.revision == *revision),
@@ -314,6 +359,16 @@ fn display(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= limit && safe(value)
 }
 
+/// It can't pass for something else on the next line.
+fn line(value: &str, limit: usize) -> bool {
+    display(value, limit) && !value.chars().any(char::is_control)
+}
+
+/// Where the agent works, and why its request can do harm.
+fn place(folder: &str, danger: Option<&str>) -> bool {
+    line(folder, 1_000) && danger.is_none_or(|danger| line(danger, 1_000))
+}
+
 fn safe(value: &str) -> bool {
     value
         .chars()
@@ -360,6 +415,79 @@ mod tests {
         authorize(&view(&found, "17").unwrap(), &op).unwrap();
         note["native_continue"]["token"] = json!("B".repeat(43));
         assert!(authorize(&view(&note, "17").unwrap(), &op).is_err());
+    }
+
+    #[test]
+    fn an_agent_without_a_window_opens_while_it_works() {
+        let tag = "a".repeat(64);
+        let note = json!({"kind":"session","task":"17","activity":[],"canSend":false,
+            "state":"working","working":true,"pending":[],"conversation":tag,
+            "native_background":true,
+            "native_continue":{"token":"A".repeat(43),"conversation":tag}});
+        let current = view(&note, "17").unwrap();
+        assert!(current.background && current.working);
+        let op = PairedChatAction::Continue {
+            offer: current.continuation.clone().unwrap(),
+        };
+        authorize(&current, &op).unwrap();
+        // It got a window since then.
+        let mut opened = note.clone();
+        opened["native_background"] = Value::Null;
+        assert!(authorize(&view(&opened, "17").unwrap(), &op).is_err());
+    }
+
+    #[test]
+    fn taking_control_names_the_turn_that_someone_saw() {
+        let tag = "a".repeat(64);
+        let note = |token: &str, interrupts: bool| {
+            json!({"kind":"session","task":"17","activity":[],"canSend":false,
+                "state":"working","working":true,"pending":[],"conversation":tag,
+                "native_takeover":{"interrupts":interrupts,
+                    "offer":{"token":token.repeat(43),"conversation":tag}}})
+        };
+        let take = |note: &Value| {
+            let takeover = view(note, "17").unwrap().takeover.unwrap();
+            PairedChatAction::TakeOver { takeover }
+        };
+        let quiet = note("A", false);
+        let op = take(&quiet);
+        validate(&op).unwrap();
+        authorize(&view(&quiet, "17").unwrap(), &op).unwrap();
+        let wire = action("abc", "17", 123, &op);
+        assert_eq!(wire["act"]["what"], "take-over-cli");
+        assert_eq!(wire["act"]["interrupt"], false);
+        assert_eq!(wire["act"]["conversation"], tag);
+        // A turn began since then, or the offer is another one.
+        for changed in [note("A", true), note("B", false)] {
+            assert!(authorize(&view(&changed, "17").unwrap(), &op).is_err());
+        }
+        let busy = note("A", true);
+        let op = take(&busy);
+        assert_eq!(action("abc", "17", 123, &op)["act"]["interrupt"], true);
+        authorize(&view(&busy, "17").unwrap(), &op).unwrap();
+        // The turn that would have ended is over already.
+        authorize(&view(&quiet, "17").unwrap(), &op).unwrap();
+
+        // Without an offer it only says that it has to wait.
+        let mut waits = busy.clone();
+        waits["native_takeover"]["offer"] = Value::Null;
+        let shown = view(&waits, "17").unwrap();
+        assert!(
+            shown
+                .takeover
+                .as_ref()
+                .is_some_and(|takeover| takeover.offer.is_none())
+        );
+        assert!(validate(&take(&waits)).is_err() && authorize(&shown, &op).is_err());
+        for (field, value) in [
+            ("canSend", json!(true)),
+            ("pending", json!([{}])),
+            ("conversation", json!("b".repeat(64))),
+        ] {
+            let mut other = busy.clone();
+            other[field] = value;
+            assert!(view(&other, "17").unwrap().takeover.is_none(), "{field}");
+        }
     }
 
     #[test]

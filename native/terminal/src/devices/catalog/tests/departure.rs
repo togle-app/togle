@@ -41,6 +41,7 @@ impl TerminalClient for Connection {
                 pane_error: None,
                 input_notice: None,
                 added_pane: None,
+                files: false,
             }),
             Action::PairedTerminal {
                 handle,

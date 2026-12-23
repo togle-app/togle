@@ -136,7 +136,6 @@ pub struct Panel {
     service: Option<Service>,
     plan: Vec<Service>,
     guide: bool,
-    alias: String,
     hosts: Vec<Host>,
     sources: BTreeMap<String, Source>,
     preferred: Option<togle_session::geni_workspace::HostPreference>,
@@ -202,7 +201,6 @@ impl Panel {
         if self.writing() {
             return;
         }
-        self.alias.clear();
         if self.guide && self.service.is_some() {
             self.guide = false
         } else {

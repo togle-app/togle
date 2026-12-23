@@ -158,7 +158,8 @@ impl Report {
                     && c.remaining.is_none_or(|p| p <= 100)
                     && (!c.ready
                         || (!self.reading
-                            && c.remaining.is_some_and(|p| p > crate::checks::RESERVE)))
+                            && c.remaining
+                                .is_some_and(|p| p > crate::checks::LEAST_RESERVE)))
             })
     }
     pub fn confirm(&self, offer: &str, change: Change) -> Option<Request> {

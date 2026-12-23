@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use togle_session::{AgentProfile, InstalledAgent, LocalSetup, Provider};
 
 pub(crate) mod accounts;
+pub(crate) mod directory;
 mod environment;
 pub(crate) mod programs;
 pub(crate) use accounts::same as same_folder;

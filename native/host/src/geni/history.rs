@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 // Each turn is one user question and one assistant reply (60 messages).
 const LIMIT: usize = 152_000;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;
 
 #[derive(Serialize, Deserialize)]

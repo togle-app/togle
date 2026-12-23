@@ -159,14 +159,14 @@ impl Phone {
             self.leave_chat();
         }
         if self.active.as_ref() != Some(&link.host) {
-            let Some(report) = self.agents.task_report(&link.host) else {
+            let Some(report) = self.agents.last_report(&link.host).cloned() else {
                 return false;
             };
             self.select_device(link.host.clone(), report);
             self.project = Some(Project::Tasks);
         }
         if agent.can_read {
-            self.contact.with(&link.host, &link.session);
+            self.open_conversation(&link.host, &link.session);
         }
         let status = if task.done {
             TaskStatus::Resolved

@@ -17,6 +17,9 @@ pub(crate) struct Assistant<'a> {
     pub question: Option<crate::geni::workspace::Question>,
     #[cfg(feature = "geni-api")]
     pub checking_schedule: bool,
+    /// For a question that may read agent work.
+    #[cfg(feature = "geni-api")]
+    pub work: Option<crate::geni::work::Job>,
     pub geni: &'a mut Geni,
     #[cfg(feature = "geni-api")]
     pub goal_sessions: Option<crate::geni::goals::Sessions<'a>>,
@@ -46,6 +49,12 @@ struct Pending {
 }
 
 impl Pending {
+    /// Nobody may read the answer any more, so the work ends too.
+    fn discard(&mut self) {
+        self.discarded = true;
+        self.turn.stop();
+    }
+
     fn belongs_to(&self, scope: &DeviceGeniScope, channel: &str, ticket: &str, at: u64) -> bool {
         !self.discarded
             && self.scope == *scope
@@ -106,6 +115,19 @@ impl PairedGeni {
         Some((scope, item.turn.workspace.clone()?))
     }
 
+    /// How far the open question of this phone is.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn progress(
+        &self,
+        scope: &DeviceGeniScope,
+        peer: &Peer<'_>,
+        ticket: &str,
+    ) -> Option<togle_session::geni_work::Progress> {
+        let item = self.pending.get(&peer.pass.keys.device)?;
+        item.belongs_to(scope, peer.connection, ticket, peer.now)
+            .then(|| item.turn.progress())?
+    }
+
     #[cfg(feature = "geni-api")]
     pub(crate) fn busy(&self, now: u64) -> bool {
         self.pending
@@ -117,7 +139,7 @@ impl PairedGeni {
         #[cfg(feature = "geni-api")]
         self.recent.forget(device);
         if let Some(work) = self.pending.get_mut(device) {
-            work.discarded = true;
+            work.discard();
         }
     }
 
@@ -155,7 +177,7 @@ impl PairedGeni {
         if let Some(pending) = self.pending.get_mut(device)
             && (pending.scope != current || pending.channel != peer.connection)
         {
-            pending.discarded = true;
+            pending.discard();
         }
         let request = serde_json::from_value::<DeviceGeniRequest>(note["request"].clone())
             .context("Invalid Ask Geni request")?;
@@ -177,6 +199,8 @@ impl PairedGeni {
                 #[cfg(not(feature = "geni-api"))]
                 scheduling: None,
                 choose_schedule_host: cfg!(feature = "geni-api"),
+                manage: false,
+                work: cfg!(feature = "geni-api"),
                 model: provider.display_model().map(str::to_owned),
                 assistant: provider.assistant,
             });
@@ -350,6 +374,7 @@ impl PairedGeni {
                     prompt,
                     phone: true,
                     activity: report,
+                    work: assistant.work.take(),
                 });
                 DeviceGeniRequest::Ask {
                     scope,
@@ -422,7 +447,7 @@ impl PairedGeni {
                         messages,
                         AskMode::Phone,
                         Some(&scope.connection),
-                        crate::geni::ChatOptions { history, skill },
+                        crate::geni::ChatOptions::new(history, skill),
                         assistant.profiles,
                     )?
                 };
@@ -431,7 +456,7 @@ impl PairedGeni {
                     messages,
                     AskMode::Phone,
                     Some(&scope.connection),
-                    crate::geni::ChatOptions { history, skill },
+                    crate::geni::ChatOptions::new(history, skill),
                     assistant.profiles,
                 )?;
                 self.pending.insert(
@@ -470,7 +495,11 @@ impl PairedGeni {
                         let receipt = work.turn.delivered(assistant.geni, &text)?;
                         #[cfg(feature = "geni-api")]
                         self.recent.finish(device, work, &text, peer.now);
-                        Ok(Reply::Answer { text, receipt })
+                        Ok(Reply::Answer {
+                            text,
+                            receipt,
+                            work: response.work,
+                        })
                     }
                 }
             }
@@ -478,7 +507,7 @@ impl PairedGeni {
                 if let Some(pending) = self.pending.get_mut(device).filter(|pending| {
                     pending.belongs_to(&scope, peer.connection, &ticket, peer.now)
                 }) {
-                    pending.discarded = true;
+                    pending.discard();
                 }
                 Ok(Reply::Canceled)
             }

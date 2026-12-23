@@ -11,7 +11,7 @@ use togle_native_terminal::ui::{
     ToolbarIcon, YoloMode, bar_button, bar_button_width, is_agent_report,
     page::{ButtonStyle, button},
     provider_for, terminal_tab,
-    thread::{BarAction, at_row_end},
+    thread::{BarAction, SessionFacts, at_row_end},
 };
 
 const TOUCH: Density = Density::Touch;
@@ -41,18 +41,20 @@ impl LiveTerminal {
         };
         let details = !self.keys.pending() && !self.yolo_control.is_open();
         let task = self.task.clone();
+        let linked = task_action == Some(SessionAction::Open);
         let bar = SessionBar {
             host,
             task: Some(&task),
+            linked: linked.then_some("View task"),
         };
         let pressed = bar.show(ui, back, details, |ui| {
             let chat = !from_chat && task.can_read;
-            let linked = task_action == Some(SessionAction::Open);
             self.tools(ui, host, writable, &mut controls, (chat, linked));
         });
         match pressed {
             Some(BarAction::Back) => controls.action = Some(ViewAction::Back),
             Some(BarAction::Details) => self.details = true,
+            Some(BarAction::Task) => controls.action = Some(ViewAction::Task(SessionAction::Open)),
             None => {}
         }
         if self.yolo_control.is_open() {
@@ -60,7 +62,11 @@ impl LiveTerminal {
         }
         if self.details {
             self.stop_typing(ui);
-            if bar.sheet(ui, |ui| {
+            let facts = SessionFacts {
+                updated: (task.updated_at > 0).then_some(task.updated_at),
+                ..SessionFacts::default()
+            };
+            if bar.sheet(ui, &facts, |ui| {
                 if self.selected != 0
                     && let Some(pane) = self.panes.get(self.selected - 1)
                 {
@@ -170,7 +176,7 @@ impl LiveTerminal {
     }
 
     /// What this phone can change about the permissions of the agent.
-    fn permissions(&self, writable: bool) -> YoloMode<TerminalYolo> {
+    fn permissions(&self, writable: bool) -> YoloMode<'static, TerminalYolo> {
         match self.yolo {
             Some(yolo) => YoloMode {
                 enabled: yolo.enabled(),
@@ -195,7 +201,7 @@ impl LiveTerminal {
         &mut self,
         ui: &mut Ui,
         host: SessionHost<'_>,
-        mode: YoloMode<TerminalYolo>,
+        mode: YoloMode<'_, TerminalYolo>,
     ) {
         if self.keys.pending() {
             self.yolo_control.dismiss();

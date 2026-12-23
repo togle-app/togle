@@ -410,6 +410,7 @@ async function run() {
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'inherit'],
     env: { ...process.env, TOGLE_NATIVE_DEV_DATA: root, CODEX_HOME: path.join(root, 'ambient-home'),
+      TOGLE_NATIVE_FIND_AGENTS: '0', TOGLE_NATIVE_SHARE_ALL: '0',
       TEMP: path.join(user, 'Temp'), TMP: path.join(user, 'Temp'),
       HOME: user, USERPROFILE: user, APPDATA: path.join(user, 'AppData/Roaming'), LOCALAPPDATA: path.join(user, 'AppData/Local'),
       TOGLE_NATIVE_HERMES: fixture, TOGLE_NATIVE_CLAUDE: fixture,

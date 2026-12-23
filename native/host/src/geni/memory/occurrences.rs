@@ -45,6 +45,12 @@ impl Occurrences {
         self.0.iter()
     }
 
+    pub fn join(&mut self, later: &Self) {
+        for seen in later.iter() {
+            self.add(&seen.turn, seen.at);
+        }
+    }
+
     pub fn add(&mut self, turn: &str, at: u64) {
         if self.contains(turn) {
             return;

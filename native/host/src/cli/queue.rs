@@ -25,6 +25,8 @@ pub(super) struct Hold {
     since: Option<Instant>,
     /// When the key that ends a turn was last pressed.
     stopped: Option<Instant>,
+    /// How often it was pressed from Chat.
+    pub(super) stops: u64,
     /// The turn it was pressed for still runs.
     stopping: bool,
     /// A person decides when it goes in: the turn was stopped, or it failed.
@@ -94,8 +96,9 @@ impl State {
 
     /// Whether a turn runs that a person can stop. A sign-in or a trust
     /// question before the first turn is not one.
-    fn busy(&self) -> bool {
-        self.turns.active() && matches!(self.status, Prompt::Working | Prompt::Waiting)
+    pub(super) fn busy(&self) -> bool {
+        self.turns.active()
+            && (matches!(self.status, Prompt::Working | Prompt::Waiting) || self.requests.asks())
     }
 
     /// Whether the CLI takes words now, at its prompt or while it works.
@@ -186,6 +189,11 @@ impl Journal {
             return;
         };
         self.settle_queue(&mut state);
+        // Someone may have answered it in the terminal.
+        let asks = state.requests.asks() || state.requests.yolo().enabled;
+        if asks && !self.port.ended() {
+            state.status(&self.port);
+        }
         if self.port.ended() || state.hold.paused || state.waiting().next().is_none() {
             state.hold.since = None;
             return;
@@ -236,6 +244,7 @@ impl Journal {
             Ok(()) => {
                 state.hold = Hold {
                     stopped: state.hold.stopped,
+                    stops: state.hold.stops,
                     interrupts: self.port.interrupts(),
                     ..Hold::default()
                 }
@@ -318,6 +327,7 @@ impl Journal {
     /// Presses the CLI's own key for ending a turn, once, and only on a screen
     /// that shows the turn. The same key would quit or clear an idle CLI.
     pub(super) fn stop(&self, state: &mut State) -> Result<()> {
+        state.requests.end_yolo();
         if state.hold.pressed(APART) {
             return Ok(());
         }
@@ -341,6 +351,7 @@ impl Journal {
                 ensure!(state.busy(), "Nothing is running in this session.");
                 if self.port.paste_if_current(revision, key.to_vec())? {
                     state.hold.stopped = Some(Instant::now());
+                    state.hold.stops += 1;
                     state.hold.stopping = true;
                     return Ok(());
                 }

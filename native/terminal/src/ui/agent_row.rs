@@ -1,7 +1,6 @@
 //! A session has one primary action (its CLI when available) and one focus target.
 //! The full title and status stay available even when the visual label is shortened.
-mod phone;
-use super::{Density, Icon, SessionStatus};
+use super::{AgentMark, Density, Icon, SessionStatus};
 use crate::theme::{palette, semibold};
 use egui::{
     Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo,
@@ -12,12 +11,14 @@ use togle_session::Provider;
 pub struct SessionRow<'a> {
     pub title: &'a str,
     pub subtitle: &'a str,
-    pub provider: Option<Provider>,
+    pub mark: Option<AgentMark>,
     pub profile: Option<&'a str>,
     pub status: SessionStatus,
     pub updated: u64,
     /// Someone runs it in a program of their own, so the line only says that.
     pub elsewhere: bool,
+    /// Its end stays free for a button.
+    pub button: bool,
 }
 
 /// Older hosts may omit the provider on a saved conversation. A project
@@ -196,7 +197,12 @@ impl SessionRow<'_> {
         let inset = if touch { 0. } else { 5. };
         let ink = status_icon(ui, pos2(rect.left() + 11. + inset, y), self.status);
         let left = rect.left() + if touch { 24. } else { 32. };
-        let right = rect.right() - if touch { 5. } else { 9. };
+        let right = rect.right()
+            - match (self.button, touch) {
+                (true, _) => 96.,
+                (_, true) => 5.,
+                _ => 9.,
+            };
         let trailing = if width >= 185. {
             ((width - 24.) * 0.30).clamp(46., 86.)
         } else {
@@ -232,7 +238,12 @@ impl SessionRow<'_> {
             colors.ink,
         );
         let small = FontId::proportional(12.);
-        let age = age(self.updated, now);
+        // The time says how long an agent rests.
+        let age = if self.elsewhere {
+            String::new()
+        } else {
+            age(self.updated, now)
+        };
         let mut end = right;
         if trailing > 0. && !age.is_empty() {
             let time = p.layout_no_wrap(age, small.clone(), colors.muted);
@@ -246,8 +257,8 @@ impl SessionRow<'_> {
             }
         }
         let mut x = left;
-        if let Some(provider) = self.provider {
-            Icon::from(provider).paint(
+        if let Some(mark) = self.mark {
+            mark.paint(
                 ui,
                 Rect::from_center_size(pos2(x + 7., y + mid), vec2(14., 14.)),
                 colors.muted,
@@ -297,15 +308,25 @@ pub fn provider_button(
     selected: bool,
     label: &str,
 ) -> Response {
-    choice_button(ui, density, Icon::from(provider), selected, label)
+    agent_button(ui, density, provider.into(), selected, label)
 }
 
-/// Compact device and CLI selectors share the same hit area, contrast,
-/// selected state and accessible name at each density.
 pub fn choice_button(
     ui: &mut Ui,
     density: Density,
     icon: Icon,
+    selected: bool,
+    label: &str,
+) -> Response {
+    agent_button(ui, density, icon.into(), selected, label)
+}
+
+/// Compact device and CLI selectors share the same hit area, contrast,
+/// selected state and accessible name at each density.
+pub fn agent_button(
+    ui: &mut Ui,
+    density: Density,
+    mark: AgentMark,
     selected: bool,
     label: &str,
 ) -> Response {
@@ -315,10 +336,10 @@ pub fn choice_button(
     } else {
         (colors.ink, colors.surface)
     };
-    let image = icon.texture(ui.ctx());
+    let (image, tint) = mark.image(ui.ctx(), ink);
     let touch = density == Density::Touch;
     let icon_size = if touch { 18. } else { 15. };
-    let icon = egui::Image::new((image.id(), vec2(icon_size, icon_size))).tint(ink);
+    let icon = egui::Image::new((image.id(), vec2(icon_size, icon_size))).tint(tint);
     let button = egui::Button::image_and_text(
         icon,
         egui::RichText::new(label)
@@ -335,6 +356,16 @@ pub fn choice_button(
     .corner_radius(8)
     .truncate();
     let response = ui.add(button);
+    if tint == Color32::TRANSPARENT {
+        // A letter stands where the button left room for a picture.
+        let left = response.rect.left() + ui.spacing().button_padding.x + icon_size / 2.;
+        let place = pos2(left, response.rect.center().y);
+        mark.paint(
+            ui,
+            Rect::from_center_size(place, vec2(icon_size, icon_size)),
+            ink,
+        );
+    }
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, label));
     response
@@ -398,11 +429,12 @@ mod tests {
                         let response = SessionRow {
                             title: &"Agent work ".repeat(60),
                             subtitle: "Claude Code · /a/long/path/to/this/project",
-                            provider: Some(Provider::Claude),
+                            mark: Some(Provider::Claude.into()),
                             profile: Some("A profile with a very long name"),
                             status: SessionStatus::Working,
                             updated: 10,
                             elsewhere: false,
+                            button: false,
                         }
                         .show(ui, density, true, 1_000, "Open agent");
                         assert_eq!(response.rect.width(), width);

@@ -21,7 +21,8 @@ const thread = randomUUID()
 const user = randomUUID()
 const original = 'Keep the original company question exactly once.'
 const terminal = path.join(root, windows ? 'claude-test.exe' : 'claude-test')
-const env = {...process.env, TOGLE_NATIVE_DEV_DATA: data, TOGLE_NATIVE_CLAUDE: terminal}
+const env = {...process.env, TOGLE_NATIVE_DEV_DATA: data, TOGLE_NATIVE_CLAUDE: terminal,
+  TOGLE_NATIVE_FIND_AGENTS: '0', TOGLE_NATIVE_SHARE_ALL: '0'}
 const write = (target, value) => fs.writeFileSync(target, JSON.stringify(value))
 const invoke = (program, ...args) => execFileSync(program, [endpoint, ...args], {
   cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 12000,

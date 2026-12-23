@@ -6,7 +6,7 @@ Start the `build` checkout from the repository root.
 npm run dev:all -- my-vps
 ```
 
-Replace `my-vps` with your SSH alias or omit it for local work. This starts the Rust desktop and the available Native mobile clients. Supply a VPS to build and sync a Rust headless host. On a Mac, a booted or explicitly selected iPhone simulator starts with the full stack. A mobile device is optional. For the desktop alone, run `npm run dev`.
+Replace `my-vps` with your SSH alias or omit it for local work. This starts the Rust desktop and the available Native mobile clients. Supply a VPS to build and sync a Rust headless host, or leave it out and ask Geni to set up your VPS in the running app. On a Mac, a booted or explicitly selected iPhone simulator starts with the full stack. A mobile device is optional. For the desktop alone, run `npm run dev`.
 
 The VPS keeps the current revision running until its sessions are idle. The VPS and local Rust watchers use your working tree, including uncommitted edits.
 
@@ -133,18 +133,19 @@ On mobile, sign in and join using a fresh invitation from **Settings → Devices
 2. Pass the code through standard input to `npm run dev:cli -- --host my-vps device-verify dev@example.com`.
 3. Create a fresh invitation in desktop Settings. Pass the invitation through standard input to `npm run dev:cli -- --host my-vps device-join "My Dev VPS"`, then approve the VPS and choose what to share.
 
-For assisted enrollment, start the stack with `npm run dev:live -- my-vps` using your trusted SSH alias. If your group already has a managing desktop, use it. Otherwise create a group under **Settings → Devices**. Connect Geni and ask it to set up the VPS.
+For assisted enrollment, use the managing desktop of your group. If you have no group yet, create one under **Settings → Devices**. Connect Geni and ask it to set up the VPS.
 
-1. Verify the SSH destination, account and server display name. Select **Check VPS sign-in**. This contacts only the host selected at launch. An existing membership or a different account stops enrollment.
-2. Choose **Email me a sign-in code** if needed. Enter the code in the private field and select **Sign in on the VPS**. Never send the code to a model.
-3. Choose **Create a VPS invitation**, then send it to the displayed alias. The form sends the code and invitation through SSH standard input. It keeps them out of arguments and chat history.
-4. Check the name, role and device ID. Choose **Approve this VPS** only for the intended request. Membership and each project or agent permission are separate choices. No agent starts during enrollment.
+1. Enter the SSH name of your server or pick one from the SSH settings of this computer, then choose **Connect**. The server needs a key that works without a password prompt, and you must have accepted its host key once. Togle builds and installs the Dev host over SSH. The first build can take several minutes. If the connection fails, the page names the reason and Togle tries again. The desktop keeps the server connected while its window is open and connects it again with the next one. A stack started with `npm run dev:live -- my-vps` already connects that server, so choose **Check VPS sign-in** there.
+2. Verify the SSH destination, account and server display name. An existing membership or a different account stops enrollment.
+3. Choose **Email me a sign-in code** if needed. Enter the code in the private field and select **Sign in on the VPS**. Never send the code to a model.
+4. Choose **Create a VPS invitation**, then send it to the displayed alias. The form sends the code and invitation through SSH standard input. It keeps them out of arguments and chat history.
+5. Check the name, role and device ID. Choose **Approve this VPS** only for the intended request. Membership and each project or agent permission are separate choices. No agent starts during enrollment.
 
-5. Under **Share a VPS project**, select **This computer** or a paired phone. Choose the views and controls to grant for the shared project. For example, a phone can read calendar briefs without permission to run checks.
-6. Select **Review permission changes**. Check the VPS, project, device ID and changes before applying. Wait for **VPS confirmed these permissions**. Repeat for other devices as needed. You can return here on a paired VPS by choosing **Check VPS sign-in**.
+6. Under **Share a VPS project**, select **This computer** or a paired phone. Choose the views and controls to grant for the shared project. For example, a phone can read calendar briefs without permission to run checks.
+7. Select **Review permission changes**. Check the VPS, project, device ID and changes before applying. Wait for **VPS confirmed these permissions**. Repeat for other devices as needed. You can return here on a paired VPS by asking Geni to set it up again.
 
-7. To use Geni on the VPS, select a paired phone under **Share a VPS project**, then **Ask Geni on this VPS**. On an unconfigured VPS, you can review a local Codex profile with an existing sign-in and choose **Connect profile**. This step leaves phone access off. An existing AI connection stays in place.
-8. Choose **Allow Ask Geni on this phone** and confirm on the named VPS. On the phone, open Ask Geni and select the VPS. To share the saved conversation, return to the computer and review **Share saved Geni history**. To withdraw history alone, choose **Stop sharing saved Geni history**. **Remove Ask Geni access** withdraws both.
+8. To use Geni on the VPS, select a paired phone under **Share a VPS project**, then **Ask Geni on this VPS**. On an unconfigured VPS, you can review a local Codex profile with an existing sign-in and choose **Connect profile**. This step leaves phone access off. An existing AI connection stays in place.
+9. Choose **Allow Ask Geni on this phone** and confirm on the named VPS. On the phone, open Ask Geni and select the VPS. To share the saved conversation, return to the computer and review **Share saved Geni history**. To withdraw history alone, choose **Stop sharing saved Geni history**. **Remove Ask Geni access** withdraws both.
 
 Each review lasts three minutes and applies once. A pairing, project or permission change invalidates it. If the connection drops after confirmation, read the current permissions again. The model and the phone cannot change VPS permissions. Start checks separately after connecting a profile on the server.
 
@@ -182,7 +183,7 @@ Use an Apple Silicon Mac with Xcode and an installed iPhone simulator runtime. I
 
 For the local sign-in check, install the root Node test dependencies with `npm ci`, build the Native host, and start the loopback services. The portable bundle launcher path prints when packaging finishes. On `build`, `npm run open` opens the Native workspace from the checkout.
 
-With local services, the watcher forwards account and relay ports 55431 and 18787 over SSH. A one-off sync needs `npm run dev:tunnel -- my-vps` running separately for the VPS to use the local account and relay. Keep one tunnel per VPS user. **Ctrl+C** stops the watcher. Use `npm run dev:cli -- --host my-vps shutdown` to ask an idle VPS host to quit. Stop the local service containers with `npm run dev:services -- stop`.
+With local services, the watcher forwards account and relay ports 55431 and 18787 over SSH. A one-off sync needs `npm run dev:tunnel -- my-vps` running separately for the VPS to use the local account and relay. A server that you connect in the app gets the same tunnel from the desktop. Keep one tunnel per VPS user. After a network interruption the watcher and the standalone tunnel retry after 10 seconds. The standalone tunnel only forwards ports, so reconnecting it leaves the running host and agent sessions in place. **Ctrl+C** stops retries and closes the tunnel. Use `npm run dev:cli -- --host my-vps shutdown` to ask an idle VPS host to quit. Stop the local service containers with `npm run dev:services -- stop`.
 
 ## Legacy Dev commands
 

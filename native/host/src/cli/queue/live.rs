@@ -79,7 +79,7 @@ impl Real {
         let program = local::executable(provider).context("No test agent")?;
         let folder = root.join(provider.key().to_owned() + " project");
         fs::create_dir(&folder)?;
-        let (process, journal) = Journal::launch(root, id, profile, program, folder)?;
+        let (process, journal) = Journal::launch(root, id, profile, program, folder, false)?;
         let trace = home.join(format!("fixture-{}.txt", process.session.pid));
         Ok(Self {
             provider,

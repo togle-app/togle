@@ -1,6 +1,6 @@
 //! What someone pressed in a conversation, until its computer answered. One
 //! request runs at a time, so a press can wait for a read that is on its way.
-use super::super::ChatDraft;
+use super::super::{ChatDraft, OutgoingReply};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -53,11 +53,23 @@ pub(in crate::phone) enum Go {
     Never(&'static str),
 }
 
+/// Whether a message can go out again by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::phone) enum Again {
+    /// It never left this phone.
+    Unsent,
+    /// Its computer may have it, so it only goes with the same ID and time.
+    Unconfirmed,
+    /// Something changed there, so a person has to look at it first.
+    Never,
+}
+
 /// A message that its computer does not have, and why.
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::phone) struct Unsent {
     pub id: String,
     pub problem: String,
+    pub again: Again,
 }
 
 impl Press {
@@ -71,6 +83,26 @@ impl Press {
             at: Instant::now(),
             state: State::Waiting,
         }
+    }
+
+    /// A reply that this phone kept. Its page may be closed.
+    pub fn kept(reply: &OutgoingReply, generation: u32) -> Option<Self> {
+        let (task, at) = reply.session.clone().zip(reply.at)?;
+        let conversation = reply.task.strip_prefix("thread/");
+        Some(Self {
+            host: reply.host.clone(),
+            task,
+            conversation: conversation.map(str::to_owned),
+            job: Job::Act(DeviceAction::Send {
+                id: reply.id.clone(),
+                at,
+                text: reply.draft.text.clone(),
+                quote: reply.draft.quote.clone(),
+            }),
+            generation,
+            at: Instant::now(),
+            state: State::Waiting,
+        })
     }
 
     fn belongs_to(&self, host: &str, task: &str) -> bool {
@@ -133,6 +165,7 @@ impl Press {
             Job::Act(DeviceAction::Choice { .. } | DeviceAction::Decide { .. }) => {
                 "The host did not confirm the decision."
             }
+            Job::Act(DeviceAction::Yolo { .. }) => "Check the session before trying again.",
             Job::Act(_) => "The computer did not confirm the action.",
             Job::Picture { .. } => NOT_SENT,
         }
@@ -144,6 +177,8 @@ struct Trouble {
     host: String,
     task: String,
     request: Option<String>,
+    /// It was about YOLO, which has a sheet of its own.
+    yolo: bool,
     text: String,
 }
 
@@ -156,6 +191,12 @@ pub(in crate::phone) struct Outbox {
 impl Outbox {
     pub fn add(&mut self, press: Press) {
         self.trouble = None;
+        self.presses.push(press);
+    }
+
+    /// A kept reply goes out by itself, so what someone reads about their own
+    /// last press stays.
+    pub fn follow_up(&mut self, press: Press) {
         self.presses.push(press);
     }
 
@@ -183,7 +224,11 @@ impl Outbox {
     pub fn refuse_next(&mut self, problem: &str) -> Option<Unsent> {
         let mut presses = self.presses.iter();
         let index = presses.position(|press| press.state == State::Waiting)?;
-        self.undone(index, problem.to_owned())
+        let again = match problem {
+            NOT_SENT => Again::Unsent,
+            _ => Again::Never,
+        };
+        self.undone(index, problem.to_owned(), again)
     }
 
     fn running(&self) -> Option<usize> {
@@ -196,7 +241,7 @@ impl Outbox {
     pub fn answered(&mut self, problem: Option<String>) -> Option<(String, Option<String>)> {
         let index = self.running()?;
         if let Some(problem) = problem {
-            let unsent = self.undone(index, problem)?;
+            let unsent = self.undone(index, problem, Again::Never)?;
             return Some((unsent.id, Some(unsent.problem)));
         }
         if self.presses[index].message().is_some() {
@@ -222,22 +267,27 @@ impl Outbox {
         let mut unsent = Vec::new();
         while let Some(index) = self.presses.iter().position(&gone) {
             let problem = self.presses[index].silence().to_owned();
-            if matches!(self.presses[index].state, State::Taken(_)) {
-                self.presses.remove(index);
-            } else {
-                unsent.extend(self.undone(index, problem));
-            }
+            let again = match self.presses[index].state {
+                State::Taken(_) => {
+                    self.presses.remove(index);
+                    continue;
+                }
+                State::Waiting => Again::Unsent,
+                State::Running => Again::Unconfirmed,
+            };
+            unsent.extend(self.undone(index, problem, again));
         }
         unsent
     }
 
-    fn undone(&mut self, index: usize, problem: String) -> Option<Unsent> {
+    fn undone(&mut self, index: usize, problem: String, again: Again) -> Option<Unsent> {
         let press = self.presses.remove(index);
         if let Some(id) = press.message() {
             let id = id.to_owned();
-            return Some(Unsent { id, problem });
+            return Some(Unsent { id, problem, again });
         }
         self.trouble = Some(Trouble {
+            yolo: matches!(press.job, Job::Act(DeviceAction::Yolo { .. })),
             request: press.request().map(str::to_owned),
             host: press.host,
             task: press.task,
@@ -274,6 +324,8 @@ impl Outbox {
                 (Job::Act(DeviceAction::Stop), _) => {
                     at.elapsed() < STOPS && chat.state.as_deref() != Some("idle")
                 }
+                // Only the list of sessions says how YOLO stands.
+                (Job::Act(DeviceAction::Yolo { .. }), _) => at.elapsed() < LASTS,
                 (_, Some(request)) => {
                     let mut asked = chat.pending.iter().flatten();
                     asked.any(|asked| asked.id == request)
@@ -283,12 +335,21 @@ impl Outbox {
         });
     }
 
+    /// A new list of sessions came from this computer.
+    pub fn listed(&mut self, host: &str) {
+        self.presses.retain(|press| {
+            let yolo = matches!(press.job, Job::Act(DeviceAction::Yolo { .. }));
+            press.host != host || !yolo || !matches!(press.state, State::Taken(_))
+        });
+    }
+
     /// Something that went wrong without a press that waits.
     pub fn complain(&mut self, host: &str, task: &str, text: String) {
         self.trouble = Some(Trouble {
             host: host.to_owned(),
             task: task.to_owned(),
             request: None,
+            yolo: false,
             text,
         });
     }
@@ -357,6 +418,24 @@ impl<'a> Presses<'a> {
         self.outbox.sends(id)
     }
 
+    /// Someone turned YOLO on or off, and no list of sessions shows it yet.
+    /// Says whether the computer took it.
+    pub fn yolo(self) -> Option<bool> {
+        self.find(|action, state| {
+            let changes = matches!(action, DeviceAction::Yolo { .. });
+            changes.then_some(matches!(state, State::Taken(_)))
+        })
+    }
+
+    /// Why YOLO stayed as it was.
+    pub fn yolo_trouble(self) -> Option<&'a str> {
+        let trouble = self.outbox.trouble.as_ref();
+        let trouble = trouble.filter(|trouble| {
+            trouble.yolo && trouble.host == self.host && trouble.task == self.task
+        });
+        trouble.map(|trouble| trouble.text.as_str())
+    }
+
     /// The queue that changes, and the message that leaves it.
     pub fn queue(self) -> Option<(&'a str, Option<usize>)> {
         self.find(|action, _| match action {
@@ -402,6 +481,7 @@ impl<'a> Presses<'a> {
             trouble.host == self.host
                 && trouble.task == self.task
                 && trouble.request.as_deref() == asked
+                && !trouble.yolo
         });
         trouble.map(|trouble| trouble.text.as_str())
     }

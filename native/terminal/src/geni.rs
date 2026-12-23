@@ -14,7 +14,7 @@ use togle_native_terminal::{
     theme,
     ui::{
         Density, GeniMark,
-        assistant::{self, Checks, Conversation, Goals, Models, Skills},
+        assistant::{self, Checks, Connections, Conversation, Goals, Models, Skills},
     },
 };
 use togle_session::{Action, Attention, AttentionId, GeniConnection, GeniScreen, Reply, Service};
@@ -76,6 +76,7 @@ pub struct Geni {
     pages: page::Pages,
     service_setup: assistant::setup::Panel,
     enrollment: setup::Enrollment,
+    servers: setup::Servers,
     setup_ticket: Option<(u64, assistant::setup::Query)>,
     check_folder: Option<std::path::PathBuf>,
     model_checked: Option<Instant>,
@@ -92,8 +93,7 @@ pub struct Geni {
     connection_error: Option<String>,
     pending: Option<Pending>,
     offered_screen: Option<GeniScreen>,
-    form: connection::Form,
-    restored_subscription_tab: Option<bool>,
+    accounts: Connections,
     host_update: crate::host_update::HostUpdate,
 }
 
@@ -252,6 +252,7 @@ impl Geni {
         self.service_setup.close();
         self.enrollment.clear();
         self.assistant.suspend();
+        self.accounts.interrupt();
         self.models.interrupt();
         self.checks.suspend();
         self.skills.interrupt();
@@ -466,6 +467,7 @@ impl Geni {
             self.take_focus = self.open;
         }
         self.track_send_focus(ctx);
+        self.servers.restore(ctx);
         self.poll_setup(client);
         self.enrollment.poll();
         if self.setup_ticket.is_some() || self.enrollment.pending() {

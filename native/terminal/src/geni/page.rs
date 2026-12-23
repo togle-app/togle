@@ -268,6 +268,10 @@ impl Geni {
             model,
             state,
             links: &links,
+            notice: self
+                .connection
+                .as_ref()
+                .and_then(|saved| saved.storage.as_deref()),
         };
         let ready = connected && self.pending.is_none();
         let messages = &mut self.messages;

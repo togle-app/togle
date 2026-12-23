@@ -30,6 +30,7 @@ async function run(root, check) {
   Object.assign(env, {
     TOGLE_NATIVE_DEV_DATA: root, TOGLE_NATIVE_CODEX: path.join(root, path.basename(model)),
     TOGLE_NATIVE_SHARED_FOLDER: path.join(root, 'shared'),
+    TOGLE_NATIVE_FIND_AGENTS: '0', TOGLE_NATIVE_SHARE_ALL: '0',
     TOGLE_NATIVE_HEADLESS: '1', XDG_CONFIG_HOME: path.join(root, 'config')
   })
   const options = { env, cwd: root, windowsHide: true }

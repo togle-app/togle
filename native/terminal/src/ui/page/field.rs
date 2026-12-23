@@ -2,11 +2,14 @@
 //! list. A field has its name above it.
 use crate::{
     theme::{Palette, palette, semibold},
-    ui::{Density, paragraph},
+    ui::{
+        Density, paragraph,
+        typing::{Takes, takes},
+    },
 };
 use egui::{
     Align, ComboBox, FontId, Frame, Id, Margin, Response, RichText, Stroke, TextEdit, TextWrapMode,
-    Ui, pos2, vec2,
+    Ui, pos2, text_edit::TextEditState, vec2,
 };
 
 pub struct Field<'a> {
@@ -15,7 +18,8 @@ pub struct Field<'a> {
     limit: usize,
     rows: usize,
     before: &'a str,
-    search: bool,
+    bare: bool,
+    secret: bool,
 }
 
 impl<'a> Field<'a> {
@@ -31,15 +35,27 @@ impl<'a> Field<'a> {
             limit,
             rows,
             before: "",
-            search: false,
+            bare: false,
+            secret: false,
         }
     }
 
     /// Filters a list. The desktop shows only its hint.
     pub const fn search(label: &'a str, hint: &'a str) -> Self {
-        let mut field = Self::line(label, hint, 240);
-        field.search = true;
-        field
+        Self::line(label, hint, 240).bare()
+    }
+
+    /// The desktop shows no name above it. A screen reader still says it.
+    pub const fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
+    /// Shows dots instead of what someone types. Call `forget` once the
+    /// value was used.
+    pub const fn secret(mut self) -> Self {
+        self.secret = true;
+        self
     }
 
     /// A character that always stands before what someone types.
@@ -74,16 +90,14 @@ impl<'a> Field<'a> {
             (false, true) => 43.,
             (false, false) => 33.,
         };
-        let shown = if self.search && !touch {
-            ""
-        } else {
-            self.label
-        };
+        let shown = if self.bare && !touch { "" } else { self.label };
         let response = labeled(ui, density, shown, |ui| {
             let editor = if several {
                 TextEdit::multiline(text).desired_rows(self.rows)
             } else {
-                TextEdit::singleline(text).vertical_align(Align::Center)
+                TextEdit::singleline(text)
+                    .vertical_align(Align::Center)
+                    .password(self.secret)
             };
             let hint = RichText::new(self.hint).color(colors.muted);
             frame(ui, density, id, colors).show(ui, |ui| {
@@ -107,11 +121,20 @@ impl<'a> Field<'a> {
             ui.painter().galley(at, before, colors.muted);
         }
         name(ui, response.id, self.label);
+        if self.secret {
+            takes(ui.ctx(), response.id, Takes::Nothing);
+        }
         if response.has_focus() && !ui.is_rect_visible(response.rect.shrink(4.)) {
             response.scroll_to_me(None);
         }
         response
     }
+}
+
+/// Drops a used secret from the undo history that egui keeps for a field.
+pub fn forget(ui: &Ui, field: Id) {
+    ui.memory_mut(|memory| memory.surrender_focus(field));
+    ui.data_mut(|data| data.remove::<TextEditState>(field));
 }
 
 /// One choice of a list that opens below its field.

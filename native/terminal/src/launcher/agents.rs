@@ -52,6 +52,8 @@ pub(super) enum Destination {
     Paired(crate::devices::PairedSelection),
     PairedGroup(crate::agent_group::paired::Target),
     Resume(u64),
+    /// Opens it with the question whether to end it in its terminal.
+    TakeOver(u64),
     Settings,
     New,
     Group(crate::quick_task::GroupPicker),
@@ -263,6 +265,7 @@ impl AgentList {
             now,
             editable: self.known && self.pending.is_none(),
             can_start: view.can_start,
+            can_take_over: client.supports_take_over(),
             folded: &mut self.folded,
             editor: &mut self.editor,
             destination: &mut destination,

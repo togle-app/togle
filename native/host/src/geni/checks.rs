@@ -4,14 +4,13 @@ use super::{
     Geni,
     account::{account, digest},
     new_context,
+    storage::{Kind, Record},
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{Days, TimeZone};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
-    io::ErrorKind,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -63,7 +62,7 @@ pub(crate) struct Plan {
 }
 
 pub(crate) struct Store {
-    path: PathBuf,
+    record: Record,
     pub assistant: Identity,
     pub context: String,
     pub plan: Plan,
@@ -86,55 +85,64 @@ impl Geni {
     }
 }
 
+pub(super) fn take_over(record: &Record) -> Result<()> {
+    Plan::read(record).map(drop)
+}
+
+impl Plan {
+    fn read(record: &Record) -> Result<Option<Self>> {
+        let check = |plan: &Self| {
+            ensure!(
+                plan.format == 1
+                    && !plan.version.is_empty()
+                    && plan.note.len() <= 512
+                    && plan.queue.as_ref().is_none_or(|queue| {
+                        plan.frequency != Frequency::Off
+                            && plan.next.is_some()
+                            && queue.folder.is_absolute()
+                            && !queue.batch.items.is_empty()
+                            && queue.batch.items.len() < MAX_ITEMS
+                            && queue.previous.is_some()
+                            && queue.batch.worker.len() == 64
+                            && queue.batch.items.iter().enumerate().all(|(i, item)| {
+                                item.stamp.len() == 64
+                                    && !queue.batch.items[..i]
+                                        .iter()
+                                        .any(|prev| prev.task == item.task)
+                            })
+                    }),
+                "Invalid saved To-do checks."
+            );
+            Ok(())
+        };
+        record.adopt(check, |plan, later| {
+            // An older version starts hourly checks by itself. Only what someone chose there counts.
+            let chosen = later.frequency == Frequency::Off
+                || later.frequency != Frequency::Hourly && plan.queue.is_none();
+            if later.queue.is_some() || chosen {
+                *plan = later;
+            }
+            true
+        })
+    }
+}
+
 impl Store {
     fn open(root: &Path, owner: String, context: String, assistant: Identity) -> Result<Self> {
-        let path = root.join(format!("geni-checks-{owner}.json"));
-        let plan = match File::open(&path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Plan {
+        let record = Record::new(root, Kind::Checks, &owner);
+        let saved = Plan::read(&record)?;
+        Ok(Self {
+            record,
+            assistant,
+            context,
+            plan: saved.unwrap_or_else(|| Plan {
                 format: 1,
                 version: owner,
                 frequency: Frequency::Hourly,
                 next: None,
                 queue: None,
                 note: String::new(),
-            },
-            other => {
-                let file = other?;
-                ensure!(
-                    file.metadata()?.len() <= 64 * 1024,
-                    "The saved To-do checks are too large."
-                );
-                let plan: Plan = serde_json::from_reader(file)
-                    .context("Could not read the saved To-do checks.")?;
-                ensure!(
-                    plan.format == 1
-                        && !plan.version.is_empty()
-                        && plan.note.len() <= 512
-                        && plan.queue.as_ref().is_none_or(|queue| {
-                            plan.frequency != Frequency::Off
-                                && plan.next.is_some()
-                                && queue.folder.is_absolute()
-                                && !queue.batch.items.is_empty()
-                                && queue.batch.items.len() < MAX_ITEMS
-                                && queue.previous.is_some()
-                                && queue.batch.worker.len() == 64
-                                && queue.batch.items.iter().enumerate().all(|(i, item)| {
-                                    item.stamp.len() == 64
-                                        && !queue.batch.items[..i]
-                                            .iter()
-                                            .any(|prev| prev.task == item.task)
-                                })
-                        }),
-                    "Invalid saved To-do checks."
-                );
-                plan
-            }
-        };
-        Ok(Self {
-            path,
-            assistant,
-            context,
-            plan,
+            }),
         })
     }
 
@@ -160,12 +168,7 @@ impl Store {
             self.plan.version = new_context()?;
         }
         self.plan.note = note.into();
-        let mut file =
-            tempfile::NamedTempFile::new_in(self.path.parent().context("Missing data directory")?)?;
-        serde_json::to_writer(file.as_file_mut(), &self.plan)?;
-        file.as_file().sync_all()?;
-        file.persist(&self.path)?;
-        Ok(())
+        self.record.write(&self.plan)
     }
 
     /// The persisted approval is gone *before* a new process or any input.

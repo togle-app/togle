@@ -28,6 +28,7 @@ struct Desk {
     ctx: egui::Context,
     chat: ChatControls,
     terminal: bool,
+    run_by: RunBy,
 }
 
 impl Desk {
@@ -41,6 +42,7 @@ impl Desk {
             ctx,
             chat,
             terminal,
+            run_by: RunBy::Togle,
         };
         desk.look();
         desk
@@ -51,7 +53,7 @@ impl Desk {
     }
 
     fn frame(&mut self, report: Report<'_>, events: Vec<egui::Event>) -> Screen {
-        let (chat, terminal) = (&mut self.chat, self.terminal);
+        let (chat, terminal, run_by) = (&mut self.chat, self.terminal, self.run_by);
         let mut pressed = view::Pressed::default();
         let size = egui::vec2(640., 560.);
         let input = egui::RawInput {
@@ -65,9 +67,11 @@ impl Desk {
                     chat: &mut *chat,
                     agent: "Claude Code",
                     device: "Fixture VPS",
+                    server: true,
                     report,
                     terminal,
                     quotes: true,
+                    run_by,
                 };
                 pressed = pane.show(ui, None);
             });
@@ -97,6 +101,127 @@ impl Desk {
         let event = egui::Event::AccessKitActionRequest(request);
         self.frame(Report::Current, vec![event]).pressed
     }
+}
+
+/// Claude Code has the conversation open in a terminal over there.
+fn in_terminal(token: &str, interrupts: bool) -> PairedChat {
+    let conversation = "c".repeat(64);
+    let offer = togle_session::CliContinuation {
+        conversation: conversation.clone(),
+        token: SecretText(token.repeat(43)),
+    };
+    PairedChat {
+        conversation: Some(conversation),
+        working: interrupts,
+        takeover: Some(togle_session::CliTakeover {
+            offer: Some(offer),
+            interrupts,
+        }),
+        ..PairedChat::default()
+    }
+}
+
+#[test]
+fn control_of_a_terminal_session_is_taken_after_its_turn_or_with_a_question() {
+    let mut desk = Desk::new(in_terminal("A", false), false);
+    desk.run_by = RunBy::Person;
+    let screen = desk.look();
+    assert!(screen.has("Runs in a terminal on Fixture VPS"));
+    assert!(screen.has("Take control ends it there and opens the same conversation in Togle."));
+    assert!(!screen.has("Reply to the agent"));
+    let request = desk.press("Take control").action.expect("a request");
+    assert!(
+        matches!(&request, PairedChatAction::TakeOver { takeover } if !takeover.interrupts),
+        "{request:?}"
+    );
+    desk.chat.started(&request, None);
+    let screen = desk.look();
+    assert!(screen.has("Opening this conversation on Fixture VPS…"));
+    assert!(desk.press("Opening…").action.is_none());
+    desk.chat
+        .finished(Some("Claude Code did not close.".into()));
+    let screen = desk.look();
+    assert!(screen.has("Claude Code did not close.") && screen.has("Take control"));
+
+    // A turn runs now, so the first press only says what ends.
+    desk.chat.confirm(in_terminal("B", true));
+    assert!(desk.press("Take control").action.is_none());
+    let screen = desk.look();
+    assert!(screen.has("Taking control stops the current turn on Fixture VPS"));
+    assert!(!screen.has("Take control"));
+    assert!(desk.press("Cancel").action.is_none());
+    assert!(desk.look().has("Take control"));
+    assert!(desk.press("Take control").action.is_none());
+    // The question stays through a report of the same turn.
+    desk.chat.confirm(in_terminal("B", true));
+    let request = desk.press("Stop turn and take control").action;
+    assert!(matches!(
+        request,
+        Some(PairedChatAction::TakeOver { takeover }) if takeover.interrupts
+    ));
+    // Once the turn is over, nothing has to be asked.
+    assert!(desk.press("Take control").action.is_none());
+    desk.chat.confirm(in_terminal("C", false));
+    assert!(!desk.look().has("Taking control stops"));
+    assert!(desk.press("Take control").action.is_some());
+
+    let mut busy = in_terminal("D", false);
+    busy.takeover.as_mut().unwrap().offer = None;
+    desk.chat.confirm(busy);
+    let screen = desk.look();
+    assert!(screen.has("You can take control after its background commands finish."));
+    assert!(!screen.has("Take control"));
+
+    // A question is answered where the agent asks it.
+    let mut asks = in_terminal("E", false);
+    asks.takeover.as_mut().unwrap().offer = None;
+    asks.asks = Some(TerminalNeed::Input);
+    desk.chat.confirm(asks);
+    let screen = desk.look();
+    assert!(screen.has(
+        "Claude Code needs your input in Terminal. It runs in its own window on Fixture VPS, where it is answered."
+    ));
+    assert!(!screen.has("Runs in a terminal"));
+}
+
+#[test]
+fn an_agent_without_a_window_opens_from_here() {
+    let mut view = in_terminal("A", true);
+    let takeover = view.takeover.take().unwrap();
+    view.continuation = takeover.offer;
+    view.background = true;
+    let mut desk = Desk::new(view, false);
+    desk.run_by = RunBy::Nobody;
+    let screen = desk.look();
+    assert!(screen.has("Runs in the background"));
+    assert!(screen.has("Open this session on Fixture VPS to reply here."));
+    let request = desk.press("Open session").action;
+    assert!(matches!(request, Some(PairedChatAction::Continue { .. })));
+    desk.chat.view.asks = Some(TerminalNeed::Input);
+    let screen = desk.look();
+    assert!(screen.has("Waits for you in the background"));
+    assert!(!screen.has("needs your input"));
+}
+
+#[test]
+fn a_conversation_that_takes_no_replies_says_why() {
+    let mut desk = Desk::new(PairedChat::default(), false);
+    for (run_by, words) in [
+        (
+            RunBy::Person,
+            "It runs in its own window on Fixture VPS, where it is answered.",
+        ),
+        (RunBy::Togle, "Remote actions are off on Fixture VPS."),
+        (
+            RunBy::Nobody,
+            "Read-only conversation. Continue this session on Fixture VPS.",
+        ),
+    ] {
+        desk.run_by = run_by;
+        assert!(desk.look().has(words), "{run_by:?}");
+    }
+    desk.chat.confirm(working());
+    assert!(!desk.look().has("Read-only"));
 }
 
 fn working() -> PairedChat {
@@ -335,6 +460,8 @@ fn paired_chat_renders_clickable_send_and_review_controls() {
                     command: "git status".into(),
                     folder: "/fixture".into(),
                     approval: SecretText("x".repeat(43)),
+                    danger: None,
+                    connector: None,
                 },
             }],
             ..PairedChat::default()
@@ -359,9 +486,11 @@ fn paired_chat_renders_clickable_send_and_review_controls() {
                         chat: &mut chat,
                         agent: "Codex",
                         device: "Fixture VPS",
+                        server: true,
                         report: Report::Current,
                         terminal: false,
                         quotes: true,
+                        run_by: RunBy::Togle,
                     };
                     request = pane.show(ui, None).action;
                 });
@@ -547,4 +676,94 @@ fn earlier_turns_stay_until_the_device_no_longer_shares_them() {
     }));
     chat.earlier_answered(Some(page(3..6)));
     assert_eq!(shown(&chat), ids(3..9));
+}
+
+fn asks(prompt: PairedChatPrompt) -> Desk {
+    let view = PairedChat {
+        can_send: true,
+        pending: vec![PairedChatRequest {
+            id: "7".into(),
+            prompt,
+        }],
+        ..PairedChat::default()
+    };
+    Desk::new(view, true)
+}
+
+fn token() -> SecretText {
+    SecretText("x".repeat(43))
+}
+
+#[test]
+fn a_request_of_another_device_names_it_and_takes_one_answer() {
+    let command = || PairedChatPrompt::Command {
+        command: "rm -rf build".into(),
+        folder: "/fixture".into(),
+        approval: token(),
+        danger: Some("It deletes files".into()),
+        connector: None,
+    };
+    for (label, waits, allows) in [
+        ("Approve once", "Approving…", true),
+        ("Deny", "Denying…", false),
+    ] {
+        let mut desk = asks(command());
+        let seen = desk.look();
+        for words in [
+            "On Fixture VPS",
+            "Allow this action?",
+            "/fixture",
+            "rm -rf build",
+            "Dangerous",
+            "It deletes files",
+        ] {
+            assert!(seen.has(words), "{words}");
+        }
+        let action = desk.press(label).action.expect("a decision");
+        let PairedChatAction::Decide { request, allow, .. } = &action else {
+            panic!("{label} sent something else");
+        };
+        assert_eq!((request.as_str(), *allow), ("7", allows));
+        desk.chat.started(&action, None);
+        assert!(desk.look().has(waits));
+        assert!(desk.press(waits).action.is_none());
+    }
+}
+
+#[test]
+fn changes_and_connected_apps_say_what_a_device_would_do() {
+    let mut desk = asks(PairedChatPrompt::Edit {
+        files: vec!["src/names.rs".into(), "src/export.rs".into()],
+        folder: "/fixture".into(),
+        approval: token(),
+        danger: None,
+    });
+    let seen = desk.look();
+    assert!(seen.has("Allow file changes?") && seen.has("src/export.rs"));
+    assert!(!seen.has("Dangerous"));
+    let tool = "mcp__claude_ai_Slack__sendMessage";
+    let mut desk = asks(PairedChatPrompt::Command {
+        command: format!("{tool}\n{{\"text\":\"Hi\"}}"),
+        folder: "/fixture".into(),
+        approval: token(),
+        danger: None,
+        connector: Some(tool.into()),
+    });
+    let seen = desk.look();
+    assert!(seen.has("Slack · Send Message") && seen.has("{\"text\":\"Hi\"}"));
+    assert!(!seen.has(tool));
+}
+
+#[test]
+fn a_listed_answer_goes_to_the_other_device() {
+    let mut desk = asks(PairedChatPrompt::Question {
+        question: "Which name?".into(),
+        choices: vec!["The old one".into(), "The new one".into()],
+    });
+    assert!(desk.look().has("Which name?"));
+    let action = desk.press("The new one").action.expect("an answer");
+    assert!(matches!(&action, PairedChatAction::Choice { request, index: 1 } if request == "7"));
+    desk.chat.started(&action, None);
+    let seen = desk.look();
+    assert!(seen.has("Answering…") && seen.has("The old one"));
 }

@@ -29,6 +29,33 @@ impl CliContinuation {
     }
 }
 
+/// Claude Code runs the conversation in a terminal of that device. It can end
+/// there and go on in Togle.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliTakeover {
+    /// Missing while the agent waits for an answer or its commands still run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<CliContinuation>,
+    /// The turn that runs now ends with it.
+    #[serde(default)]
+    pub interrupts: bool,
+}
+
+impl CliTakeover {
+    pub fn offer_for(&self, conversation: Option<&str>) -> Option<&CliContinuation> {
+        let offer = self.offer.as_ref();
+        offer.filter(|offer| offer.valid_for(conversation))
+    }
+
+    pub fn action(&self, task: &str) -> Option<serde_json::Value> {
+        let mut action = self.offer.as_ref()?.action(task);
+        action["what"] = "take-over-cli".into();
+        action["interrupt"] = self.interrupts.into();
+        Some(action)
+    }
+}
+
 /// A report brings only the last turns of a conversation. The ones that leave
 /// it go to the end of `older`, the turns from before that someone asked for.
 /// Returns `false` when some are missing in between, so that `older` no longer

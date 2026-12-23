@@ -1,38 +1,41 @@
 """Check that Ask Geni opens the exact waiting CLI using X11 and AT-SPI."""
 
+import functools
 import json
 from pathlib import Path
 import os
-import socket
 import struct
 import subprocess
 import sys
 import time
 
 import pyatspi
-from linux_ui import activate, desktop, focus_window, until, visible
+import linux_ui
+from linux_ui import (activate, ask_geni, click_composer, desktop, focus_window, open_geni,
+                      runs_on, starting, type_question, until, visible)
 
 
 host, window, library, directory = sys.argv[1:]
 work = Path(directory).resolve()
 endpoint = work / "geni-review.sock"
-fixture = os.environ.get("TOGLE_TEST_TERMINAL_FIXTURE")
-if not fixture:
-    fixture = str(work / "terminal-fixture")
-    subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2024",
-                    Path(__file__).resolve().with_name("terminal-agent.rs"), "-o", fixture], check=True)
+fixture = linux_ui.test_agent(work)
 model_peer = os.environ.get("TOGLE_NATIVE_TEST_GOAL_MODEL")
 data_folder = work / ("togle-reach-fixture-ui" if model_peer else "review-data")
 
 
-def rpc(action, **fields):
-    request = json.dumps({"version": 1, "action": {"action": action, **fields}}).encode()
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(2)
-        client.connect(str(endpoint))
-        client.sendall(struct.pack("<I", len(request)) + request)
-        with client.makefile("rb") as reply:
-            return json.loads(reply.read(struct.unpack("<I", reply.read(4))[0]))
+rpc = functools.partial(linux_ui.rpc, endpoint)
+
+
+def waiting_agents():
+    """The rows above the composer. Each one opens the agent that it names."""
+    return starting("Review, Claude Code is waiting, ")
+
+
+def choose_shortcut(row):
+    """Open a page from the list of shortcuts, without a question to the model."""
+    open_geni()
+    activate(until(lambda: visible("Skills"), "the shortcut button")[0])
+    activate(until(lambda: visible(row), row)[0])
 
 
 def launch_from_groups():
@@ -207,7 +210,7 @@ def review_skills():
     def catalog():
         return rpc("geni_skills", command={"op": "list"})["data"]["skills"]
 
-    press("Skills")
+    choose_shortcut("/skills, My skills")
     press("New skill")
     field("Name", "Release notes")
     field("Instructions", "Summarize {input}")
@@ -215,26 +218,26 @@ def review_skills():
     first = until(lambda: catalog(), "the saved skill")[0]
     assert first["key"] == "release-notes" and first["needs_input"], first
     press("Back to Ask Geni")
-    press("Choose skill")
-    until(lambda: visible("/updates"), "the first built-in shortcut")
-    rect = visible("Send")[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                    "click", "1", "type", "--delay", "40", "--", "/NOTES"], check=True)
-    press("/release-notes")
+    open_geni()
+    press("Skills")
+    until(lambda: visible("/updates, Get updates"), "the first built-in shortcut")
+    type_question("/NOTES", 40)
+    until(lambda: not visible("/updates, Get updates"), "only the matching shortcuts")
+    press("/release-notes, Release notes")
     subprocess.run(["xdotool", "key", "Return"], check=True)
     until(lambda: visible("Add a detail after /release-notes."), "the required argument")
     subprocess.run(["xdotool", "key", "ctrl+a", "BackSpace"], check=True)
-    press("Skills")
+    choose_shortcut("/skills, My skills")
     press("Edit /release-notes")
     field("Shortcut", "deploy-report")
     press("Save skill")
     edited = until(lambda: catalog()[0]["key"] == "deploy-report" and catalog()[0], "the shortcut edit")
     assert edited["at"] == dict(first["at"], version=2)
     press("Edit /deploy-report")
-    press("Delete skill")
+    press("Delete")
     press("Keep")
     assert catalog() == [edited]
-    press("Delete skill")
+    press("Delete")
     press("Confirm delete")
     until(lambda: not catalog(), "the confirmed deletion")
     press("Back to Ask Geni")
@@ -256,25 +259,23 @@ def review_goal(second):
     target = next(row for row in available["sessions"] if row["target"]["session"] == second["session"])
     word = target["project"].split("-")[0]
     title = "Check " + word
-    send = until(lambda: visible("Send"), "the Ask Geni composer")[0]
-    rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                    "click", "1", "key", "ctrl+a"], check=True)
-    subprocess.run(["xdotool", "type", "--delay", "35", "--", "/goal " + title], check=True)
-    subprocess.run(["xdotool", "key", "Return"], check=True)
-    until(lambda: visible("Sessions · 1 of 12"), "a single suggested master")
+    ask_geni("/goal " + title)
+    until(lambda: visible("1 of 12 selected"), "a single suggested master")
     press("Save goal")
     saved = until(lambda: goal()["title"] == title and goal(), "the named goal saved locally")
     assert saved["linked"] == [target["target"]] and not saved["missing"], saved
     assert all(log.read_text().splitlines()[3:] == ["trust"] for log in logs.values())
+    open_geni()
     press("1 session")
     until(lambda: visible("Linked sessions"), "linked sessions page")
     press("Back to Ask Geni")
+    open_geni()
     press("Edit goal")
     press("Clear goal")
     press("Keep goal")
     assert goal()["at"] == saved["at"]
     press("Back to Ask Geni")
+    open_geni()
     press("Review blocker")
     print("Goal suggested and followed only one waiting CLI. Checking progress and opening the blocker sent no input.")
 
@@ -286,19 +287,15 @@ def check_idle_agent(second):
     # The second agent is idle while the first still needs a decision.
     before = {key: log.read_text() for key, log in logs.items()}
     original = {row["id"]: row["pid"] for row in rpc("list")["data"]}
-    send = until(lambda: visible("Send"), "the Geni composer")[0]
-    rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                    "click", "1", "key", "ctrl+a"], check=True)
-    subprocess.run(["xdotool", "type", "--delay", "35", "--", "Get updates from Claude Code"], check=True)
-    subprocess.run(["xdotool", "key", "Return"], check=True)
+    ask_geni("Get updates from Claude Code")
     until(lambda: visible("Latest updates") and visible("Needs a decision · 1") and visible("Recent · 1"),
           "the waiting and idle groups")
     updates = rpc("geni_goal", context=selection["context"], command={"op": "updates"})["data"]["rows"]
     idle = next(row["session"] for row in updates if row["session"]["target"]["session"] == second["session"])
     waiting = next(row["session"] for row in updates if row["session"]["state"] == "waiting")
-    name = "Open session " + idle["title"]
-    review = "Review blocker " + waiting["title"]
+    # The mark of its agent stands beside each title.
+    name = "Open session " + idle["title"].removesuffix(" · Claude Code")
+    review = "Review blocker " + waiting["title"].removesuffix(" · Claude Code")
     assert len(visible(name)) == 1 and len(visible(review)) == 1
     control = next(node for node in visible("Find sessions") if node.getState().contains(pyatspi.STATE_EDITABLE))
     rect = control.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
@@ -314,26 +311,28 @@ def check_idle_agent(second):
     assert rpc("codex_chat", session=second["session"])["data"]["ready"]
     assert original == {row["id"]: row["pid"] for row in rpc("list")["data"]}
     assert before == {key: log.read_text() for key, log in logs.items()}
-    press("Ask Geni")
+    open_geni()
     press("1 session")
     until(lambda: visible("Linked sessions") and visible(name), "the linked idle agent")
     press(name)
     until(lambda: visible("Agent terminal") and not visible("Close Geni"), "the linked master")
     assert before == {key: log.read_text() for key, log in logs.items()}
     print("Latest updates understood the provider and rejected an unknown computer. Filtered and goal links opened the same CLI without input.")
-    press("Ask Geni")
 
 
 def clear_goal():
     def press(label):
         activate(until(lambda: visible(label), label)[0])
 
+    open_geni()
     press("Edit goal")
     press("Clear goal")
     press("Confirm clear")
-    until(lambda: not visible("Current goal") and visible("Goal"), "the cleared goal")
+    until(lambda: not visible("Confirm clear") and not visible("Edit goal"), "the goal page to close")
     result = rpc("geni_goal", context=selection["context"], command={"op": "view"})
     assert result["data"]["view"]["title"] is None
+    open_geni()
+    until(lambda: not visible("Current goal") and not visible("1 session"), "the panel without a goal")
     assert all(not row["ended"] for row in rpc("list")["data"] if row["id"] in logs)
 
 
@@ -407,17 +406,15 @@ def review_assistant_name(request, selection):
     assert original["name"] == "Geni"
     press("Tasks")
     until(lambda: not visible("Accounts"), "the Tasks page")
-    if not visible("Send"):
-        press("Ask Geni")
-    press("Assistant settings")
+    choose_shortcut("/settings, Assistant settings")
     rect = until(field, "the assistant name editor").queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     subprocess.run(["xdotool", "mousemove", str(rect.x + 12), str(rect.y + rect.height // 2),
                     "click", "1", "key", "ctrl+a", "type", "--delay", "35", "--", "Nora"], check=True)
-    until(lambda: visible("Save name") and visible("Nora · on your behalf"), "the name and preview")
-    press("Close Geni")
+    until(lambda: visible("Save name"), "the changed name")
+    press("Tasks")
     until(lambda: not field(), "the hidden name edit")
     request.touch()
-    label = "Dev update ready · Save or revert the assistant name in Assistant settings to reload"
+    label = "Dev update ready · Save the assistant name or go back to reload"
     until(lambda: visible(label), "an unsaved assistant name")
     press("Show edit")
     assert until(field, "the protected assistant name").queryText().getText(0, -1) == "Nora"
@@ -431,11 +428,14 @@ def review_assistant_name(request, selection):
     until(lambda: visible("Save name") and not visible("Keep my edit"), "renewed consent to save")
     assert saved()["name"] == "Alex"
     press("Save name")
-    until(lambda: visible("Ask Nora") and saved()["name"] == "Nora", "the new assistant name")
+    until(lambda: saved()["name"] == "Nora" and not visible("Save name"), "the new assistant name")
+    open_geni("Nora")
+    assert visible("Ask Nora")
     saved_name = saved()
     changed = rpc("rename_assistant", context=selection["context"], change={"at": saved_name["at"], "name": "Geni"})
     assert changed["result"] == "geni_connection"
-    until(lambda: not visible("Ask Nora") and visible("Send"), "the name reset from the other client")
+    until(lambda: not visible("Ask Nora") and visible("Send to Geni"), "the name reset from the other client")
+    press("Back to Ask Geni")
     print("Assistant settings restored an unsaved name on Dev reload, protected it against a concurrent rename and reflected a later reset.")
 
 
@@ -463,16 +463,14 @@ def review_memory(request, selection):
 
     before = [(row["id"], row["pid"]) for row in rpc("list")["data"]]
     assert selection["memory"] and not command()["notes"]
-    rect = until(lambda: visible("Send"), "the Geni composer")[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     note = "Show calendar conflicts first."
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 62), str(rect.y + rect.height // 2),
-                    "click", "1", "type", "--delay", "30", "--", "/remember " + note], check=True)
-    subprocess.run(["xdotool", "key", "Return"], check=True)
+    ask_geni("/remember " + note, 30)
     assert typed() == note and not command()["notes"]
-    press("Close Geni")
+    # The form can list Tasks as well. The tab comes first.
+    activate(visible("Tasks")[0])
     until(lambda: not field(), "the hidden memory editor")
     request.touch()
-    label = "Dev update ready · Save or discard the preference in Ask Geni to reload"
+    label = "Dev update ready · Save or discard the preference to reload"
     until(lambda: visible(label), "an unsaved preference blocks live reload")
     press("Show edit")
     assert typed() == note and not request.with_suffix(".view").exists()
@@ -508,8 +506,8 @@ def review_memory(request, selection):
     press("Learn my habits")
     until(lambda: command()["enabled"], "learning re-enabled")
     press("Back")
-    until(lambda: visible("Send") and not visible("Teach Geni"), "closed memory")
-    press("Assistant settings")
+    until(lambda: not visible("Teach Geni"), "closed memory")
+    choose_shortcut("/settings, Assistant settings")
     press("What Geni remembers")
     press("Teach Geni")
     enter("Leave this unsaved")
@@ -520,7 +518,7 @@ def review_memory(request, selection):
     press("Discard draft")
     press("Back")
     press("Back to Ask Geni")
-    until(lambda: visible("Send"), "the empty composer")
+    open_geni()
     assert not command()["notes"] and not (data_folder / "goal-models.jsonl").exists()
     assert [(row["id"], row["pid"]) for row in rpc("list")["data"]] == before
     print("Desktop memory kept a hidden edit, required review after a concurrent save, paused learning and reset only on confirmation.")
@@ -530,16 +528,11 @@ def review_private_draft(request, selection):
     def press(label):
         activate(until(lambda: visible(label), label)[0])
 
-    def focus():
-        rect = until(lambda: visible("Send"), "the Geni composer")[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x - 62), str(rect.y + rect.height // 2),
-                        "click", "1"], check=True)
-
     def draft_text():
         return list(edited_text())
 
     before = [(row["id"], row["pid"]) for row in rpc("list")["data"]]
-    focus()
+    click_composer()
     note = "Unsent local question"
     subprocess.run(["xdotool", "type", "--delay", "36", "--", note], check=True)
     until(lambda: note in draft_text(), "the private question")
@@ -556,14 +549,14 @@ def review_private_draft(request, selection):
     press("Show edit")
     press("Review draft")
     until(lambda: visible(note) and visible("Use draft here"), "reviewing the local draft")
-    assert not visible("Send") and not request.with_suffix(".view").exists()
+    assert not visible("Send to Geni") and not request.with_suffix(".view").exists()
     request.unlink()
     press("Use draft here")
     until(lambda: note in draft_text(), "the explicitly restored draft")
     restored = rpc("use_geni_profile", profile=selection["profile"])["data"]
     until(lambda: visible("Review draft") and not visible(note), "the draft is private again")
     press("Discard draft")
-    focus()
+    click_composer()
     subprocess.run(["xdotool", "key", "ctrl+z"], check=True)
     time.sleep(.25)
     assert note not in draft_text() and not visible(note) and not visible("Review draft")
@@ -586,15 +579,10 @@ def review_saved_chat(selection, request, folder):
 
     before = live_identity()
     assert not saved()
-    if visible("To-do checks") and visible("Back to Ask Geni"):
+    if visible("Back to Ask Geni"):
         press("Back to Ask Geni")
-    elif not visible("Send"):
-        press("Ask Geni")
-    send = until(lambda: visible("Send"), "the empty Geni composer")[0]
-    rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                    "click", "1", "type", "--delay", "45", "--", "Check pause"], check=True)
-    press("Send")
+    type_question("Check pause", 45)
+    press("Send to Geni")
     until(lambda: visible("Preference test passed.") and saved(), "a delivered answer in the selected account")
     single = saved()
     assert len(single) == 1 and single[0]["question"] == "Check pause"
@@ -611,10 +599,11 @@ def review_saved_chat(selection, request, folder):
     app = subprocess.Popen([window, library, "workspace", str(endpoint)], stdout=window_log,
                            stderr=window_log, cwd=folder, env=dict(env, TOGLE_NATIVE_DEV_RELOAD=str(replacement)))
     until(focus_window, "a fresh client on the same account")
-    until(lambda: visible("Send") and not replacement.with_suffix(".view").exists(), "the restored Ask Geni panel")
+    until(lambda: visible("Send to Geni") and not replacement.with_suffix(".view").exists(),
+          "the restored Ask Geni panel")
     until(lambda: visible("Check pause") and visible("Preference test passed."), "the shared answer after Dev reload")
     assert saved() == single and live_identity() == before
-    press("Assistant settings")
+    choose_shortcut("/settings, Assistant settings")
     press("Clear this chat")
     press("Cancel")
     assert saved() == single
@@ -622,6 +611,7 @@ def review_saved_chat(selection, request, folder):
     press("Clear chat")
     until(lambda: not saved() and not visible("Clear this chat"), "only the confirmed conversation cleared")
     press("Back to Ask Geni")
+    open_geni()
     assert not visible("Check pause") and not visible("Preference test passed.") and live_identity() == before
     assert len((data_folder / "goal-models.jsonl").read_text().splitlines()) == 1
     print("Desktop history restored an encrypted answer across Dev reload. Cancel preserved it and Clear chat kept every master and shell.")
@@ -648,11 +638,8 @@ def review_shortcut_habits(selection):
 
     def send(text):
         count = len(chat())
-        control = until(lambda: visible("Send"), "the Geni composer")[0]
-        rect = control.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                        "click", "1", "type", "--delay", "36", "--", text], check=True)
-        press("Send")
+        type_question(text, 36)
+        press("Send to Geni")
         until(lambda: len(chat()) == count + 1 and visible(text), "the delivered shortcut or correction")
         assert chat()[-1]["question"] == text and chat()[-1]["answer"] == "Preference test passed."
 
@@ -665,12 +652,14 @@ def review_shortcut_habits(selection):
     assert len(habits()) == 2 and all(row["count"] == 1 and row["title"].startswith("/daily") for row in habits())
     send("/daily second")
     assert catalog()[0]["favorite_rank"] == 1
-    press("Choose skill")
-    until(lambda: visible("/daily") and visible("/updates"), "the favorite shortcut before built-ins")
+    favorite, first = "/daily, Daily summary", "/updates, Get updates"
+    press("Skills")
+    until(lambda: visible(favorite) and visible(first), "the favorite shortcut before built-ins")
     def top(label):
         return visible(label)[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS).y
-    assert top("/daily") < top("/updates")
-    press("Close skills")
+    assert top(favorite) < top(first)
+    press("Skills")
+    until(lambda: not visible(favorite) and not visible(first), "the closed list of shortcuts")
     send("Use bullets")
     send("Check pause")
     send("/daily third")
@@ -798,11 +787,7 @@ def review_schedule_chat(folder, selection):
         activate(until(lambda: visible(button), button)[-1])
 
     def ask(text):
-        send = until(lambda: visible("Send"), "the Geni composer")[-1]
-        rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x-65), str(rect.y+rect.height//2),
-                        "click", "1", "type", "--delay", "26", "--", text], check=True)
-        subprocess.run(["xdotool", "key", "Return"], check=True)
+        ask_geni(text, 26)
 
     def jobs():
         return rpc("scheduled_jobs")["data"]["jobs"]
@@ -823,8 +808,6 @@ def review_schedule_chat(folder, selection):
     before_count = len(workspace_requests())
     until(ready, "an available test profile", timeout=90)
     press("Tasks")
-    if not visible("Send"):
-        press("Ask Geni")
     ask(title + " every weekday at 9 AM")
     until(lambda: visible("Schedule") and visible("Cancel"), "the local review in Geni")
     assert jobs() == before
@@ -859,7 +842,7 @@ def review_service_setup(ask, press, profile, jobs, identity):
     press("Set up calendar with Geni")
     until(lambda: "Help me set up my calendar" in edited_text(), "an editable question for the local model")
     assert len(workspace_requests()) == original and jobs() == before
-    press("Send")
+    press("Send to Geni")
     until(lambda: visible("Check now and schedule") and visible("Check once"), "the calendar agent review")
     assert visible("Run on this computer") and visible("Project planner · Codex")
     assert jobs() == before
@@ -887,18 +870,19 @@ def review_service_setup(ask, press, profile, jobs, identity):
     assert not visible("Resume checks")
     press("Back to Geni")
     ask("/setup-vps")
-    until(lambda: visible("1. Install the worker"), "Geni opens the VPS guide")
-    assert visible("npm run dev:live -- my-vps")
+    # Without the Dev launcher the page shows the release installer.
+    until(lambda: visible("Install Togle on the server"), "Geni opens the VPS guide")
+    assert visible("Copy command") and not visible("SSH name")
     assert not visible("Check VPS sign-in")
     press("Back to Geni")
-    until(lambda: visible("Send"), "return from the VPS guide")
-    assert sessions == identity() and len(workspace_requests()) == original + 3
+    until(lambda: not visible("Install Togle on the server"), "return from the VPS guide")
+    # The VPS guide opened from its shortcut, without a question to the model.
+    assert sessions == identity() and len(workspace_requests()) == original + 2
     assert len((data_folder / "service-checks.jsonl").read_text().splitlines()) == 1
-    press("Close Geni")
     press("Inbox")
     press("Set up email with Geni")
     until(lambda: "Help me set up an email agent" in edited_text(), "the independent Inbox shortcut")
-    assert len(workspace_requests()) == original + 3 and sessions == identity()
+    assert len(workspace_requests()) == original + 2 and sessions == identity()
     print("Calendar setup made one read-only check, confirmed its account, paused and returned from VPS setup. Inbox prepared its own editable request.")
 
 
@@ -918,35 +902,32 @@ def review_task_checks(folder, selection):
         return [item for item in rpc("list")["data"] if (item.get("cli") or {}).get("id") == profile]
 
     def open_checks():
-        send = until(lambda: visible("Send"), "the empty Geni composer")[0]
-        rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                        "click", "1", "type", "--delay", "45", "--", "/checks"], check=True)
-        until(lambda: visible("/checks"), "the To-do checks shortcut")
+        type_question("/checks", 45)
+        until(lambda: visible("/checks, To-do checks"), "the To-do checks shortcut")
         subprocess.run(["xdotool", "key", "Return"], check=True)
-        until(lambda: visible("To-do checks") and visible("Give work to an agent") and visible("Refresh"),
-              "the local checks picker with the usage scan finished")
+        until(lambda: visible("Give work to an agent") and visible("Open Tasks"), "the local checks page")
+        until(lambda: not rpc("agent_usage")["data"]["pending"], "the usage scan to finish", timeout=90)
 
     press("Tasks")
     until(lambda: not visible("Accounts"), "the Tasks page")
-    if not visible("Send"):
-        press("Ask Geni")
     open_checks()
     press("Daily")
     press("Save checks")
-    until(lambda: visible("Send") and not visible("To-do checks"), "the confirmed interval")
+    until(lambda: not visible("Give work to an agent"), "the confirmed interval")
     state = rpc("geni_checks", context=selection["context"], folder=str(folder), command={"op": "open"})
     assert state["data"]["frequency"] == "daily" and not opened()
     open_checks()
     press(request)
+    # The list has the name of its title and stands below it.
+    activate(until(lambda: visible("Run on"), "the list of agents")[-1])
     press("Checks fixture · Claude Code")
     until(lambda: visible("Start task"), "the reviewed worker")
     press("Keep this task local")
     until(lambda: visible("Start first and queue 1") and visible("Queued work needs a confirmed sign-in and a recent subscription allowance above reserve."),
           "the allowance check")
     assert not opened() and not linked(task) and not linked(other)
-    press("2. Keep this task local")
-    until(lambda: visible("Start task") and visible("1. Review the task picker"), "one chosen task")
+    press("Keep this task local")
+    until(lambda: visible("Start task"), "one chosen task")
     press("Start task")
     agents = until(opened, "the approved task's new master")
     assert len(agents) == 1 and not agents[0].get("parent")
@@ -975,27 +956,24 @@ def review_connection_edit(request, selection):
                         "click", "1", "key", "ctrl+a", "type", "--delay", "25", "--", value], check=True)
 
     press("Settings")
-    press("OpenAI API")
-    fill("OpenAI model", "unsaved-fixture-model")
-    fill("OpenAI API key", "local-test-marker")
-    press("Codex subscription")
-    until(lambda: not editor("OpenAI model"), "the hidden API edit")
-    press("Tasks")
-    until(lambda: not visible("Revert unsaved changes"), "the hidden account settings")
+    press("Manage AI connections")
+    press("Add API key")
+    fill("Connection name", "Fixture")
+    fill("Key", "local-test-marker")
     request.touch()
     label = "Dev update ready · Save or clear the API key under Accounts in Settings to reload"
     until(lambda: visible(label), "an unsaved key warning without the key")
     press("Show edit")
-    until(lambda: editor("OpenAI model") and editor("OpenAI API key"), "the API form")
-    assert editor("OpenAI model").queryText().getText(0, -1) == "unsaved-fixture-model"
+    until(lambda: editor("Connection name") and editor("Key"), "the key form")
+    assert editor("Connection name").queryText().getText(0, -1) == "Fixture"
     assert visible(label) and not request.with_suffix(".view").exists()
     assert rpc("geni_connection")["data"] == selection
     request.unlink()
-    press("Revert unsaved changes")
-    until(lambda: visible("Use this profile") and not visible("Revert unsaved changes"), "the saved profile")
+    press("Cancel")
+    until(lambda: visible("Manage AI connections") and not editor("Key"), "the accounts without the form")
     assert rpc("geni_connection")["data"] == selection
     assert not (data_folder / "goal-models.jsonl").exists()
-    print("Show edit restored the hidden API form without saving. Revert returned to the original profile.")
+    print("Show edit kept the typed key in its form without saving. Cancel dropped it and kept the original profile.")
 
 
 def review_models(selection):
@@ -1007,20 +985,21 @@ def review_models(selection):
         return rpc("geni_connection")["data"]["chat_model"]["id"]
 
     def open_picker():
-        send = until(lambda: visible("Send"), "the empty Geni composer")[0]
-        rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                        "click", "1", "type", "--delay", "45", "--", "/models"], check=True)
-        until(lambda: visible("/models"), "the model shortcut")
+        type_question("/models", 45)
+        until(lambda: visible("/models, Chat model"), "the model shortcut")
         subprocess.run(["xdotool", "key", "Return"], check=True)
         until(lambda: visible("Chat model") and visible("Planning"), "the public model picker")
         assert not visible("fixture-hidden") and not visible("Duplicate")
 
     before = {row["id"]: row["pid"] for row in rpc("list")["data"] if not row["ended"]}
-    press("Ask Geni")
     open_picker()
+    assert len(workspace_requests()) == before_count, "the list opens without a question to the model"
     press("Planning")
-    until(lambda: selected() == "fixture-plan" and visible("fixture-plan"), "the saved chat model")
+    until(lambda: selected() == "fixture-plan" and not visible("Planning"), "the saved chat model")
+    ask_geni("/activity")
+    until(lambda: len(workspace_requests()) == before_count + 1, "an answer of the chosen model", timeout=25)
+    assert workspace_requests()[-1]["model"] == "fixture-plan"
+    until(lambda: runs_on("fixture-plan"), "the chosen model in the panel")
     open_picker()
     identity = selection["context"]
     view = rpc("geni_models", context=identity, command={"op": "list"})["data"]
@@ -1029,14 +1008,15 @@ def review_models(selection):
     press("Automatic")
     until(lambda: visible("The chat model changed. Refresh the list before choosing again."), "a stale selection")
     assert selected() == "fixture-fast"
-    press("Refresh")
+    press("Try again")
     press("Automatic")
-    until(lambda: selected() is None and visible("Codex · ChatGPT account"), "the connection default")
+    until(lambda: selected() is None and not visible("Planning"), "the connection default")
+    open_geni()
+    until(lambda: runs_on("Codex · ChatGPT account"), "the default model in the panel")
     assert rpc("geni_connection")["data"] == selection
     assert not (data_folder / "goal-models.jsonl").exists()
     assert {row["id"]: row["pid"] for row in rpc("list")["data"] if not row["ended"]} == before
-    assert len(workspace_requests()) == before_count + 2
-    assert workspace_requests()[-1]["model"] == "fixture-plan"
+    assert len(workspace_requests()) == before_count + 1
     print("The desktop chat model picker used the selected model, rejected a stale edit and reset without replacing an agent.")
 
 
@@ -1048,28 +1028,19 @@ def workspace_requests():
 
 
 def ask_activity():
-    send = until(lambda: visible("Send"), "the Ask Geni composer")[0]
-    rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                    "click", "1"], check=True)
-    subprocess.run(["xdotool", "type", "--delay", "45", "--", "/activity"], check=True)
-    subprocess.run(["xdotool", "key", "Return"], check=True)
+    ask_geni("/activity", 45)
     until(lambda: visible("Connect an AI model in Settings, then send your question.") and "/activity" in edited_text(),
           "a disconnected question staying in the composer")
     assert not workspace_requests()
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                    "click", "1", "key", "ctrl+a", "BackSpace"], check=True)
+    click_composer()
+    subprocess.run(["xdotool", "key", "ctrl+a", "BackSpace"], check=True)
     until(lambda: "/activity" not in edited_text(), "the cleared test question")
     if not model_peer:
         return None
     assistant = rpc("save_profile", provider="codex", name="Test planning")["data"]["id"]
     selection = rpc("use_geni_profile", profile=assistant)["data"]
-    until(lambda: visible("Codex · ChatGPT account"), "the selected desktop model", timeout=22)
-    send = visible("Send")[0]
-    rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                    "click", "1", "type", "--delay", "35", "--", "/activity"], check=True)
-    subprocess.run(["xdotool", "key", "Return"], check=True)
+    until(lambda: runs_on("Codex · ChatGPT account"), "the selected desktop model", timeout=22)
+    ask_geni("/activity")
     result = "AI report · 0 working · 2 waiting for you · 0 idle"
     until(lambda: visible(result), "the model reporting two waiting agents", timeout=25)
     assert len(workspace_requests()) == 1
@@ -1077,15 +1048,9 @@ def ask_activity():
     assert all(log.read_text().splitlines()[3:] == ["trust"] for log in logs.values())
     print("Ask Geni counted both waiting agents through the desktop model without sending terminal input.")
     prompt = "Review QA milestones"
-    send = visible("Send")[0]
-    rect = send.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x - 65), str(rect.y + rect.height // 2),
-                    "click", "1"], check=True)
-    subprocess.run(["xdotool", "type", "--delay", "33", "--", "/schedule-agent " + prompt], check=True)
-    subprocess.run(["xdotool", "key", "Return"], check=True)
+    ask_geni("/schedule-agent " + prompt, 33)
     cancel_proposal(prompt)
-    if not visible("Send"):
-        activate(until(lambda: visible("Ask Geni"), "the local assistant")[0])
+    open_geni()
     assert all(log.read_text().splitlines()[3:] == ["trust"] for log in logs.values())
     assert len(workspace_requests()) == 2
     print("Task options and /schedule-agent opened the exact draft. Only the Geni question used the model. Cancel created no job or terminal input.")
@@ -1226,13 +1191,13 @@ def review_cli(session):
     until(lambda: chat()["draft"].get("quote") == "Review changes and tests", "a persistent quote-only draft")
     until(lambda: not visible("Quote"), "the closed reply menu")
     assert visible("Message options") and not visible("private") and not visible("hidden.invalid")
-    activate(until(lambda: visible("Remove quote"), "the quote removal action")[0])
+    activate(until(lambda: visible("Remove the quote"), "the quote removal action")[0])
     until(lambda: not chat()["draft"].get("quote"), "the removed quotation to be saved")
     assert before == log.read_bytes()
     print("The linked desktop task showed the CLI turn and saved and removed only its visible quote without terminal input.")
 
     def editor():
-        return next((node for node in visible("Reply to task")
+        return next((node for node in visible("Reply to the agent")
                      if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
 
     def click_editor():
@@ -1474,7 +1439,8 @@ def choose(session, answer):
 logs = {}
 with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").open("w") as window_log:
     env = dict(os.environ, TOGLE_NATIVE_CLAUDE=fixture, TOGLE_GHOSTTY_VT=library,
-               TOGLE_NATIVE_DEV_DATA=str(data_folder))
+               TOGLE_NATIVE_DEV_DATA=str(data_folder),
+               TOGLE_NATIVE_FIND_AGENTS="0", TOGLE_NATIVE_SHARE_ALL="0")
     if model_peer:
         assert Path(model_peer).name == "geni-goal-fixture"
         data_folder.mkdir(mode=0o700)
@@ -1504,7 +1470,7 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
 
         alerts = until(lambda: len(notices()) == 2 and notices(), "the two requests")
         first, second = (alert["id"] for alert in alerts)
-        task = rpc("save_task", title="Check CLI feedback", notes="Verify the user response.",
+        task = rpc("save_task", title="Check CLI feedback", notes="",
                    done=False, id=None, version=None)["data"]
         linked = rpc("link_task_session", task=task["id"], version=task["version"],
                      links_version=task.get("links_version"), session=first["session"], linked=True)
@@ -1527,21 +1493,23 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
         selection = ask_activity()
         if model_peer:
             review_skills()
-        until(lambda: len(visible("Review")) == 2, "both review links")
+        open_geni()
+        until(lambda: len(waiting_agents()) == 2, "both review links")
         if model_peer:
             review_goal(second)
         else:
-            activate(visible("Review")[1])
+            activate(waiting_agents()[1])
         assert all(not alert["unread"] for alert in notices())
         choose(second["session"], "second")
         until(lambda: len(notices()) == 1, "only the selected request to resolve")
         assert notices()[0]["id"] == first
-        activate(until(lambda: visible("Ask Geni"), "reopen Geni for the remaining CLI")[0])
+        open_geni()
         if model_peer:
             check_idle_agent(second)
             clear_goal()
             assert len(workspace_requests()) == 4
-        activate(until(lambda: len(visible("Review")) == 1 and visible("Review"), "the remaining review link")[0])
+        open_geni()
+        activate(until(lambda: len(waiting_agents()) == 1 and waiting_agents(), "the remaining review link")[0])
         choose(first["session"], "first")
         until(lambda: not notices(), "the Geni notices to clear")
         print("Ask Geni opened each waiting terminal and cleared only the notice answered at the CLI.")
@@ -1591,7 +1559,6 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
         activate(until(lambda: visible("Review work"), "the saved group destination")[0])
         until(lambda: groups()["placed"].get(str(first["session"])) == group["key"], "the move to persist")
         until(lambda: visible("Review work · 1 session"), "the moved session in the group")
-        assert not visible("Change Review work")
         heading = visible("Review work · 1 session")[0]
         heading.queryComponent().grabFocus()
         until(lambda: visible("Review work · 1 session")[0].getState().contains(pyatspi.STATE_FOCUSED), "keyboard focus on the group")
@@ -1817,27 +1784,22 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
             until(focus_window, "a new window using the disposable AI profile")
             review_models(selection)
             review_connection_edit(account_update, selection)
-            activate(until(lambda: visible("OpenAI API"), "the API tab")[0])
-            until(lambda: visible("OpenAI model") and not visible("Revert unsaved changes"),
-                  "a provider tab without any settings edit")
+            until(lambda: visible("Add API key"), "the open account list without any edit")
             account_update.touch()
             assert app.wait(timeout=12) == 0
             handoff = account_update.with_suffix(".view")
             tab = json.loads(handoff.read_text())
-            assert tab.get("subscription_tab") is False
-            assert "unsaved-fixture-model" not in handoff.read_text() and "local-test-marker" not in handoff.read_text()
+            assert tab.get("accounts") is True
+            assert "Fixture" not in handoff.read_text() and "local-test-marker" not in handoff.read_text()
             account_update = work / "account-return" / "reload"
             account_update.parent.mkdir()
             account_update.with_suffix(".view").write_text(json.dumps(tab))
             app = subprocess.Popen([window, library, "workspace", str(endpoint)], stdout=window_log,
                                    stderr=window_log, cwd=folder, env=dict(env, TOGLE_NATIVE_DEV_RELOAD=str(account_update)))
             until(focus_window, "the replacement account settings")
-            until(lambda: visible("OpenAI model") and visible("OpenAI API key"), "restored API navigation")
-            assert not visible("Revert unsaved changes")
+            until(lambda: visible("Add API key") and visible("Add ChatGPT"), "the account list after the reload")
             assert rpc("geni_connection")["data"] == selection
-            activate(visible("Codex subscription")[0])
-            until(lambda: visible("Use this profile"), "the saved account")
-            print("Account tab navigation survived a real Dev reload without a false draft warning or a connection change.")
+            print("The open account list survived a real Dev reload without a false draft warning or a connection change.")
             review_assistant_name(account_update, selection)
             review_memory(account_update, selection)
             selection = review_private_draft(account_update, selection)
@@ -1849,7 +1811,8 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
     except Exception:
         for log in (host_log, window_log):
             print(Path(log.name).read_text(errors="replace")[-5_000:], file=sys.stderr)
-        for label in ("Review", "Stop agent", "Release input", "Take input"):
+        print("Waiting agents", len(waiting_agents()), file=sys.stderr)
+        for label in ("Stop agent", "Release input", "Take input"):
             print(label, len(visible(label)), file=sys.stderr)
         raise
     finally:

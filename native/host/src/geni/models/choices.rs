@@ -16,9 +16,11 @@ pub(crate) struct Choices {
 pub(crate) enum Provider {
     Api,
     Codex,
+    /// A service that names its models for people.
+    Named,
 }
 
-pub(super) fn appropriate(id: &str) -> bool {
+pub(crate) fn appropriate(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 240
         && id.as_bytes()[0].is_ascii_alphanumeric()
@@ -31,6 +33,11 @@ pub(super) fn appropriate(id: &str) -> bool {
                 part,
                 "embeddings"
                     | "embedding"
+                    | "embed"
+                    | "imagen"
+                    | "veo"
+                    | "aqa"
+                    | "speech"
                     | "whisper"
                     | "tts"
                     | "dall"
@@ -73,22 +80,24 @@ impl Choices {
             if !self.seen.insert(id.to_owned()) {
                 continue;
             }
-            let label = if codex {
-                record["displayName"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|name| {
-                        !name.is_empty()
-                            && name.len() <= 240
-                            && name
-                                .chars()
-                                .all(|c| c.is_alphanumeric() || " -.,()+_/".contains(c))
-                            && !crate::credentials::contains_secret(name)
-                    })
-                    .unwrap_or(id)
-            } else {
-                id
+            let name = match provider {
+                Provider::Codex => &record["displayName"],
+                Provider::Named if record["display_name"].is_string() => &record["display_name"],
+                Provider::Named => &record["name"],
+                Provider::Api => &Value::Null,
             };
+            let label = name
+                .as_str()
+                .map(str::trim)
+                .filter(|name| {
+                    !name.is_empty()
+                        && name.len() <= 240
+                        && name
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || " -.,()+_/:".contains(c))
+                        && !crate::credentials::contains_secret(name)
+                })
+                .unwrap_or(id);
             self.bytes += id.len() + label.len() + 32;
             self.rows.push(ModelOption {
                 id: id.into(),

@@ -20,7 +20,8 @@ const inputs = [
   // Cargo parses every workspace manifest and its entry points. Keep UI edits
   // from uploading or redeploying the Linux host while working on a view.
   'native/terminal/Cargo.toml', 'native/terminal/src/lib.rs', 'native/terminal/src/main.rs',
-  'native/terminal/src/bin', 'native/android-replay/Cargo.toml', 'native/android-replay/src/lib.rs',
+  'native/terminal/src/bin', 'native/terminal/examples/gallery.rs',
+  'native/android-replay/Cargo.toml', 'native/android-replay/src/lib.rs',
   'native/android-replay/src/ios.rs', 'native/android-replay/src/fixtures',
   'native/android-replay/vendor', 'src/main/geni/skills', 'src/main/release-key.ts',
   'src/main/runners/agent-packages.json'
@@ -57,7 +58,8 @@ export async function snapshotNativeHost(root, signal, env, previous) {
   // compiles their UI code. Tar embeds timestamps, so key the build by contents
   // of the actual inputs and the list of workspace paths before archiving.
   const compiled = files.filter(file =>
-    !file.startsWith('native/terminal/src/') && !file.startsWith('native/android-replay/src/'))
+    !file.startsWith('native/terminal/src/') && !file.startsWith('native/terminal/examples/') &&
+    !file.startsWith('native/android-replay/src/'))
   const contents = await digestNativeFiles(directory, compiled, signal)
   const revision = createHash('sha256').update(JSON.stringify(files)).update(contents).digest('hex')
   if (previous?.revision === revision) return previous
@@ -83,22 +85,88 @@ function serviceSettings(config) {
 
 function reversePorts(config) {
   if (!config.local) return []
-  return [config.accountUrl, config.relay].map(url => {
+  return [...new Set([config.accountUrl, config.relay].map(url => {
     const { port } = new URL(url)
     if (!port) throw Error('Use explicit local Dev service ports.')
     return port
+  }))]
+}
+
+function forward(target, ports, signal, env, report, start) {
+  return start('ssh', [...systemSsh, '-N', '-o', 'ExitOnForwardFailure=yes',
+    ...ports.flatMap(port => ['-R', `127.0.0.1:${port}:127.0.0.1:${port}`]), target],
+  { signal, env, stdio: ['ignore', 'ignore', report ? 'pipe' : 'inherit'], windowsHide: true })
+}
+
+async function reconnect(target, signal, wait) {
+  if (signal?.aborted) return
+  console.error(`Reconnecting to ${target} in 10 seconds.`)
+  try {
+    await wait(10_000, undefined, { signal })
+  } catch (error) {
+    if (!signal?.aborted) throw error
+  }
+}
+
+// A one-off sync still needs both forwarded ports after a network interruption.
+// Reopen just the transport, without syncing or restarting the running host.
+export async function watchNativeTunnel(target, {
+  signal, root = checkout, env = process.env, config = devConfig(root, env), start = spawn, wait = delay
+} = {}) {
+  destination(target)
+  const ports = reversePorts(config)
+  if (!ports.length) throw Error('Hosted Dev services need no tunnel.')
+  while (!signal?.aborted) {
+    console.log('Connecting Dev services to ' + target + ' for this session.')
+    try {
+      const code = await childResult(forward(target, ports, signal, env, false, start))
+      if (code && code !== 255) throw Error(`Dev SSH tunnel exited with code ${code}.`)
+    } catch (error) {
+      if (signal?.aborted) return
+      throw error
+    }
+    await reconnect(target, signal, wait)
+  }
+}
+
+// The desktop shows a reason in its own words. What SSH or the server said never reaches it.
+const reasons = [
+  [/Could not resolve hostname/i, 'unknown_name'],
+  [/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i, 'host_key'],
+  [/Permission denied|Too many authentication failures|No supported authentication/i, 'sign_in'],
+  [/remote port forwarding failed/i, 'forwarding'],
+  [/must run Linux/, 'not_linux'],
+  [/systemd user manager/, 'user_session'],
+  [/Install Rust/, 'no_rust'],
+  [/Ghostty Linux library/, 'no_ghostty'],
+  [/Dev services|\.env\.dev/, 'dev_services'],
+  [/Connection (?:refused|timed out|closed|reset)|No route to host|Network is unreachable|Operation timed out/i, 'unreachable']
+]
+export function connectionProblem(code, output) {
+  return reasons.find(([words]) => words.test(output))?.[1] ?? (code === 255 ? 'unreachable' : 'install')
+}
+
+// Keeps the end of what a program wrote and still shows all of it in the terminal.
+function errorsOf(child) {
+  let text = ''
+  child.stderr?.on('data', data => {
+    process.stderr.write(data)
+    text = (text + data).slice(-8192)
   })
+  return () => text
 }
 
 async function send(target, bundle, options, retry = false) {
-  const { config, root, signal, env, tools } = options
+  const { config, root, signal, env, tools, report, start = spawn } = options
   const ghostty = env.TOGLE_NATIVE_VPS_GHOSTTY_VT ?? tools.TOGLE_NATIVE_VPS_GHOSTTY_VT ?? ''
   if (ghostty && !ghostty.startsWith('/')) throw Error('Set TOGLE_NATIVE_VPS_GHOSTTY_VT to an absolute path on the Linux VPS.')
   const script = (await readFile(path.join(root, 'scripts/dev-native-host.sh'), 'utf8')).replaceAll('\r\n', '\n')
   const args = [bundle.revision, ghostty, ...serviceSettings(config), retry ? 'retry' : 'upload']
   const command = `sh -c ${quoted(script)} rust-dev ${args.map(quoted).join(' ')}`
-  const ssh = spawn('ssh', [...systemSsh, target, command],
-    { signal, env, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true })
+  // Standard output carries only progress lines while the desktop reads them.
+  const ssh = start('ssh', [...systemSsh, target, command],
+    { signal, env, stdio: ['pipe', report ? 2 : 'inherit', report ? 'pipe' : 'inherit'], windowsHide: true })
+  const errors = errorsOf(ssh)
   const result = childResult(ssh)
   ssh.stdin.on('error', () => {}) // The SSH exit code reports an interrupted upload.
   ssh.stdin.end(retry ? undefined : bundle.archive)
@@ -108,7 +176,7 @@ async function send(target, bundle, options, retry = false) {
     const message = code === 75 ? 'Native Dev kept the busy host running.'
       : code === 255 ? `SSH connection to ${target} was interrupted.`
         : `Native Dev host sync failed (exit ${code}).`
-    throw Object.assign(Error(message), { code })
+    throw Object.assign(Error(message), { code, output: errors() })
   }
 }
 
@@ -123,20 +191,24 @@ export async function syncNativeHost(target, {
 }
 
 export async function watchNativeHost(target, {
-  signal, root = checkout, env = process.env, tools = {}, config = devConfig(root, env)
+  signal, root = checkout, env = process.env, tools = {}, config = devConfig(root, env), report,
+  start = spawn, wait = delay
 } = {}) {
   destination(target)
   serviceSettings(config)
   const ports = reversePorts(config)
+  const failed = (code, output) => report?.({ state: 'failed', reason: connectionProblem(code, output) })
   while (!signal?.aborted) {
     const attempt = new AbortController()
     const current = signal ? AbortSignal.any([signal, attempt.signal]) : attempt.signal
     let tunnel
+    report?.({ state: 'connecting' })
     if (ports.length) {
-      tunnel = spawn('ssh', [...systemSsh, '-N', '-o', 'ExitOnForwardFailure=yes',
-        ...ports.flatMap(port => ['-R', `127.0.0.1:${port}:127.0.0.1:${port}`]), target],
-      { signal: current, env, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true })
-      childResult(tunnel).catch(() => {}).finally(() => attempt.abort())
+      tunnel = forward(target, ports, current, env, report, start)
+      const errors = errorsOf(tunnel)
+      childResult(tunnel).then(code => { if (!current.aborted) failed(code || 255, errors()) },
+        error => { if (!current.aborted) failed(255, errors() || error.message) })
+        .finally(() => attempt.abort())
     }
     let synced, staged, bundle
     try {
@@ -144,18 +216,22 @@ export async function watchNativeHost(target, {
         try {
           bundle = await snapshotNativeHost(root, current, env, bundle)
           if (bundle.revision !== synced) {
+            if (staged !== bundle.revision) report?.({ state: 'installing' })
             try {
-              await send(target, bundle, { signal: current, config, root, env, tools }, staged === bundle.revision)
+              await send(target, bundle, { signal: current, config, root, env, tools, report, start }, staged === bundle.revision)
             } catch (error) {
               if (error.code === 75) staged = bundle.revision
               throw error
             }
             synced = bundle.revision
             staged = undefined
+            report?.({ state: 'ready' })
           }
         } catch (error) {
           if (current.aborted) break
           console.error(error.message)
+          if (error.code === 75) report?.({ state: 'busy' })
+          else failed(error.code, error.output ?? error.message)
           if (error.code === 255 && tunnel) break
         }
         await delay(10_000, undefined, { signal: current })
@@ -165,9 +241,7 @@ export async function watchNativeHost(target, {
     } finally {
       attempt.abort()
     }
-    if (signal?.aborted) break
-    console.error(`Reconnecting to ${target} in 10 seconds.`)
-    await delay(10_000, undefined, { signal }).catch(error => { if (!signal?.aborted) throw error })
+    await reconnect(target, signal, wait)
   }
 }
 
@@ -204,14 +278,26 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (args.length || !target || target !== process.env.TOGLE_NATIVE_PAIR_ALIAS)
         throw Error('Use the selected Native Dev VPS for enrollment.')
       await nativeHostCli(target, ['dev-vps-setup'], { ...options, signal: AbortSignal.timeout(60_000) })
-    } else if (mode === '--watch') await watchNativeHost(target, options)
+    } else if (mode === '--watch') {
+      if (args[0] === '--progress') {
+        // The desktop reads one line for each state and holds the other end of the input. When its window
+        // closes, the input ends and every SSH connection closes with it.
+        options.report = state => process.stdout.write(JSON.stringify(state) + '\n')
+        process.stdin.once('end', () => cancel.abort()).once('error', () => cancel.abort()).resume()
+      }
+      await watchNativeHost(target, options)
+    }
     else if (mode === '--cli') await nativeHostCli(target, args, options)
     else if (target) throw Error('Use dev:vps with a single SSH alias.')
     else await syncNativeHost(mode, options)
   } catch (error) {
     if (!cancel.signal.aborted) {
+      options.report?.({ state: 'failed', reason: connectionProblem(error.code, error.message) })
       console.error(error.message)
       process.exitCode = error.code === 75 ? 75 : 1
     }
+  } finally {
+    // The desktop still holds the other end. Without this the program would wait for it.
+    if (options.report) process.stdin.destroy()
   }
 }

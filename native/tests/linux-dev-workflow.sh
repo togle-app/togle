@@ -76,7 +76,7 @@ KbdInteractiveAuthentication no
 UsePAM yes
 PermitRootLogin no
 AllowUsers $(id -un)
-SetEnv PATH=$fixture/bin:/usr/bin:/bin XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config} XDG_CACHE_HOME=$fixture/cache XDG_DATA_HOME=$fixture/data XDG_STATE_HOME=$fixture/state TOGLE_TEST_HOST=$host
+SetEnv PATH=$fixture/bin:/usr/bin:/bin XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config} XDG_CACHE_HOME=$fixture/cache XDG_DATA_HOME=$fixture/data XDG_STATE_HOME=$fixture/state TOGLE_TEST_HOST=$host TOGLE_NATIVE_FIND_AGENTS=0 TOGLE_NATIVE_SHARE_ALL=0
 CONF
 cat >"$fixture/client.conf" <<CONF
 Host fixture

@@ -101,8 +101,9 @@ fn a_changed_host_report_cannot_fall_back_to_a_default_directory_or_another_mast
             (case != 3).then_some(access),
             session,
         );
-        assert!(remote.error.is_some() && choice.is_none() && remote.choices().is_empty());
-        assert_eq!(remote.folder(), Some("Release"));
+        assert!(remote.error.is_some() && choice.is_none());
+        assert!(remote.profiles().is_empty() && remote.recipients().is_empty());
+        assert_eq!(remote.group_name(), Some("Release"));
         assert!(
             remote
                 .submit(
@@ -123,7 +124,7 @@ fn a_remote_group_can_launch_only_a_new_profile_and_requires_an_explicit_choice_
         let mut choice = None;
         load(&mut remote, &mut choice, Some(access), session);
         assert!(matches!(choice, Some(Choice::Profile(..))));
-        assert_eq!(remote.choices().len(), 3);
+        assert_eq!((remote.profiles().len(), remote.recipients().len()), (3, 0));
         let invalid = Choice::Profile(Provider::Hermes, "changed".into());
         for item in [invalid, Choice::Remote("1".into())] {
             assert!(remote.submit(&mut |_| unreachable!(), &item).is_err());

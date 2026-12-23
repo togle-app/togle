@@ -101,9 +101,8 @@ mod tests {
         grid.rows[3][0].text = "!".into();
         let view = Reflow::fit(&grid, 6);
         assert_eq!(view.frame.cursor, Some((2, 2)));
-        let selection = Selection {
-            cells: Some((0, 24)),
-        };
+        let mut selection = Selection::default();
+        selection.start(0, 24);
         assert_eq!(view.selected_text(&selection), "shell prompt\n>\n\n!");
     }
 

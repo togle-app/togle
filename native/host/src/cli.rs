@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use togle_session::{
     AgentProfile, Chat, ChatMessage, ContextUsage, DeliveredReply, Delivery, Draft, PairedReply,
@@ -36,9 +36,12 @@ pub(crate) use profile::Binding as ProfileBinding;
 mod messages;
 #[cfg(feature = "reach-setup")]
 pub(crate) use messages::Typed;
+#[cfg(feature = "reach-setup")]
+pub(crate) use requests::Lease as YoloLease;
 mod profile;
 pub(crate) mod prompt;
 mod queue;
+mod requests;
 mod resume;
 #[cfg(test)]
 pub(crate) mod scripted;
@@ -80,9 +83,24 @@ struct ResumeRecord {
     /// identifies it, since its agent can change folders on the way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     found: bool,
+    /// How the person had started it in a terminal, such as its model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    flags: Vec<String>,
 }
 
 impl ResumeRecord {
+    fn new(thread: String, folder: PathBuf, binding: profile::Binding) -> Self {
+        Self {
+            thread,
+            folder,
+            binding,
+            rollout: None,
+            original_header: None,
+            found: false,
+            flags: Vec::new(),
+        }
+    }
+
     fn check(&self, session: &Session) -> Result<()> {
         ensure!(
             session.agent_item()
@@ -108,8 +126,12 @@ impl ResumeRecord {
                 "The original Codex profile changed"
             );
         }
+        let folder = session
+            .folder
+            .canonicalize()
+            .context("The folder of this conversation is gone, so it can’t continue here.")?;
         ensure!(
-            session.folder.canonicalize()? == self.folder,
+            folder == self.folder,
             "The original project directory changed"
         );
         ensure!(
@@ -178,12 +200,14 @@ impl Archive {
                 sign_in: false,
                 waiting: 0,
                 working: false,
+                commands_running: false,
                 new_turn: None,
                 background_job: None,
                 can_resume: false,
                 legacy_chat: false,
                 imported: None,
                 outside: None,
+                program: None,
             },
             binding: None,
             draft: Draft::default(),
@@ -249,6 +273,8 @@ pub(crate) struct Journal {
     since: u64,
     port: AgentPort,
     state: Mutex<State>,
+    /// Where Claude Code asks for permission.
+    _address: Option<requests::Address>,
 }
 
 #[derive(Clone)]
@@ -271,18 +297,22 @@ struct State {
     idle: Option<std::time::Instant>,
     last_sent: Option<u64>,
     hold: queue::Hold,
+    stopped: crate::commands::Stopped,
     launch: Option<Launch>,
     follow: transcript::Follower,
+    requests: Arc<requests::Requests>,
 }
 
 impl State {
-    fn new(path: PathBuf, archive: Archive) -> Self {
+    fn new(path: PathBuf, archive: Archive, requests: Arc<requests::Requests>) -> Self {
         Self {
+            requests,
             hold: queue::Hold::kept(&archive),
             archive,
             path,
             observed: None,
             last_sent: None,
+            stopped: Default::default(),
             launch: None,
             follow: Default::default(),
             status: prompt::Prompt::Unknown,
@@ -291,6 +321,21 @@ impl State {
             turns: turns::Turns::default(),
             idle: None,
         }
+    }
+
+    /// Codex and Claude leave some commands running. Hermes ends them.
+    fn commands_left(&mut self, port: &AgentPort, agent: u32) -> bool {
+        let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
+        if !matches!(provider, Some(Provider::Claude | Provider::Codex)) {
+            return false;
+        }
+        let asked = self.archive.messages.iter().rev().find(|row| row.user);
+        let asked = asked.and_then(|row| row.meta.at);
+        let asked = asked.map(|at| std::time::UNIX_EPOCH + std::time::Duration::from_millis(at));
+        let presses = port.interrupts().wrapping_add(self.hold.stops);
+        let working = self.status == prompt::Prompt::Working;
+        self.stopped.watch(working, presses, asked);
+        self.status == prompt::Prompt::Ready && self.stopped.left(agent)
     }
 
     fn can_resume(&self) -> bool {
@@ -316,22 +361,26 @@ impl State {
                 return (revision, prompt::Prompt::Unknown);
             };
             let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
-            let status = provider
-                .map(|provider| prompt::inspect(&frame, provider, editing))
-                .unwrap_or_default();
+            let shown = provider.and_then(|provider| requests::shown(&frame, provider));
+            let status = match provider {
+                _ if shown.is_some() => prompt::Prompt::Waiting,
+                Some(provider) => prompt::inspect(&frame, provider, editing),
+                None => prompt::Prompt::Unknown,
+            };
             self.open = status == prompt::Prompt::Working
                 && !editing
                 && provider.is_some_and(|provider| prompt::open(&frame, provider));
-            if status == prompt::Prompt::Waiting {
+            if shown.is_some() {
+                self.need = togle_session::TerminalNeed::Approval;
+            } else if status == prompt::Prompt::Waiting {
                 self.need = prompt::need(&frame);
             }
-            if status == prompt::Prompt::Waiting && self.status != status {
-                self.archive.next_review = self.archive.next_review.saturating_add(1);
-            }
+            self.archive.next_review = self.requests.look(status, shown);
             self.turns.observe(status);
             self.status = status;
             self.observed = Some(revision);
         }
+        self.answer_for_person(port, revision);
         if self.status == prompt::Prompt::Ready {
             self.follow.line = None;
             self.hold.turn_ended();
@@ -339,7 +388,16 @@ impl State {
         } else {
             self.idle = None;
         }
-        (revision, self.status)
+        (revision, self.requests.status(self.status))
+    }
+}
+
+/// What tells an agent to ask before commands and edits. Hermes has no way.
+fn asking(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Claude => &["--permission-mode", "default"],
+        Provider::Codex => &["--sandbox", "read-only", "--ask-for-approval", "on-request"],
+        Provider::Hermes => &[],
     }
 }
 
@@ -366,11 +424,13 @@ impl Journal {
         profile: AgentProfile,
         program: PathBuf,
         folder: PathBuf,
+        asks: bool,
     ) -> Result<(Process, Self)> {
         let provider = profile.provider;
         let account = crate::local::account(provider, &profile.id)?;
         account.prepare()?;
-        let (args, launch, thread) = match provider {
+        let hearing = requests::Hearing::open(root, provider, &folder, 0);
+        let (mut args, launch, thread) = match provider {
             Provider::Codex => {
                 let launch = resume::Launch::record(&account, &folder).ok();
                 (vec!["--no-daemon".into()], launch.map(Launch::Codex), None)
@@ -388,18 +448,19 @@ impl Journal {
                 (launch.arguments(), Some(Launch::Hermes(launch)), None)
             }
         };
+        if asks {
+            args.extend(asking(provider).iter().map(|arg| (*arg).to_owned()));
+        }
         let resume = thread
             .map(|thread| -> Result<ResumeRecord> {
-                Ok(ResumeRecord {
+                Ok(ResumeRecord::new(
                     thread,
-                    folder: folder.canonicalize()?,
-                    binding: profile::Binding::record(&account)?,
-                    rollout: None,
-                    original_header: None,
-                    found: false,
-                })
+                    folder.canonicalize()?,
+                    profile::Binding::record(&account)?,
+                ))
             })
             .transpose()?;
+        args.extend(hearing.arguments());
         let agent = Some((provider, account.home.as_path()));
         let mut process = Process::spawn_in(id, program, args, folder, agent)?;
         process.session.label = Some(profile.label());
@@ -424,7 +485,7 @@ impl Journal {
         };
         let path = root.join(DIRECTORY).join(format!("{id}.json"));
         ensure!(!path.try_exists()?, "The session ID already exists");
-        let (process, mut journal) = Self::attach(process, path, record)?;
+        let (process, mut journal) = Self::attach(process, path, record, hearing)?;
         journal.state.get_mut().unwrap().launch = launch;
         Ok((process, journal))
     }
@@ -466,138 +527,39 @@ impl Journal {
     pub fn resume(
         root: &Path,
         id: u64,
+        flags: Vec<String>,
         check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
     ) -> Result<(Process, Self)> {
-        let record = archive(root, id)?;
-        Self::resume_record(root, id, record, check_home)
+        let mut ready = Ready::check(root, id, archive(root, id)?, check_home)?;
+        // Without new ones the session keeps those it had.
+        if let Some(record) = ready.record.resume.as_mut().filter(|_| !flags.is_empty()) {
+            record.flags = flags;
+        }
+        ready.start(root)
     }
 
-    fn resume_record(
+    /// The program in a terminal that has the conversation open. Togle could
+    /// go on with it: that is checked first, so nobody loses a program for a
+    /// session that cannot open.
+    pub fn in_terminal(
         root: &Path,
         id: u64,
-        mut record: Archive,
         check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
-    ) -> Result<(Process, Self)> {
+    ) -> Result<Option<found::Takeover>> {
+        let ready = Ready::check(root, id, archive(root, id)?, check_home)?;
         ensure!(
-            record.session.id == id && record.session.agent_item(),
-            "Choose an interactive agent"
+            ready.record.session.folder.is_dir(),
+            "The folder of this conversation is gone, so it can’t continue here."
         );
-        ensure!(!is_hermes_archive(&record.session), HERMES_ARCHIVE_NOTICE);
-        let copied = legacy_claude::Prepared::read(root, &record.session)?;
-        ensure!(
-            !record.copied_claude() || copied.is_some(),
-            "Stage the original Claude transcript before continuing this conversation"
-        );
-        let (provider, profile_id, thread) = if let Some(copy) = &copied {
-            (Provider::Claude, copy.profile.clone(), copy.thread.clone())
-        } else {
-            let resume = record
-                .resume
-                .as_ref()
-                .context("No verified CLI session is available to resume")?;
-            resume.verify(&record.session)?;
-            (
-                resume.binding.provider,
-                resume.binding.id.clone(),
-                if resume.binding.provider == Provider::Hermes {
-                    record.original_hermes_thread(resume)?
-                } else {
-                    resume.thread.clone()
-                },
-            )
-        };
-        let profile = crate::local::profile(provider, &profile_id)?;
-        let account = crate::local::account(provider, &profile.id)?;
-        let home = &account.home;
-        check_home(home, &profile, &thread)?;
-        found::check_free(home, provider, &thread)?;
-        if provider == Provider::Codex {
-            resume::ensure_writer_free(home, &thread)?;
-            // The CLI receives a thread ID, not a file path. Its lookup
-            // must have just one candidate even for a freshly created CLI.
-            let known = record.resume.as_ref().context("No saved Codex identity")?;
-            ensure!(
-                Some(resume::unique_rollout(home, &thread, known.found)?) == known.rollout,
-                "The selected Codex session moved"
-            );
-        }
-        let program = crate::local::executable(provider)
-            .with_context(|| format!("Install {} first", provider.label()))?;
-        let (folder, path) = if let Some(copy) = copied {
-            let folder = copy.provider_folder()?;
-            legacy_claude::Launch::prepare(
-                copy,
-                root,
-                &record.session,
-                &account,
-                record.legacy_loaded,
-            )?;
-            record.continue_copy(ResumeRecord {
-                thread: thread.clone(),
-                folder: folder.canonicalize()?,
-                binding: profile::Binding::record(&account)?,
-                rollout: None,
-                original_header: None,
-                found: false,
-            })?;
-            record.legacy_loaded = true;
-            (folder, legacy_claude::checkpoint(root, id))
-        } else {
-            record.index_legacy_cards();
-            let path = if record
-                .resume
-                .as_ref()
-                .is_some_and(|resume| resume.original_header.is_some())
-            {
-                legacy_codex::path(root, id)
-            } else {
-                history::path(root, id)
-            };
-            (record.session.folder.clone(), path)
-        };
-        let args = match provider {
-            Provider::Claude => vec!["--resume".into(), thread],
-            Provider::Hermes => vec![
-                "--tui".into(),
-                "--resume".into(),
-                thread,
-                "--no-restore-cwd".into(),
-            ],
-            Provider::Codex
-                if record
-                    .resume
-                    .as_ref()
-                    .is_some_and(|resume| resume.original_header.is_some()) =>
-            {
-                vec![
-                    "--no-daemon".into(),
-                    "resume".into(),
-                    "--sandbox".into(),
-                    "read-only".into(),
-                    "--ask-for-approval".into(),
-                    "on-request".into(),
-                    thread,
-                ]
-            }
-            Provider::Codex => vec!["--no-daemon".into(), "resume".into(), thread],
-        };
-        let agent = Some((provider, account.home.as_path()));
-        let mut process = Process::spawn_in(id, program, args, folder, agent)?;
-        process.session.imported = record.session.imported.clone();
-        process.session.label = record
-            .session
-            .label
-            .clone()
-            .or_else(|| Some(profile.label()));
-        process.session.cli = Some(profile);
-        process.session.background_job = record.session.background_job;
-        process.session.updated_at = process.updated_millis();
-        record.session = process.session.clone();
-        record.progress.forget_queue();
-        Self::attach(process, path, record)
+        found::Takeover::find(&ready.account.home, ready.profile.provider, &ready.thread)
     }
 
-    fn attach(process: Process, path: PathBuf, archive: Archive) -> Result<(Process, Self)> {
+    fn attach(
+        process: Process,
+        path: PathBuf,
+        archive: Archive,
+        hearing: requests::Hearing,
+    ) -> Result<(Process, Self)> {
         fs::create_dir_all(path.parent().context("Invalid session path")?)?;
         let port = process.agent_port()?;
         persist(&path, &archive)?;
@@ -605,7 +567,8 @@ impl Journal {
             session: process.session.clone(),
             since: transcript::now(),
             port,
-            state: Mutex::new(State::new(path, archive)),
+            state: Mutex::new(State::new(path, archive, hearing.requests)),
+            _address: hearing.address,
         };
         Ok((process, journal))
     }
@@ -632,18 +595,25 @@ impl Journal {
             let status = state.status(&self.port).1;
             session.waiting = u16::from(status == prompt::Prompt::Waiting);
             session.working = status == prompt::Prompt::Working;
+            session.commands_running = state.commands_left(&self.port, session.pid);
         }
         session
     }
 
-    /// A notice navigates to the PTY. Only the CLI can display or decide the
-    /// choices. No action token is generated from terminal text.
-    pub fn attention(&self) -> Option<u64> {
+    /// Ends what a stopped turn left running, and says how many commands.
+    pub fn end_commands(&self) -> Result<usize> {
+        anyhow::ensure!(!self.port.ended(), "This session ended.");
+        Ok(self.state.lock().unwrap().stopped.end(self.session.pid))
+    }
+
+    /// The request that a notice leads to, and whether it is a question. One
+    /// without a card leads to the terminal.
+    pub fn attention(&self) -> Option<(u64, bool)> {
         if self.port.ended() {
             return None;
         }
         let mut state = self.state.lock().unwrap();
-        (state.status(&self.port).1 == prompt::Prompt::Waiting).then_some(state.archive.next_review)
+        (state.status(&self.port).1 == prompt::Prompt::Waiting).then(|| state.requests.notice())
     }
 
     /// Read only an original, provider-confirmed question. A queued paste, an
@@ -685,7 +655,10 @@ impl Journal {
         chat.working = working;
         chat.disconnected = ended;
         chat.can_resume = ended && state.can_resume();
-        chat.asks = (status == prompt::Prompt::Waiting).then_some(state.need);
+        chat.pending = state.requests.pending(&self.session.folder);
+        chat.yolo = state.requests.yolo();
+        let asks = status == prompt::Prompt::Waiting && chat.pending.is_empty();
+        chat.asks = asks.then_some(state.need);
         state.show_queue(&mut chat);
         chat.notice = if ended {
             (!chat.can_resume).then_some("This terminal session ended.")
@@ -703,6 +676,175 @@ impl Journal {
 
     pub fn earlier(&self, before: &str) -> Result<togle_session::ChatPage> {
         self.state.lock().unwrap().archive.page_before(before)
+    }
+}
+
+/// A saved session that its agent can go on with, as long as nobody else has
+/// the conversation open.
+struct Ready {
+    id: u64,
+    record: Archive,
+    copy: Option<legacy_claude::Prepared>,
+    profile: AgentProfile,
+    account: crate::local::Account,
+    thread: String,
+    program: PathBuf,
+}
+
+impl Ready {
+    fn check(
+        root: &Path,
+        id: u64,
+        record: Archive,
+        check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
+    ) -> Result<Self> {
+        ensure!(
+            record.session.id == id && record.session.agent_item(),
+            "Choose an interactive agent"
+        );
+        ensure!(!is_hermes_archive(&record.session), HERMES_ARCHIVE_NOTICE);
+        let copy = legacy_claude::Prepared::read(root, &record.session)?;
+        ensure!(
+            !record.copied_claude() || copy.is_some(),
+            "Stage the original Claude transcript before continuing this conversation"
+        );
+        let (provider, profile_id, thread) = if let Some(copy) = &copy {
+            (Provider::Claude, copy.profile.clone(), copy.thread.clone())
+        } else {
+            let resume = record
+                .resume
+                .as_ref()
+                .context("No verified CLI session is available to resume")?;
+            resume.verify(&record.session)?;
+            (
+                resume.binding.provider,
+                resume.binding.id.clone(),
+                if resume.binding.provider == Provider::Hermes {
+                    record.original_hermes_thread(resume)?
+                } else {
+                    resume.thread.clone()
+                },
+            )
+        };
+        let profile = crate::local::profile(provider, &profile_id)?;
+        let account = crate::local::account(provider, &profile.id)?;
+        check_home(&account.home, &profile, &thread)?;
+        let program = crate::local::executable(provider)
+            .with_context(|| format!("Install {} first", provider.label()))?;
+        Ok(Self {
+            id,
+            record,
+            copy,
+            profile,
+            account,
+            thread,
+            program,
+        })
+    }
+
+    fn start(self, root: &Path) -> Result<(Process, Journal)> {
+        let provider = self.profile.provider;
+        let job = found::free(&self.account.home, provider, &self.thread)?;
+        if provider == Provider::Codex {
+            let home = &self.account.home;
+            resume::ensure_writer_free(home, &self.thread)?;
+            // The CLI receives a thread ID, not a file path. Its lookup
+            // must have just one candidate even for a freshly created CLI.
+            let known = self.record.resume.as_ref();
+            let known = known.context("No saved Codex identity")?;
+            ensure!(
+                Some(resume::unique_rollout(home, &self.thread, known.found)?) == known.rollout,
+                "The selected Codex session moved"
+            );
+        }
+        let attaching = job.is_some();
+        let mut args = self.arguments(job);
+        let Self {
+            id,
+            mut record,
+            copy,
+            profile,
+            account,
+            thread,
+            program,
+        } = self;
+        let (folder, path) = if let Some(copy) = copy {
+            let folder = copy.provider_folder()?;
+            legacy_claude::Launch::prepare(
+                copy,
+                root,
+                &record.session,
+                &account,
+                record.legacy_loaded,
+            )?;
+            record.continue_copy(ResumeRecord::new(
+                thread,
+                folder.canonicalize()?,
+                profile::Binding::record(&account)?,
+            ))?;
+            record.legacy_loaded = true;
+            (folder, legacy_claude::checkpoint(root, id))
+        } else {
+            record.index_legacy_cards();
+            let path = if record
+                .resume
+                .as_ref()
+                .is_some_and(|resume| resume.original_header.is_some())
+            {
+                legacy_codex::path(root, id)
+            } else {
+                history::path(root, id)
+            };
+            (record.session.folder.clone(), path)
+        };
+        let agent = Some((provider, account.home.as_path()));
+        let hearing = if attaching {
+            requests::Hearing::terminal_only(record.next_review)
+        } else {
+            requests::Hearing::open(root, provider, &folder, record.next_review)
+        };
+        args.extend(hearing.arguments());
+        let mut process = Process::spawn_in(id, program, args, folder, agent)?;
+        process.session.imported = record.session.imported.clone();
+        process.session.label = record
+            .session
+            .label
+            .clone()
+            .or_else(|| Some(profile.label()));
+        process.session.cli = Some(profile);
+        process.session.background_job = record.session.background_job;
+        process.session.updated_at = process.updated_millis();
+        record.session = process.session.clone();
+        record.progress.forget_queue();
+        Journal::attach(process, path, record, hearing)
+    }
+
+    /// `job` runs in the background already: Togle only opens its screen.
+    fn arguments(&self, job: Option<String>) -> Vec<String> {
+        if let Some(job) = job {
+            return vec!["attach".into(), job];
+        }
+        let record = self.record.resume.as_ref().filter(|_| self.copy.is_none());
+        let words: &[&str] = match self.profile.provider {
+            Provider::Claude => &["--resume", &self.thread],
+            Provider::Hermes => &["--tui", "--resume", &self.thread, "--no-restore-cwd"],
+            Provider::Codex if record.is_some_and(|record| record.original_header.is_some()) => &[
+                "--no-daemon",
+                "resume",
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "on-request",
+                &self.thread,
+            ],
+            Provider::Codex => &["--no-daemon", "resume", &self.thread],
+        };
+        let flags = record.map_or(&[][..], |record| &record.flags);
+        words
+            .iter()
+            .map(|word| (*word).to_owned())
+            .chain(flags.iter().cloned())
+            .collect()
     }
 }
 

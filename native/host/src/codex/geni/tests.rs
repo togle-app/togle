@@ -1,7 +1,7 @@
 use super::*;
 use tungstenite::protocol::Role;
 
-fn isolated() -> Value {
+pub(super) fn isolated() -> Value {
     json!({
         "thread": {"id": "fixture", "ephemeral": true},
         "sandbox": {"type":"readOnly", "networkAccess":false},
@@ -52,30 +52,41 @@ fn private_questions_require_a_fresh_read_only_thread() {
     }
 }
 
-fn read(wire: &mut WebSocket<UnixStream>) -> Value {
+pub(super) fn read(wire: &mut WebSocket<UnixStream>) -> Value {
     serde_json::from_str(&wire.read().unwrap().into_text().unwrap()).unwrap()
 }
 
+/// Answers like an app server with a signed-in subscription.
+pub(super) fn welcome(wire: &mut WebSocket<UnixStream>) {
+    assert_eq!(read(wire)["method"], "initialize");
+    write(wire, json!({"id":1,"result":{}})).unwrap();
+    assert_eq!(read(wire)["method"], "initialized");
+    assert_eq!(read(wire)["method"], "account/read");
+    write(
+        wire,
+        json!({"id":2,"result":{
+            "account":{"type":"chatgpt"},"requiresOpenaiAuth":true,
+            "userId":"test-user","workspaceRouting":{"chatgptAccountId":"test-workspace"},
+        }}),
+    )
+    .unwrap();
+}
+
+pub(super) fn account() -> (tempfile::TempDir, crate::local::Account) {
+    let home = tempfile::tempdir().unwrap();
+    let account = crate::local::Account::own(Provider::Codex, home.path());
+    (home, account)
+}
+
 fn answer_on_fixture(mode: AskMode) -> Result<GeniResponse> {
-    let profile = tempfile::tempdir()?;
+    let (_profile, account) = account();
     let scratch = tempfile::tempdir()?;
     let (client, peer) = UnixStream::pair()?;
     client.set_read_timeout(Some(Duration::from_secs(12)))?;
     peer.set_read_timeout(Some(Duration::from_secs(12)))?;
     let server = std::thread::spawn(move || {
         let mut wire = WebSocket::from_raw_socket(peer, Role::Server, None);
-        assert_eq!(read(&mut wire)["method"], "initialize");
-        write(&mut wire, json!({"id":1,"result":{}})).unwrap();
-        assert_eq!(read(&mut wire)["method"], "initialized");
-        assert_eq!(read(&mut wire)["method"], "account/read");
-        write(
-            &mut wire,
-            json!({"id":2,"result":{
-                "account":{"type":"chatgpt"},"requiresOpenaiAuth":true,
-                "userId":"test-user","workspaceRouting":{"chatgptAccountId":"test-workspace"},
-            }}),
-        )
-        .unwrap();
+        welcome(&mut wire);
         let start = read(&mut wire);
         assert_eq!(start["method"], "thread/start");
         let params = &start["params"];
@@ -126,12 +137,14 @@ fn answer_on_fixture(mode: AskMode) -> Result<GeniResponse> {
     });
     let result = ask_on(
         WebSocket::from_raw_socket(client, Role::Client, None),
-        &crate::local::Account::own(Provider::Codex, profile.path()),
+        &account,
         scratch.path(),
-        vec![GeniChatMessage {
-            user: true,
-            text: "What is next?".into(),
-        }],
+        || {
+            Ok(vec![GeniChatMessage {
+                user: true,
+                text: "What is next?".into(),
+            }])
+        },
         mode,
         None,
         "Nora",

@@ -1,22 +1,8 @@
 """Paired schedule UI on a real Rust desktop with two isolated worker reports."""
-import json
 from pathlib import Path
-import socket
-import struct
-import subprocess
 import time
 
-from linux_ui import visible, until
-
-
-def rpc(endpoint, action, **fields):
-    data = json.dumps(dict(version=1, action=dict(action=action, **fields))).encode()
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(5)
-        client.connect(str(endpoint))
-        client.sendall(struct.pack("<I", len(data)) + data)
-        with client.makefile("rb") as reply:
-            return json.loads(reply.read(struct.unpack("<I", reply.read(4))[0]))
+from linux_ui import ask_geni, open_geni, rpc, runs_on, until, visible
 
 
 def setup_model(model, work, env):
@@ -141,15 +127,11 @@ def check_schedules(relay, press, model):
     old = rpc(relay.host, "scheduled_jobs")["data"]["jobs"]
     profile = rpc(relay.host, "save_profile", provider="codex", name="Review fixture")["data"]["id"]
     assert rpc(relay.host, "use_geni_profile", profile=profile)["result"] == "geni_connection"
+
     def ask(prompt):
-        if not visible("Send"):
-            press("Ask Geni")
-        until(lambda: visible("Codex · ChatGPT account"), "the selected local Geni provider", 24)
-        send = until(lambda: visible("Send"), "the Geni composer")[-1]
-        rect = send.queryComponent().getExtents(0)
-        subprocess.run(["xdotool", "mousemove", str(rect.x-65), str(rect.y+rect.height//2),
-                        "click", "1", "type", "--delay", "15", "--", prompt], check=True)
-        subprocess.run(["xdotool", "key", "Return"], check=True)
+        open_geni()
+        until(lambda: runs_on("Codex · ChatGPT account"), "the selected local Geni provider", 24)
+        ask_geni(prompt, 15)
 
     ask("Review changes every weekday at 9 AM")
     first, second = "Lab · Builds", "Office · Builds"

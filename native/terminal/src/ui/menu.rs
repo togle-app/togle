@@ -21,6 +21,16 @@ pub fn show_menu<R>(
     opener: &Response,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    list(popup, opener, WIDTH.1, content)
+}
+
+/// A menu up to this wide.
+pub(crate) fn list<R>(
+    popup: Popup<'_>,
+    opener: &Response,
+    widest: f32,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     let style = opener.ctx.style();
     let colors = palette(&style.visuals);
     let frame = Frame::new()
@@ -37,8 +47,8 @@ pub fn show_menu<R>(
     let output = popup.frame(frame).style(rows).show(|ui| {
         let room = (ui.ctx().content_rect().width() - 30.).max(1.);
         ui.set_min_width(WIDTH.0.min(room));
-        ui.set_max_width(ui.available_width().min(WIDTH.1.min(room)));
-        ui.data_mut(|data| data.insert_temp(list(), Vec::<Id>::new()));
+        ui.set_max_width(ui.available_width().min(widest.min(room)));
+        ui.data_mut(|data| data.insert_temp(names(), Vec::<Id>::new()));
         let inner = content(ui);
         keys(ui, opener);
         inner
@@ -72,7 +82,7 @@ fn rows(style: &mut Style) {
 }
 
 /// Where the rows of the open menu write down their names.
-fn list() -> Id {
+fn names() -> Id {
     Id::new("menu-rows")
 }
 
@@ -93,7 +103,7 @@ fn keys(ui: &mut Ui, opener: &Response) {
         ui.close();
         return;
     }
-    let rows: Vec<Id> = ui.data(|data| data.get_temp(list())).unwrap_or_default();
+    let rows: Vec<Id> = ui.data(|data| data.get_temp(names())).unwrap_or_default();
     let Some(last) = rows.len().checked_sub(1) else {
         return;
     };
@@ -123,6 +133,11 @@ pub struct MenuItem<'a> {
     icon: Option<Icon>,
     danger: bool,
     label_for: Option<&'a str>,
+    /// A few words more, under the label.
+    note: &'a str,
+    /// What belongs to it, at the end of the row, such as a path.
+    detail: &'a str,
+    stays: bool,
 }
 
 impl<'a> MenuItem<'a> {
@@ -133,7 +148,27 @@ impl<'a> MenuItem<'a> {
             icon: None,
             danger: false,
             label_for: None,
+            note: "",
+            detail: "",
+            stays: false,
         }
+    }
+
+    pub fn note(mut self, note: &'a str) -> Self {
+        self.note = note;
+        self
+    }
+
+    /// The label takes at most two thirds of the row beside it.
+    pub fn detail(mut self, detail: &'a str) -> Self {
+        self.detail = detail;
+        self
+    }
+
+    /// The list stays open and shows what comes next.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
+        self
     }
 
     pub fn checked(mut self, checked: bool) -> Self {
@@ -173,13 +208,30 @@ impl<'a> MenuItem<'a> {
         let pad = vec2(10., 8.);
         let room = ui.available_width() - 2. * pad.x - mark;
         let font = FontId::proportional(13.);
-        let words = Passage::new(ui, self.label, font, ink, 18., room);
+        let small = || FontId::proportional(11.);
+        let most = if self.detail.is_empty() {
+            room
+        } else {
+            room * 0.62
+        };
+        let words = Passage::new(ui, self.label, font, ink, 18., most);
+        let note = (!self.note.is_empty())
+            .then(|| Passage::new(ui, self.note, small(), colors.muted, 15., most));
+        let first = note
+            .as_ref()
+            .map_or(words.width(), |note| words.width().max(note.width()));
+        let detail = (!self.detail.is_empty()).then(|| {
+            let left = (room - first - 6.).max(24.);
+            Passage::clamped(ui, self.detail, small(), colors.muted, 15., left, 1)
+        });
         let width = if ui.is_sizing_pass() {
-            words.width().ceil() + 2. * pad.x + mark
+            let detail = detail.as_ref().map_or(0., |detail| detail.width() + 12.);
+            (first + detail).ceil() + 2. * pad.x + mark
         } else {
             ui.available_width()
         };
-        let (id, rect) = ui.allocate_space(vec2(width, (words.height() + 2. * pad.y).max(34.)));
+        let tall = words.height() + note.as_ref().map_or(0., Passage::height);
+        let (id, rect) = ui.allocate_space(vec2(width, (tall + 2. * pad.y).max(34.)));
         let mut row = ui.new_child(UiBuilder::new().max_rect(rect));
         if !enabled {
             row.disable();
@@ -192,7 +244,7 @@ impl<'a> MenuItem<'a> {
         });
         if enabled {
             ui.data_mut(|data| {
-                data.get_temp_mut_or_default::<Vec<Id>>(list())
+                data.get_temp_mut_or_default::<Vec<Id>>(names())
                     .push(response.id);
             });
         }
@@ -214,11 +266,24 @@ impl<'a> MenuItem<'a> {
                     color,
                 );
             }
-            let start = pos2(rect.left() + pad.x + mark, middle - words.height() / 2.);
+            let start = pos2(rect.left() + pad.x + mark, middle - tall / 2.);
+            if let Some(note) = note {
+                note.paint(&row, start + vec2(0., words.height()));
+            }
+            if let Some(detail) = detail {
+                let at = pos2(rect.right() - pad.x - detail.width(), middle);
+                let half = detail.height() / 2.;
+                detail.paint(&row, at - vec2(0., half));
+            }
             words.paint(&row, start);
         }
+        let response = if self.detail.is_empty() {
+            response
+        } else {
+            response.on_hover_text(self.detail)
+        };
         let chosen = response.clicked();
-        if chosen {
+        if chosen && !self.stays {
             ui.close();
         }
         chosen

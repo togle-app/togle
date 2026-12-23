@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use togle_native_terminal::{
     theme::{palette, semibold},
     ui::{
-        Density, Icon, MenuItem, SessionStatus, ToolbarIcon, age, menu,
+        AgentMark, Density, Icon, MenuItem, SessionStatus, ToolbarIcon, age, menu,
         page::{SmallStyle, small_button},
         provider_for, title_without_provider,
     },
@@ -16,7 +16,20 @@ pub(crate) enum Intent {
     Task(u64),
     Archive(bool),
     Stop,
+    EndCommands,
     HandBack,
+}
+
+/// Why someone would end it.
+const COMMAND_RUNS: &str = "Stop ended the agent’s turn. The command it started is still running.";
+
+/// What is said after that.
+pub(crate) fn ended(commands: usize) -> String {
+    match commands {
+        0 => "The command had already ended.".into(),
+        1 => "Ended the command that was running.".into(),
+        _ => format!("Ended {commands} commands that were running."),
+    }
 }
 
 enum Place {
@@ -31,9 +44,12 @@ pub(crate) struct Heading {
     project: String,
     location: String,
     provider: Option<Provider>,
+    mark: Option<AgentMark>,
     detail: String,
     updated: u64,
     status: SessionStatus,
+    /// A command goes on after someone stopped the agent.
+    pub commands: bool,
     pub tasks: Vec<(u64, String)>,
 }
 
@@ -63,9 +79,15 @@ impl Heading {
             "Sign in".into()
         } else if let Some(provider) = provider {
             togle_native_terminal::ui::agent_caption(provider, profile)
+        } else if let Some(program) = &session.program {
+            program.name.clone()
         } else {
             "Terminal".to_owned()
         };
+        let program = session.program.as_ref();
+        let mark = provider
+            .map(AgentMark::from)
+            .or_else(|| program.map(|program| AgentMark::of(&program.id, &program.name)));
         Self {
             place: Place::Local(key),
             archived: None,
@@ -73,9 +95,11 @@ impl Heading {
             project,
             location,
             provider,
+            mark,
             detail,
             updated: session.updated_at,
             status: SessionStatus::from_local(session),
+            commands: session.commands_running,
             tasks: Vec::new(),
         }
     }
@@ -86,10 +110,14 @@ impl Heading {
         names: &togle_native_terminal::ui::SessionNames,
     ) -> Self {
         let provider = provider_for(&row.agent);
-        let detail = provider.map_or_else(
-            || "Terminal".to_owned(),
-            |p| togle_native_terminal::ui::agent_caption(p, row.profile_label.as_deref()),
-        );
+        let mark = AgentMark::reported(&row.agent);
+        let detail = match (provider, mark) {
+            (Some(provider), _) => {
+                togle_native_terminal::ui::agent_caption(provider, row.profile_label.as_deref())
+            }
+            (None, Some(_)) => row.agent.clone(),
+            (None, None) => "Terminal".to_owned(),
+        };
         Self {
             title: names.display(&row.key, &row.title).to_owned(),
             place: Place::Remote(
@@ -103,9 +131,11 @@ impl Heading {
             project: device.name.clone(),
             location: row.folder.clone(),
             provider,
+            mark,
             detail,
             updated: row.updated_at,
             status: SessionStatus::from_report(&row.state, row.waiting),
+            commands: false,
             tasks: Vec::new(),
         }
     }
@@ -152,7 +182,9 @@ impl Heading {
     ) -> Option<Intent> {
         let mut intent = None;
         let manage = self.archived.is_some() || stop;
-        let action_width = if manage { 38. } else { 0. } + if hand_back { 94. } else { 0. };
+        let action_width = if manage { 38. } else { 0. }
+            + if hand_back { 94. } else { 0. }
+            + if self.commands { 176. } else { 0. };
         let wrap = ui.available_width() < action_width + 134.;
         let width = (ui.available_width() - if wrap { 0. } else { action_width }).max(1.);
         let actions = |ui: &mut Ui| {
@@ -175,6 +207,13 @@ impl Heading {
                 });
                 if let Some(Some(intent)) = chosen {
                     return Some(intent);
+                }
+            }
+            if self.commands {
+                let label = "End the running command";
+                let end = egui::Button::new(RichText::new(label).font(semibold(12.)));
+                if ui.add(end).on_hover_text(COMMAND_RUNS).clicked() {
+                    return Some(Intent::EndCommands);
                 }
             }
             if hand_back
@@ -333,8 +372,9 @@ impl Heading {
     fn provider_line(&self, ui: &mut Ui) {
         let colors = palette(ui.visuals());
         ui.spacing_mut().item_spacing.x = 5.;
-        if let Some(provider) = self.provider {
-            Icon::from(provider).show(ui, 15., false);
+        if let Some(mark) = self.mark {
+            let (place, _) = ui.allocate_exact_size(egui::vec2(15., 15.), egui::Sense::hover());
+            mark.paint(ui, place, colors.ink);
         }
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)

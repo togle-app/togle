@@ -8,13 +8,15 @@ use togle_native_terminal::ui::{
     Density, account_badge, agent_caption, dialog,
     page::{ButtonStyle, Words, button},
     provider_for,
-    thread::{AgentBar, AgentTag, BarAction},
+    thread::{AgentBar, AgentTag, BarAction, SessionFacts},
     title_without_provider,
 };
 
 pub(super) struct SessionBar<'a> {
     pub host: SessionHost<'a>,
     pub task: Option<&'a DeviceTask>,
+    /// Leads to the task that this session belongs to.
+    pub linked: Option<&'a str>,
 }
 
 impl SessionBar<'_> {
@@ -31,10 +33,6 @@ impl SessionBar<'_> {
         let title = self.task.map_or("Conversation", |row| self.host.title(row));
         let nickname = self.task.and_then(|row| row.profile_label.as_deref());
         let account = account_badge(nickname, title, provider);
-        let place = match self.task.map(|row| row.folder.as_str()) {
-            Some(folder) if !folder.is_empty() => format!("{} · {folder}", self.host.name),
-            _ => self.host.name.to_owned(),
-        };
         let full = provider.map(|provider| agent_caption(provider, account));
         let agent = provider
             .zip(full.as_deref())
@@ -46,33 +44,46 @@ impl SessionBar<'_> {
         let bar = AgentBar {
             back,
             title: title_without_provider(title, provider),
-            place: &place,
+            host: self.host.name,
+            server: self.host.server,
+            folder: self.task.map_or("", |row| &row.folder),
             agent,
+            task: self.linked,
         };
         bar.show(ui, details, tools)
     }
 
     /// Return true once a command, the close button or the backdrop was pressed.
-    pub fn sheet(&self, ui: &Ui, actions: impl FnOnce(&mut Ui) -> bool) -> bool {
+    pub fn sheet(
+        &self,
+        ui: &Ui,
+        facts: &SessionFacts<'_>,
+        actions: impl FnOnce(&mut Ui) -> bool,
+    ) -> bool {
         let density = Density::Touch;
         let id = egui::Id::new("session-details");
         let modal = dialog(ui.ctx(), id, density, |ui| {
-            if let Some(task) = self.task {
-                let provider = provider_for(&task.agent);
-                let title = title_without_provider(self.host.title(task), provider);
-                Words::Heading.show(ui, density, title);
-                let agent = provider
-                    .map(|p| agent_caption(p, task.profile_label.as_deref()))
-                    .unwrap_or_else(|| program(task).to_string());
-                let place = format!("{} · {agent}", self.host.name);
-                Words::Note.show(ui, density, place);
-                if !task.folder.is_empty() {
-                    Words::Note.show(ui, density, &task.folder);
+            // These lines belong together.
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                if let Some(task) = self.task {
+                    let provider = provider_for(&task.agent);
+                    let title = title_without_provider(self.host.title(task), provider);
+                    Words::Heading.show(ui, density, title);
+                    let agent = provider
+                        .map(|p| agent_caption(p, task.profile_label.as_deref()))
+                        .unwrap_or_else(|| program(task).to_string());
+                    let place = format!("{} · {agent}", self.host.name);
+                    Words::Note.show(ui, density, place);
+                    if !task.folder.is_empty() {
+                        Words::Note.show(ui, density, &task.folder);
+                    }
+                } else {
+                    Words::Heading.show(ui, density, "Conversation");
+                    Words::Note.show(ui, density, self.host.name);
                 }
-            } else {
-                Words::Heading.show(ui, density, "Conversation");
-                Words::Note.show(ui, density, self.host.name);
-            }
+                facts.show(ui, super::now().unwrap_or_default());
+            });
             let applied = actions(ui);
             button(ui, density, "Done", ButtonStyle::Link, true).clicked() || applied
         });

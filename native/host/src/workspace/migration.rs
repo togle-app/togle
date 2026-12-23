@@ -11,10 +11,11 @@ use std::{
 use togle_session::{ImportedConversation, Provider, Reply, Schedule, ScheduledJob, Task};
 
 mod rollback;
+pub(super) use rollback::{checklist_id, lower_hex, new_checklist_id};
 
-const LIMIT: u64 = 512 * 1024;
+pub(super) const LIMIT: u64 = 512 * 1024;
 // Keep deterministically imported IDs in a range ordinary task creation cannot reach.
-const IMPORTED: u64 = 1 << 48;
+pub(super) const IMPORTED: u64 = 1 << 48;
 const IMPORTED_JOB: u64 = 1 << 51;
 const COPY_LIMIT: u64 = 128 * 1024 * 1024;
 const CHECKLIST_IDS: &str = "task-checklist-ids.json";
@@ -377,21 +378,21 @@ impl Workspace {
     }
 }
 
-fn imported_task_id(key: &str) -> u64 {
+pub(super) fn imported_task_id(key: &str) -> u64 {
     let hash = Sha256::digest(key.as_bytes());
     let mut low = [0; 8];
     low.copy_from_slice(&hash[..8]);
     IMPORTED | (u64::from_le_bytes(low) & (IMPORTED - 1))
 }
 
-struct Item<'a> {
-    title: &'a str,
-    done: bool,
-    reference: Option<&'a str>,
-    work: Option<&'a str>,
+pub(super) struct Item<'a> {
+    pub title: &'a str,
+    pub done: bool,
+    pub reference: Option<&'a str>,
+    pub work: Option<&'a str>,
 }
 
-fn item(line: &str) -> Option<Item<'_>> {
+pub(super) fn item(line: &str) -> Option<Item<'_>> {
     let line = line.trim();
     let first = line.as_bytes().first()?;
     if !b"-*+".contains(first) || !line[1..].starts_with(char::is_whitespace) {

@@ -3,7 +3,7 @@ use egui::{
     Align, Color32, FontId, Id, Rect, ScrollArea, TextEdit, Ui, UiBuilder, text::LayoutJob, vec2,
 };
 
-pub(super) struct Editor<'a> {
+pub(crate) struct Editor<'a> {
     pub id: Id,
     pub hint: &'a str,
     /// What a screen reader calls it.

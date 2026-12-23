@@ -4,10 +4,12 @@ use super::{
     model::{Card, Directory},
 };
 use crate::agent_group::list::{Counts, Heading, Mark, actions, project_frame};
-use eframe::egui::Ui;
+use eframe::egui::{Align, Layout, Response, Ui, UiBuilder, vec2};
 use std::collections::BTreeSet;
 use togle_native_terminal::ui::{
-    Density, Icon, MenuItem, SessionRow, SessionStatus, title_without_provider,
+    AgentMark, Density, Icon, MenuItem, SessionRow, SessionStatus,
+    page::{SmallStyle, small_button},
+    title_without_provider,
 };
 use togle_session::{AgentGroups, GroupChange, Provider, Session};
 
@@ -19,6 +21,8 @@ pub(super) struct List<'a, 's> {
     pub now: u64,
     pub editable: bool,
     pub can_start: bool,
+    /// The host can move a session here from its terminal.
+    pub can_take_over: bool,
     pub folded: &'a mut BTreeSet<(String, bool)>,
     pub editor: &'a mut Option<Editor>,
     pub destination: &'a mut Option<Destination>,
@@ -185,6 +189,10 @@ impl List<'_, '_> {
             .map(|cli| cli.name.as_str())
             .or(session.codex_profile.as_deref());
         let profile = togle_native_terminal::ui::account_badge(profile, &title, provider);
+        let program = session.program.as_ref();
+        let mark = provider
+            .map(AgentMark::from)
+            .or_else(|| program.map(|program| AgentMark::of(&program.id, &program.name)));
         let subtitle = if session.sign_in {
             "Sign in"
         } else if self.directory.filtering
@@ -199,6 +207,13 @@ impl List<'_, '_> {
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
+        } else if let Some(program) = program {
+            // A session without a task has the name of its agent already.
+            if program.name == title {
+                ""
+            } else {
+                &program.name
+            }
         } else if provider.is_none() {
             "Terminal"
         } else {
@@ -220,10 +235,11 @@ impl List<'_, '_> {
             title: title_without_provider(label, provider),
             subtitle,
             profile,
-            provider,
+            mark,
             status,
             updated: session.updated_at,
             elsewhere: session.elsewhere(),
+            button: self.can_take_over && session.can_move_here(),
         };
         ui.push_id(id, |ui| {
             let accessible;
@@ -247,6 +263,9 @@ impl List<'_, '_> {
             }
             if self.editable {
                 actions(&main, |ui| self.session_menu(ui, session, &title));
+            }
+            if row.button && take_over(ui, &main) {
+                *self.destination = Some(Destination::TakeOver(id));
             }
             // The page of a conversation from outside says how it goes on.
             let stopped = session.can_resume && session.ended && session.outside.is_none();
@@ -294,6 +313,16 @@ impl List<'_, '_> {
             });
         }
     }
+}
+
+/// The button at the end of a row.
+fn take_over(ui: &mut Ui, row: &Response) -> bool {
+    let place = UiBuilder::new()
+        .max_rect(row.rect.shrink2(vec2(10., 0.)))
+        .layout(Layout::right_to_left(Align::Center));
+    let mut place = ui.new_child(place);
+    let style = SmallStyle::Plain;
+    small_button(&mut place, Density::Desktop, "Take over", style, true).clicked()
 }
 
 #[cfg(test)]

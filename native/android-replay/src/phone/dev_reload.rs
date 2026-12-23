@@ -129,7 +129,7 @@ impl Phone {
             scope,
             page,
             agent_view: self.agents.dev_view(),
-            usage: self.agents.usage,
+            usage: self.agents.roster.usage,
             at: 0,
         })
     }
@@ -216,7 +216,7 @@ impl Phone {
         self.agents.restore_panes(&view.host, view.panes);
         self.active = Some(view.host);
         self.agents.restore_view(view.agent_view);
-        self.agents.usage = view.usage;
+        self.agents.roster.usage = view.usage;
         self.resume_view = Some(match view.page {
             Page::Tasks(tab) => {
                 task_list::restore_tab(

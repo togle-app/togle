@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Duration;
 use togle_native_ghostty::Terminal;
-use togle_session::{Frame, Screen};
+use togle_session::{Frame, Screen, ScreenView};
 
 pub fn check_library(path: &std::path::Path) -> Result<()> {
     let mut terminal = unsafe { Terminal::load(path, 40, 8) }?;
@@ -46,7 +46,7 @@ impl Renderer {
                 }
             };
             let mut revision: u64 = 1;
-            let mut frame: Option<Frame> = None;
+            let mut live: Option<(Frame, ScreenView)> = None;
             while let Ok(request) = queue.recv() {
                 match request {
                     Render::Data(bytes) => {
@@ -57,12 +57,12 @@ impl Renderer {
                             let _ = input.try_send(replies);
                         }
                         revision = revision.wrapping_add(1);
-                        frame = None;
+                        live = None;
                     }
                     Render::Resize(cols, rows) => {
                         if terminal.resize(cols, rows).is_ok() {
                             revision = revision.wrapping_add(1);
-                            frame = None;
+                            live = None;
                         }
                     }
                     Render::Snapshot(seen, history_rows, reply) => {
@@ -70,21 +70,25 @@ impl Renderer {
                             Ok((None, history_rows))
                         } else if history_rows > 0 {
                             terminal
-                                .history_frame(history_rows)
-                                .map(|(frame, actual)| (Some(frame), actual))
-                        } else if let Some(frame) = &frame {
-                            Ok((Some(frame.clone()), 0))
+                                .history(history_rows)
+                                .map(|(frame, actual, view)| (Some((frame, view)), actual))
+                        } else if live.is_some() {
+                            Ok((live.clone(), 0))
                         } else {
-                            terminal.frame().map(|next| {
-                                frame = Some(next.clone());
+                            terminal.screen().map(|next| {
+                                live = Some(next.clone());
                                 (Some(next), 0)
                             })
                         };
-                        let _ = reply.send(updated.map(|(frame, history_rows)| Screen {
-                            revision,
-                            frame,
-                            exit_code: None,
-                            history_rows,
+                        let _ = reply.send(updated.map(|(shown, history_rows)| {
+                            let (frame, view) = shown.unzip();
+                            Screen {
+                                revision,
+                                frame,
+                                exit_code: None,
+                                history_rows,
+                                view,
+                            }
                         }));
                     }
                 }
@@ -108,6 +112,7 @@ impl Renderer {
                         frame: Some(screen.lock().unwrap().clone()),
                         exit_code: None,
                         history_rows: 0,
+                        view: None,
                     }));
                 }
             }

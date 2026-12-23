@@ -33,6 +33,7 @@ impl Conversation {
             _ => None,
         };
         Ok(Prompt {
+            work: false,
             text: text.into(),
             choose_schedule_host: false,
             skill,

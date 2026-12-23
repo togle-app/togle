@@ -5,6 +5,9 @@ use egui::{Color32, Painter, Rect, Shape, Stroke, StrokeKind, epaint::QuadraticB
 pub(crate) enum Glyph {
     /// To the item after this one.
     After,
+    /// A question that is still open.
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    Ask,
     /// To the item before this one.
     Before,
     Branch,
@@ -13,18 +16,56 @@ pub(crate) enum Glyph {
     File,
     /// A phone to pair.
     Handset,
+    /// A microphone.
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    Mic,
     /// The computer that works on a task.
     Monitor,
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    Paperclip,
     Pencil,
+    /// Two people.
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    People,
     /// This phone.
     Phone,
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    Plus,
+    /// Marked by a person.
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    Pin,
     Quote,
     Stop,
     #[cfg_attr(not(feature = "window"), allow(dead_code))]
     Terminal,
     #[cfg_attr(not(feature = "window"), allow(dead_code))]
     Todo,
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    Trash,
     Up,
+}
+
+/// A pin with its head at the top.
+#[rustfmt::skip]
+const PIN: [(f32, f32); 30] = [
+    (9.00, 10.76), (8.70, 11.82), (7.89, 12.55), (6.11, 13.45), (5.30, 14.18), (5.00, 15.24),
+    (5.00, 16.00), (5.29, 16.71), (6.00, 17.00), (18.00, 17.00), (18.71, 16.71), (19.00, 16.00),
+    (19.00, 15.24), (18.70, 14.18), (17.89, 13.45), (16.11, 12.55), (15.30, 11.82), (15.00, 10.76),
+    (15.00, 7.00), (15.29, 6.29), (16.00, 6.00), (17.41, 5.41), (18.00, 4.00), (17.41, 2.59),
+    (16.00, 2.00), (8.00, 2.00), (6.59, 2.59), (6.00, 4.00), (6.59, 5.41), (8.00, 6.00),
+];
+
+/// Points on a circle. The angles are degrees from the right, clockwise on the screen.
+fn arc(center: (f32, f32), radius: f32, from: f32, to: f32) -> Vec<(f32, f32)> {
+    (0..=12)
+        .map(|step| {
+            let angle = (from + (to - from) * step as f32 / 12.).to_radians();
+            (
+                center.0 + radius * angle.cos(),
+                center.1 + radius * angle.sin(),
+            )
+        })
+        .collect()
 }
 
 /// The curves of the design's handset as short lines.
@@ -108,6 +149,65 @@ impl Glyph {
                     (19., 8.),
                 ]);
             }
+            Self::Ask => {
+                let mut bubble = arc((12.5, 11.5), 8.5, 0., 116.6);
+                bubble.push((3., 21.));
+                bubble.extend(arc((12.5, 11.5), 8.5, 153.4, 360.));
+                let points = bubble.into_iter().map(point).collect();
+                painter.add(Shape::closed_line(points, stroke));
+                line(&[
+                    (9.6, 9.2),
+                    (10.3, 8.1),
+                    (11.5, 7.6),
+                    (12.8, 7.7),
+                    (13.9, 8.6),
+                    (14.4, 10.1),
+                    (13.9, 11.2),
+                    (12., 12.3),
+                ]);
+                painter.circle_filled(point((12., 15.2)), 1.1 * scale, ink);
+            }
+            Self::Mic => {
+                let body = Rect::from_two_pos(point((9., 2.)), point((15., 14.)));
+                painter.rect_stroke(body, 3. * scale, stroke, StrokeKind::Middle);
+                let mut holder = vec![(5., 10.)];
+                holder.extend(arc((12., 12.), 7., 180., 0.));
+                holder.push((19., 10.));
+                line(&holder);
+                line(&[(12., 19.), (12., 22.)]);
+                line(&[(8., 22.), (16., 22.)]);
+            }
+            Self::Paperclip => {
+                let mut clip = vec![(21.44, 11.05)];
+                clip.extend(arc((8., 16.), 6., 45., 225.));
+                clip.extend(arc((15.17, 6.01), 4., 225., 405.));
+                clip.extend(arc((8., 16.), 2., 45., 225.));
+                clip.push((15.07, 6.1));
+                line(&clip);
+            }
+            Self::People => {
+                painter.circle_stroke(point((9., 8.)), 3. * scale, stroke);
+                let mut near = vec![(3., 21.)];
+                near.extend(arc((9., 19.), 6., 180., 360.));
+                near.push((15., 21.));
+                line(&near);
+                line(&arc((16., 8.), 3., -90., 90.));
+                let mut far = vec![(21., 21.)];
+                far.extend(arc((15., 19.), 6., 0., -70.5));
+                line(&far);
+            }
+            Self::Pin => {
+                let points = PIN.map(&point).to_vec();
+                painter.add(Shape::closed_line(points, stroke));
+                line(&[(12., 17.), (12., 22.)]);
+            }
+            Self::Trash => {
+                line(&[(3., 6.), (21., 6.)]);
+                line(&[(9., 6.), (9., 3.), (15., 3.), (15., 6.)]);
+                line(&[(19., 6.), (18., 20.), (6., 20.), (5., 6.)]);
+                line(&[(10., 10.), (10., 16.)]);
+                line(&[(14., 10.), (14., 16.)]);
+            }
             Self::Handset => {
                 let points = HANDSET.map(&point).to_vec();
                 painter.add(Shape::closed_line(points, stroke));
@@ -155,6 +255,10 @@ impl Glyph {
             Self::Quote => {
                 line(&[(4., 7.), (10., 7.), (10., 13.), (6., 18.)]);
                 line(&[(14., 7.), (20., 7.), (20., 13.), (16., 18.)]);
+            }
+            Self::Plus => {
+                line(&[(12., 5.), (12., 19.)]);
+                line(&[(5., 12.), (19., 12.)]);
             }
             Self::Up => {
                 line(&[(12., 20.), (12., 4.)]);

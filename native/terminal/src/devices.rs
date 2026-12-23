@@ -494,6 +494,8 @@ impl PairedSessions {
                     self.ticket = None;
                     match result {
                         DeviceAgentResult::Arranged => self.read(client),
+                        // Only the task box asks about folders.
+                        DeviceAgentResult::Folders(_) | DeviceAgentResult::FolderCreated(_) => {}
                         DeviceAgentResult::Setup(setup) => {
                             self.setup = Some(setup);
                             self.setup_form.inventory_received();
@@ -538,7 +540,7 @@ impl PairedSessions {
                         Instant::now(),
                     );
                 }
-                Ok(Reply::PairedChat(view)) => self.confirm_chat(view, Instant::now()),
+                Ok(Reply::PairedChat(view)) => self.confirm_chat(*view, Instant::now()),
                 Ok(Reply::Ok) if self.chat.sending => self.chat_action_finished(client, None),
                 Ok(Reply::Error(error)) if self.chat.sending => {
                     self.chat_action_finished(client, Some(error))
@@ -573,7 +575,9 @@ impl PairedSessions {
         };
         let provider = togle_native_terminal::ui::provider_for(&row.agent);
         let agent = provider.map_or(row.agent.as_str(), |provider| provider.label());
-        let host = self.device.as_ref().and_then(|id| self.catalog.name(id));
+        let device = self.device.as_deref().unwrap_or_default();
+        let host = self.catalog.name(device);
+        let server = self.catalog.is_server(device);
         let before = self.chat.local.draft.clone();
         let before_quote = self.chat.local.quote.clone();
         let unsaved = self.chat.draft_unsaved();
@@ -586,9 +590,15 @@ impl PairedSessions {
             chat: &mut self.chat,
             agent,
             device: host.unwrap_or("the paired device"),
+            server,
             report,
             terminal: row.terminal,
             quotes: client.supports_chat_quotes(),
+            run_by: match (row.elsewhere, row.mine) {
+                (true, _) => chat::RunBy::Person,
+                (_, true) => chat::RunBy::Togle,
+                _ => chat::RunBy::Nobody,
+            },
         };
         let pressed = ui
             .push_id((&self.device, key), |ui| pane.show(ui, review))
@@ -790,6 +800,8 @@ mod tests {
                 command: "git status".into(),
                 folder: "/fixture".into(),
                 approval: SecretText("x".repeat(43)),
+                danger: None,
+                connector: None,
             },
         }];
         paired.select(("2".into(), "Second conversation".into()));

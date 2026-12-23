@@ -2,12 +2,12 @@
 //! no other request runs, and before anything that this phone reads by itself.
 use super::{
     super::{ChatDraft, DRAFT_LIMIT, Operation, OutgoingReply, Phone, chat_draft, picture::Viewer},
-    outbox::{Go, Job, Press, Unsent},
+    outbox::{Go, Job, Press},
     view::{self, Event},
 };
 use crate::foreground;
 use anyhow::{Context as _, Result, ensure};
-use eframe::egui::Context;
+use eframe::egui::{Context, OpenUrl};
 use std::time::{Duration, Instant};
 use togle_native_reach::{DeviceAction, DeviceChat};
 use togle_native_terminal::ui::thread::Thread;
@@ -21,19 +21,47 @@ impl Phone {
         event: Event,
         below_task: bool,
     ) {
-        let Some((host, chat)) = self.active.clone().zip(self.chat.as_ref()) else {
+        let open = self.contact.of();
+        let Some((host, session)) = open.map(|(host, task)| (host.to_owned(), task.to_owned()))
+        else {
             return;
         };
         self.error = None;
+        // A reply can wait here before this phone read the conversation once.
         match event {
-            Event::Act(action) => {
-                let press = Press::new(host, chat, Job::Act(action), foreground::generation());
-                self.outbox.add(press);
-            }
             Event::Send => match self.send_draft(&host) {
                 Ok(key) => Thread::go_to_end(ctx, view::scope(&host, &key, below_task)),
                 Err(error) => self.error = Some(error.to_string()),
             },
+            Event::Queue => match self.queue_draft(&host, &session) {
+                Ok(key) => Thread::go_to_end(ctx, view::scope(&host, &key, below_task)),
+                Err(error) => self.outbox.complain(&host, &session, error.to_string()),
+            },
+            Event::Unqueue(id) => self.remove_queued(&id),
+            Event::SignIn { request, page } => {
+                ctx.open_url(OpenUrl::new_tab(page));
+                self.signing = Some(request);
+            }
+            event => self.pressed_in(ctx, frame, event, host),
+        }
+        if self.outbox.next().is_some() || self.picture.is_some() {
+            self.pictures.give_way();
+        }
+        self.next_request();
+        ctx.request_repaint();
+    }
+
+    /// The presses that need the conversation itself.
+    fn pressed_in(&mut self, ctx: &Context, frame: &eframe::Frame, event: Event, host: String) {
+        let Some(chat) = self.chat.as_ref() else {
+            return;
+        };
+        match event {
+            Event::Send | Event::Queue | Event::Unqueue(_) | Event::SignIn { .. } => {}
+            Event::Act(action) => {
+                let press = Press::new(host, chat, Job::Act(action), foreground::generation());
+                self.outbox.add(press);
+            }
             Event::Again(id) => self.send_again(host, &id),
             Event::Forget(id) => self.forget_reply(&id),
             Event::Quote(quote) => {
@@ -57,8 +85,6 @@ impl Phone {
                 self.open_after_chat = Some((host, chat.task.clone(), Instant::now()));
             }
         }
-        self.next_request();
-        ctx.request_repaint();
     }
 
     /// Saves the draft a moment after the last change.
@@ -82,8 +108,9 @@ impl Phone {
             self.outbox.add(press(Job::Picture { draft, instance }));
             return Ok(task);
         }
+        let open = self.outgoing.iter().filter(|reply| !reply.queued).count();
         ensure!(
-            self.outgoing.len() < DRAFT_LIMIT,
+            open < DRAFT_LIMIT,
             "Review an earlier reply before sending again."
         );
         let sent = ChatDraft {
@@ -94,6 +121,7 @@ impl Phone {
         let mut reply = OutgoingReply {
             host: host.to_owned(),
             task: task.clone(),
+            session: Some(chat.task.clone()),
             known: chat_draft::same_words(&chat.activity, &sent.words()).collect(),
             draft: sent,
             ..OutgoingReply::default()
@@ -222,16 +250,6 @@ impl Phone {
         }
     }
 
-    /// Says at a message why its computer does not have it.
-    pub(in crate::phone) fn unsent(&mut self, unsent: impl IntoIterator<Item = Unsent>) {
-        for Unsent { id, problem } in unsent {
-            let mut sent = self.outgoing.iter_mut();
-            if let Some(reply) = sent.find(|reply| reply.id == id) {
-                reply.problem = Some(problem);
-            }
-        }
-    }
-
     /// The computer took the press that ran, or said no with a `problem`.
     pub(in crate::phone) fn press_answered(&mut self, problem: Option<String>) {
         // The next report shows what became of it.
@@ -239,29 +257,37 @@ impl Phone {
         let Some((id, problem)) = self.outbox.answered(problem) else {
             return;
         };
-        let mut sent = self.outgoing.iter_mut();
-        if let Some(reply) = sent.find(|reply| reply.id == id) {
-            reply.acknowledged = problem.is_none();
-            reply.taken = reply.acknowledged.then(Instant::now);
-            reply.problem = problem;
-            self.checkpoint_drafts();
+        let Some(index) = self.outgoing.iter().position(|reply| reply.id == id) else {
+            return;
+        };
+        if self.outgoing[index].queued {
+            self.queued_answered(index, problem);
+            return;
         }
+        let reply = &mut self.outgoing[index];
+        reply.acknowledged = problem.is_none();
+        reply.taken = reply.acknowledged.then(Instant::now);
+        reply.problem = problem;
+        self.checkpoint_drafts();
     }
 
     /// A report of the conversation that is open, or that opens now.
     pub(in crate::phone) fn receive_chat(&mut self, host: &str, chat: DeviceChat) {
+        self.open_conversation(host, &chat.task);
         self.last_chat_check = Some(Instant::now());
         self.bind_chat_drafts(&chat);
         self.reconcile_outgoing(host, &chat);
         self.reconcile_picture(&chat);
         self.outbox.follow(host, &chat);
-        self.contact.with(host, &chat.task);
         self.contact.answered();
+        self.agents.answered(host);
         match &mut self.chat {
             Some(last) => self.history.follow(last, &chat),
             None => self.history = Default::default(),
         }
         chat.update_session(&mut self.tasks);
+        let lines = self.history.lines().iter().chain(&chat.activity);
+        self.pictures.follow(host, &chat, lines);
         self.chat = Some(chat);
         self.needs_refresh = false;
     }

@@ -1,6 +1,10 @@
 //! A group is a display choice. Resolve the new CLI's folder separately,
 //! then apply any placement to the one master the host just returned.
-use super::{Choice, LocalSetup, PathBuf, QuickTask, Session, egui};
+use super::{Call, Choice, LocalSetup, PathBuf, QuickTask, Session, egui};
+use togle_native_terminal::ui::{
+    MenuItem,
+    task_box::{Pick, PickMark, Reach},
+};
 use togle_session::{Action, AgentGroups, GroupChange, Reply};
 
 pub(crate) struct GroupTarget {
@@ -29,25 +33,41 @@ impl GroupPicker {
         self.selected.and_then(|i| self.options.get(i))
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, project: &mut Option<PathBuf>) {
-        let previous = self.selected;
-        let current = self
-            .current()
-            .map_or("Automatic group", |target| target.name.as_str());
-        let mut selected = previous;
-        egui::ComboBox::from_id_salt("quick-task-group")
-            .selected_text(current)
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selected, None, "Automatic group");
-                for (index, target) in self.options.iter().enumerate() {
-                    let button = ui.selectable_value(&mut selected, Some(index), &target.name);
-                    if let Some(folder) = &target.folder {
-                        button.on_hover_text(folder.to_string_lossy());
-                    }
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        enabled: bool,
+        reach: &mut Reach,
+        project: &mut Option<PathBuf>,
+    ) {
+        let automatic = "Automatic group";
+        let pick = Pick {
+            name: "Group",
+            text: self.current().map_or(automatic, |target| &target.name),
+            hint: "",
+            mark: PickMark::None,
+            arrow: true,
+            paths: true,
+        };
+        let selected = pick.show(ui, enabled, reach, |ui| {
+            let mut selected = None;
+            let item = MenuItem::new(automatic).checked(self.selected.is_none());
+            if item.show(ui, true) {
+                selected = Some(None);
+            }
+            for (index, target) in self.options.iter().enumerate() {
+                let folder = target.folder.as_deref().unwrap_or("".as_ref());
+                let folder = folder.to_string_lossy();
+                let item = MenuItem::new(&target.name).detail(&folder);
+                if item.checked(self.selected == Some(index)).show(ui, true) {
+                    selected = Some(Some(index));
                 }
-            });
-        if previous != selected {
+            }
+            selected
+        });
+        if let Some(selected) = selected.flatten()
+            && selected != self.selected
+        {
             self.selected = selected;
             if let Some(folder) = self.current().and_then(|target| target.folder.clone()) {
                 *project = Some(folder);
@@ -57,10 +77,7 @@ impl GroupPicker {
 
     // Confirm that the item the user saw hasn't been renamed or removed
     // in a second window. Never start a CLI if the choice went stale.
-    pub(super) fn confirm(
-        &mut self,
-        call: &mut impl FnMut(Action) -> std::io::Result<Reply>,
-    ) -> Result<(), String> {
+    pub(super) fn confirm(&mut self, call: &mut Call<'_>) -> Result<(), String> {
         let Some(target) = self.current() else {
             return Ok(());
         };
@@ -86,11 +103,7 @@ impl GroupPicker {
         }
     }
 
-    pub(super) fn place(
-        self,
-        session: &Session,
-        call: &mut impl FnMut(Action) -> std::io::Result<Reply>,
-    ) -> Result<(), String> {
+    pub(super) fn place(self, session: &Session, call: &mut Call<'_>) -> Result<(), String> {
         let Some(target) = self.current() else {
             return Ok(());
         };
@@ -111,48 +124,25 @@ impl GroupPicker {
 }
 
 impl QuickTask {
-    fn begin_group_pick(&mut self) -> bool {
-        self.open = true;
-        if self.has_unfinished_input() {
-            if !self.busy() {
-                self.error=Some("You already have a draft. Its destination is unchanged. Send or clear it before starting in another group.".into());
-            }
-            return false;
-        }
-        self.checked = None;
-        self.new_task = None;
-        self.error = None;
-        self.focus_editor = true;
-        true
-    }
-
     pub(crate) fn open_paired_group(&mut self, target: crate::agent_group::paired::Target) {
-        if !self.begin_group_pick() {
-            return;
+        if self.begin() {
+            self.remote = Some(super::Remote::for_group(target));
         }
-        self.choice = None;
-        self.group = None;
-        self.project = None;
-        self.remote = Some(super::Remote::for_group(target));
+        self.from_page = true;
     }
 
     pub(crate) fn open_group(&mut self, picker: GroupPicker, setup: &LocalSetup) {
-        if !self.begin_group_pick() {
+        let previous = self.choice.clone().filter(|_| self.remote.is_none());
+        self.from_page = true;
+        if !self.begin() {
             return;
         }
-        let profiles = setup.background_profiles();
-        let previous = if self.remote.is_none() {
-            self.choice.take()
-        } else {
-            None
-        };
-        self.remote = None;
         self.project = picker.current().and_then(|target| target.folder.clone());
-        self.choice = profiles
-            .iter()
-            .map(|profile| Choice::profile(profile).0)
-            .find(|choice| Some(choice) == previous.as_ref())
-            .or_else(|| profiles.first().map(|profile| Choice::profile(profile).0));
+        self.choice = setup
+            .background_profiles()
+            .into_iter()
+            .map(Choice::profile)
+            .find(|choice| Some(choice) == previous.as_ref());
         self.group = Some(picker);
     }
 }

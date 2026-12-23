@@ -1,11 +1,11 @@
 //! Conversations that began outside Togle, next to its own sessions. Their
 //! records can be very long. What an answer needs from a disk is read before
 //! it takes the host's lock, so typing in a terminal never waits for it.
-use super::Host;
+use super::{Host, programs};
 use crate::cli::{self, found};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use std::{path::Path, sync::Mutex, time::Duration};
-use togle_session::{Action, Session};
+use togle_session::{Action, Reply, Session};
 
 /// The window shows a page that takes longer as "Loading".
 const PAGE: Duration = Duration::from_millis(250);
@@ -34,6 +34,11 @@ pub(super) fn prepare_paired(host: &Mutex<Host>, request: &serde_json::Value) {
     let Ok(root) = crate::codex::dev_home() else {
         return;
     };
+    #[cfg(feature = "geni-api")]
+    if let Some(id) = super::geni_work::wanted(request) {
+        found::settle(&root, id, 8 * PAGE);
+        return;
+    }
     let id = |value: &serde_json::Value| value["task"].as_str()?.parse::<u64>().ok();
     match request["kind"].as_str() {
         Some("want") => found::first_look(&root, FIRST_LIST),
@@ -53,13 +58,54 @@ pub(super) fn prepare_paired(host: &Mutex<Host>, request: &serde_json::Value) {
                 older(host, &root, id, &before);
             }
         }
-        Some("act") if request["act"]["what"] == "continue-cli" => {
+        Some("act")
+            if matches!(
+                request["act"]["what"].as_str(),
+                Some("continue-cli" | "take-over-cli")
+            ) =>
+        {
             if let Some(id) = id(&request["act"]) {
                 found::settle(&root, id, CONTINUE / 2);
             }
         }
         _ => {}
     }
+}
+
+/// Another device takes over a conversation that runs in a terminal here. Its
+/// program ends without the host's lock. Then the request goes on like any
+/// other Continue, and everything is checked again. Returns a refusal.
+#[cfg(feature = "reach-setup")]
+pub(super) fn end_for_device(
+    host: &Mutex<Host>,
+    folder: &Path,
+    from: &crate::reach_setup::Caller<'_>,
+    request: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    if request["kind"] != "act" || request["act"]["what"] != "take-over-cli" {
+        return None;
+    }
+    let ended = host
+        .lock()
+        .unwrap()
+        .terminal_for_device(folder, from, request)
+        .and_then(|terminal| terminal.end());
+    if let Err(error) = ended {
+        let now = crate::reach_setup::now().unwrap_or_default();
+        return Some(super::continuation::acted(
+            request,
+            now,
+            Some(error.to_string()),
+        ));
+    }
+    let id = request["act"]["task"]
+        .as_str()
+        .and_then(|id| id.parse().ok());
+    if let Some((root, id)) = crate::codex::dev_home().ok().zip(id) {
+        // The last words of the program belong to the conversation too.
+        found::settle(&root, id, CONTINUE / 2);
+    }
+    None
 }
 
 fn older(host: &Mutex<Host>, root: &Path, id: u64, before: &str) {
@@ -73,10 +119,56 @@ fn older(host: &Mutex<Host>, root: &Path, id: u64, before: &str) {
     }
 }
 
+/// Moves a conversation here from the terminal where someone has it open.
+/// The program there ends once nothing stands in the way any more.
+pub(super) fn take_over(host: &Mutex<Host>, id: u64) -> Result<Reply> {
+    let root = crate::codex::dev_home()?;
+    found::settle(&root, id, CONTINUE);
+    let terminal = host.lock().unwrap().in_terminal(&root, id)?;
+    let Some(terminal) = terminal else {
+        return host.lock().unwrap().resume_cli(id, Vec::new());
+    };
+    terminal.end()?;
+    // Its last words belong to the conversation too.
+    found::settle(&root, id, CONTINUE);
+    let resumed = host.lock().unwrap().resume_cli(id, terminal.flags);
+    resumed.map_err(|error| {
+        let thread = terminal.thread;
+        anyhow!(
+            "{error} The conversation is saved: go on in your terminal with claude --resume {thread}"
+        )
+    })
+}
+
 impl Host {
+    pub(super) fn in_terminal(&mut self, root: &Path, id: u64) -> Result<Option<found::Takeover>> {
+        anyhow::ensure!(!self.shutting_down, "Host is stopping");
+        anyhow::ensure!(
+            !super::gate_closed(self.update_gate.as_deref()),
+            "Native Dev is checking an update"
+        );
+        let runs = |state: &super::SessionState| !state.process.ended();
+        anyhow::ensure!(
+            !self.sessions.get(&id).is_some_and(runs),
+            "This conversation is already open here."
+        );
+        self.make_room()?;
+        cli::Journal::in_terminal(root, id, |home, profile, thread| {
+            self.ensure_thread_free(home, profile, thread)
+        })
+    }
+
     /// Every session: the ones that Togle runs or ran, and the conversations
-    /// that the agents on this computer keep themselves.
+    /// that the agents on this computer keep themselves. An agent that the
+    /// person took off the lists has none.
     pub(super) fn list_sessions(&self) -> Vec<Session> {
+        let mut all = self.known_sessions();
+        let removed = programs::removed();
+        all.retain(|session| !programs::belongs_to(session, &removed));
+        all
+    }
+
+    fn known_sessions(&self) -> Vec<Session> {
         let own = self.own_sessions();
         let Ok(root) = crate::codex::dev_home() else {
             return own;
@@ -115,6 +207,7 @@ impl Host {
                 let mut session = state.process.session.clone();
                 session.ended = state.process.ended();
                 session.updated_at = state.process.updated_millis();
+                programs::live(&mut session, &state.process);
                 session
             })
             .chain(self.cli.values().map(cli::Journal::live))

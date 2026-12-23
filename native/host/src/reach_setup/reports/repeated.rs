@@ -31,7 +31,9 @@ impl Drop for Computer {
 
 impl Computer {
     fn new(mode: Mode) -> Self {
-        let Cli { journal, program } = Cli::new(mode);
+        let Cli {
+            journal, program, ..
+        } = Cli::new(mode);
         let root = program.root.path();
         let fixture = include_str!("../../../../reach/tests/legacy-phone-fixture.json");
         let fixture: Value = serde_json::from_str(fixture).unwrap();

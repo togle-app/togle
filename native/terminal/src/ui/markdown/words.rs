@@ -1,11 +1,12 @@
 //! One paragraph: its formats, highlighted code, struck words and links.
 use super::{Prose, parse::Inline};
 use crate::{
-    theme::{palette, semibold},
+    theme::{display, palette, semibold},
     ui::lines::{self, Lines, spans},
 };
 use egui::{
-    Align, Color32, FontId, Label, Rect, Stroke, TextFormat, Ui, Vec2,
+    Align, Color32, FontId, Id, Label, Rect, Sense, Stroke, TextFormat, Ui, Vec2, WidgetInfo,
+    WidgetType,
     text::{LayoutJob, TextWrapping},
 };
 use std::{ops::Range, sync::Arc};
@@ -18,7 +19,18 @@ pub(super) struct Face {
     pub line: f32,
     pub strong: bool,
     pub ink: Color32,
+    /// The first strong words name the person who took something on.
+    pub owner: bool,
 }
+
+/// Where a pressed time of the notes waits for the page.
+pub(super) fn cited_id() -> Id {
+    Id::new("cited-time")
+}
+
+/// The room around a time and around the name of an owner.
+const TIME: f32 = 7.;
+const OWNER: f32 = 8.;
 
 /// The highlight behind a word of code.
 #[derive(Clone, Copy)]
@@ -46,12 +58,15 @@ pub(super) struct Words<'a> {
     /// Characters, because the layout doesn't count bytes.
     code: Vec<Range<usize>>,
     struck: Vec<Range<usize>>,
+    owner: Option<Range<usize>>,
 }
 
 impl<'a> Words<'a> {
     pub fn new(ui: &Ui, text: &'a Inline, face: Face) -> Self {
         let accent = palette(ui.visuals()).accent;
-        let base = if face.strong {
+        let base = if face.strong && face.prose == Prose::Brief && face.size > 17. {
+            display(face.size)
+        } else if face.strong {
             semibold(face.size)
         } else {
             FontId::proportional(face.size)
@@ -65,9 +80,12 @@ impl<'a> Words<'a> {
             job: LayoutJob::default(),
             code: Vec::new(),
             struck: Vec::new(),
+            owner: None,
         };
         let mut at = 0;
         let mut after_code = false;
+        // The room that a chip needs behind its words.
+        let mut behind = 0.;
         for (range, style) in &text.runs {
             if range.start >= end {
                 break;
@@ -75,16 +93,39 @@ impl<'a> Words<'a> {
             let part = &text.words[range.start..range.end.min(end)];
             let chars = at..at + part.chars().count();
             at = chars.end;
-            let font = if style.code {
+            let owner = face.owner && chars.start == 0 && style.strong > 0;
+            let font = if owner {
+                semibold(12.)
+            } else if style.time {
+                FontId::monospace(11.)
+            } else if style.code {
                 FontId::monospace(face.prose.code())
             } else if style.strong > 0 {
                 semibold(face.size)
             } else {
                 words.base.clone()
             };
-            let ink = if style.link { accent } else { face.ink };
+            let ink = if style.link || owner {
+                accent
+            } else if style.time {
+                palette(ui.visuals()).muted
+            } else {
+                face.ink
+            };
+            let before = match (owner, style.time) {
+                (true, _) => OWNER,
+                (_, true) => TIME + 3.,
+                _ => 0.,
+            };
             let space = if style.code == after_code { 0. } else { room };
+            let space = space + before + std::mem::take(&mut behind);
             after_code = style.code;
+            if owner {
+                behind = OWNER + 6.;
+                words.owner = Some(chars.clone());
+            } else if style.time {
+                behind = TIME + 1.;
+            }
             let format = TextFormat {
                 italics: style.emphasis > 0,
                 ..lines::format(font, ink, face.line)
@@ -130,6 +171,20 @@ impl<'a> Words<'a> {
         }
         let chip = self.face.prose.chip();
         indent_wrapped(&mut lines, &self.code, chip.inset().x);
+        let times: Vec<_> = self.text.times.iter().map(|time| time.0.clone()).collect();
+        indent_wrapped(&mut lines, &times, TIME);
+        show_times(ui, self.text, &lines, times);
+        let owner: Vec<_> = self.owner.into_iter().collect();
+        spans(lines.pos, &lines.galley, owner, |_, line, rect| {
+            let words = lines.words(line, rect.x_range()).unwrap_or(rect);
+            let middle = words.center().y;
+            let place = Rect::from_x_y_ranges(
+                rect.expand2(egui::vec2(OWNER, 0.)).x_range(),
+                middle - 9.5..=middle + 9.5,
+            );
+            let soft = palette(ui.visuals()).accent_soft;
+            ui.painter().rect_filled(place, 9.5, soft);
+        });
         let raised = palette(ui.visuals()).raised;
         spans(lines.pos, &lines.galley, self.code, |_, line, rect| {
             let (place, radius) = match chip {
@@ -158,6 +213,39 @@ impl<'a> Words<'a> {
             ui.painter().hline(rect.x_range(), rect.top(), stroke);
         }
     }
+}
+
+/// Makes each cited time a small button.
+fn show_times(ui: &mut Ui, text: &Inline, lines: &Lines, ranges: Vec<Range<usize>>) {
+    let id = lines.response.id.with("times");
+    let colors = palette(ui.visuals());
+    spans(lines.pos, &lines.galley, ranges, |index, line, rect| {
+        let words = lines.words(line, rect.x_range()).unwrap_or(rect);
+        let middle = words.center().y;
+        let place = Rect::from_x_y_ranges(
+            rect.expand2(egui::vec2(TIME, 0.)).x_range(),
+            middle - 10.0..=middle + 10.,
+        );
+        let (range, seconds) = &text.times[index];
+        let letters = text.words.chars().skip(range.start).take(range.len());
+        let label = format!("Show transcript at {}", letters.collect::<String>());
+        let hit = ui.interact(place, id.with((index, line)), Sense::click());
+        hit.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label.as_str())
+        });
+        let over = hit.hovered() || hit.has_focus();
+        let (fill, edge) = if over {
+            (colors.accent_soft, colors.accent)
+        } else {
+            (colors.raised, colors.line)
+        };
+        let edge = Stroke::new(1_f32, edge);
+        ui.painter()
+            .rect(place, 6, fill, edge, egui::StrokeKind::Inside);
+        if hit.on_hover_text(label.as_str()).clicked() {
+            ui.data_mut(|data| data.insert_temp(cited_id(), *seconds));
+        }
+    });
 }
 
 /// Runs of one kind that follow each other become one range.
@@ -224,6 +312,7 @@ mod tests {
             line: prose.line(),
             strong: false,
             ink: palette(ui.visuals()).ink,
+            owner: false,
         }
     }
 

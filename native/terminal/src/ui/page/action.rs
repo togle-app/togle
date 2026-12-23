@@ -63,6 +63,10 @@ pub(crate) enum Compact {
     More,
     /// What a person can do with an answer.
     Option,
+    /// The sources behind an answer or a meeting brief.
+    Source,
+    /// Round, and opens a choice.
+    Pill,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,13 +116,15 @@ impl Kind {
             (Self::Compact(Compact::Option), _) => {
                 (FontId::proportional(13.), 18., Vec2::ZERO, 28., 4)
             }
+            (Self::Compact(Compact::Pill), _) => (semibold(12.), 17., vec2(10., 6.), 29., 15),
             (Self::Compact(Compact::More), _) => {
                 (FontId::proportional(11.), 15.4, Vec2::ZERO, 15., 4)
             }
+            (Self::Compact(Compact::Source), _) => (semibold(11.5), 16., vec2(7., 2.), 23., 6),
             (Self::Compact(_), _) => (semibold(12.), 17., vec2(10., 4.), 25., 8),
         };
         let (icon, gap) = match (self, density) {
-            (Self::Compact(Compact::Row), _) => (12., 5.),
+            (Self::Compact(Compact::Row | Compact::Source), _) => (12., 5.),
             (Self::Compact(_), _) => (11., 5.),
             (_, Density::Desktop) => (14., 5.),
             (_, Density::Touch) => (16., 6.),
@@ -177,7 +183,7 @@ impl Kind {
                         [fill, fill, ink]
                     }
                     Compact::Plain if down => [colors.raised, edge, colors.ink],
-                    Compact::Plain => [colors.surface, edge, colors.ink],
+                    Compact::Plain | Compact::Pill => [colors.surface, edge, colors.ink],
                     Compact::Ghost => [clear, edge, colors.ink],
                     Compact::Row => [clear, edge, if over { colors.ink } else { colors.muted }],
                     Compact::Text | Compact::Quiet | Compact::More | Compact::Option if over => {
@@ -187,6 +193,10 @@ impl Kind {
                         [clear, clear, colors.accent]
                     }
                     Compact::Quiet => [clear, clear, colors.muted],
+                    Compact::Source => {
+                        let edge = if over { colors.accent } else { clear };
+                        [colors.accent_soft, edge, colors.accent]
+                    }
                     Compact::Stop if over => [colors.danger_soft, colors.danger, colors.danger],
                     Compact::Stop => {
                         let edge = colors.line.lerp_to_gamma(colors.danger, 0.4);
@@ -212,6 +222,9 @@ impl Kind {
     }
 }
 
+/// The side of a sign after the words.
+const TAIL: f32 = 13.;
+
 /// One button before it has a place.
 pub(crate) struct Face {
     kind: Kind,
@@ -219,6 +232,8 @@ pub(crate) struct Face {
     label: String,
     hint: &'static str,
     sign: Option<Sign>,
+    /// Stands after the words.
+    tail: Option<Icon>,
     lines: LayoutJob,
     words: Vec2,
     pub size: Vec2,
@@ -243,6 +258,7 @@ impl Face {
             label: label.to_owned(),
             hint: "",
             sign: None,
+            tail: None,
             lines,
             words,
             size: vec2(words.x + 2. * sizes.pad.x, height),
@@ -253,6 +269,15 @@ impl Face {
     pub fn compact(ui: &Ui, words: &str, style: Compact) -> Self {
         let kind = Kind::Compact(style);
         Self::new(ui, Density::Desktop, kind, words, f32::INFINITY)
+    }
+
+    /// Stays inside `room`. Words that need more lines start at the left.
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    pub fn fitting(ui: &Ui, words: &str, style: Compact, room: f32) -> Self {
+        let kind = Kind::Compact(style);
+        let mut face = Self::new(ui, Density::Desktop, kind, words, room);
+        face.lines.halign = Align::LEFT;
+        face
     }
 
     pub fn link(ui: &Ui, density: Density, words: &str) -> Self {
@@ -274,6 +299,24 @@ impl Face {
 
     pub fn glyph(self, glyph: Glyph) -> Self {
         self.sign(Sign::Glyph(glyph))
+    }
+
+    /// The button opens a list or a dialog with more choices.
+    pub fn opens(self) -> Self {
+        self.tail(Icon::Down)
+    }
+
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    pub fn icon(self, icon: Icon) -> Self {
+        self.sign(Sign::Icon(icon))
+    }
+
+    /// A small sign after the words, such as an arrow that opens a list.
+    #[cfg_attr(not(feature = "window"), allow(dead_code))]
+    pub fn tail(mut self, icon: Icon) -> Self {
+        self.size.x += TAIL + 4.;
+        self.tail = Some(icon);
+        self
     }
 
     fn sign(mut self, sign: Sign) -> Self {
@@ -369,9 +412,16 @@ impl Face {
             Some(_) if self.words.x > 0. => sizes.icon + sizes.gap,
             Some(_) => sizes.icon,
         };
-        let left = rect.center().x - (self.words.x + mark) / 2.;
+        let tail = self.tail.map_or(0., |_| TAIL + 4.);
+        let left = rect.center().x - (self.words.x + mark + tail) / 2.;
+        if let Some(icon) = self.tail {
+            let middle = pos2(left + mark + self.words.x + 4. + TAIL / 2., rect.center().y);
+            let place = Rect::from_center_size(middle, Vec2::splat(TAIL));
+            icon.paint(ui, place, ink);
+        }
+        let (sign_at, words_at) = (left, left + mark);
         if let Some(sign) = self.sign {
-            let middle = pos2(left + sizes.icon / 2., rect.center().y);
+            let middle = pos2(sign_at + sizes.icon / 2., rect.center().y);
             let place = Rect::from_center_size(middle, Vec2::splat(sizes.icon));
             match sign {
                 Sign::Icon(icon) => icon.paint(ui, place, ink),
@@ -381,12 +431,16 @@ impl Face {
         for section in &mut self.lines.sections {
             section.format.color = ink;
         }
+        let start = words_at;
+        let start = match self.lines.halign {
+            Align::Center => start + self.words.x / 2.,
+            _ => start,
+        };
         let words = Passage::styled(ui, self.lines, sizes.font, ink);
-        let center = left + mark + self.words.x / 2.;
-        words.paint(ui, pos2(center, rect.center().y - self.words.y / 2.));
+        words.paint(ui, pos2(start, rect.center().y - self.words.y / 2.));
         let link = self.kind == Kind::Button(ButtonStyle::Link);
         if link && self.density == Density::Desktop && response.hovered() && ui.is_enabled() {
-            let line = left..=left + self.words.x;
+            let line = words_at..=words_at + self.words.x;
             let below = rect.center().y + self.words.y / 2. - 2.;
             ui.painter().hline(line, below, Stroke::new(1_f32, ink));
         }

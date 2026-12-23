@@ -18,6 +18,14 @@ struct PreparedWith {
     folder: PathBuf,
 }
 
+/// A question that Geni has not answered yet. Only the connection that asked can get the answer.
+struct Waiting {
+    meeting: u64,
+    ticket: u64,
+    connection: u64,
+    question: String,
+}
+
 #[derive(Default)]
 pub struct Preparation {
     meetings: Vec<Meeting>,
@@ -39,7 +47,7 @@ pub struct Preparation {
     share_sources: bool,
     share_transcript: Option<(u64, u64)>,
     share_live: Option<u64>,
-    pending: Option<(u64, u64)>,
+    pending: Option<Waiting>,
     recording: Option<(u64, MeetingAudio)>,
     recording_polled: Option<Instant>,
     audio: Option<(u64, MeetingAudio)>,
@@ -57,7 +65,7 @@ impl Preparation {
     pub fn has_unfinished_input(&self) -> bool {
         self.new_title.is_some()
             || self.selected_sources.is_some()
-            || self.ask
+            || !self.question.trim().is_empty()
             || self.pending.is_some()
             || self.recap_draft.is_some()
     }
@@ -86,6 +94,7 @@ impl Preparation {
         self.new_title = None;
         self.selected_sources = None;
         self.ask = false;
+        self.question.clear();
         self.recap_draft = None;
     }
 
@@ -406,7 +415,6 @@ impl Preparation {
         agents: &[&AgentProfile],
         folder: &str,
     ) -> Option<u64> {
-        self.poll_geni(client);
         let mut action = None;
         let mut audio_action = None;
         let mut open_run = None;
@@ -732,8 +740,12 @@ impl Preparation {
                 let id = *id;
                 self.error = match client.call(action) {
                     Ok(Reply::GeniTicket(ticket)) => {
-                        self.pending = Some((id, ticket));
-                        self.question.clear();
+                        self.pending = Some(Waiting {
+                            meeting: id,
+                            ticket,
+                            connection: client.generation(),
+                            question: std::mem::take(&mut self.question),
+                        });
                         None
                     }
                     Ok(Reply::Error(error)) => Some(error),
@@ -777,25 +789,52 @@ impl Preparation {
         self.refreshed = None;
     }
 
-    pub(crate) fn poll_geni(&mut self, client: &mut Client) {
-        let Some((id, ticket)) = self.pending else {
+    /// Collects an answer that waits. This runs on every frame, whichever page shows.
+    pub fn collect(&mut self, ctx: &egui::Context, client: &mut Client) {
+        if self.pending.is_none() {
+            return;
+        }
+        let connection = client.generation();
+        self.collect_answer(connection, |action| client.call(action));
+        ctx.request_repaint_after(Duration::from_millis(350));
+    }
+
+    fn collect_answer(
+        &mut self,
+        connection: u64,
+        host: impl FnOnce(Action) -> std::io::Result<Reply>,
+    ) {
+        let Some(waiting) = self.pending.take() else {
             return;
         };
-        match client.call(Action::GeniAnswer { ticket }) {
-            Ok(Reply::GeniPending) => return,
-            Ok(Reply::GeniAnswer(_)) => {
-                self.refreshed = None;
-                if self.selected == Some(id) {
-                    self.error = None;
-                }
+        let reply = if waiting.connection == connection {
+            host(Action::GeniAnswer {
+                ticket: waiting.ticket,
+            })
+        } else {
+            Err(std::io::ErrorKind::ConnectionReset.into())
+        };
+        let problem = match reply {
+            Ok(Reply::GeniPending) => {
+                self.pending = Some(waiting);
+                return;
             }
-            Ok(Reply::Error(error)) if self.selected == Some(id) => self.error = Some(error),
-            _ if self.selected == Some(id) => {
-                self.error = Some("Could not read the meeting reply.".into())
-            }
-            _ => {}
-        }
-        self.pending = None;
+            Ok(Reply::GeniAnswer(_) | Reply::GeniSaved { .. }) => None,
+            Ok(Reply::Error(error)) => Some(error),
+            _ => Some("The connection to this computer’s host closed before Geni answered.".into()),
+        };
+        self.refreshed = None;
+        self.error = problem.map(|problem| {
+            let place = self
+                .meetings
+                .iter()
+                .find(|meeting| meeting.id == waiting.meeting)
+                .map_or_else(String::new, |meeting| format!(" about {}", meeting.title));
+            format!(
+                "{problem} You asked{place}: “{}” Ask again when you are ready.",
+                waiting.question.trim()
+            )
+        });
     }
 
     fn save(&mut self, client: &mut Client, action: Action) {
@@ -946,5 +985,97 @@ fn meeting_origin(meeting: &Meeting) -> &'static str {
         "Calendar event"
     } else {
         "Local meeting"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use togle_session::GeniResponse;
+
+    fn asked() -> Preparation {
+        let meeting = serde_json::from_value(serde_json::json!({
+            "id": 7, "version": 1, "title": "Release planning", "sources": []
+        }))
+        .unwrap();
+        Preparation {
+            meetings: vec![meeting],
+            pending: Some(Waiting {
+                meeting: 7,
+                ticket: 31,
+                connection: 2,
+                question: "What is open?".into(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn answer() -> Reply {
+        Reply::GeniAnswer(GeniResponse {
+            text: "The release date.".into(),
+            screen: None,
+            work: None,
+        })
+    }
+
+    #[test]
+    fn an_answer_is_collected_without_the_page_and_frees_the_window() {
+        let mut page = asked();
+        // No meeting is open: the person works on another page.
+        assert!(page.selected.is_none() && page.has_unfinished_input());
+        page.collect_answer(2, |action| {
+            assert!(matches!(action, Action::GeniAnswer { ticket: 31 }));
+            Ok(Reply::GeniPending)
+        });
+        assert!(page.has_unfinished_input() && page.error.is_none());
+        page.collect_answer(2, |_| Ok(answer()));
+        assert!(!page.has_unfinished_input() && page.error.is_none());
+        page.collect_answer(2, |_| panic!("nothing waits any more"));
+    }
+
+    #[test]
+    fn a_lost_answer_frees_the_window_and_keeps_the_question_readable() {
+        let mut restarted = asked();
+        restarted.collect_answer(3, |_| {
+            panic!("this ticket belongs to an earlier connection")
+        });
+        let mut closed = asked();
+        closed.collect_answer(2, |_| Err(std::io::ErrorKind::BrokenPipe.into()));
+        for page in [restarted, closed] {
+            assert!(!page.has_unfinished_input());
+            let error = page.error.unwrap();
+            assert!(
+                error.contains("closed before Geni answered")
+                    && error.contains("Release planning")
+                    && error.contains("“What is open?”"),
+                "{error}"
+            );
+        }
+        let mut refused = asked();
+        refused.collect_answer(2, |_| Ok(Reply::Error("Connect an AI model.".into())));
+        assert!(!refused.has_unfinished_input());
+        assert!(refused.error.unwrap().starts_with("Connect an AI model. "));
+    }
+
+    #[test]
+    fn typed_words_and_open_forms_hold_the_window_but_an_empty_question_does_not() {
+        let mut page = Preparation {
+            ask: true,
+            ..Default::default()
+        };
+        assert!(!page.has_unfinished_input());
+        page.question = "What did we".into();
+        assert!(page.has_unfinished_input());
+        page.question.clear();
+        page.new_meeting();
+        assert!(page.has_unfinished_input());
+        page.show_agenda();
+        assert!(!page.has_unfinished_input());
+        page.recap_draft = Some(RecapDraft {
+            version: 1,
+            text: String::new(),
+            follow_ups: String::new(),
+        });
+        assert!(page.has_unfinished_input());
     }
 }

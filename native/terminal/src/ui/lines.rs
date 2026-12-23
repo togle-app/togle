@@ -135,6 +135,8 @@ impl Passage {
         let mut job = LayoutJob::single_section(text.into(), format(font.clone(), color, line));
         job.wrap.max_width = width.max(1.);
         job.wrap.max_rows = most;
+        // One line shows as much as it can, also of a long address.
+        job.wrap.break_anywhere = most == 1;
         Self::styled(ui, job, font, color)
     }
 

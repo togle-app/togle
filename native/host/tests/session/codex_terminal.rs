@@ -5,7 +5,6 @@ use serde_json::json;
 use std::fs;
 
 pub(super) fn check(
-    command: Command,
     endpoint: &Path,
     data: &Path,
     home: &Path,
@@ -18,7 +17,7 @@ pub(super) fn check(
     let staged = data.join("codex-legacy-resumes").join(format!("{id}.json"));
     let before = fs::read(&staged)?;
     let start = || {
-        let mut command = Command::new(command.get_program());
+        let mut command = fixture_host();
         command
             .arg(endpoint)
             .arg("serve")

@@ -109,9 +109,8 @@ fn back_returns_to_the_open_service_only_from_its_nested_guide() {
     panel.selection = panel.recommend(Instant::now(), "");
     let first = panel.selection.clone().unwrap();
     panel.guide = true;
-    panel.alias = "private-ssh-alias".into();
     panel.go_back();
-    assert!(panel.alias.is_empty() && panel.shown() && !panel.guide_open());
+    assert!(panel.shown() && !panel.guide_open());
     assert_eq!(panel.selection, Some(first));
     panel.go_back();
     assert!(!panel.shown() && panel.selection.is_none());
@@ -392,4 +391,28 @@ fn no_stale_or_renamed_selection_can_accept_a_tap() {
             .submit(pick, &"c".repeat(64), Change::Schedule, now)
             .is_none()
     );
+}
+
+#[test]
+fn the_guide_never_asks_for_a_command_from_the_source_code() {
+    use crate::ui::probe::Probe;
+    for density in [Density::Desktop, Density::Touch] {
+        let mut panel = Panel::default();
+        panel.guide();
+        panel.roster(hosts());
+        let mut probe = Probe::new(density);
+        probe.show(|ui| {
+            panel.show(ui, density, "", true, true);
+        });
+        assert!(probe.says("VPS in this group · Cloud"));
+        for command in ["npm", "dev:", "--host", "SSH alias"] {
+            assert!(!probe.says(command), "{density:?} {command}");
+        }
+        // Only the computer installs something on a server.
+        let desktop = density == Density::Desktop;
+        assert_eq!(probe.says("install.sh"), desktop);
+        assert_eq!(probe.offers("Copy command"), desktop);
+        let computer = "Open Togle on the managing computer and ask Geni there";
+        assert_eq!(probe.says(computer), !desktop);
+    }
 }

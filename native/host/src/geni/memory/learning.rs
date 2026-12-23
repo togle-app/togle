@@ -103,6 +103,23 @@ impl Pattern {
         !self.samples.is_empty()
     }
 
+    pub fn same(&self, other: &Self) -> bool {
+        self.area == other.area && self.length == other.length && self.skill == other.skill
+    }
+
+    pub fn join(&mut self, later: Self) {
+        self.muted |= later.muted;
+        for sample in later.samples {
+            if !self.samples.iter().any(|kept| {
+                kept.turn == sample.turn && (kept.turn.is_some() || kept.at == sample.at)
+            }) {
+                self.samples.push(sample);
+            }
+        }
+        self.samples.sort_by_key(|s| std::cmp::Reverse(s.at));
+        self.samples.truncate(MAX_SAMPLES);
+    }
+
     fn repeated(&self) -> Option<Style> {
         match &*self.samples {
             [first, second, ..] if first.style == second.style => Some(first.style),

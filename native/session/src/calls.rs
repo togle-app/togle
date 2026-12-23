@@ -5,15 +5,23 @@
 //! them, so a new field needs a serde default.
 use serde::{Deserialize, Serialize};
 
+pub mod answers;
+mod commands;
 pub mod notes;
 pub mod speech;
 pub mod title;
 pub mod todos;
+pub use commands::{
+    AgentState, CallCommand, CallGiven, CallList, CallOffer, CallPage, CallQuestion, CallReply,
+    CallResult, GiveCall, NewAgent, PAGE_BYTES, WORDS_LIMIT,
+};
 
 /// The longest title a person can give a call.
 pub const TITLE_LIMIT: usize = 140;
 /// The longest notes a call keeps.
 pub const NOTES_LIMIT: usize = 60_000;
+/// The longest own notes of a person.
+pub const OWN_NOTES_LIMIT: usize = 20_000;
 /// A call that runs longer keeps its latest lines.
 pub const LINE_LIMIT: usize = 20_000;
 
@@ -189,6 +197,9 @@ pub struct Call {
     /// Voices that still wait for a name.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub names_to_confirm: usize,
+    /// To-dos of the notes that the person added or hid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handled: Vec<String>,
     /// The record of another Togle version that this call was copied from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<String>,
@@ -217,6 +228,7 @@ impl Call {
             own_notes: String::new(),
             notes: None,
             names_to_confirm: 0,
+            handled: Vec::new(),
             imported: None,
         };
         call.settle_title();
@@ -233,6 +245,34 @@ impl Call {
             .as_ref()
             .map(|notes| notes.text.as_str())
             .filter(|text| !text.trim().is_empty())
+    }
+
+    /// The to-dos in the notes that are the person's own and still wait for an answer.
+    pub fn open_todos(&self) -> Vec<String> {
+        let Some(notes) = self
+            .notes
+            .as_ref()
+            .filter(|notes| notes.state == NotesState::Ready)
+        else {
+            return Vec::new();
+        };
+        let me = self.lines.iter().rev().find_map(|line| {
+            let voice = line
+                .voice
+                .as_ref()
+                .filter(|_| line.speaker == Speaker::Me)?;
+            voice.name.as_deref()
+        });
+        let names: Vec<_> = me.into_iter().collect();
+        todos::mine(&notes.text, &names)
+            .into_iter()
+            .filter(|text| {
+                !self
+                    .handled
+                    .iter()
+                    .any(|handled| todos::same(handled, text))
+            })
+            .collect()
     }
 
     /// How long the call ran, up to its last line while nobody ended it.

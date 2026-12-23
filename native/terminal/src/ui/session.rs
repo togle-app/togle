@@ -57,7 +57,7 @@ impl SessionStatus {
         let colors = palette(ui.visuals());
         match self {
             Self::Waiting => (colors.wait, colors.wait_soft),
-            Self::Failed => (colors.danger, colors.raised),
+            Self::Failed => (colors.danger, colors.danger_soft),
             Self::Working | Self::Watching => (colors.accent, colors.accent_soft),
             Self::Idle => (colors.ok, colors.ok_soft),
             Self::Stopped | Self::Offline => (colors.muted, colors.raised),
@@ -71,22 +71,37 @@ impl SessionStatus {
         }
     }
 
-    pub(super) fn pill_width(self, ui: &Ui, density: Density) -> f32 {
-        let look = Pill::of(density);
-        look.before + self.words(ui, &look).width().ceil() + AFTER
+    /// The word of a pill. A phone names a state in full.
+    pub(super) fn word(self, density: Density) -> &'static str {
+        match (density, self) {
+            (Density::Desktop, _) => self.short(),
+            (Density::Touch, Self::Failed) => "Failed",
+            (Density::Touch, _) => self.heading(),
+        }
     }
 
-    fn words(self, ui: &Ui, look: &Pill) -> Passage {
+    /// The width of a pill that says this.
+    pub(super) fn width_of(self, ui: &Ui, density: Density, says: &str) -> f32 {
+        let look = Pill::of(density);
+        look.before + self.words(ui, &look, says).width().ceil() + AFTER
+    }
+
+    fn words(self, ui: &Ui, look: &Pill, says: &str) -> Passage {
         let (ink, _) = self.colors(ui);
         let font = look.font.clone();
-        Passage::new(ui, self.short(), font, ink, look.line, f32::INFINITY)
+        Passage::new(ui, says, font, ink, look.line, f32::INFINITY)
     }
 
     /// Its mark and its word in a rounded box.
     pub fn pill(self, ui: &mut Ui, density: Density) {
+        self.pill_saying(ui, density, self.word(density));
+    }
+
+    /// Its mark with more exact words, such as "Question for you".
+    pub fn pill_saying(self, ui: &mut Ui, density: Density, says: &str) {
         let look = Pill::of(density);
         let (_, fill) = self.colors(ui);
-        let words = self.words(ui, &look);
+        let words = self.words(ui, &look, says);
         let width = look.before + words.width().ceil() + AFTER;
         let size = vec2(width, look.line + 2. * look.above);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -120,7 +135,7 @@ impl Pill {
                 before: 24.,
             },
             Density::Touch => Self {
-                font: FontId::proportional(11.),
+                font: semibold(11.),
                 line: 16.,
                 above: 3.,
                 mark: 14.,

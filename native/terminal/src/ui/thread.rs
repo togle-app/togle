@@ -3,8 +3,11 @@
 //! in view stays above it.
 mod bar;
 mod cards;
+mod details;
 mod person;
+mod picture;
 mod reply;
+mod sign_in;
 mod turns;
 use super::{
     Density, Earlier,
@@ -18,13 +21,16 @@ use super::{
 };
 use crate::theme::{palette, semibold};
 pub use bar::{AgentBar, AgentTag, BarAction, at_row_end};
-pub use cards::{ApprovalCard, QuestionCard, thread_note, thread_status};
+pub use cards::{ApprovalCard, QuestionCard, thread_card, thread_line, thread_note, thread_status};
+pub use details::{AccountLimit, SessionFacts, SessionReadings};
 use egui::{
     Align2, Context, FontId, Frame, Id, Margin, Rangef, Rect, ScrollArea, Sense, Shape, Spinner,
     Stroke, Ui, UiBuilder, pos2, vec2,
 };
 pub use person::{Picture, Reached, Yours};
+pub use picture::{Loaded, PictureView, picture_page};
 pub use reply::Reply;
+pub use sign_in::{SignIn, SignInRequest};
 use togle_session::Quote;
 pub use turns::Line;
 use turns::{Part, parts};

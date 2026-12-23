@@ -89,6 +89,12 @@ impl History {
         self.page = Some(page);
     }
 
+    /// Someone leaves the page. What it asked for no longer comes.
+    pub fn rest(&mut self) {
+        self.step = Step::Idle;
+        self.problem = None;
+    }
+
     /// The request did not get through.
     pub fn failed(&mut self) {
         if self.step != Step::Idle {
@@ -195,6 +201,17 @@ mod tests {
         other.history_allowed = false;
         history.answered(other, &chat);
         assert!(history.problem().is_none() && history.lines().is_empty());
+    }
+
+    #[test]
+    fn a_page_that_someone_left_asks_again() {
+        let chat = report(6..9, Some("6"));
+        let mut history = History::default();
+        history.answered(report(3..6, Some("3")), &chat);
+        history.want();
+        history.rest();
+        assert_eq!(history.state(&chat), Earlier::Offered);
+        assert_eq!(history.lines().len(), 3);
     }
 
     #[test]

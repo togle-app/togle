@@ -3,28 +3,35 @@
 //! someone pressed and does nothing about it.
 use super::{
     super::{
-        ChatDraft, OutgoingReply, agents::Agents, attachment::Compose, task_review::ReviewPane,
+        ChatDraft, OutgoingReply, agents::Agents, attachment::Compose, device_channel,
+        task_review::ReviewPane,
     },
     contact::Contact,
     history::History,
     outbox::{Presses, UNCONFIRMED},
+    pictures::Pictures,
+    queued::queued_card,
 };
 use eframe::egui::{
     Frame, Id, Margin, Rect, Sense, Spinner, Ui, Vec2, WidgetInfo, WidgetType, vec2,
 };
 use std::borrow::Cow;
 use togle_native_reach::{
-    ChatLine, DeviceAction, DeviceChat, DevicePrompt, DeviceReplyState, DeviceRequest, DeviceTask,
+    AppSignIn, ChatLine, DeviceAction, DeviceChat, DevicePrompt, DeviceReplyState, DeviceRequest,
+    DeviceTask, rests,
 };
 use togle_native_terminal::ui::{
-    Asks, AttachedPicture, ChatHost, Density, Icon, MessageAction, MessageQueue, PictureAction,
-    QueueAction, Reopen, ReplyBox, ReplyDock, ReplyNotice, TerminalQuestion, Ticks, Turn, Waiting,
-    continue_session,
+    Asks, AttachedPicture, Background, ChatHost, Density, Icon, MessageAction, MessageQueue,
+    PictureAction, QueueAction, Reopen, ReplyBox, ReplyDock, ReplyNotice, TerminalQuestion, Ticks,
+    Turn, Waiting, continue_session,
     page::Words,
-    provider_for, quote_bar, terminal_need,
+    provider_for, queued_replies, quote_bar,
+    roster::UpdateHelp,
+    terminal_need,
     thread::{
-        ApprovalCard, Line, Picture, QuestionCard, Reached, Reply, Thread, ThreadAction, Yours,
-        thread_foot, thread_note, thread_side, thread_status,
+        ApprovalCard, Line, Picture, QuestionCard, Reached, Reply, SignIn, SignInRequest, Thread,
+        ThreadAction, Yours, thread_card, thread_foot, thread_line, thread_note, thread_side,
+        thread_status,
     },
 };
 use togle_session::{CliContinuation, PairedQueue, Provider, Quote, TerminalNeed};
@@ -34,6 +41,7 @@ const TOUCH: Density = Density::Touch;
 const ANSWERS: usize = 10;
 const UNSHARED: &str = "This session is no longer shared.";
 const UNAVAILABLE: &str = "Sending unavailable";
+const NOT_SAVED: &str = "No conversation was saved on this phone before the device went offline.";
 
 /// The computer that the agent works on.
 #[derive(Clone, Copy)]
@@ -51,6 +59,15 @@ impl<'a> Host<'a> {
             name: device.map_or("the computer", |(_, name)| name),
             server: agents.is_server(id),
         }
+    }
+
+    /// Why nothing goes out to it right now.
+    pub(super) fn silence(&self, contact: &Contact) -> Option<String> {
+        if contact.is_outdated() {
+            let help = UpdateHelp::of(device_channel());
+            return Some(help.text(self.server).to_owned());
+        }
+        contact.problem(self.name)
     }
 }
 
@@ -85,14 +102,27 @@ pub(super) struct ChatPane<'a> {
     pub dismissed: &'a [String],
     pub presses: Presses<'a>,
     pub contact: &'a Contact,
+    pub pictures: &'a Pictures,
+    /// The request whose app someone opened to sign in.
+    pub signing: Option<&'a str>,
     pub image: Option<Image<'a>>,
     /// This phone can keep a picture and none is being picked.
     pub can_attach: bool,
+    /// A reply can wait on this phone until the computer is back.
+    pub may_queue: bool,
+    /// Such a reply just went out.
+    pub went_out: bool,
+    /// Why a reply that waits here did not go away.
+    pub queue_problem: Option<&'a str>,
 }
 
 pub(super) enum Event {
     Act(DeviceAction),
     Send,
+    /// The draft waits on this phone for its computer.
+    Queue,
+    /// Take back a reply that waits on this phone.
+    Unqueue(String),
     Quote(Quote),
     Earlier,
     /// Send this message once more.
@@ -105,6 +135,11 @@ pub(super) enum Event {
     },
     Image(Compose),
     Terminal,
+    /// Someone signs in to an app that this request needs.
+    SignIn {
+        request: String,
+        page: String,
+    },
 }
 
 #[derive(Default)]
@@ -120,6 +155,8 @@ enum Foot<'a> {
     /// A picture is on its way, so its message cannot change.
     Upload,
     Question(TerminalNeed),
+    /// An app needs a sign-in on its own page.
+    SignIn,
     Reply,
     Unavailable,
     Saved(&'a str),
@@ -175,7 +212,7 @@ pub(in crate::phone) fn unread(
         shown.inner
     });
     dock.show(ui, |ui| {
-        if let Some(problem) = contact.problem(host.name) {
+        if let Some(problem) = host.silence(contact) {
             thread_foot(ui, side, |ui| {
                 let notice = ReplyNotice {
                     icon: Icon::host(host.server),
@@ -194,11 +231,10 @@ fn missing(ui: &mut Ui, contact: &Contact) -> bool {
     if contact.is_unshared() {
         return thread_note(ui, UNSHARED, None);
     }
-    if contact.is_offline() {
-        let text = "No conversation was saved on this phone before the device went offline.";
-        return thread_note(ui, text, None);
+    if contact.is_offline() || contact.is_outdated() {
+        return thread_note(ui, NOT_SAVED, None);
     }
-    if !contact.is_current() {
+    if !contact.is_reachable() {
         let text = "Could not load the conversation.";
         return thread_note(ui, text, Some("Try again"));
     }
@@ -255,8 +291,7 @@ impl<'a> ChatPane<'a> {
         let dock = ReplyDock::new(ui, page, estimate);
         let mut shown = Shown::default();
         let own = self.own();
-        let can_quote =
-            foot == Foot::Reply && self.contact.is_current() && self.chat.supports_quotes();
+        let can_quote = foot == Foot::Reply && self.chat.supports_quotes();
         let scope = scope(self.host.id, self.key, task);
         let thread = Thread::new(ui.ctx(), scope, !task, can_quote);
         let pressed = thread.show(ui, dock.transcript(), side, |ui, thread| {
@@ -300,7 +335,7 @@ impl<'a> ChatPane<'a> {
 
     /// What the agent asks for right now.
     fn requests(&self) -> &'a [DeviceRequest] {
-        if self.contact.is_current() {
+        if self.contact.is_reachable() {
             self.listed()
         } else {
             &[]
@@ -308,26 +343,57 @@ impl<'a> ChatPane<'a> {
     }
 
     fn mine(&self) -> bool {
-        self.row.is_some_and(|row| row.mine)
+        self.row.is_some_and(|row| row.mine && !row.elsewhere)
+    }
+
+    /// Someone runs this agent in a program of their own and answers it there.
+    fn elsewhere(&self) -> bool {
+        self.row.is_some_and(|row| row.elsewhere)
     }
 
     fn may_send(&self) -> bool {
         let row = || self.row.is_some_and(|row| row.can_send);
-        self.chat.can_send.unwrap_or_else(row)
+        self.chat.can_send.unwrap_or_else(row) && !self.elsewhere()
     }
 
     fn can_send(&self) -> bool {
-        self.contact.is_current() && self.may_send()
+        self.contact.is_reachable() && self.may_send()
+    }
+
+    /// The replies that wait on this phone for this conversation.
+    fn queued(&self) -> impl Iterator<Item = &'a OutgoingReply> {
+        let replies = self.outgoing.iter();
+        replies.filter(|reply| reply.queued && reply.belongs_to(self.host.id, self.key))
+    }
+
+    /// The next reply waits on this phone. That keeps the order, so it also
+    /// waits for the ones before it.
+    fn queues(&self) -> bool {
+        self.may_queue && (!self.can_send() || self.queued().any(OutgoingReply::waits))
+    }
+
+    /// The app that needs a sign-in now. Someone who may answer here can do
+    /// that on this phone.
+    fn sign_in(&self) -> Option<(&'a DeviceRequest, AppSignIn<'a>)> {
+        if !self.mine() || self.state() != "waiting" {
+            return None;
+        }
+        self.requests().iter().find_map(|request| {
+            let answered = self.presses.answer(&request.id).is_some();
+            let app = request.app_sign_in().filter(|_| !answered)?;
+            Some((request, app))
+        })
     }
 
     fn stop(&self) -> Option<bool> {
-        let can_stop = self.contact.is_current() && self.chat.can_stop(self.row);
+        let can_stop = self.contact.is_reachable() && self.chat.can_stop(self.row);
         can_stop.then(|| self.chat.stopping || self.presses.stopping())
     }
 
     /// Only the agent's own screen can answer this.
     fn asks(&self) -> Option<TerminalNeed> {
-        if !self.contact.is_current() {
+        // Nobody opens the window of another program from here.
+        if !self.contact.is_reachable() || self.elsewhere() {
             return None;
         }
         let mut requests = self.requests().iter();
@@ -346,7 +412,7 @@ impl<'a> ChatPane<'a> {
 
     /// `writing` keeps the box while its computer does not answer.
     fn foot(&self, writing: bool) -> Foot<'a> {
-        let current = self.contact.is_current();
+        let reachable = self.contact.is_reachable();
         if self.contact.is_unshared() {
             return Foot::Nothing;
         }
@@ -356,23 +422,34 @@ impl<'a> ChatPane<'a> {
         {
             return Foot::Upload;
         }
+        // An agent without a window asks on its own screen, so that opens first.
+        if let Some(offer) = self.offer() {
+            return Foot::Saved(&offer.conversation);
+        }
         if let Some(need) = self.asks() {
             return Foot::Question(need);
         }
-        if (current || writing) && self.may_send() {
+        if self.sign_in().is_some() {
+            return Foot::SignIn;
+        }
+        if self.may_queue || (reachable || writing) && self.may_send() {
             return Foot::Reply;
         }
-        if !current {
+        if !reachable {
             return Foot::Unavailable;
         }
-        let Some(row) = self.row else {
-            return Foot::Nothing;
-        };
-        match self.chat.continue_offer().filter(|_| row.is_saved()) {
-            Some(CliContinuation { conversation, .. }) => Foot::Saved(conversation),
-            None if row.mine => Foot::RepliesOff,
-            None => Foot::ReadOnly,
+        match self.row {
+            None => Foot::Nothing,
+            Some(_) if self.mine() => Foot::RepliesOff,
+            Some(_) => Foot::ReadOnly,
         }
+    }
+
+    /// Opens the conversation in Togle on its computer.
+    fn offer(&self) -> Option<&'a CliContinuation> {
+        let free = self.chat.background || self.row.is_some_and(DeviceTask::is_saved);
+        let offer = self.chat.continue_offer();
+        offer.filter(|_| free && self.contact.is_current())
     }
 
     fn rows(&self) -> impl Iterator<Item = &'a ChatLine> {
@@ -411,27 +488,63 @@ impl<'a> ChatPane<'a> {
         if let Some(notice) = &self.chat.history_notice {
             thread_status(ui, notice);
         }
+        let progress_words = self.chat.progress.as_deref();
+        let quiet = progress_words.is_none_or(|words| words.trim().is_empty());
+        let empty = self.rows().next().is_none();
+        let upgrade = self.row.and_then(DeviceTask::upgrade);
+        if let Some(upgrade) = &upgrade {
+            let host = self.host.name;
+            let text = format!(
+                "{upgrade} Open this session on your managing computer to update the agent on {host}. Your message hasn’t been resent."
+            );
+            thread_status(ui, &text);
+        }
+        let last = self.row.and_then(DeviceTask::line);
+        let last = last.filter(|_| upgrade.is_none() && quiet && empty);
+        let last = last.filter(|_| review.is_none() || !self.mine());
+        if let Some(last) = last {
+            thread_line(ui, last);
+        }
+        let opening = self.chat.opening().filter(|_| own.is_empty());
         let rows = self.rows().skip(usize::from(brief.is_some()));
-        let mut lines: Vec<_> = rows.filter_map(line).collect();
+        let rows = opening.into_iter().chain(rows);
+        let mut lines: Vec<_> = rows.filter_map(|row| self.line(row)).collect();
         lines.extend(own.iter().map(Own::line));
         lines.extend(self.answers());
         thread.lines(ui, &lines);
-        let said = brief.is_some() || !lines.is_empty();
+        let said = brief.is_some() || last.is_some() || !lines.is_empty();
         let progress = self.progress(!own.is_empty(), said).filter(|_| !done);
         if let Some((working, text)) = progress {
             thread.progress(ui, review.is_some(), working, text);
         }
+        self.waiting(ui, event);
         for request in self.requests() {
             ui.push_id(&request.id, |ui| self.request(ui, request, event));
         }
+        let setup = self.row.and_then(DeviceTask::setup);
+        if let Some(setup) = setup.filter(|_| self.contact.is_reachable()) {
+            let host = self.host.name;
+            let text = if setup == "model-provider" {
+                format!(
+                    "Run hermes model on {host} to connect a model provider, then send your request again."
+                )
+            } else {
+                format!(
+                    "Hermes could not build its terminal on {host}. Install Hermes with a prebuilt terminal, then start a new task."
+                )
+            };
+            thread_card(ui, "Agent setup needed", &text);
+        }
         self.queue(ui, event);
         let silent = !said
+            && setup.is_none()
             && progress.is_none()
-            && self.contact.is_current()
             && self.requests().is_empty()
             && self.chat.queue.is_none()
             && self.asks().is_none();
-        if silent {
+        if silent && (self.contact.is_offline() || self.contact.is_outdated()) {
+            thread_note(ui, NOT_SAVED, None);
+        } else if silent && self.contact.is_current() {
             let text = "This agent hasn’t shared messages from this session.";
             thread_note(ui, text, None);
         }
@@ -447,6 +560,7 @@ impl<'a> ChatPane<'a> {
             let sent = self.outgoing.iter();
             sent.filter(|reply| reply.belongs_to(self.host.id, self.key))
         };
+        // The card shows those that wait on this phone.
         let receipts = self.chat.receipts.as_deref().unwrap_or_default();
         let lost = receipts.iter().filter_map(|receipt| {
             let reached = match receipt.state {
@@ -467,7 +581,7 @@ impl<'a> ChatPane<'a> {
             })
         });
         let quotes = self.chat.supports_quotes();
-        let sent = sent().filter_map(|reply| {
+        let sent = sent().filter(|reply| !reply.queued).filter_map(|reply| {
             let receipt = receipts.iter().find(|receipt| receipt.id == reply.id);
             let reached = if self.presses.sends(&reply.id) {
                 Reached::Ticks(Ticks::Waiting)
@@ -516,7 +630,7 @@ impl<'a> ChatPane<'a> {
     /// What the agent does. `waits` says that a message from this phone is
     /// newer than its last answer.
     fn progress(&self, waits: bool, said: bool) -> Option<(bool, &'a str)> {
-        if !self.contact.is_current() {
+        if !self.contact.is_reachable() {
             return None;
         }
         let words = self.chat.progress.as_deref();
@@ -539,9 +653,19 @@ impl<'a> ChatPane<'a> {
 
     /// Something that this phone can answer in place of the agent's screen.
     fn request(&self, ui: &mut Ui, request: &DeviceRequest, event: &mut Option<Event>) {
+        if self
+            .sign_in()
+            .is_some_and(|(asks, _)| asks.id == request.id)
+        {
+            // It stands at the foot of the page.
+            return;
+        }
         let host = self.host.name;
         let problem = self.presses.trouble(Some(&request.id));
-        if let DevicePrompt::Question { question, choices } = &request.prompt {
+        if let DevicePrompt::Question {
+            question, choices, ..
+        } = &request.prompt
+        {
             let answers = &choices[..choices.len().min(ANSWERS)];
             let blank = question.trim().is_empty() && answers.is_empty();
             // An answer stands with the messages.
@@ -588,6 +712,25 @@ impl<'a> ChatPane<'a> {
                 approval: review.approval.to_owned(),
                 allow,
             }));
+        }
+    }
+
+    /// The replies that wait on this phone, and the word that they went out.
+    fn waiting(&self, ui: &mut Ui, event: &mut Option<Event>) {
+        let replies: Vec<_> = self.queued().collect();
+        if !replies.is_empty() {
+            let cards = replies.iter().map(|reply| {
+                let sends = self.presses.sends(&reply.id);
+                queued_card(reply, self.host.name, sends)
+            });
+            ui.add_space(10.);
+            let pressed = queued_replies(ui, &cards.collect::<Vec<_>>(), self.queue_problem);
+            if let Some(reply) = pressed.and_then(|index| replies.get(index)) {
+                *event = Some(Event::Unqueue(reply.id.clone()));
+            }
+        } else if self.went_out {
+            let text = format!("Queued reply sent to {}.", self.host.name);
+            thread_status(ui, &text);
         }
     }
 
@@ -679,18 +822,22 @@ impl<'a> ChatPane<'a> {
         }
         let quoted = draft.quote.is_some();
         let words = !draft.text.trim().is_empty();
-        let full = self.chat.queue.as_ref().is_some_and(PairedQueue::is_full);
-        let ready = self.can_send()
-            && !full
-            && !self.presses.attaches()
-            && (!quoted || quotes && words)
-            && (self.image.is_none() || self.chat.native_image_upload);
+        let queues = self.queues();
+        let full = !queues && self.chat.queue.as_ref().is_some_and(PairedQueue::is_full);
+        let takes = if queues {
+            // Only words wait on this phone.
+            self.image.is_none()
+        } else {
+            self.can_send() && !full && (self.image.is_none() || self.chat.native_image_upload)
+        };
+        let ready = takes && !self.presses.attaches() && (!quoted || quotes && words);
+        let attaches = self.can_attach && self.can_send() && !queues;
         let reply = ReplyBox {
             agent: self.agent,
-            can_attach: self.can_attach && self.can_send() && self.chat.native_image_upload,
+            can_attach: attaches && self.chat.native_image_upload,
             attached: self.image.is_some(),
             can_send: ready,
-            waits: self.chat.holds || self.state() == "waiting",
+            waits: queues || self.chat.holds || self.state() == "waiting",
             turn: self.stop().map(|stopping| Turn {
                 stopping,
                 interrupts: false,
@@ -707,6 +854,7 @@ impl<'a> ChatPane<'a> {
         shown.edited |= output.changed;
         match output.action {
             Some(MessageAction::Attach) => shown.event = Some(Event::Image(Compose::Pick)),
+            Some(MessageAction::Send) if queues => shown.event = Some(Event::Queue),
             Some(MessageAction::Send) => shown.event = Some(Event::Send),
             Some(MessageAction::Stop) => shown.event = Some(Event::Act(DeviceAction::Stop)),
             _ => {}
@@ -715,8 +863,11 @@ impl<'a> ChatPane<'a> {
             Words::Problem.show(ui, TOUCH, problem);
         }
         let host = self.host.name;
-        let note = if let Some(problem) = self.contact.problem(host) {
-            problem
+        let silence = self.host.silence(self.contact).filter(|_| !queues);
+        let note = if let Some(silence) = silence {
+            silence
+        } else if queues && self.image.is_some() {
+            "Remove the image to queue this reply.".to_owned()
         } else if quoted && !quotes {
             format!("Update Togle on {host} or remove the quote to send.")
         } else if full {
@@ -742,11 +893,18 @@ impl<'a> ChatPane<'a> {
         let (icon, title, detail) = match foot {
             Foot::Nothing | Foot::Upload | Foot::Reply => return,
             Foot::Question(need) => return self.question(ui, *need, review, event),
+            Foot::SignIn => return self.asks_for_sign_in(ui, review.is_some(), event),
             Foot::Saved(_) => {
+                let waits = self.state() == "waiting";
+                let background = self.chat.background.then_some(match waits {
+                    true => Background::Waits,
+                    false => Background::Runs,
+                });
                 let host = ChatHost {
                     name,
                     server,
                     codex,
+                    background,
                 };
                 let reopen = if self.presses.opening() {
                     Reopen::Running
@@ -754,7 +912,7 @@ impl<'a> ChatPane<'a> {
                     Reopen::Offered
                 };
                 let pressed = continue_session(ui, TOUCH, Some(host), reopen, trouble);
-                if let Some(offer) = self.chat.continue_offer().filter(|_| pressed) {
+                if let Some(offer) = self.offer().filter(|_| pressed) {
                     *event = Some(Event::Act(DeviceAction::Continue(offer.clone())));
                 }
                 return;
@@ -762,18 +920,17 @@ impl<'a> ChatPane<'a> {
             Foot::Unavailable => (
                 Icon::host(server),
                 UNAVAILABLE,
-                self.contact.problem(name).unwrap_or_default(),
+                self.host.silence(self.contact).unwrap_or_default(),
             ),
             Foot::ReadOnly => {
-                let elsewhere = self.row.is_some_and(|row| row.elsewhere);
                 let detail = match self.state() {
-                    _ if elsewhere => {
+                    _ if self.elsewhere() => {
                         format!("It runs in its own window on {name}, where it is answered.")
                     }
                     "working" | "waiting" => {
                         format!("This session is still open on {name}. Reply there.")
                     }
-                    "stopped" if server && codex => format!(
+                    state if server && codex && rests(state) => format!(
                         "On the managing computer, check this phone’s Chat and Terminal access to {name} and the Codex sign-in."
                     ),
                     _ => format!(
@@ -805,6 +962,73 @@ impl<'a> ChatPane<'a> {
                 Words::Problem.show(ui, TOUCH, trouble);
             }
         });
+    }
+
+    fn asks_for_sign_in(&self, ui: &mut Ui, review: bool, event: &mut Option<Event>) {
+        let Some((request, app)) = self.sign_in() else {
+            return;
+        };
+        let yolo = self.row.and_then(|row| row.yolo);
+        let ask = SignInRequest {
+            app: &app.name,
+            opened: self.signing == Some(request.id.as_str()),
+            yolo: !review && yolo.is_some_and(|yolo| yolo.enabled),
+            answers: AppSignIn::ANSWERS,
+            busy: false,
+            problem: self.presses.trouble(Some(&request.id)),
+        };
+        let request = request.id.clone();
+        *event = Some(match ask.show(ui) {
+            Some(SignIn::Open) => Event::SignIn {
+                request,
+                page: app.page.to_owned(),
+            },
+            Some(SignIn::Answer(index)) => Event::Act(DeviceAction::Choice { request, index }),
+            None => return,
+        });
+    }
+
+    /// A line that its computer shares.
+    fn line<'t>(&self, row: &'t ChatLine) -> Option<Line<'t>> {
+        let key = row.cursor.as_deref().unwrap_or_default();
+        let text = row.text.as_str();
+        let blank = text.trim().is_empty();
+        match row.kind.as_str() {
+            "you" if !blank || !row.attachments.is_empty() => {
+                let pictures = row.attachments.iter().map(|picture| Picture {
+                    name: if picture.name.trim().is_empty() {
+                        "Image"
+                    } else {
+                        &picture.name
+                    },
+                    id: picture.picture.as_deref(),
+                    loaded: picture
+                        .picture
+                        .as_deref()
+                        .and_then(|id| self.pictures.get(id)),
+                });
+                Some(Line::You(Yours {
+                    key,
+                    text,
+                    at: row.meta.at,
+                    reached: if row.queued {
+                        Reached::Queued
+                    } else {
+                        Reached::Ticks(row.meta.into())
+                    },
+                    pictures: pictures.collect(),
+                    again: false,
+                }))
+            }
+            "agent" if !blank || !row.meta.steps.is_empty() => Some(Line::Agent(Reply {
+                key,
+                text,
+                at: row.meta.at,
+                steps: row.meta.steps,
+            })),
+            "work" if !blank => Some(Line::Work { key, text }),
+            _ => None,
+        }
     }
 
     fn question(
@@ -860,45 +1084,6 @@ impl<'a> Own<'a> {
             pictures: Vec::new(),
             again: self.again,
         })
-    }
-}
-
-/// A line that its computer shares.
-fn line(row: &ChatLine) -> Option<Line<'_>> {
-    let key = row.cursor.as_deref().unwrap_or_default();
-    let text = row.text.as_str();
-    let blank = text.trim().is_empty();
-    match row.kind.as_str() {
-        "you" if !blank || !row.attachments.is_empty() => {
-            let pictures = row.attachments.iter().map(|picture| Picture {
-                name: if picture.name.trim().is_empty() {
-                    "Image"
-                } else {
-                    &picture.name
-                },
-                id: picture.picture.as_deref(),
-            });
-            Some(Line::You(Yours {
-                key,
-                text,
-                at: row.meta.at,
-                reached: if row.queued {
-                    Reached::Queued
-                } else {
-                    Reached::Ticks(row.meta.into())
-                },
-                pictures: pictures.collect(),
-                again: false,
-            }))
-        }
-        "agent" if !blank || !row.meta.steps.is_empty() => Some(Line::Agent(Reply {
-            key,
-            text,
-            at: row.meta.at,
-            steps: row.meta.steps,
-        })),
-        "work" if !blank => Some(Line::Work { key, text }),
-        _ => None,
     }
 }
 

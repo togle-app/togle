@@ -7,6 +7,8 @@ mod pasted;
 mod words;
 
 use super::Density;
+#[cfg_attr(not(feature = "window"), allow(unused_imports))]
+pub(crate) use blocks::section_colors;
 use egui::{
     Ui,
     cache::{ComputerMut, FrameCache},
@@ -14,7 +16,7 @@ use egui::{
 };
 use parse::Document;
 use std::sync::Arc;
-use togle_session::Quote;
+use togle_session::{Quote, calls::notes::SectionKind};
 use words::Chip;
 
 /// Text larger than this is shown as it is.
@@ -34,21 +36,30 @@ pub(crate) enum Prose {
     Panel,
     /// Every conversation on the phone.
     Phone,
+    /// The brief or the recap of a meeting.
+    Brief,
+    /// An answer about a meeting.
+    Talk,
+    /// The first words of a call's notes.
+    Lead,
+    /// One section of a call's notes. Its marks have the color of its kind.
+    Section(SectionKind),
 }
 
 impl Prose {
     const fn density(self) -> Density {
         match self {
-            Self::Chat | Self::Review | Self::Compact | Self::Panel => Density::Desktop,
             Self::Phone => Density::Touch,
+            _ => Density::Desktop,
         }
     }
 
     const fn size(self) -> f32 {
         match self {
-            Self::Panel => 13.,
-            Self::Chat | Self::Compact | Self::Phone => 14.,
+            Self::Panel | Self::Section(_) => 13.,
+            Self::Chat | Self::Compact | Self::Phone | Self::Talk | Self::Lead => 14.,
             Self::Review => 14.6,
+            Self::Brief => 15.,
         }
     }
 
@@ -57,8 +68,11 @@ impl Prose {
             Self::Chat => 21.7,
             Self::Review => 23.,
             Self::Compact => 22.1,
-            Self::Panel => 20.15,
+            Self::Panel | Self::Section(_) => 20.15,
             Self::Phone => 22.,
+            Self::Brief => 23.7,
+            Self::Talk => 21.,
+            Self::Lead => 22.4,
         }
     }
 
@@ -70,23 +84,30 @@ impl Prose {
     /// The size of a word of code.
     const fn code(self) -> f32 {
         match self {
-            Self::Chat | Self::Review | Self::Compact | Self::Panel => 12.,
             Self::Phone => 13.,
+            _ => 12.,
         }
     }
 
     const fn chip(self) -> Chip {
         match self {
-            Self::Chat | Self::Review | Self::Compact => Chip::Snug {
-                inset: vec2(5., 1.),
-                radius: 5,
-            },
-            Self::Panel => Chip::Snug {
+            Self::Chat | Self::Review | Self::Compact | Self::Brief | Self::Talk | Self::Lead => {
+                Chip::Snug {
+                    inset: vec2(5., 1.),
+                    radius: 5,
+                }
+            }
+            Self::Panel | Self::Section(_) => Chip::Snug {
                 inset: vec2(3., 0.),
                 radius: 3,
             },
             Self::Phone => Chip::Line,
         }
+    }
+
+    /// The notes of a call cite its transcript. Those times lead there.
+    const fn cites(self) -> bool {
+        matches!(self, Self::Lead | Self::Section(_))
     }
 }
 
@@ -97,6 +118,30 @@ impl ComputerMut<&str, Arc<Document>> for Parse {
     fn compute(&mut self, text: &str) -> Arc<Document> {
         Arc::new(Document::parse(text))
     }
+}
+
+#[derive(Default)]
+struct ParseNotes;
+
+impl ComputerMut<&str, Arc<Document>> for ParseNotes {
+    fn compute(&mut self, text: &str) -> Arc<Document> {
+        Arc::new(Document::notes(text))
+    }
+}
+
+fn notes(ui: &Ui, text: &str) -> Arc<Document> {
+    ui.memory_mut(|memory| {
+        memory
+            .caches
+            .cache::<FrameCache<Arc<Document>, ParseNotes>>()
+            .get(text)
+    })
+}
+
+/// The moment of the call, in seconds, that someone pressed in the notes above.
+#[cfg_attr(not(feature = "window"), allow(dead_code))]
+pub(crate) fn cited(ui: &Ui) -> Option<i64> {
+    ui.data_mut(|data| data.remove_temp::<i64>(words::cited_id()))
 }
 
 fn document(ui: &Ui, text: &str) -> Arc<Document> {
@@ -129,7 +174,13 @@ pub(crate) fn show(ui: &mut Ui, prose: Prose, text: &str) {
     if text.is_empty() {
         return;
     }
-    let document = (text.len() <= LIMIT).then(|| document(ui, text));
+    let document = (text.len() <= LIMIT).then(|| {
+        if prose.cites() {
+            notes(ui, text)
+        } else {
+            document(ui, text)
+        }
+    });
     match document {
         Some(document) if !document.blocks.is_empty() => {
             // Labels, tables and code blocks each set their own spacing.

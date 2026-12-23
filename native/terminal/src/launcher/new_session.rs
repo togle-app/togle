@@ -1,11 +1,14 @@
 //! A local session opens a program directly in a PTY. Remote choices hand
 //! off to the shared phone/desktop setup form on the selected host.
-use super::{Action, Launcher, PathBuf, Provider};
+use super::{Action, Launcher, PathBuf, Provider, install_lines};
 use crate::devices::PairedSelection;
 use eframe::egui::{self, Button, RichText, Ui};
 use togle_native_terminal::{
     theme::{display, palette, semibold},
-    ui::{Density, Icon},
+    ui::{
+        AgentMark, Density, Icon, agent_button,
+        page::{SmallStyle, Words, small_button},
+    },
 };
 
 fn heading(ui: &mut Ui, title: &str) {
@@ -109,7 +112,48 @@ impl Launcher {
             }
         });
         self.agent_picker(ui);
+        let nothing = self
+            .setup
+            .agents
+            .iter()
+            .all(|agent| agent.executable.is_none())
+            && !self.directory.programs.iter().any(|agent| agent.installed);
+        if nothing && self.provider.is_none() && self.terminal_agent.is_none() {
+            install_lines::show(ui, self.setup.agents.iter().map(|agent| agent.provider));
+        }
+        if self.terminal_agent.is_some() {
+            return self.terminal_agent(ui, &folder);
+        }
         self.agent_profile(ui, &folder)
+    }
+
+    /// An agent without a Chat has one way to start and no profiles.
+    fn terminal_agent(&mut self, ui: &mut Ui, folder: &std::path::Path) -> Option<Action> {
+        let id = self.terminal_agent.as_deref()?;
+        let Some(agent) = self.directory.program(id) else {
+            self.terminal_agent = None;
+            return None;
+        };
+        let desk = Density::Desktop;
+        let name = &agent.name;
+        ui.add_space(4.);
+        Words::Note.show(
+            ui,
+            desk,
+            format!("{name} runs in a terminal of its own. It asks there, and you answer there."),
+        );
+        Words::Small.show(ui, desk, format!("Starts with: {}", agent.command));
+        if !agent.installed {
+            let program = agent.command.split_whitespace().next().unwrap_or_default();
+            let line = format!("{name} is not on this computer: {program} was not found.");
+            Words::Problem.show(ui, desk, line);
+        }
+        let ready = folder.is_absolute() && agent.installed;
+        open_button(ui, "Open in Terminal", ready).then(|| Action::StartAgentProgram {
+            id: agent.id.clone(),
+            folder: folder.to_owned(),
+            task: String::new(),
+        })
     }
 
     // Plain programs, sign-in prompts and diagnostic shells never acquire
@@ -211,6 +255,7 @@ impl Launcher {
                 .clicked()
                 {
                     self.provider = Some(provider);
+                    self.terminal_agent = None;
                     self.profile = self
                         .setup
                         .profiles
@@ -221,7 +266,40 @@ impl Launcher {
                     self.error = None;
                 }
             }
+            for agent in &self.directory.programs {
+                let chosen = self.terminal_agent.as_deref() == Some(&agent.id);
+                let label = if agent.installed {
+                    agent.name.clone()
+                } else {
+                    format!("{} · Not found", agent.name)
+                };
+                let mark = AgentMark::of(&agent.id, &agent.name);
+                let button = agent_button(ui, Density::Desktop, mark, chosen, &label);
+                let button = if agent.description.is_empty() {
+                    button
+                } else {
+                    button.on_hover_text(&agent.description)
+                };
+                if button.clicked() {
+                    self.terminal_agent = Some(agent.id.clone());
+                    self.provider = None;
+                    self.edit = None;
+                    self.error = None;
+                }
+            }
         });
+        if self.client.supports_agent_directory()
+            && small_button(
+                ui,
+                Density::Desktop,
+                "Add another agent",
+                SmallStyle::Quiet,
+                true,
+            )
+            .clicked()
+        {
+            self.add_agent();
+        }
     }
 
     fn other_program(&mut self, ui: &mut Ui, folder: &std::path::Path) -> Option<Action> {
@@ -276,21 +354,7 @@ impl Launcher {
                 "Install {} on this computer, then refresh.",
                 provider.label()
             ));
-            let (label, url) = match provider {
-                Provider::Codex => (
-                    "Codex installation",
-                    "https://developers.openai.com/codex/cli/",
-                ),
-                Provider::Claude => (
-                    "Claude Code installation",
-                    "https://code.claude.com/docs/en/setup",
-                ),
-                Provider::Hermes => (
-                    "Hermes installation",
-                    "https://hermes-agent.nousresearch.com/docs/getting-started/quickstart",
-                ),
-            };
-            ui.hyperlink_to(label, url);
+            install_lines::install_line(ui, provider);
             return None;
         }
         heading(ui, "Profile");

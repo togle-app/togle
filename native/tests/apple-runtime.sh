@@ -35,6 +35,7 @@ case "$platform" in
         export HOME="$runtime/home"
         export TOGLE_NATIVE_DEV_DATA="$runtime/workspace"
         export TOGLE_NATIVE_DEV_SOCKET="$runtime/host.sock"
+        export TOGLE_NATIVE_FIND_AGENTS=0 TOGLE_NATIVE_SHARE_ALL=0
         mkdir "$HOME"
         session=
         client_pid=

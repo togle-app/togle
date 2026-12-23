@@ -2,6 +2,7 @@
 //! and assigning an existing task all use their own unchanged paths.
 #[cfg(feature = "reach-setup")]
 pub(super) mod paired;
+mod start;
 use super::Host;
 use anyhow::{Context, Result, ensure};
 use std::path::PathBuf;
@@ -37,6 +38,12 @@ impl Host {
             .link_new_task(row, title)
             .map(Reply::Task)
             .unwrap_or(Reply::Queued))
+    }
+
+    /// Gives a new agent and its task the first words of its message as their name.
+    #[cfg(feature = "geni-api")]
+    pub(super) fn name_new_task(&mut self, row: togle_session::Session, words: &str) {
+        let _ = self.link_new_task(row, task_title(words));
     }
 
     fn new_task_master(&self, session: u64, pid: u32) -> Result<togle_session::Session> {

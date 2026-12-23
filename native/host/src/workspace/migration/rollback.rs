@@ -88,7 +88,7 @@ impl Workspace {
         })
     }
 
-    pub(super) fn checklist_ids(&self) -> Result<BTreeMap<u64, String>> {
+    pub(in crate::workspace) fn checklist_ids(&self) -> Result<BTreeMap<u64, String>> {
         let path = self.path.with_file_name(CHECKLIST_IDS);
         let mut ids = self.records.checklist_ids.clone();
         match File::open(path) {
@@ -129,7 +129,11 @@ impl Workspace {
         Ok(())
     }
 
-    fn write_checklist_ids(&self, ids: &BTreeMap<u64, String>, replace: bool) -> Result<()> {
+    pub(in crate::workspace) fn write_checklist_ids(
+        &self,
+        ids: &BTreeMap<u64, String>,
+        replace: bool,
+    ) -> Result<()> {
         let workspace = self
             .path
             .parent()
@@ -428,7 +432,7 @@ fn checklist_task_key(ids: &BTreeMap<u64, String>, task: u64) -> u64 {
         .unwrap_or(task)
 }
 
-fn lower_hex(byte: u8) -> bool {
+pub(in crate::workspace) fn lower_hex(byte: u8) -> bool {
     byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
 }
 
@@ -446,7 +450,10 @@ fn validate_checklist_ids(ids: &BTreeMap<u64, String>) -> Result<()> {
     Ok(())
 }
 
-fn checklist_id(ids: &mut BTreeMap<u64, String>, task: u64) -> Result<String> {
+pub(in crate::workspace) fn checklist_id(
+    ids: &mut BTreeMap<u64, String>,
+    task: u64,
+) -> Result<String> {
     if let Some(id) = ids.get(&task) {
         return Ok(id.clone());
     }
@@ -459,7 +466,7 @@ fn checklist_id(ids: &mut BTreeMap<u64, String>, task: u64) -> Result<String> {
     Ok(id)
 }
 
-fn new_checklist_id() -> Result<String> {
+pub(in crate::workspace) fn new_checklist_id() -> Result<String> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|error| {
         anyhow::anyhow!("Could not assign an ID to the recovered task: {error}")

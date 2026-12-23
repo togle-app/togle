@@ -6,7 +6,7 @@ use crate::ui::{
     assistant::Conversation,
     glyph::Glyph,
     page::{
-        self, ButtonStyle, Card, Field, Item, Page, SmallStyle, Words, actions, button,
+        self, ButtonStyle, Card, Field, Item, Page, SmallStyle, Tip, Words, actions, button,
         small_button,
     },
 };
@@ -21,6 +21,8 @@ pub struct SettingsHost<'a> {
     pub model: Option<&'a str>,
     pub state: &'a str,
     pub links: &'a [SettingsLink],
+    /// What a person should know about Geni's saved files there.
+    pub notice: Option<&'a str>,
 }
 
 /// A page that a row of the settings leads to.
@@ -116,6 +118,9 @@ impl AssistantSettings {
         messages: &mut Conversation,
     ) -> Option<Chosen> {
         page::heading(ui, density, "Geni settings", None);
+        if let Some(notice) = host.notice {
+            Tip::Warning.show(ui, density, notice);
+        }
         if let Some(problem) = &self.problem {
             Words::Problem.show(ui, density, problem);
         }

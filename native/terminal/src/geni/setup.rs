@@ -1,15 +1,29 @@
 //! The selected Geni always stays local to this desktop. A separate,
 //! scoped service ticket addresses one paired host and one review.
 mod enrollment;
+mod servers;
 mod sharing;
 mod transport;
+mod watcher;
 use super::{Action, Client, Density, Geni, Reply, assistant};
 use crate::devices::PairedSessions;
 use assistant::setup::{Host, Query};
 use eframe::egui;
 pub(super) use enrollment::Enrollment;
-use togle_native_terminal::ui::page::Page;
+pub(super) use servers::Servers;
+use togle_native_terminal::{
+    theme::{palette, semibold},
+    ui::{page::Page, paragraph},
+};
 use togle_session::group_reports::{Request, Response};
+
+const DESKTOP: Density = Density::Desktop;
+
+/// Says that the server or this computer took a change.
+fn confirmed(ui: &mut egui::Ui, text: &str) {
+    let ok = palette(ui.visuals()).ok;
+    paragraph(ui, text, semibold(13.), ok, 19.);
+}
 
 impl Geni {
     pub(super) fn poll_setup(&mut self, client: &mut Client) {
@@ -38,13 +52,10 @@ impl Geni {
         folder: &str,
         connected: bool,
     ) {
-        if self.service_setup.guide_open()
-            && connected
-            && let Some(target) = transport::Target::configured()
-        {
+        if self.service_setup.guide_open() && connected && self.servers.launcher().is_some() {
             let waiting = self.enrollment.pending();
             let page = Page {
-                density: Density::Desktop,
+                density: DESKTOP,
                 id: ui.id().with("vps-setup"),
                 back: if self.service_setup.standalone_guide() {
                     "Back to Ask Geni"
@@ -54,7 +65,8 @@ impl Geni {
                 locked: waiting,
                 busy: waiting,
             };
-            let (back, left) = page.show(ui, |ui| self.enrollment.show(ui, client, target));
+            let (enrollment, servers) = (&mut self.enrollment, &mut self.servers);
+            let (back, left) = page.show(ui, |ui| enrollment.show(ui, client, servers));
             if left || back && self.enrollment.may_leave() {
                 self.enrollment.clear();
                 self.service_setup.go_back();
@@ -72,13 +84,10 @@ impl Geni {
             }));
         }
         self.service_setup.roster(hosts);
-        let Some(query) = self.service_setup.show(
-            ui,
-            Density::Desktop,
-            "",
-            connected,
-            self.setup_ticket.is_none(),
-        ) else {
+        let Some(query) =
+            self.service_setup
+                .show(ui, DESKTOP, "", connected, self.setup_ticket.is_none())
+        else {
             return;
         };
         self.start_setup(client, query);

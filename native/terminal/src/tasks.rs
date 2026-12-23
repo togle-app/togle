@@ -364,12 +364,6 @@ impl TaskPanel {
         self.suggestions.take_meeting()
     }
 
-    pub fn cancel_dictation(&mut self, client: &mut Client) {
-        if let Some((id, chat)) = &mut self.chat {
-            chat.cancel_dictation(client, *id);
-        }
-    }
-
     pub(crate) fn linked_to(&self, session: u64) -> Vec<(u64, String)> {
         let mut tasks: Vec<_> = self
             .tasks
@@ -407,7 +401,6 @@ impl TaskPanel {
             }
         }
         if self.tab == TaskTab::Scheduled {
-            self.cancel_dictation(client);
             return egui::CentralPanel::default()
                 .show(ctx, |ui| {
                     self.jobs
@@ -419,7 +412,6 @@ impl TaskPanel {
                 .map(AgentTarget::Scheduled);
         }
         if self.tab == TaskTab::Suggested {
-            self.cancel_dictation(client);
             self.show_suggested(ctx, client);
             return None;
         }
@@ -511,18 +503,16 @@ impl TaskPanel {
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             if self.tab != TaskTab::All {
-                self.cancel_dictation(client);
                 ctx.request_repaint();
                 return;
             }
             if !reads {
                 ui.reset_style();
-                self.cancel_dictation(client);
                 command = self.feed(ui, sessions);
                 return;
             }
             if self.selected_shared.is_some() {
-                self.close_chat(client);
+                self.close_chat();
             }
             if let Some((host, id)) = &self.selected_shared
                 && let Some(task) = self
@@ -611,7 +601,6 @@ impl TaskPanel {
                 match bar.show(ui) {
                     Some(ToolbarEvent::Back) => {
                         self.review_on_narrow = false;
-                        self.cancel_dictation(client);
                         ctx.request_repaint();
                         return;
                     }
@@ -624,7 +613,7 @@ impl TaskPanel {
                     }
                     Some(turn) => {
                         if let Some(target) = pager.and_then(|pager| pager.target(turn)) {
-                            self.close_chat(client);
+                            self.close_chat();
                             self.select_target(target);
                         }
                         ctx.request_repaint();
@@ -641,7 +630,7 @@ impl TaskPanel {
                 };
                 command = self.review(ui, task, client, view).or(command.take());
             } else {
-                self.close_chat(client);
+                self.close_chat();
                 self.empty_review(ui);
             }
         });
@@ -1128,7 +1117,7 @@ impl TaskPanel {
             .selected_session
             .and_then(|id| linked_agent(id, sessions));
         if self.chat.as_ref().map(|(id, _)| *id) != session.map(|session| session.id) {
-            self.close_chat(client);
+            self.close_chat();
             self.chat = session.map(|session| {
                 let mut chat = crate::chat::ChatPanel::new(session.terminal_history());
                 if let Some(input) = self.chat_input.remove(&session.id) {
@@ -1170,7 +1159,6 @@ impl TaskPanel {
         let (command, renames) = (pane.command, pane.renames);
         self.chat = active;
         if renames {
-            self.cancel_dictation(client);
             self.draft = Some(task);
             self.error = None;
         }
@@ -1260,12 +1248,11 @@ impl TaskPanel {
             .is_none_or(|saved| draft.title != saved.title || draft.notes != saved.notes)
     }
 
-    fn close_chat(&mut self, client: &mut Client) {
-        if let Some((id, mut chat)) = self.chat.take() {
-            chat.cancel_dictation(client, id);
-            if let Some(input) = chat.take_unfinished_input() {
-                self.chat_input.insert(id, input);
-            }
+    fn close_chat(&mut self) {
+        if let Some((id, chat)) = self.chat.take()
+            && let Some(input) = chat.take_unfinished_input()
+        {
+            self.chat_input.insert(id, input);
         }
     }
 
@@ -1892,6 +1879,7 @@ mod tests {
             label: None,
             sign_in: false,
             waiting: 1,
+            commands_running: false,
             new_turn: None,
             working: true,
             background_job: None,
@@ -1901,6 +1889,7 @@ mod tests {
             updated_at: 0,
             imported: None,
             outside: None,
+            program: None,
         };
         let sessions = &[session];
         let (important, resolved) = task_groups(&panel.tasks, sessions, TaskScope::default());

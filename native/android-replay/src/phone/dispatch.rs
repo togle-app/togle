@@ -1,8 +1,8 @@
 //! Coordinate the single in-flight device request and its foreground session.
 use super::connection::{connect_device_by, execute, reconnect_device, remote_operation};
 use super::{
-    Connection, Operation, Phone, Project, ProjectPage, ResumeView, Update, Vault, geni, inbox,
-    onboarding,
+    Connection, Operation, Phone, Project, ProjectPage, ResumeView, Update, Vault,
+    chat::is_offline, device_channel, geni, inbox, onboarding,
 };
 use anyhow::anyhow;
 use eframe::egui;
@@ -10,15 +10,23 @@ use std::{
     sync::mpsc::{TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
-use togle_native_reach::{DeviceTasks, PictureSubmission};
-use togle_native_terminal::agent_setup::{AgentSetup, DeviceAgentResult};
+use togle_native_reach::{DeviceTasks, DeviceUpdateRequired, PictureSubmission};
+use togle_native_terminal::{
+    agent_setup::{AgentSetup, DeviceAgentResult},
+    ui::roster::UpdateHelp,
+};
 use togle_session::DeviceMeetingResult;
+
+/// A device joined or left the group, or its rights changed. This phone has
+/// the new list already.
+const REGROUPED: &str = "The group membership changed. Refresh your devices.";
 
 impl Phone {
     pub(super) fn run(&mut self, operation: Operation) {
         if self.pending.is_some() {
             return;
         }
+        let asked = operation.target().map(str::to_owned);
         let service_request = match &operation {
             Operation::Project(host, _)
             | Operation::Inbox(host, _)
@@ -35,7 +43,16 @@ impl Phone {
         let chat_request = match &operation {
             Operation::Chat(host, task)
             | Operation::EarlierChat(host, task, _)
-            | Operation::Act(host, task, ..) => Some((host.clone(), task.clone())),
+            | Operation::Act(host, task, ..)
+            | Operation::Resume(
+                host,
+                ResumeView::Chat(task)
+                | ResumeView::Terminal {
+                    task,
+                    return_to_chat: true,
+                    ..
+                },
+            ) => Some((host.clone(), task.clone())),
             Operation::Picture(request) => Some((request.host.clone(), request.task.clone())),
             Operation::SendPicture(request) => {
                 let attempt = &request.attempt;
@@ -63,7 +80,9 @@ impl Phone {
         let checking_agent_setup = matches!(&operation, Operation::Agent(..));
         let signing_out = matches!(&operation, Operation::SignOut);
         let (tx, rx) = sync_channel(1);
-        let related = self.terminal.as_ref().filter(|terminal| {
+        let resumes = matches!(&operation, Operation::Resume(..));
+        let related = self.terminal.as_ref().filter(|_| !resumes);
+        let related = related.filter(|terminal| {
             let chat = chat_request.as_ref();
             chat.is_some_and(|(host, task)| terminal.matches(host, task))
         });
@@ -71,6 +90,7 @@ impl Phone {
             match terminal.query(operation, tx.clone()) {
                 None => {
                     self.pending = Some(rx);
+                    self.asked = asked;
                     self.pairing = pairing;
                     self.view_request = view_request;
                     self.chat_request = chat_request;
@@ -101,6 +121,7 @@ impl Phone {
                         | Operation::GeniPage(..)
                         | Operation::Sessions(..)
                         | Operation::Chat(..)
+                        | Operation::Act(..)
                         | Operation::Invite(..)
                 )
         });
@@ -187,6 +208,7 @@ impl Phone {
         if worker.is_ok() {
             self.services.request = service_request;
             self.pending = Some(rx);
+            self.asked = asked;
             if let Some(request) = first_use {
                 self.onboarding.started(request);
             }
@@ -325,6 +347,7 @@ impl Phone {
             }
         }
         self.onboarding.finished(result.is_err());
+        let asked = self.asked.take();
         let service_request = self.services.request.take();
         let view_request = self.view_request.take();
         let chat_request = self.chat_request.take();
@@ -351,70 +374,70 @@ impl Phone {
                     };
                     self.apply_picture_submission(attempt, outcome);
                 }
+                self.pictures.give_way();
                 if let Some((host, _)) = &chat_request {
                     let unsent = self.outbox.lost(host);
                     self.unsent(unsent);
                 }
+                let regrouped = error.to_string() == REGROUPED;
+                let outdated = error.is::<DeviceUpdateRequired>();
+                if let Some(host) = &asked
+                    && (outdated || is_offline(&error) && !checking_agent_setup)
+                {
+                    self.device_lost(host, outdated);
+                }
                 if self.resume_view.is_some() {
                     return;
                 }
-                if let Some((host, task)) = &chat_request
-                    && !error.is::<togle_native_reach::DeviceUpdateRequired>()
-                {
+                if regrouped {
+                    self.agents.fail_read();
+                    self.refresh_group();
+                    return;
+                }
+                if let Some((host, task)) = &chat_request {
                     if self.contact.is_with(host, task) {
                         self.history.failed();
                         self.contact.failed(&error);
                     } else if !background {
-                        self.error = Some(error.to_string());
+                        self.error = Some(self.device_problem(host, &error));
                     }
                     return;
                 }
                 if let Some(host) = service_request {
                     self.inbox.cancel_pending();
-                    self.agents.unavailable(&host);
+                    self.device_lost(&host, outdated);
                     self.services.feed.failed(&host, Instant::now());
-                    if self.active.as_ref() == Some(&host) {
-                        self.agent_setup_allowed = false;
-                        self.tasks.clear();
-                    }
                     if !background {
                         self.error=Some("Could not confirm the action. Check the original host before trying again.".into());
                     }
                     return;
                 }
-                if let Some(host) = self.agents.fail_read() {
+                // The card of the device says how it stands.
+                let listed = matches!(&view_request, Some(ResumeView::Agents))
+                    .then(|| asked.clone())
+                    .flatten();
+                if let Some(host) = self.agents.fail_read().or(listed) {
+                    self.device_lost(&host, outdated);
                     if self.active.as_ref() == Some(&host) {
                         self.services = Default::default();
-                        self.agent_setup_allowed = false;
-                        self.tasks.clear();
                     }
-                    if !error.is::<togle_native_reach::DeviceUpdateRequired>() {
-                        return;
-                    }
-                }
-                if let Some(host) = self.task_feeds.reading_host() {
-                    self.agents.unavailable(host);
-                }
-                if self.task_feeds.failed(&error.to_string())
-                    && !error.is::<togle_native_reach::DeviceUpdateRequired>()
-                {
                     return;
                 }
-                self.error = Some(error.to_string());
-                if error.is::<togle_native_reach::DeviceUpdateRequired>() {
-                    self.tasks.clear();
-                    self.project = None;
-                    self.services = Default::default();
-                    self.agent_setup_allowed = false;
+                if let Some(host) = self.task_feeds.reading_host().map(str::to_owned) {
+                    self.device_lost(&host, outdated);
+                }
+                let problem = asked.as_deref().map_or_else(
+                    || error.to_string(),
+                    |host| self.device_problem(host, &error),
+                );
+                if self.task_feeds.failed(&problem) {
+                    return;
+                }
+                self.error = Some(problem);
+                if checking_agent_setup && outdated {
                     self.new_session = false;
                     self.agent_setup = None;
                     self.setup_form = AgentSetup::default();
-                    self.leave_chat();
-                    self.terminal_visible = false;
-                    if let Some(terminal) = self.terminal.take() {
-                        terminal.keep_view(false);
-                    }
-                    return;
                 }
                 if checking_agent_setup {
                     self.setup_form.clear_sign_in();
@@ -476,25 +499,55 @@ impl Phone {
                 log::info!("Native workspace loaded");
                 #[cfg(target_os = "ios")]
                 eprintln!("Native workspace loaded");
+                let scope = drafts.as_ref().map(|drafts| drafts.scope.clone());
+                // What this phone kept belongs to one account and one group.
+                let same = scope.is_some() && scope == self.drafts_scope;
+                let listed = |host: &str| devices.iter().any(|(id, _)| id == host);
+                if self
+                    .contact
+                    .of()
+                    .is_some_and(|(host, _)| !same || !listed(host))
+                {
+                    self.leave_chat();
+                }
+                if !same {
+                    self.discard_queued();
+                } else if self.outgoing.iter().any(|reply| !listed(&reply.host)) {
+                    self.outgoing.retain(|reply| listed(&reply.host));
+                    self.checkpoint_drafts();
+                }
                 self.inbox = inbox::Inbox::default();
                 self.services = Default::default();
-                if matches!(self.project, Some(Project::Meetings | Project::Inbox)) {
+                if let Some(page @ (Project::Meetings | Project::Inbox)) = &self.project {
+                    // The page reads its devices again.
+                    if same && self.resume_view.is_none() {
+                        self.resume_view = Some(ResumeView::Project(page.page()));
+                    }
                     self.project = None;
                 }
                 self.meetings = Default::default();
-                if self.drafts_changed.is_none()
-                    || self.drafts_scope.as_ref() != drafts.as_ref().map(|d| &d.scope)
-                {
+                // Someone may have written on this phone since the request
+                // began, so its records come back only for another group.
+                if !same {
                     self.drafts_changed = None;
-                    self.drafts_scope = drafts.as_ref().map(|drafts| drafts.scope.clone());
+                    self.drafts_scope = scope;
                     let kept = drafts.map(|drafts| drafts.restore(&devices));
                     let kept = kept.unwrap_or_default();
                     self.drafts = kept.drafts;
                     self.outgoing = kept.outgoing;
                     self.dismissed = kept.dismissed;
                 }
+                if !same || self.picture_drafts.is_none() {
+                    self.picture_drafts = picture_drafts;
+                }
                 self.account = account;
-                self.personal_tasks = personal_tasks;
+                let kept = self.personal_tasks.as_ref().is_some_and(|here| {
+                    let read = personal_tasks.as_ref();
+                    here.available() && read.is_some_and(|read| read.scope() == here.scope())
+                });
+                if !kept {
+                    self.personal_tasks = personal_tasks;
+                }
                 if self.account.is_some() {
                     self.onboarding.signed_in();
                 } else {
@@ -503,8 +556,7 @@ impl Phone {
                     self.resume_view = None;
                     self.geni.close();
                 }
-                self.picture_drafts = picture_drafts;
-                self.agents.configure(&devices, &computers);
+                self.agents.configure(&devices, &computers, same);
                 self.geni.configure(
                     &Vault::new(self.store.clone()),
                     self.drafts_scope.as_ref(),
@@ -568,6 +620,7 @@ impl Phone {
             Update::ServiceSetup(query, reply) => self.geni.setup.receive(&query, Some(reply)),
             Update::Sessions(host, report) => {
                 self.agents.receive(&host, &report);
+                self.outbox.listed(&host);
                 if self.active.as_deref() == Some(&host) {
                     self.apply_sessions(report);
                 }
@@ -685,6 +738,8 @@ impl Phone {
                     }
                 }
                 DeviceAgentResult::SignIn(sign_in) => self.setup_form.update_sign_in(sign_in),
+                // The desktop folder picker owns these responses.
+                DeviceAgentResult::Folders(_) | DeviceAgentResult::FolderCreated(_) => {}
                 DeviceAgentResult::Unavailable | DeviceAgentResult::Arranged => {
                     log::info!("Paired agent setup unavailable");
                     self.agent_setup = None;
@@ -718,14 +773,16 @@ impl Phone {
             }
             Update::ChatUnshared(host, task) => {
                 if self.contact.is_with(&host, &task) {
-                    self.last_chat_check = Some(Instant::now());
-                    self.contact.unshared();
+                    self.chat_unshared();
                 }
             }
             Update::Acted(problem) => self.press_answered(problem),
-            Update::Picture(request, image) => {
+            Update::Picture(request, picture) if request.is_small() => {
+                self.pictures.received(ctx, &request, picture);
+            }
+            Update::Picture(request, picture) => {
                 if let Some(viewer) = &mut self.picture {
-                    viewer.load(ctx, &request, image);
+                    viewer.load(ctx, &request, picture);
                 }
             }
             Update::PictureSent(attempt, outcome) => {
@@ -754,7 +811,13 @@ impl Phone {
                         self.receive_chat(&host, *chat);
                         if read_only { "read-only Chat" } else { "Chat" }
                     }
-                    None => "Agents",
+                    None => {
+                        let open = chat_request.as_ref();
+                        if open.is_some_and(|(host, task)| self.contact.is_with(host, task)) {
+                            self.chat_unshared();
+                        }
+                        "Agents"
+                    }
                 };
                 let checked = if terminal.is_some() {
                     "Terminal"
@@ -767,6 +830,48 @@ impl Phone {
                 }
             }
         }
+    }
+
+    /// A device does not answer, or its Togle can't talk with this one. What
+    /// it said last stays on the screen, without what it granted.
+    fn device_lost(&mut self, host: &str, outdated: bool) {
+        if outdated {
+            self.agents.needs_update(host);
+            let kept = self.terminal.as_ref();
+            if kept.is_some_and(|terminal| terminal.device() == host)
+                && let Some(terminal) = self.terminal.take()
+            {
+                terminal.keep_view(false);
+                self.terminal_visible = false;
+            }
+        } else {
+            self.agents.unavailable(host);
+        }
+        if self.active.as_deref() == Some(host) {
+            let report = self.agents.last_report(host);
+            self.tasks = report
+                .map(|report| report.tasks.clone())
+                .unwrap_or_default();
+            self.agent_setup_allowed = false;
+        }
+    }
+
+    /// What went wrong with a device, in words that help.
+    fn device_problem(&self, host: &str, error: &anyhow::Error) -> String {
+        if error.is::<DeviceUpdateRequired>() {
+            let help = UpdateHelp::of(device_channel());
+            help.text(self.agents.is_server(host)).to_owned()
+        } else if is_offline(error) {
+            format!("{} is offline.", self.agents.host(host).name)
+        } else {
+            error.to_string()
+        }
+    }
+
+    /// Reads the saved list of devices again. The pages stay meanwhile.
+    fn refresh_group(&mut self) {
+        self.connection = None;
+        self.run_quietly(Operation::Status);
     }
 
     pub(super) fn apply_sessions(&mut self, report: DeviceTasks) {

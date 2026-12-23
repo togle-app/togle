@@ -8,6 +8,12 @@ pub(crate) fn name() -> Option<String> {
     NAME.get_or_init(|| shown(&reported()?)).clone()
 }
 
+/// For a sentence or a review, where some name has to stand.
+#[cfg(feature = "geni-api")]
+pub(crate) fn label() -> String {
+    name().unwrap_or_else(|| "This computer".into())
+}
+
 #[cfg(windows)]
 fn reported() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()

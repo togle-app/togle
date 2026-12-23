@@ -29,6 +29,7 @@ import { pairedDesktopChat, withPairedComputer } from './paired-desktop-chat.mjs
 import { mailboxFixture, checkPairedServices } from './paired-services.mjs'
 import { pairedContinuation, savedSession } from './paired-continuation.mjs'
 import { reviewServer } from './paired-server.mjs'
+import { checkFound, checkFoundOnAndroid, checkFoundOnComputer, checkFoundOnPhone, madeUpHome } from './found-sessions.mjs'
 
 const settings = devConfig(process.cwd())
 assert.equal(settings.accountUrl, 'http://127.0.0.1:55431')
@@ -95,6 +96,11 @@ assert(!verifyAgentLaunch || (android && !ssh && !nativeOwner && !verifyChatPict
 assert(!verifyTerminalResume || (android && !ssh && !nativeOwner && !verifyChatPictures && !verifyChatImageReply),
   'Use LDPlayer and the Android Terminal resume fixture alone')
 assert(!nativeOwner || !ssh, 'Use a disposable local computer for the group owner')
+// The program that fills a home folder with made-up accounts and conversations.
+const homeBuilder = process.env.TOGLE_NATIVE_TEST_MADE_UP_HOME
+assert(!homeBuilder || (nativeOwner && /^made-up-home(?:\.exe)?$/.test(path.basename(homeBuilder)) && !goalModel &&
+  !serverAlias && !verifyGeni && !verifyDesktopChat && !verifyDesktopTasks && !verifyPreparation && !verifyChatPictures),
+  'Use the disposable Native owner alone for conversations from outside Togle')
 assert(!ssh || /^[a-zA-Z][a-zA-Z0-9.-]{0,63}$/.test(ssh), 'Use a configured SSH host alias')
 assert(!(ssh && android), 'Run the headless and LDPlayer fixtures separately')
 const run = randomUUID()
@@ -3116,7 +3122,10 @@ async function checkPairedTasks(client, connectComputer) {
     }
   })
 }
+// The host runs with the real home folder. Keep the person's own agents out
+// of it and show paired devices only the shared test folder.
 const env = { ...process.env, TOGLE_NATIVE_DEV_DATA: root, TOGLE_NATIVE_SHARED_FOLDER: share,
+  TOGLE_NATIVE_FIND_AGENTS: '0', TOGLE_NATIVE_SHARE_ALL: '0',
   TOGLE_NATIVE_ACCOUNT_URL: settings.accountUrl, TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY: settings.key, TOGLE_NATIVE_RELAY_URL: settings.relay }
 delete env.TOGLE_NATIVE_HEADLESS
 delete env.TOGLE_NATIVE_UPDATE_GATE
@@ -3132,6 +3141,7 @@ if (!ssh) {
     await copyFile(await realpath(goalModel), env.TOGLE_NATIVE_CODEX, constants.COPYFILE_EXCL)
   }
 }
+const home = homeBuilder && madeUpHome({builder: homeBuilder, folder: path.join(root, 'home'), agent: env.TOGLE_NATIVE_CLAUDE, env})
 // A long-running Windows host holds its executable open. Keep Cargo's
 // output replaceable for desktop live builds and use one revision throughout.
 const executable = windows && !ssh ? path.join(root, 'fixture-host.exe') : builtHost
@@ -3154,6 +3164,7 @@ version=$(cat "$base/current")
 case "$version" in ''|*[!a-f0-9]*) exit 1 ;; esac
 bin="$base/versions/$version/togle-native-host"
 export TOGLE_NATIVE_DEV_DATA="$fixture" TOGLE_NATIVE_SHARED_FOLDER="$fixture/shared" TOGLE_NATIVE_HEADLESS=1
+export TOGLE_NATIVE_FIND_AGENTS=0 TOGLE_NATIVE_SHARE_ALL=0
 export XDG_CONFIG_HOME="$fixture/config"
 export TOGLE_NATIVE_ACCOUNT_URL='${settings.accountUrl}' TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY='${settings.key}'
 export TOGLE_NATIVE_RELAY_URL='${settings.relay}' TOGLE_NATIVE_TRACE_DEVICES=1
@@ -3220,13 +3231,18 @@ try {
       if (!result.busy && !result.paired && result.notice) throw new Error(result.notice)
       return result.manager?.online
     }, 'Native managing computer')
-    if (verifyDesktopChat || verifyDesktopTasks) {
+    if (home) await checkFound({client, home, until})
+    if (verifyDesktopChat || verifyDesktopTasks || home) {
       const suffix = verifyDesktopTasks ? '-paired-tasks' : '-paired-chat'
       const peerEndpoint = endpoint + suffix
       const connectComputer = check => withPairedComputer({ root, env, executable, owner: () => client, until,
         ipc, email, mailboxRows, codeFromMail, endpoint: peerEndpoint,
         address: windows ? socketPath + suffix : peerEndpoint }, check)
       if (verifyDesktopTasks) await checkPairedTasks(client, connectComputer)
+      if (home) {
+        await connectComputer(({peer, peerId, hostId}) =>
+          checkFoundOnComputer({owner: client, peer, peerId, hostId, home, until, stopFixture}))
+      }
       const restartReceiver = async update => {
         client.close()
         if (host.exitCode === null) host.kill()
@@ -3256,10 +3272,13 @@ try {
     assert(paired)
     assert(!paired.chat && !paired.terminal && !paired.calendar)
     if (verifyGeni) await checkPairedGeni(client, candidate.device)
-    if (!ssh && !android && !verifyGeni && !serverAlias) {
-      const guest = await until(() => phone.state().devices.find(device =>
-        device.name === 'Native fixture manager' && device.role === 'computer' && device.online)?.device,
-        'the paired phone sees the Native host')
+    const seesHost = () => until(() => phone.state().devices.find(device =>
+      device.name === 'Native fixture manager' && device.role === 'computer' && device.online)?.device,
+      'the paired phone sees the Native host')
+    if (home) {
+      await checkFoundOnPhone({client, phone, guest: await seesHost(), device: candidate.device, home, until, stopFixture})
+    } else if (!ssh && !android && !verifyGeni && !serverAlias) {
+      const guest = await seesHost()
       const other = await checkPhoneTerminal(client, guest, candidate.device)
       if (verifyChatPictures) await pairedChatPicture(client, guest, candidate.device, other)
     }
@@ -3290,6 +3309,11 @@ try {
         launchTerminalFixture, pairPhone:() => pairAndroid(client, false)})
       await until(async () => (await client.call('shutdown')).result === 'ok', 'the disposable manager is idle')
       assert.equal(await exit,0)
+    } else if (home) {
+      if (app) await checkFoundOnAndroid({app, client, device: await pairAndroid(client, false),
+        host: 'Native fixture manager', home, until, stopFixture, replyBox})
+      await until(async () => (await client.call('shutdown')).result === 'ok', 'the host with a made-up home is idle')
+      assert.equal(await exit, 0)
     } else {
       if (app) await pairAndroid(client, false)
       const recovery = await client.call('device_recovery_key')

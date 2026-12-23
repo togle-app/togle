@@ -206,6 +206,7 @@ mod tests {
         let pending = Pending::default();
         let route = |text: &str, choose: bool| {
             let prompt = Prompt {
+                work: false,
                 text: text.into(),
                 choose_schedule_host: choose,
                 history: None,
@@ -290,6 +291,7 @@ mod tests {
             "Review storefront changes every weekday at 9 AM",
         ] {
             let prompt = Prompt {
+                work: false,
                 text: text.into(),
                 choose_schedule_host: false,
                 history: None,

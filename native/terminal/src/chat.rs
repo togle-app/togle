@@ -1,7 +1,5 @@
 //! An agent's conversation, in the Agents window and under a task. The agent
 //! runs in its own terminal, and this panel reads and answers it.
-#[cfg(feature = "voice")]
-mod dictation;
 mod images;
 mod outside;
 mod reply;
@@ -11,10 +9,11 @@ mod tests;
 mod thread;
 mod usage;
 
-use crate::tasks::ReviewPane;
+use crate::{pane_sync::Opening, tasks::ReviewPane};
 use eframe::egui::{self, Ui};
 pub(crate) use outside::Place;
-use requests::{Requests, Reveal};
+use outside::{Banner, Go};
+use requests::{Asked, Requests, Reveal};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -22,7 +21,7 @@ use std::{
 use thread::Thread;
 use togle_native_host::Client;
 use togle_native_terminal::ui::{self as shared, Density, Earlier, ReplyDock, page::Words};
-use togle_session::{Action, Chat, ChatPage, Draft, Quote, Reply, Session, keep_older};
+use togle_session::{Action, Chat, ChatPage, Draft, Provider, Quote, Reply, Session, keep_older};
 
 const DESKTOP: Density = Density::Desktop;
 
@@ -63,14 +62,16 @@ pub struct ChatPanel {
     error: Option<String>,
     terminal_history: bool,
     resumed_cli: Option<Box<Session>>,
+    /// The conversation opens here at this moment.
+    opening: Option<Opening>,
+    /// Someone wants it here from its terminal, and reads what that does.
+    takes_over: bool,
     open_terminal: bool,
     /// The agent asks something, and the person writes a reply for later.
     queue_box: bool,
     /// The keys go into the reply box in the next frame.
     focus_reply: bool,
     screenshot: crate::screenshot::Screenshot,
-    #[cfg(feature = "voice")]
-    dictation: Option<dictation::Dictation>,
 }
 
 /// What the host gets after a frame. The draft is saved first.
@@ -80,6 +81,8 @@ enum Request {
     Send {
         interrupt: bool,
     },
+    /// The words in the box answer this request of the agent.
+    Answer(u64),
     /// Puts a queued message back into the empty box.
     Edit(u64),
     RemoveImage(u64),
@@ -170,10 +173,6 @@ impl ChatPanel {
     }
 
     pub fn has_unfinished_input(&self) -> bool {
-        #[cfg(feature = "voice")]
-        if self.dictation.is_some() {
-            return true;
-        }
         self.draft.conflict
             || self.yolo.is_open()
             || self.screenshot.has_unfinished_input()
@@ -192,22 +191,7 @@ impl ChatPanel {
         client: &mut Client,
         master: &Session,
     ) -> Option<String> {
-        let mode = if master.ended || master.imported.is_some() {
-            shared::YoloMode::unavailable(shared::STOPPED_PERMISSIONS)
-        } else if self.terminal_history || master.cli.is_some() {
-            shared::YoloMode::unavailable(shared::CLI_PERMISSIONS)
-        } else if let Some(view) = self
-            .view
-            .as_ref()
-            .filter(|view| view.ready && !view.disconnected)
-        {
-            shared::YoloMode {
-                enabled: view.yolo.enabled,
-                control: Ok((master.id, master.pid, view.yolo.version)),
-            }
-        } else {
-            shared::YoloMode::unavailable("Wait for this session to reconnect.")
-        };
+        let mode = yolo_mode(master, self.view.as_ref());
         let title = master.label.as_deref().unwrap_or("Agent session");
         let ((session, _, version), enabled) = self.yolo.show(ui, DESKTOP, mode, title)?;
         self.updated = None;
@@ -218,7 +202,7 @@ impl ChatPanel {
         }) {
             Ok(Reply::Ok) => None,
             Ok(Reply::Error(error)) => Some(error),
-            _ => Some("Could not change YOLO for this session.".into()),
+            _ => Some("Check the session before trying again.".into()),
         }
     }
 
@@ -228,11 +212,38 @@ impl ChatPanel {
         }
     }
 
-    pub fn cancel_dictation(&mut self, client: &mut Client, session: u64) {
-        #[cfg(feature = "voice")]
-        self.drop_dictation(client, session);
-        #[cfg(not(feature = "voice"))]
-        let _ = (client, session);
+    /// The approvals that the agent shows on its own screen, over its
+    /// terminal.
+    pub fn show_approvals(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) {
+        let agent = provider(original);
+        let shows = |view: &Chat| !view.pending.is_empty() && !view.disconnected;
+        if agent == Provider::Claude || !self.view.as_ref().is_some_and(shows) {
+            return;
+        }
+        let Some(view) = self.view.take() else {
+            return;
+        };
+        let mut pressed = Pressed::default();
+        let asked = Asked {
+            session: original.id,
+            agent,
+            pending: &view.pending,
+            reveal: self.requests.reveal(&view.pending),
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("terminal-requests")
+            .max_height(ui.available_height() * 0.45)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.;
+                self.requests.show(ui, asked, &mut pressed);
+            });
+        if let Some(error) = &self.error {
+            shared::foot_line(ui, Words::Problem, error);
+        }
+        let saved = view.draft.version;
+        self.view = Some(view);
+        self.apply(client, original.id, saved, pressed);
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context, client: &mut Client, session: u64) {
@@ -288,9 +299,8 @@ impl ChatPanel {
         original: &Session,
         review: Option<&mut ReviewPane<'_>>,
     ) {
-        #[cfg(feature = "voice")]
-        self.poll_dictation(ui, client, original.id);
         self.poll_screenshot(ui, client, original.id);
+        self.poll_opening();
         let Some(view) = self.view.take() else {
             self.connecting(ui, review);
             return;
@@ -339,9 +349,7 @@ impl ChatPanel {
         let resolved = review.as_ref().is_some_and(|pane| pane.resolved());
         let writes = self.writes(view, resolved);
         if !task {
-            if self.outside(ui, original, view.can_resume, Place::Chat) {
-                self.resume(ui.ctx(), client, original);
-            }
+            self.outside(ui, client, original, view.can_resume, Place::Chat);
             let known = view.can_resume || view.notice.is_some() || original.outside.is_some();
             if view.disconnected && !known {
                 ui.weak("Disconnected");
@@ -365,6 +373,7 @@ impl ChatPanel {
             },
             can_quote: client.supports_chat_quotes()
                 && writes
+                && requests::question(&view.pending).is_none()
                 && view.queue.accepts
                 && !self.draft.conflict,
         };
@@ -384,29 +393,74 @@ impl ChatPanel {
         pressed
     }
 
-    fn outside(&self, ui: &mut Ui, original: &Session, continues: bool, place: Place) -> bool {
-        outside::show(ui, original, continues, place, self.error.as_deref())
+    /// The line about a conversation that Togle does not run.
+    fn outside(
+        &mut self,
+        ui: &mut Ui,
+        client: &Client,
+        original: &Session,
+        continues: bool,
+        place: Place,
+    ) {
+        let banner = Banner {
+            session: original,
+            place,
+            continues,
+            moves: client.supports_take_over() && original.can_move_here(),
+            asked: self.takes_over,
+            opening: self.opening.is_some(),
+            problem: self.error.as_deref(),
+        };
+        match banner.show(ui) {
+            Some(Go::Here) => self.resume(ui.ctx(), client, original),
+            Some(Go::TakeOver) => self.open_here(ui.ctx(), client, original, true),
+            Some(Go::Ask(shown)) => {
+                self.takes_over = shown;
+                self.error = None;
+            }
+            None => {}
+        }
+    }
+
+    /// Shows what a takeover does, for a press in the list of agents.
+    pub fn ask_take_over(&mut self) {
+        self.takes_over = true;
     }
 
     /// What stands in place of the terminal of a conversation that Togle does
     /// not run.
     pub fn show_without_terminal(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) {
+        self.poll_opening();
         let view = self.view.as_ref();
         let continues = view.map_or(original.can_resume, |view| view.can_resume);
-        if self.outside(ui, original, continues, Place::Terminal) {
-            self.resume(ui.ctx(), client, original);
-        }
+        self.outside(ui, client, original, continues, Place::Terminal);
     }
 
     /// Opens the agent of a saved conversation again.
-    fn resume(&mut self, ctx: &egui::Context, client: &mut Client, original: &Session) {
+    fn resume(&mut self, ctx: &egui::Context, client: &Client, original: &Session) {
+        self.open_here(ctx, client, original, false);
+    }
+
+    fn open_here(&mut self, ctx: &egui::Context, client: &Client, original: &Session, take: bool) {
+        if self.opening.is_some() {
+            return;
+        }
+        self.error = None;
+        match Opening::start(ctx, client, original, take) {
+            Ok(opening) => self.opening = Some(opening),
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn poll_opening(&mut self) {
+        let Some(answer) = self.opening.as_ref().and_then(Opening::poll) else {
+            return;
+        };
+        self.opening = None;
         self.updated = None;
-        match crate::pane_sync::continue_agent(client, original) {
-            Ok(started) => {
-                self.error = None;
-                self.resumed_cli = Some(Box::new(started));
-                ctx.request_repaint();
-            }
+        self.takes_over = false;
+        match answer {
+            Ok(started) => self.resumed_cli = Some(Box::new(started)),
             Err(error) => self.error = Some(error.to_string()),
         }
     }
@@ -511,6 +565,7 @@ impl ChatPanel {
 
     fn request(&mut self, client: &mut Client, session: u64, request: Request) {
         let sends = matches!(request, Request::Send { .. });
+        let answers = matches!(request, Request::Answer(_));
         let edits = matches!(request, Request::Edit(_));
         let text = || self.draft.text.clone();
         let quote = || self.draft.quote.clone();
@@ -528,6 +583,18 @@ impl ChatPanel {
                 quote: quote(),
                 draft_version: Some(self.draft.version),
             },
+            Request::Answer(request) => {
+                let pending = self.view.as_ref().map_or(&[][..], |view| &view.pending);
+                let words = &self.draft.text;
+                let Some(answers) = self.requests.answered_by(pending, request, words) else {
+                    return;
+                };
+                Action::CodexAnswer {
+                    session,
+                    request,
+                    answers,
+                }
+            }
             Request::Edit(message) => Action::ControlTurn {
                 session,
                 control: togle_session::TurnControl::Edit { message },
@@ -540,10 +607,14 @@ impl ChatPanel {
         };
         match client.call(action) {
             Ok(Reply::Queued | Reply::Ok) => {
-                if sends {
+                if sends || answers {
                     self.draft.text.clear();
                     self.draft.quote = None;
                     self.queue_box = false;
+                }
+                // The host still has the words that were an answer.
+                if answers && !self.save_draft(client, session, self.draft.version) {
+                    return;
                 }
             }
             Ok(Reply::Draft(saved)) if edits => {
@@ -552,10 +623,13 @@ impl ChatPanel {
             }
             Ok(Reply::Draft(saved)) => self.draft.version = saved.version,
             Ok(Reply::Error(error)) => {
+                self.requests.refused();
                 self.error = Some(error);
+                self.updated = None;
                 return;
             }
             _ => {
+                self.requests.refused();
                 self.error = Some("The agent did not confirm receipt.".into());
                 return;
             }
@@ -581,4 +655,31 @@ impl ChatPanel {
             Err(error) => self.error = Some(error.to_string()),
         }
     }
+}
+
+/// The agent of this conversation.
+fn provider(session: &Session) -> Provider {
+    let cli = session.cli.as_ref().map(|cli| cli.provider);
+    let copy = session.imported.as_ref().map(|source| source.provider);
+    cli.or(copy).unwrap_or(Provider::Codex)
+}
+
+/// How YOLO stands for this session, and whether someone can switch it.
+fn yolo_mode(master: &Session, view: Option<&Chat>) -> shared::YoloMode<'static, (u64, u32, u64)> {
+    let connected = view.filter(|view| !view.disconnected);
+    let reason = if master.ended || master.imported.is_some() {
+        shared::STOPPED_PERMISSIONS
+    } else {
+        match connected.map(|view| view.yolo) {
+            Some(yolo) if yolo.available => {
+                return shared::YoloMode {
+                    enabled: yolo.enabled,
+                    control: Ok((master.id, master.pid, yolo.version)),
+                };
+            }
+            Some(_) => shared::CLI_PERMISSIONS,
+            None => "Wait for this session to reconnect.",
+        }
+    };
+    shared::YoloMode::unavailable(reason)
 }

@@ -6,7 +6,7 @@ use aes_gcm::{
 use anyhow::{Context, Result, anyhow, ensure};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 const MAX_BLOCK: usize = 393_216;
@@ -14,10 +14,43 @@ const TAG: usize = 16;
 const HEADER: usize = 8;
 const FRAME: usize = 16;
 
+/// Files sealed with the audio key, besides the recordings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sealed {
+    Words = 1,
+    History = 2,
+}
+
+impl Sealed {
+    pub fn path(self, root: &Path) -> PathBuf {
+        root.join(match self {
+            Self::Words => "voice-words.sealed",
+            Self::History => "voice-history.sealed",
+        })
+    }
+
+    fn scope(self) -> Scope {
+        // Recordings belong to a meeting, and meetings count from 1.
+        Scope {
+            meeting: 0,
+            clip: self as u64,
+            rate: 0,
+        }
+    }
+}
+
+/// Whether something would become unreadable with a new key.
+fn sealed_data(root: &Path) -> bool {
+    root.join("meeting-audio").exists()
+        || Sealed::Words.path(root).exists()
+        || Sealed::History.path(root).exists()
+}
+
 #[derive(Clone)]
 pub struct Key(Zeroizing<[u8; 32]>);
 
 impl Key {
+    #[cfg(test)]
     pub fn temporary() -> Result<Self> {
         let mut key = Zeroizing::new([0; 32]);
         getrandom::fill(key.as_mut()).map_err(|_| anyhow!("Could not generate an audio key"))?;
@@ -40,13 +73,19 @@ impl Key {
                         .map_err(|_| anyhow!("The audio key is invalid"))?,
                 )
             }
-            Err(keyring::Error::NoEntry) if create && !root.join("meeting-audio").exists() => {
+            #[cfg(windows)]
+            Err(keyring::Error::NoEntry) if windows::kept(&root) => windows::read(&root)?,
+            Err(keyring::Error::NoEntry) if create && !sealed_data(&root) => {
                 let mut key = Zeroizing::new([0; 32]);
                 getrandom::fill(key.as_mut())
                     .map_err(|_| anyhow!("Could not generate an audio key"))?;
-                entry
-                    .set_secret(key.as_ref())
-                    .map_err(|_| anyhow!("Could not save the audio key"))?;
+                if entry.set_secret(key.as_ref()).is_err() {
+                    // Credential Manager takes only so many entries.
+                    #[cfg(windows)]
+                    windows::write(&root, &key)?;
+                    #[cfg(not(windows))]
+                    return Err(anyhow!("Could not save the audio key"));
+                }
                 key
             }
             Err(_) => {
@@ -85,6 +124,26 @@ impl Key {
         file.write_all(&nonce)?;
         file.write_all(&sealed)?;
         Ok(())
+    }
+
+    pub fn seal_all(&self, what: Sealed, plain: &[u8]) -> Result<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(plain.len() + 256);
+        for (block, part) in plain.chunks(MAX_BLOCK).enumerate() {
+            self.seal(&mut bytes, what.scope(), u32::try_from(block)?, part)?;
+        }
+        Ok(bytes)
+    }
+
+    pub fn open_all(&self, what: Sealed, mut bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let mut plain = Zeroizing::new(Vec::with_capacity(bytes.len()));
+        for block in 0.. {
+            if bytes.is_empty() {
+                break;
+            }
+            let (size, nonce) = frame(&mut bytes)?;
+            plain.extend(self.open(&mut bytes, what.scope(), block, size, nonce)?);
+        }
+        Ok(plain)
     }
 
     pub fn transcript(&self, file: File, meeting: u64, clip: u64) -> Result<String> {
@@ -200,6 +259,93 @@ fn frame(file: &mut impl Read) -> Result<(usize, [u8; 12])> {
         "Invalid recording block"
     );
     Ok((size, header[4..].try_into()?))
+}
+
+/// The key in a file that only this Windows account can open.
+#[cfg(windows)]
+mod windows {
+    use anyhow::{Context, Result, anyhow, ensure};
+    use std::path::Path;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    };
+    use zeroize::{Zeroize, Zeroizing};
+
+    const FILE: &str = "audio-key.protected";
+
+    pub fn kept(root: &Path) -> bool {
+        root.join(FILE).is_file()
+    }
+
+    pub fn write(root: &Path, key: &[u8; 32]) -> Result<()> {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
+        file.write_all(&convert(key, true)?)?;
+        file.as_file().sync_all()?;
+        file.persist(root.join(FILE))?;
+        Ok(())
+    }
+
+    pub fn read(root: &Path) -> Result<Zeroizing<[u8; 32]>> {
+        let bytes = std::fs::read(root.join(FILE))?;
+        ensure!(bytes.len() < 4_096, "The audio key is invalid");
+        let key = convert(&bytes, false)?;
+        Ok(Zeroizing::new(
+            key.as_slice()
+                .try_into()
+                .map_err(|_| anyhow!("The audio key is invalid"))?,
+        ))
+    }
+
+    fn convert(bytes: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
+        let input = CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(bytes.len())?,
+            pbData: bytes.as_ptr().cast_mut(),
+        };
+        let mut output = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: null_mut(),
+        };
+        let silent = CRYPTPROTECT_UI_FORBIDDEN;
+        unsafe {
+            let done = if protect {
+                CryptProtectData(&input, null(), null(), null(), null(), silent, &mut output)
+            } else {
+                CryptUnprotectData(
+                    &input,
+                    null_mut(),
+                    null(),
+                    null(),
+                    null(),
+                    silent,
+                    &mut output,
+                )
+            };
+            (done != 0 && !output.pbData.is_null())
+                .then_some(())
+                .context("Windows could not protect the audio key")?;
+            let bytes = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+            let copy = Zeroizing::new(bytes.to_vec());
+            bytes.zeroize();
+            LocalFree(output.pbData.cast());
+            Ok(copy)
+        }
+    }
+
+    #[test]
+    fn a_key_that_credential_manager_refused_is_kept_in_a_protected_file() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let key = [7; 32];
+        assert!(!kept(folder.path()));
+        write(folder.path(), &key)?;
+        assert!(kept(folder.path()));
+        let bytes = std::fs::read(folder.path().join(FILE))?;
+        assert!(!bytes.windows(8).any(|part| part == [7; 8]));
+        assert_eq!(*read(folder.path())?, key);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

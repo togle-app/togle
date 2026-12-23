@@ -217,6 +217,20 @@ pub fn thread_note(ui: &mut Ui, text: &str, button: Option<&str>) -> bool {
         .inner
 }
 
+/// Something that a person has to do for the agent on its computer first.
+pub fn thread_card(ui: &mut Ui, title: &str, text: &str) {
+    card(ui, |ui, colors| {
+        self::title(ui, colors, title);
+        Words::Note.show(ui, TOUCH, text);
+    });
+}
+
+/// The last words of a session whose computer shares no messages.
+pub fn thread_line(ui: &mut Ui, text: &str) {
+    let color = palette(ui.visuals()).ink;
+    paragraph(ui, text, FontId::proportional(14.), color, 22.);
+}
+
 /// Something that shows for a while in the color of quiet words.
 pub fn thread_status(ui: &mut Ui, text: &str) {
     let color = palette(ui.visuals()).muted;
@@ -355,5 +369,12 @@ mod tests {
         assert!(!stage.show(note(Some("Try again"))).answer);
         let status = stage.show(|ui| thread_status(ui, "Reading the conversation…"));
         assert!(status.has("Reading the conversation…"));
+        let setup = stage.show(|ui| thread_card(ui, "Agent setup needed", "Install it first."));
+        assert!(setup.has("Agent setup needed") && setup.has("Install it first."));
+        assert!(
+            stage
+                .show(|ui| thread_line(ui, "The build is green."))
+                .has("The build is green.")
+        );
     }
 }

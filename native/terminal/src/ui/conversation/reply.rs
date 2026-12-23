@@ -38,8 +38,20 @@ pub struct ReplyBox<'a> {
     pub turn: Option<Turn>,
     /// The box stands under a task.
     pub task: bool,
-    /// The key that a person holds to talk.
-    pub talk: Option<&'a str>,
+    /// How a person speaks into it, where the computer can hear.
+    pub talk: Option<TalkKey<'a>>,
+}
+
+/// Speaking instead of typing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TalkKey<'a> {
+    /// "F9". Empty when the key is turned off.
+    pub key: &'a str,
+    /// The person speaks while it is down.
+    pub hold: bool,
+    pub listening: bool,
+    /// The microphone can be pressed now.
+    pub ready: bool,
 }
 
 struct Look {
@@ -122,8 +134,11 @@ impl ReplyBox<'_> {
             (Density::Touch, ..) => format!("Message {}", self.agent),
             (_, _, true) => format!("Reply: it goes in when {} finishes", self.agent),
             _ => match self.talk {
-                Some(key) => format!("Reply, or hold {key} and talk"),
-                None => format!("Reply to {}", self.agent),
+                Some(TalkKey { key: "", .. }) | None => format!("Reply to {}", self.agent),
+                Some(TalkKey { key, hold, .. }) => {
+                    let how = if hold { "hold" } else { "press" };
+                    format!("Reply, or {how} {key} and talk")
+                }
             },
         }
     }
@@ -236,7 +251,14 @@ impl ReplyBox<'_> {
         } else {
             0.
         };
-        let middle = interrupt.as_ref().map_or(0., |face| face.size.x + look.gap);
+        // The microphone makes room as soon as someone types.
+        let speaks = self
+            .talk
+            .filter(|talk| self.task && (draft.is_empty() || talk.listening));
+        let mut middle = interrupt.as_ref().map_or(0., |face| face.size.x + look.gap);
+        if speaks.is_some() {
+            middle += look.attach.x + look.gap;
+        }
         let field = (width - before - middle - look.gap - look.round).max(24.);
         let (hint, label) = (self.hint(density), self.label(density));
         let editor = Editor {
@@ -276,6 +298,12 @@ impl ReplyBox<'_> {
             interrupted = face
                 .place(ui, id.with("interrupt"), place, enabled)
                 .clicked();
+        }
+        if let Some(talk) = speaks {
+            right -= look.gap + look.attach.x;
+            if self.microphone(ui, id.with("talk"), foot(right, look.attach), talk) {
+                output.action = Some(MessageAction::Talk);
+            }
         }
         let interrupts = turn.is_some_and(|turn| !turn.stopping);
         output.action = output.action.or(match (key, round) {
@@ -320,6 +348,38 @@ impl ReplyBox<'_> {
         let icon = Rect::from_center_size(place.center(), Vec2::splat(look.plus));
         Icon::Plus.paint(ui, icon, ink);
         response.on_hover_text("Attach image").clicked()
+    }
+
+    /// Returns whether someone pressed it.
+    fn microphone(&self, ui: &mut Ui, id: Id, place: Rect, talk: TalkKey<'_>) -> bool {
+        let label = if talk.listening {
+            "Stop dictation"
+        } else {
+            "Voice input"
+        };
+        let response = press(ui, id, place, talk.ready, label);
+        let colors = palette(ui.visuals());
+        let over = response.hovered() || response.is_pointer_button_down_on();
+        if talk.ready && over {
+            ui.painter().rect_filled(place, 8, colors.raised);
+        }
+        let (glyph, ink) = if talk.listening {
+            (Glyph::Stop, colors.danger)
+        } else {
+            (Glyph::Mic, colors.muted)
+        };
+        let ink = if talk.ready {
+            ink
+        } else {
+            ink.gamma_multiply(0.5)
+        };
+        let middle = Rect::from_center_size(place.center(), Vec2::splat(18.));
+        glyph.paint(ui.painter(), middle, ink);
+        let hint = match talk.key {
+            "" => label.to_owned(),
+            key => format!("{label} · {key}"),
+        };
+        response.on_hover_text(hint).clicked()
     }
 
     /// Returns whether someone pressed it.

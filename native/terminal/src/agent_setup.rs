@@ -270,6 +270,7 @@ impl AgentSetup {
                         return Some(DeviceAgentRequest::Start {
                             provider,
                             profile: profile.id.clone(),
+                            folder: String::new(),
                         });
                     }
                     if provider == Provider::Codex

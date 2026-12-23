@@ -5,7 +5,7 @@ use crate::{
     theme::{palette, semibold},
     ui::{
         page::{
-            self, ButtonStyle, Card, Field, Item, Page, SmallStyle, Tip, Words, button, segments,
+            self, ButtonStyle, Card, Item, Page, SmallStyle, Tip, Words, button, segments,
             small_button,
         },
         paragraph,
@@ -42,14 +42,12 @@ fn tinted(ui: &mut Ui, text: &str, color: Color32) {
     paragraph(ui, text, semibold(12.), color, 17.);
 }
 
-fn example(ui: &mut Ui, density: Density, label: &str, text: String, enabled: bool) {
-    ui.add(Label::new(RichText::new(&text).monospace()).wrap());
-    if small_button(ui, density, label, SmallStyle::Plain, enabled).clicked() {
-        ui.ctx().copy_text(text);
-    }
-}
+/// The installer of the background host, for a server without a desktop.
+const INSTALL: &str = "curl -fsSL https://togle.app/beta/install.sh | sh -s -- --headless";
 
-fn guide(ui: &mut Ui, density: Density, hosts: &[Host], alias: &mut String) {
+/// How a server joins the group. A phone never installs anything. A desktop
+/// that starts Togle Dev shows its private form instead of this page.
+fn guide(ui: &mut Ui, density: Density, hosts: &[Host]) {
     let servers: Vec<_> = hosts
         .iter()
         .filter(|host| host.server)
@@ -59,77 +57,37 @@ fn guide(ui: &mut Ui, density: Density, hosts: &[Host], alias: &mut String) {
         let known = format!("VPS in this group · {}", servers.join(", "));
         Words::Note.show(ui, density, known);
     }
-    let title = |ui: &mut Ui, text: &str| {
-        Words::Title.show(ui, density, text);
-    };
-    let body = |ui: &mut Ui, text: &str| {
-        Words::Body.show(ui, density, text);
-    };
-    let note = |ui: &mut Ui, text: &str| {
-        Words::Note.show(ui, density, text);
-    };
-    title(ui, "1. Install the worker");
-    body(
-        ui,
-        match density {
-            Density::Touch => {
-                "Continue on your managing computer. This guide stays on your phone. It won’t open a window or start an installation on another device."
-            }
-            Density::Desktop => {
-                "Use the managing computer and a Linux VPS you already trust over SSH."
-            }
-        },
-    );
-    note(
-        ui,
-        "Use the SSH alias from that computer. This field stays on this device. Keep passwords, keys and invitations out of Geni.",
-    );
-    Field::line("SSH alias", "my-vps", 128).show(ui, density, alias);
-    let valid = togle_session::server_setup::valid_alias(alias);
-    if !alias.is_empty() && !valid {
-        Words::Problem.show(ui, density, "Enter one SSH alias, for example my-vps.");
+    match density {
+        Density::Touch => {
+            Words::Title.show(ui, density, "Set it up on your computer");
+            Words::Body.show(ui, density, "Open Togle on the managing computer and ask Geni there: “Help me set up Togle on my VPS”. Geni asks for the SSH name, installs Togle on the server and adds it to your group.");
+            Words::Note.show(ui, density, "Your phone shows the VPS as soon as it joins.");
+        }
+        Density::Desktop => install(ui),
     }
-    let host = if valid { alias.as_str() } else { "my-vps" };
-    body(
+    Words::Title.show(ui, density, "Choose what to share");
+    Words::Body.show(ui, density, "On the managing computer, choose which views and controls your phone and that computer get for a project on the VPS. Every change is confirmed there.");
+    Words::Note.show(ui, density, "Background checks use a signed-in CLI profile on the VPS. Agent setup and Ask Geni have separate permissions.");
+    Words::Title.show(ui, density, "Start the first check");
+    Words::Body.show(ui, density, "Ask Geni to set up email or a calendar. Check the VPS, profile and time zone. Recurring checks start after the first successful account check.");
+}
+
+fn install(ui: &mut Ui) {
+    let density = Density::Desktop;
+    Words::Title.show(ui, density, "Install Togle on the server");
+    Words::Body.show(ui, density, "Sign in to your Linux server as the user who will run the agents, and run this command. It checks the signed release and starts Togle in the background.");
+    Card::Plain.show(ui, density, |ui| {
+        ui.add(Label::new(RichText::new(INSTALL).monospace()).wrap());
+        if small_button(ui, density, "Copy command", SmallStyle::Plain, true).clicked() {
+            ui.ctx().copy_text(INSTALL.to_owned());
+        }
+    });
+    Words::Title.show(ui, density, "Add it to your group");
+    Words::Body.show(ui, density, "The installer asks for the email of your Togle account and the code sent to it. Then open Devices in Settings here, create an invitation and paste it in the server’s terminal. Approve the server on this computer.");
+    Words::Note.show(
         ui,
-        "Start the Dev stack in the Togle project. It installs the worker and keeps the server connected.",
-    );
-    let command = format!("npm run dev:live -- {host}");
-    example(ui, density, "Copy Dev command", command, valid);
-    title(ui, "2. Join your group");
-    body(
-        ui,
-        "On the managing desktop that just opened, ask Geni to set up the VPS. Check the SSH destination, sign in through the private form, and approve only the expected server.",
-    );
-    note(
-        ui,
-        "If you only want to start the server watcher, use this command instead. Keep it running.",
-    );
-    let command = format!("npm run dev:watch -- {host}");
-    example(ui, density, "Copy watcher command", command, valid);
-    note(
-        ui,
-        "For manual pairing, open Devices in Settings and use the host CLI. Use device-code, device-verify and device-join. Pass the sign-in code and invitation through standard input.",
-    );
-    let command = format!("npm run dev:cli -- --host {host} devices");
-    example(ui, density, "Copy device list command", command, valid);
-    title(ui, "3. Choose what to share");
-    body(
-        ui,
-        "On the managing desktop, open Share a VPS project. Choose a phone or this computer, check the project and select the views and controls it needs. Review the changes and apply them on the named VPS.",
-    );
-    note(
-        ui,
-        "Background checks use a signed-in CLI profile on the VPS. Agent setup and Ask Geni have separate permissions.",
-    );
-    note(
-        ui,
-        "To use the VPS for Geni, choose your phone and open Ask Geni on this VPS. Check the connection and allow the phone. Then choose the VPS in Ask Geni on your phone.",
-    );
-    title(ui, "4. Review the first check");
-    body(
-        ui,
-        "Ask Geni to set up email or a calendar. Check the VPS, profile and time zone. Recurring checks start after the first successful account check.",
+        density,
+        "Keep the code, the invitation, passwords and keys out of Geni.",
     );
 }
 
@@ -332,7 +290,7 @@ impl Panel {
         };
         page::heading(ui, density, &title, None);
         if self.guide {
-            guide(ui, density, &self.hosts, &mut self.alias);
+            guide(ui, density, &self.hosts);
             return None;
         }
         let mut step = None;
@@ -463,18 +421,17 @@ impl Panel {
 
     /// No computer shares a profile that can run this check.
     fn nothing_shared(&self, ui: &mut Ui, density: Density) {
-        let (page, checks, command) = match self.service {
-            Some(Service::Calendar) => ("calendar", "calendar", "device-calendar-agents"),
-            Some(Service::Github) => ("Inbox", "GitHub", "device-github-agents"),
-            _ => ("Inbox", "Email, Slack and Jira", "device-inbox-agents"),
+        let (page, checks) = match self.service {
+            Some(Service::Calendar) => ("calendar", "calendar"),
+            Some(Service::Github) => ("Inbox", "GitHub"),
+            _ => ("Inbox", "Email, Slack and Jira"),
         };
         let share = format!(
             "On the host, open Devices in Settings. Share the project {page} and allow setup of {checks} checks."
         );
         Tip::Note.show(ui, density, share);
-        let server = format!(
-            "For a watched VPS, choose Share a VPS project on the managing desktop. The manual VPS command is {command} with your device ID and on."
-        );
+        let server =
+            "For a VPS, open its setup on the managing computer and choose Share a VPS project.";
         Words::Note.show(ui, density, server);
     }
 }

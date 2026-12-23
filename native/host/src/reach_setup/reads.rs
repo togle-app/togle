@@ -1,4 +1,4 @@
-use super::drafts::PeerBinding;
+use super::{drafts::PeerBinding, files};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -22,6 +22,7 @@ mod terminal;
 use togle_session::group_reports::Request as ServiceRequest;
 
 const PROJECT_TASK_READ_TIMEOUT: Duration = Duration::from_secs(12);
+const FILES_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct Read {
     pub host: String,
@@ -45,6 +46,7 @@ enum Query {
         request: Box<crate::geni::goals::peer::Request>,
     },
     Message(Box<message::Message>),
+    Files(Box<files::Sending>),
     Sessions {
         include_setup: bool,
     },
@@ -359,6 +361,8 @@ impl Reads {
         };
         let limit = if matches!(query, Query::Message(_)) {
             Duration::from_secs(115)
+        } else if matches!(query, Query::Files(_)) {
+            FILES_TIMEOUT + Duration::from_secs(5)
         } else if matches!(query, Query::ProjectTasks { .. } | Query::AgentUsage { .. })
             || matches!(&query, Query::Service{request,..} if request.list())
         {
@@ -462,6 +466,8 @@ impl Read {
         }
         let limit = if matches!(self.query, Query::Message(_)) {
             Duration::from_secs(110)
+        } else if matches!(self.query, Query::Files(_)) {
+            FILES_TIMEOUT
         } else if matches!(
             self.query,
             Query::ProjectTasks { .. } | Query::AgentUsage { .. }
@@ -480,6 +486,7 @@ impl Read {
                 json!({"kind": "want", "at": at, "greeting": true,"nativeGroups":true})
             }
             Query::Message(message) => message.note(at),
+            Query::Files(files) => files.note(at),
             #[cfg(feature = "geni-api")]
             Query::Goal { id, request } => {
                 json!({"kind":"native-goal-sources","n":id,"at":at,"request":request})
@@ -503,7 +510,10 @@ impl Read {
                 if matches!(operation, PairedChatAction::Send { quote: Some(_), .. }) {
                     request["query"]["native_receipts"] = json!(true);
                 }
-                if matches!(operation, PairedChatAction::Continue { .. }) {
+                if matches!(
+                    operation,
+                    PairedChatAction::Continue { .. } | PairedChatAction::TakeOver { .. }
+                ) {
                     request["query"]["native_continue"] = json!(true);
                     request["query"]["native_drafts"] = json!(true);
                 }
@@ -565,6 +575,12 @@ impl Read {
             )));
             return false;
         }
+        if let Query::Files(files) = &self.query
+            && (self.sent || files.started())
+        {
+            let _ = self.reply.try_send(Err(anyhow::anyhow!(files::BROKEN)));
+            return false;
+        }
         if let Query::Message(message) = &self.query
             && (self.sent || message.started())
         {
@@ -606,6 +622,18 @@ impl Read {
                 .map(ReadReply::Goal)
                 .context("Invalid shared agent response.");
             let _ = self.reply.try_send(result);
+            return Some(ReadProgress::Complete);
+        }
+        if let Query::Files(files) = &mut self.query {
+            let answer = match files.receive(note)?.transpose() {
+                None => {
+                    self.sent = false;
+                    return Some(ReadProgress::Checked);
+                }
+                Some(answer) => answer,
+            };
+            let reply = |paths| ReadReply::Local(Box::new(Reply::PairedTerminalFiles(paths)));
+            let _ = self.reply.try_send(answer.map(reply));
             return Some(ReadProgress::Complete);
         }
         if let Query::Message(message) = &mut self.query {
@@ -693,7 +721,9 @@ impl Read {
                 if note["kind"] == "phone-report" && note["n"] == *id =>
             {
                 if *rich {
-                    chat::view(&note["report"], task).map(Reply::PairedChat)
+                    chat::view(&note["report"], task)
+                        .map(Box::new)
+                        .map(Reply::PairedChat)
                 } else {
                     shared_chat(&note["report"], task)
                 }
@@ -841,6 +871,7 @@ fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
                 && note["nativeDesktopTerminal"] == true
                 && row["remoteTerminal"] == true,
             elsewhere: row["nativeElsewhere"] == true,
+            mine: row["mine"] == true,
         });
     }
     if include_setup {
@@ -1120,17 +1151,26 @@ mod tests {
             "activity": [{"kind": "you", "text": "Fixture", "cursor": "c28"}],
             "pending": [
                 {"id": "1", "kind": "question", "question": "Continue?", "choices": ["Yes", "No"]},
-                {"id": "2", "kind": "command", "command": "a".repeat(2401), "folder": "/test", "approval": "x".repeat(43)},
-                {"id": "3", "kind": "command", "command": "git status", "folder": "/test"}
+                {"id": "2", "kind": "command", "command": "a".repeat(8001), "folder": "/test", "approval": "x".repeat(43)},
+                {"id": "3", "kind": "command", "command": "git status", "folder": "/test"},
+                {"id": "4", "kind": "edit", "files": ["a.rs\nb.rs"], "folder": "/test", "approval": "x".repeat(43)},
+                {"id": "5", "kind": "edit", "files": ["a.rs"], "folder": "/test", "approval": "x".repeat(43)}
             ],
             "receipts": [{"id": "0123456789abcdef01234567", "state": "delivered", "cursor": "c28"}]
         }), "41").unwrap();
         assert!(view.can_send);
-        assert_eq!(view.pending.len(), 1);
+        assert_eq!(view.pending.len(), 2);
         assert!(matches!(
             view.pending[0].prompt,
             PairedChatPrompt::Question { .. }
         ));
+        let decide = |approval: &str| PairedChatAction::Decide {
+            request: "5".into(),
+            approval: SecretText(approval.into()),
+            allow: true,
+        };
+        assert!(chat::authorize(&view, &decide(&"x".repeat(43))).is_ok());
+        assert!(chat::authorize(&view, &decide(&"y".repeat(43))).is_err());
         assert_eq!(view.receipts[0].state, PairedReplyState::Delivered);
         assert_eq!(view.receipts[0].cursor, view.messages[0].cursor);
         let operation = |index| PairedChatAction::Choice {

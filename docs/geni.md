@@ -70,7 +70,7 @@ For an ordinary scheduled task, ask “Review builds every weekday at 9 AM on TS
 
 Revoking access pauses the checks that device set up. Restoring access leaves them off. Ask the original device to set up the service again, review the profile and choose **Verify again and schedule**. The host checks the original service account before resuming the same job.
 
-For a VPS, ask “Help me set up Togle on my VPS” or use `/setup-vps`. The phone shows a guide without opening another device’s window. On the managing desktop started with `npm run dev:live -- my-vps`, the [private setup form](development.md#pair-devices) uses the SSH target selected at launch. Keep invitations, passwords, recovery keys and sign-in codes out of chat.
+For a VPS, ask “Help me set up Togle on my VPS” or use `/setup-vps` on the managing computer. In Togle Dev, a [private form](development.md#pair-devices) asks for the SSH name of your server. Choose **Connect**. Togle installs its host over SSH, shows the progress and continues with the sign-in. The connection stays open while the window is open. In an installed release, the page shows the [install command](reach.md#linux-without-a-desktop) for the server. A phone asks you to continue on the managing computer. Keep invitations, passwords, recovery keys and sign-in codes out of chat.
 
 After pairing, select your phone or the managing computer under **Share a VPS project**. You can read messages and meeting briefs without permission to schedule agents. To set up background checks from the phone, enable the corresponding controls, review the changes and apply them on the named VPS. Ask Geni to set up the service separately. The phone still uses Geni on the computer you selected.
 

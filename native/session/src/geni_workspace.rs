@@ -17,6 +17,10 @@ pub struct Prompt {
     pub skill: Option<SkillRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
+    /// The client can show sessions, reviews and pages with an answer. Only
+    /// for a host that offers them: an older one refuses unknown fields.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub work: bool,
 }
 
 /// A typed screen request, decided by the desktop and bound to that

@@ -14,6 +14,8 @@ use togle_session::{
 
 mod activity;
 mod collect;
+mod fleet;
+pub(crate) use fleet::{Fleet, Ordered, Reading};
 
 pub(super) enum Scope<'a> {
     Goal(&'a Board),

@@ -23,30 +23,3 @@ pub(super) fn account(root: &std::path::Path, connection: &GeniConnection) -> Re
         digest(("workspace", &connection.context))
     }
 }
-
-pub(super) fn read_setting<T: serde::de::DeserializeOwned>(
-    path: &std::path::Path,
-) -> Result<Option<T>> {
-    let file = match std::fs::File::open(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        input => input?,
-    };
-    anyhow::ensure!(
-        file.metadata()?.len() <= 2048,
-        "This assistant setting is too large."
-    );
-    Ok(Some(serde_json::from_reader(file)?))
-}
-
-pub(super) fn write_setting(path: &std::path::Path, value: &impl Serialize) -> Result<()> {
-    use anyhow::Context;
-    let folder = path
-        .parent()
-        .context("Missing assistant settings directory.")?;
-    std::fs::create_dir_all(folder)?;
-    let mut file = tempfile::NamedTempFile::new_in(folder)?;
-    serde_json::to_writer(file.as_file_mut(), value)?;
-    file.as_file().sync_all()?;
-    file.persist(path)?;
-    Ok(())
-}

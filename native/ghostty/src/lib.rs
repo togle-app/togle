@@ -1,5 +1,6 @@
 //! Owns a terminal through the libghostty-vt 1.1.0 C interface.
 
+mod marks;
 mod style;
 use anyhow::{Context, Result, ensure};
 use libloading::Library;
@@ -7,7 +8,7 @@ use std::ffi::{c_int, c_void};
 use std::path::Path;
 use std::ptr;
 
-pub use togle_session::{Cell, Frame, Rgb};
+pub use togle_session::{Cell, Frame, Rgb, ScreenView};
 
 type Raw = *mut c_void;
 type Get = unsafe extern "C" fn(Raw, c_int, Raw) -> c_int;
@@ -76,6 +77,12 @@ ghostty_api! {
     ghostty_render_state_row_cells_free: Free,
     ghostty_render_state_row_cells_next: unsafe extern "C" fn(Raw) -> bool,
     ghostty_render_state_row_cells_get: Get,
+    ghostty_terminal_grid_ref: unsafe extern "C" fn(Raw, marks::Point, *mut marks::GridRef) -> c_int,
+    ghostty_grid_ref_row: unsafe extern "C" fn(*const marks::GridRef, *mut u64) -> c_int,
+    ghostty_grid_ref_cell: unsafe extern "C" fn(*const marks::GridRef, *mut u64) -> c_int,
+    ghostty_grid_ref_hyperlink_uri: unsafe extern "C" fn(*const marks::GridRef, *mut u8, usize, *mut usize) -> c_int,
+    ghostty_row_get: unsafe extern "C" fn(u64, c_int, Raw) -> c_int,
+    ghostty_cell_get: unsafe extern "C" fn(u64, c_int, Raw) -> c_int,
 }
 
 struct Handle(Raw, Free);
@@ -226,7 +233,13 @@ impl Terminal {
         };
     }
 
-    pub fn history_frame(&mut self, rows_back: u32) -> Result<(Frame, u32)> {
+    /// The live screen with what else a window needs to know.
+    pub fn screen(&mut self) -> Result<(Frame, ScreenView)> {
+        Ok((self.frame()?, self.view()?))
+    }
+
+    /// As `screen`, but up to so many rows further back.
+    pub fn history(&mut self, rows_back: u32) -> Result<(Frame, u32, ScreenView)> {
         let scroll = self.api.ghostty_terminal_scroll_viewport;
         // The renderer begins and ends an individual snapshot at the live viewport.
         check(unsafe {
@@ -240,7 +253,7 @@ impl Terminal {
                 },
             )
         })?;
-        let snapshot = self.frame().and_then(|frame| {
+        let snapshot = self.screen().and_then(|(frame, view)| {
             let scrollbar: Scrollbar = unsafe {
                 read(
                     self.api.ghostty_terminal_get,
@@ -253,7 +266,7 @@ impl Terminal {
                 .total
                 .saturating_sub(scrollbar.len)
                 .saturating_sub(scrollbar.offset);
-            Ok((frame, actual.min(u64::from(rows_back)) as u32))
+            Ok((frame, actual.min(u64::from(rows_back)) as u32, view))
         });
         check(unsafe {
             scroll(

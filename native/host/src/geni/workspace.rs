@@ -64,6 +64,8 @@ pub(crate) struct Input {
     /// A short transcript held by the host when history sharing is off.
     pub prior: Vec<GeniChatMessage>,
     pub grant: Option<String>,
+    /// For a question that reads agent work.
+    pub work: Option<super::work::Job>,
 }
 
 fn instruction(topic: &Purpose) -> &'static str {
@@ -87,7 +89,7 @@ fn instruction(topic: &Purpose) -> &'static str {
             "The user wants background checks. The requesting device can prepare a separate review for each requested service on an authorized computer or VPS. Each review needs its own confirmation. Honor the requested host. Prefer a suitable VPS for unassigned new work. Explain that checks use a Codex profile with the named service already connected through MCP. Email, Slack, Jira and GitHub use weekdays at 09:00 in the target host’s time zone, calendars every 30 minutes. Point out different requested timing. The first check must establish the service identity. Never claim a connection or request a key."
         }
         Purpose::Open(Target::ServerSetup) => {
-            "Help the user add a VPS as a worker in their existing device group. Explain how to use the host installer and the normal pairing flow. The managing computer approves the server identity and the VPS grants access to each client. Never ask for a password, key, invitation or sign-in code. This chat cannot execute SSH commands."
+            "Help the user add a VPS as a worker in their existing device group. On the desktop, a private form opens next to this chat. It asks for the SSH name of the server, installs Togle there, shows the progress and continues with the sign-in and the pairing. In an installed release the same page shows one install command for the server instead. On a phone, tell the user to open Togle on the managing computer and ask Geni there. The managing computer approves the server identity and the VPS grants access to each client. Never ask for a server address, password, key, invitation or sign-in code in this chat. This chat cannot execute SSH commands."
         }
         Purpose::Open(Target::Page(_) | Target::Profiles) => {
             "The user is requesting a Togle page. Describe the next step briefly. Access to the page is checked separately."
@@ -218,6 +220,7 @@ impl Geni {
                 context,
                 prompt,
                 phone,
+                work,
                 ..
             } = input;
             let mut messages = input.prior;
@@ -241,10 +244,7 @@ impl Geni {
                 messages,
                 mode,
                 Some(&context),
-                super::ChatOptions {
-                    history: prompt.history,
-                    skill: prompt.skill,
-                },
+                super::ChatOptions::new(prompt.history, prompt.skill).work(work),
                 profiles,
             );
         }

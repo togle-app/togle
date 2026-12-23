@@ -1,7 +1,12 @@
 #[cfg(unix)]
 pub mod bundle_update;
+#[cfg(feature = "geni-api")]
+mod calendars;
+#[cfg(feature = "geni-api")]
+mod calls;
 mod chat_history;
 mod codex;
+mod commands;
 mod computer;
 mod credentials;
 mod geni;
@@ -24,6 +29,7 @@ mod terminal_ansi;
 #[cfg(any(feature = "geni-api", feature = "reach-setup"))]
 mod vault;
 pub use terminal_ansi::ansi as terminal_ansi;
+pub mod togle;
 mod usage;
 #[cfg(feature = "voice")]
 mod voice;
@@ -42,6 +48,19 @@ pub use codex::{dev_home, profile_home};
 pub use release::verify_update;
 pub use server::serve;
 pub use workspace::FORMAT as STORE_FORMAT;
+
+/// The hidden arguments that turn this program into a speech engine.
+pub fn speech_worker(
+    action: &std::ffi::OsStr,
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<anyhow::Result<()>> {
+    #[cfg(feature = "voice")]
+    if action == voice::speech::worker::ACTION {
+        return Some(voice::speech::worker::run(args));
+    }
+    let _ = (action, args);
+    None
+}
 
 pub fn copy_workspace(path: &Path, restore: Option<bool>) -> anyhow::Result<String> {
     let report = if restore == Some(false) {
@@ -211,7 +230,15 @@ pub struct Client {
     geni_goals: bool,
     geni_checks: bool,
     geni_workspace: bool,
+    geni_work: bool,
+    geni_setup: u8,
     chat_quotes: bool,
+    agent_directory: bool,
+    agent_start: bool,
+    saved_calls: bool,
+    meeting_planner: bool,
+    voice: bool,
+    take_over: bool,
 }
 
 impl Client {
@@ -239,8 +266,21 @@ impl Client {
             geni_goals: false,
             geni_checks: false,
             geni_workspace: false,
+            geni_work: false,
+            geni_setup: 0,
             chat_quotes: false,
+            agent_directory: false,
+            agent_start: false,
+            saved_calls: false,
+            meeting_planner: false,
+            voice: false,
+            take_over: false,
         })
+    }
+
+    /// A second connection to the same host, for a request that takes long.
+    pub fn another(&self) -> io::Result<Self> {
+        Self::connect(&self.endpoint)
     }
 
     pub fn call(&mut self, action: Action) -> io::Result<Reply> {
@@ -306,15 +346,54 @@ impl Client {
         self.compatible && self.chat_quotes
     }
 
+    /// Whether the host knows agents that run in a terminal, YOLO, commands
+    /// and the other controls that came with them.
+    pub fn supports_agent_directory(&self) -> bool {
+        self.compatible && self.agent_directory
+    }
+
+    /// The host opens an agent together with its first words, and passes
+    /// requests to the open window.
+    pub fn supports_agent_start(&self) -> bool {
+        self.compatible && self.agent_start
+    }
+
+    pub fn supports_voice(&self) -> bool {
+        self.compatible && self.voice
+    }
+
+    /// Whether the host can move a conversation here from a terminal.
+    pub fn supports_take_over(&self) -> bool {
+        self.compatible && self.take_over
+    }
+
     pub fn supports_geni_workspace(&self) -> bool {
         self.compatible && self.geni_workspace
     }
+    /// Answers about agent work, with reviews and pages.
+    pub fn supports_geni_work(&self) -> bool {
+        self.compatible && self.geni_work
+    }
+
+    pub fn supports_geni_connections(&self) -> bool {
+        self.compatible && self.geni_setup >= 1
+    }
+
     pub fn supports_geni_checks(&self) -> bool {
         self.compatible && self.geni_checks
     }
 
     pub fn supports_geni_goals(&self) -> bool {
         self.compatible && self.geni_goals
+    }
+
+    /// The host keeps what was said on calls and has their notes written.
+    pub fn supports_saved_calls(&self) -> bool {
+        self.compatible && self.saved_calls
+    }
+
+    pub fn supports_meeting_planner(&self) -> bool {
+        self.compatible && self.meeting_planner
     }
 
     pub fn supports_geni_cancel(&self) -> bool {
@@ -361,7 +440,15 @@ impl Client {
                 geni_goals,
                 geni_checks,
                 geni_workspace,
+                geni_work,
+                geni_setup,
                 chat_quotes,
+                agent_directory,
+                agent_start,
+                saved_calls,
+                meeting_planner,
+                voice,
+                take_over,
                 ..
             } => {
                 self.compatible = *protocol == VERSION;
@@ -383,7 +470,15 @@ impl Client {
                 self.geni_goals = *geni_goals;
                 self.geni_checks = *geni_checks;
                 self.geni_workspace = *geni_workspace;
+                self.geni_work = *geni_work;
+                self.geni_setup = *geni_setup;
                 self.chat_quotes = *chat_quotes;
+                self.agent_directory = *agent_directory;
+                self.agent_start = *agent_start;
+                self.saved_calls = *saved_calls;
+                self.meeting_planner = *meeting_planner;
+                self.voice = *voice;
+                self.take_over = *take_over;
             }
             Reply::Error(_) => {}
             _ => {

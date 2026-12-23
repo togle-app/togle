@@ -2,8 +2,86 @@
 use super::{compact, countdown, exact, window_label};
 use crate::theme::{palette, semibold};
 use crate::ui::{Density, Icon};
-use egui::{Align, Id, Layout, RichText, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{
+    Align, Color32, Id, Layout, RichText, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+};
 use togle_session::{LimitWindow, ProfileUsage};
+
+/// What a profile says on the phone. The words are those of `usageSummary`
+/// and `usageMeter` in `src/shared/usage-display.ts`.
+pub(super) struct Reading<'a> {
+    pub name: String,
+    pub summary: String,
+    /// The limit that ends the work first.
+    pub peak: Option<&'a LimitWindow>,
+    /// What a press on the row adds.
+    pub details: Vec<String>,
+}
+
+impl<'a> Reading<'a> {
+    pub fn of(profile: &'a ProfileUsage, now: u64) -> Self {
+        let limits: Vec<_> = limits(profile, now).collect();
+        let peak = limits.iter().copied().max_by_key(|w| w.used_percent);
+        let reset = |window: &LimitWindow| {
+            let left = window.resets_at?.saturating_sub(now);
+            Some(format!("Resets in {}", countdown(left)))
+        };
+        let summary = match (profile.weekly_tokens, peak) {
+            (Some(tokens), _) => format!("{} tokens · Last 7 days", compact(tokens)),
+            (None, Some(peak)) => reset(peak).unwrap_or_else(|| "Account limit".into()),
+            (None, None) => "Not reported".into(),
+        };
+        let mut details = Vec::new();
+        if let Some(tokens) = profile.weekly_tokens.filter(|&tokens| tokens >= 10_000) {
+            details.push(format!("{} tokens · Last 7 days", exact(tokens.into())));
+        }
+        details.extend(limits.iter().map(|window| {
+            let mut words = if limits.len() == 1 {
+                format!("{}% left", 100_u16.saturating_sub(window.used_percent))
+            } else {
+                format!("{} {}% used", window_label(window), window.used_percent)
+            };
+            if let Some(reset) = reset(window) {
+                words = format!("{words} · {reset}");
+            }
+            words
+        }));
+        details.extend(profile.session_costs.iter().map(|cost| {
+            let amount = format!("{:.2} {}", cost.amount, cost.currency);
+            format!("Session · {amount}")
+        }));
+        Self {
+            name: name(profile),
+            summary,
+            peak,
+            details,
+        }
+    }
+}
+
+/// The limits that still count.
+fn limits(profile: &ProfileUsage, now: u64) -> impl Iterator<Item = &LimitWindow> {
+    let counts = move |window: &&LimitWindow| window.resets_at.is_none_or(|at| at > now);
+    profile.limits.iter().filter(counts)
+}
+
+fn name(profile: &ProfileUsage) -> String {
+    let provider = profile.provider.label();
+    if profile.name.is_empty() || profile.name == provider {
+        provider.to_owned()
+    } else {
+        format!("{provider} · {}", profile.name)
+    }
+}
+
+pub(super) fn tone(ui: &Ui, percent: u16) -> Color32 {
+    let colors = palette(ui.visuals());
+    match percent {
+        95.. => colors.danger,
+        80.. => colors.wait,
+        _ => colors.accent,
+    }
+}
 
 pub(super) fn profile(
     ui: &mut Ui,
@@ -14,19 +92,9 @@ pub(super) fn profile(
     selection: &mut Option<Id>,
 ) {
     let colors = palette(ui.visuals());
-    let limits = || {
-        profile
-            .limits
-            .iter()
-            .filter(|window| window.resets_at.is_none_or(|at| at > now))
-    };
+    let limits = || limits(profile, now);
     let peak = limits().max_by_key(|window| window.used_percent);
-    let provider = profile.provider.label();
-    let name = if profile.name.is_empty() || profile.name == provider {
-        provider.to_owned()
-    } else {
-        format!("{provider} · {}", profile.name)
-    };
+    let name = name(profile);
     let touch = density == Density::Touch;
     let summary = if let Some(tokens) = profile.weekly_tokens {
         let period = if touch { "Last 7 days" } else { "7d" };
@@ -164,11 +232,7 @@ pub(super) fn profile(
 fn meter(ui: &mut Ui, peak: &LimitWindow) {
     let colors = palette(ui.visuals());
     let percent = peak.used_percent.min(100);
-    let fill = match percent {
-        95.. => colors.danger,
-        80.. => colors.wait,
-        _ => colors.accent,
-    };
+    let fill = tone(ui, percent);
     let label = if peak.duration_mins.is_some() {
         format!("{} {percent}%", window_label(peak))
     } else {

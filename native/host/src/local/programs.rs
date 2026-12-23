@@ -50,6 +50,54 @@ fn installed(provider: Provider, folders: &[PathBuf]) -> Option<PathBuf> {
     })
 }
 
+/// Where a program that the person names is on this computer. `more` holds
+/// folders that only this program uses.
+pub(crate) fn find(name: &str, more: &[PathBuf]) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.is_absolute() {
+        return path.is_file().then(|| path.to_owned());
+    }
+    if name.is_empty() || path.components().count() != 1 {
+        return None;
+    }
+    let mut folders = merged(usual_folders(), more.to_vec());
+    if accounts::enabled() {
+        folders = merged(folders, terminal_folders());
+    }
+    find_in(name, &folders)
+}
+
+fn find_in(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    let at = |file: &str| {
+        folders
+            .iter()
+            .map(|folder| folder.join(file))
+            .find(|path| path.is_absolute() && path.is_file())
+    };
+    #[cfg(windows)]
+    {
+        const KINDS: [&str; 4] = ["exe", "com", "cmd", "bat"];
+        let named = Path::new(name)
+            .extension()
+            .is_some_and(|kind| KINDS.iter().any(|known| kind.eq_ignore_ascii_case(known)));
+        if named {
+            return at(name);
+        }
+        // An installed program comes before a file that npm made.
+        KINDS.iter().find_map(|kind| at(&format!("{name}.{kind}")))
+    }
+    #[cfg(unix)]
+    at(name).filter(|path| is_executable(path))
+}
+
+/// The person's own folder.
+pub(super) fn person() -> Option<PathBuf> {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 fn program_in(folder: &Path, name: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     let path = folder.join(format!("{name}.exe"));
@@ -213,6 +261,28 @@ mod tests {
             ),
             folders(&["/usr/bin", "/opt/tools/", "/home/me/bin", "/OPT/tools"])
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_installed_program_comes_before_a_file_of_npm() {
+        let parent = tempfile::tempdir().unwrap();
+        let [first, second] = ["first", "second"].map(|name| {
+            let folder = parent.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder
+        });
+        std::fs::write(first.join("gemini.cmd"), "").unwrap();
+        let folders = [first.clone(), second.clone()];
+        assert_eq!(find_in("gemini", &folders), Some(first.join("gemini.cmd")));
+        std::fs::write(second.join("gemini.exe"), "").unwrap();
+        assert_eq!(find_in("gemini", &folders), Some(second.join("gemini.exe")));
+        assert_eq!(
+            find_in("gemini.cmd", &folders),
+            Some(first.join("gemini.cmd"))
+        );
+        assert_eq!(find_in("goose", &folders), None);
+        assert_eq!(find(r"tools\gemini", &[]), None);
     }
 
     #[test]

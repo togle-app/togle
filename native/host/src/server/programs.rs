@@ -1,0 +1,186 @@
+//! Agents without a Chat. Each session is one terminal, and the agent asks
+//! and gets its answers there.
+use super::{Host, Process, Reply, Result};
+use crate::local::directory::{self, Directory};
+use std::path::PathBuf;
+use togle_session::{Action, AgentProgram, ListedAgent, LocalSetup, Provider, Session};
+
+fn directory() -> Result<Directory> {
+    Ok(Directory::new(&crate::codex::dev_home()?))
+}
+
+/// How a session of such an agent stands now. It works while its program
+/// runs, because Togle can't read what the agent does on its screen.
+pub(super) fn live(session: &mut Session, process: &Process) {
+    let Some(program) = &mut session.program else {
+        return;
+    };
+    session.working = !session.ended;
+    program.exit = process.exit();
+    if session.ended {
+        program.words = None;
+    }
+}
+
+/// The sessions of the providers that the person took off the lists stay on
+/// this computer, but Togle doesn't show them.
+pub(super) fn removed() -> Vec<Provider> {
+    directory().map_or_else(|_| Vec::new(), |directory| directory.removed())
+}
+
+/// Nothing offers a provider that the person took off the lists.
+pub(super) fn leave_out(setup: &mut LocalSetup, providers: &[Provider]) {
+    setup
+        .agents
+        .retain(|agent| !providers.contains(&agent.provider));
+    setup
+        .profiles
+        .retain(|profile| !providers.contains(&profile.provider));
+}
+
+pub(super) fn belongs_to(session: &Session, providers: &[Provider]) -> bool {
+    !providers.is_empty() && provider(session).is_some_and(|own| providers.contains(&own))
+}
+
+impl Host {
+    pub(super) fn agent_programs(&mut self, action: Action) -> Result<Reply> {
+        let directory = directory()?;
+        let list = || Ok(Reply::AgentDirectory(directory.list()?));
+        match action {
+            Action::AgentDirectory => list(),
+            Action::SaveAgentProgram { id, name, command } => {
+                directory.save(id.as_deref(), &name, &command)?;
+                if let Some(id) = id {
+                    self.stop_agent(&id)?;
+                }
+                list()
+            }
+            Action::ListAgent { agent, listed } => {
+                directory.change(agent.clone(), listed)?;
+                if let (ListedAgent::Program(id), false) = (&agent, listed) {
+                    self.stop_agent(id)?;
+                }
+                list()
+            }
+            Action::StartAgentProgram { id, folder, task } => {
+                self.start_agent_program(&directory, &id, folder, &task)
+            }
+            Action::TypeAgentTask { session } => self.type_agent_task(session),
+            _ => unreachable!("agent program action"),
+        }
+    }
+
+    fn start_agent_program(
+        &mut self,
+        directory: &Directory,
+        id: &str,
+        folder: PathBuf,
+        task: &str,
+    ) -> Result<Reply> {
+        anyhow::ensure!(task.len() <= 32_000, "The task is too long for a terminal.");
+        let agent = directory.agent(id)?;
+        let start = directory::start(&agent.name, &agent.command, task)?;
+        self.make_room()?;
+        self.next_session += 1;
+        let mut process = Process::spawn(self.next_session, start.program, start.args, folder)?;
+        let title = directory::one_line(task);
+        process.session.label = Some(if title.is_empty() {
+            agent.name.clone()
+        } else {
+            title.chars().take(90).collect()
+        });
+        process.session.program = Some(AgentProgram {
+            id: agent.id,
+            name: agent.name,
+            words: start.words,
+            exit: None,
+        });
+        self.insert(process)
+    }
+
+    fn type_agent_task(&mut self, id: u64) -> Result<Reply> {
+        let state = self.session(id)?;
+        anyhow::ensure!(!state.process.ended(), "The agent has ended.");
+        let words = state
+            .process
+            .session
+            .program
+            .as_ref()
+            .and_then(|program| program.words.clone());
+        if let Some(words) = words {
+            state
+                .process
+                .send(directory::one_line(&words).into_bytes())?;
+            if let Some(program) = &mut state.process.session.program {
+                program.words = None;
+            }
+        }
+        Ok(Reply::Ok)
+    }
+
+    /// A changed or removed agent can't go on with its old command.
+    fn stop_agent(&mut self, id: &str) -> Result<()> {
+        for state in self.sessions.values_mut() {
+            let same = |program: &AgentProgram| program.id == id;
+            if state.process.session.program.as_ref().is_some_and(same) && !state.process.ended() {
+                state.process.stop()?;
+                state.owner = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn provider(session: &Session) -> Option<Provider> {
+    let imported = || session.imported.as_ref().map(|saved| saved.provider);
+    let codex = || session.codex_profile.as_ref().map(|_| Provider::Codex);
+    session
+        .cli
+        .as_ref()
+        .map(|cli| cli.provider)
+        .or_else(imported)
+        .or_else(codex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_removed_provider_covers_each_way_a_session_names_it() {
+        let row = |extra: serde_json::Value| {
+            let mut row = json!({"id": 4, "pid": 3, "folder": "Project"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Session>(row).unwrap()
+        };
+        let cli = json!({"cli": {"provider": "claude", "id": "a", "name": "A"}});
+        assert_eq!(provider(&row(cli)), Some(Provider::Claude));
+        let saved = json!({"imported": {"provider": "hermes", "profile": "a", "thread": "t"}});
+        assert_eq!(provider(&row(saved)), Some(Provider::Hermes));
+        let codex = json!({"codex_profile": "a"});
+        assert_eq!(provider(&row(codex)), Some(Provider::Codex));
+        let other = json!({"program": {"id": "term-aider", "name": "Aider"}});
+        let other = row(other);
+        assert_eq!(provider(&other), None);
+        assert!(other.agent_item() && other.opens_terminal() && !other.has_chat());
+    }
+
+    #[test]
+    fn a_removed_provider_is_not_offered() {
+        let agent = |provider| json!({"provider": provider, "executable": "agent"});
+        let profile = |provider| json!({"provider": provider, "id": provider, "name": "Mine"});
+        let mut setup: LocalSetup = serde_json::from_value(json!({
+            "agents": [agent("claude"), agent("codex")],
+            "profiles": [profile("claude"), profile("codex")]
+        }))
+        .unwrap();
+        leave_out(&mut setup, &[Provider::Codex]);
+        let left: Vec<_> = setup.background_profiles();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].provider, Provider::Claude);
+        assert_eq!(setup.agents.len(), 1);
+    }
+}

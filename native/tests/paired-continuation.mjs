@@ -56,28 +56,39 @@ export async function savedSession({client, session, log, until, stopFixture}) {
   return {shells, privateText, checkSiblings, stop, current, checkResumed, close}
 }
 
-export async function pairedContinuation({phone, guest, permission, receiptQuery, conversation, ...context}) {
-  const {session, until} = context
-  const task = String(session)
+// Ask a computer as a phone of today does, and see its authenticated answers
+// before the legacy phone discards new fields.
+export function directLine({phone, guest, until}) {
   const sessions = phone.deviceSessions
   const open = sessions.open
   const replies = new Map()
-  // Inspect the authenticated responses before the legacy phone discards new fields.
+  let tasks
   sessions.open = function(box) {
     const payload = open.call(this, box)
     if (payload && box.from === guest) {
       try {
         const note = JSON.parse(Buffer.from(payload).toString('utf8'))
         if (note.kind === 'phone-report' || note.kind === 'acted') replies.set(note.n, note)
+        if (note.kind === 'tasks') tasks = note
       } catch {}
     }
     return payload
   }
-  const request = async (body, at = Date.now()) => {
-    const n = randomBytes(12).toString('hex')
-    await phone.send(guest, {...body, n, at, nativeProtocol:1})
-    return until(() => replies.get(n), 'a paired Continue response to ' + body.kind)
+  return {
+    request: async (body, at = Date.now()) => {
+      const n = randomBytes(12).toString('hex')
+      await phone.send(guest, {...body, n, at, nativeProtocol:1})
+      return until(() => replies.get(n), 'a paired response to ' + body.kind)
+    },
+    tasks: () => tasks,
+    close: () => { sessions.open = open },
   }
+}
+
+export async function pairedContinuation({phone, guest, permission, receiptQuery, conversation, ...context}) {
+  const {session, until} = context
+  const task = String(session)
+  const {request, close} = directLine({phone, guest, until})
   const read = async (overrides = {}) => (await request({
     kind:'phone-read', query:{...receiptQuery, native_continue:true, ...overrides},
   })).report
@@ -131,7 +142,7 @@ export async function pairedContinuation({phone, guest, permission, receiptQuery
     await item.close()
     console.log('The phone continued one exact saved CLI once. Two shell PIDs and the desktop draft survived revocation, stale requests and replay.')
   } finally {
-    sessions.open = open
+    close()
   }
 }
 

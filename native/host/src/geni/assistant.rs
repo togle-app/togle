@@ -2,12 +2,13 @@
 //! the name, but an old editor can never write to a new connection.
 use super::{
     Geni,
-    account::{account, digest, read_setting, write_setting},
+    account::{account, digest},
     new_context,
+    storage::{Kind, Record},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use togle_session::{
     GeniConnection,
     assistant::{self, DEFAULT_NAME, Identity, Rename},
@@ -23,7 +24,7 @@ struct Saved {
 }
 
 struct Preference {
-    file: PathBuf,
+    record: Record,
     scope: String,
     value: Identity,
 }
@@ -37,6 +38,26 @@ fn validate(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn take_over(record: &Record) -> Result<()> {
+    Saved::read(record).map(drop)
+}
+
+impl Saved {
+    fn read(record: &Record) -> Result<Option<Self>> {
+        let check = |saved: &Self| {
+            ensure!(
+                saved.version.len() == 32 && saved.version.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Invalid assistant revision."
+            );
+            validate(&saved.name)
+        };
+        record.adopt(check, |saved, later| {
+            *saved = later;
+            true
+        })
+    }
+}
+
 impl Preference {
     fn read(root: &Path, connection: &GeniConnection) -> Result<Self> {
         let context = connection
@@ -44,24 +65,15 @@ impl Preference {
             .as_deref()
             .context("Connect an assistant account first.")?;
         let owner = account(root, connection)?;
-        let file = root.join("geni-assistants").join(format!("{owner}.json"));
+        let record = Record::new(root, Kind::Name, &owner);
         let scope = digest((&owner, context))?;
-        let (revision, name) =
-            match read_setting::<Saved>(&file).context("Could not read the assistant name.")? {
-                Some(saved) => {
-                    ensure!(
-                        saved.version.len() == 32
-                            && saved.version.bytes().all(|b| b.is_ascii_hexdigit()),
-                        "Invalid assistant revision."
-                    );
-                    validate(&saved.name)?;
-                    (saved.version, saved.name)
-                }
-                None => ("default".into(), DEFAULT_NAME.into()),
-            };
+        let (revision, name) = match Saved::read(&record)? {
+            Some(saved) => (saved.version, saved.name),
+            None => ("default".into(), DEFAULT_NAME.into()),
+        };
         let at = digest((&scope, &revision, &name))?;
         Ok(Self {
-            file,
+            record,
             scope,
             value: Identity { at, name },
         })
@@ -79,7 +91,7 @@ impl Preference {
             name: change.name,
         };
         let at = digest((&self.scope, &next.version, &next.name))?;
-        write_setting(&self.file, &next)?;
+        self.record.write(&next)?;
         Ok(Identity {
             name: next.name,
             at,
@@ -126,6 +138,7 @@ mod tests {
                     model: Some("fixture".into()),
                     profile: None,
                     context: Some(context.into()),
+                    storage: None,
                 },
             )
         };

@@ -1,7 +1,12 @@
 use super::*;
 use crate::phone::chat::outbox::{Job, Outbox, Press};
 use anyhow::anyhow;
+use eframe::egui::{
+    CentralPanel, Context, Event as Input, Pos2, RawInput,
+    accesskit::{Action, ActionRequest, NodeId},
+};
 use serde_json::{Value, json};
+use togle_native_reach::DeviceUpdateRequired;
 
 /// A conversation, what this phone did in it, and how its computer stands.
 struct Page {
@@ -13,6 +18,10 @@ struct Page {
     outbox: Outbox,
     contact: Contact,
     upload: Option<Upload>,
+    may_queue: bool,
+    went_out: bool,
+    pictures: Pictures,
+    signing: Option<String>,
 }
 
 impl Page {
@@ -37,6 +46,10 @@ impl Page {
             outbox: Outbox::default(),
             contact,
             upload: None,
+            may_queue: false,
+            went_out: false,
+            pictures: Pictures::default(),
+            signing: None,
         }
     }
 
@@ -56,11 +69,16 @@ impl Page {
             dismissed: &self.dismissed,
             presses: self.outbox.of("pc", "1"),
             contact: &self.contact,
+            pictures: &self.pictures,
+            signing: self.signing.as_deref(),
             image: self.upload.map(|upload| Image {
                 name: "Photo.png",
                 upload,
             }),
             can_attach: true,
+            may_queue: self.may_queue,
+            went_out: self.went_out,
+            queue_problem: None,
         }
     }
 
@@ -68,6 +86,56 @@ impl Page {
         let press = Press::new("pc".into(), &self.chat, Job::Act(action), 0);
         self.outbox.add(press);
     }
+
+    /// Draws the page and returns what it says. With `button`, someone presses
+    /// the control of that name.
+    fn draw(&self, words: &str, button: Option<&str>) -> (Shown, Vec<String>) {
+        let ctx = Context::default();
+        togle_native_terminal::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut target: Option<NodeId> = None;
+        let mut result = (Shown::default(), Vec::new());
+        for _ in 0..4 {
+            let click = target.take().map(|target| {
+                Input::AccessKitActionRequest(ActionRequest {
+                    target,
+                    action: Action::Click,
+                    data: None,
+                })
+            });
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360., 1400.))),
+                events: click.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut draft = ChatDraft {
+                text: words.into(),
+                quote: None,
+            };
+            let mut shown = Shown::default();
+            let output = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let pass = self.pane().show(ui, Some(&mut draft), None);
+                    shown.event = pass.event.or(shown.event.take());
+                });
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            let named = update.nodes.into_iter().filter_map(|(id, node)| {
+                let words = node.label().or(node.value())?.to_owned();
+                Some((id, words))
+            });
+            let named: Vec<_> = named.collect();
+            let sought = named.iter().find(|(_, words)| Some(&**words) == button);
+            target = sought.map(|(id, _)| *id);
+            result.1 = named.into_iter().map(|(_, words)| words).collect();
+            result.0.event = shown.event.or(result.0.event.take());
+        }
+        result
+    }
+}
+
+fn says(words: &[String], text: &str) -> bool {
+    words.iter().any(|words| words == text)
 }
 
 fn may_send() -> Value {
@@ -96,6 +164,157 @@ fn the_foot_says_what_someone_can_do_right_now() {
     assert_eq!(page.pane().foot(false), Foot::Reply);
     page.upload = Some(Upload::Unconfirmed);
     assert_eq!(page.pane().foot(false), Foot::Upload);
+}
+
+#[test]
+fn a_reply_waits_on_this_phone_while_its_computer_is_away() {
+    let kept = json!({"canSend": true, "activity": [{"kind": "agent", "text": "Done"}]});
+    let mut page = Page::new(kept, json!({}));
+    page.may_queue = true;
+    // While the computer answers, a reply goes there at once.
+    assert!(!page.pane().queues());
+    let (shown, _) = page.draw("Go on", Some("Send message"));
+    assert!(matches!(shown.event, Some(Event::Send)));
+    page.contact.away();
+    assert_eq!(page.pane().foot(false), Foot::Reply);
+    let (shown, words) = page.draw("Go on", Some("Queue message"));
+    assert!(matches!(shown.event, Some(Event::Queue)));
+    assert!(says(&words, "Done") && says(&words, "Queue a message for Claude Code"));
+    assert!(!says(&words, "PC is offline."));
+
+    let reply = |id: &str, text: &str| OutgoingReply {
+        host: "pc".into(),
+        task: "one".into(),
+        id: id.into(),
+        queued: true,
+        draft: ChatDraft {
+            text: text.into(),
+            quote: None,
+        },
+        ..OutgoingReply::default()
+    };
+    page.outgoing = vec![reply("a", "First"), reply("b", "Second")];
+    let (shown, words) = page.draw("", Some("Remove queued reply 2"));
+    assert!(matches!(shown.event, Some(Event::Unqueue(id)) if id == "b"));
+    assert!(says(&words, "Queued on this phone") && says(&words, "Waiting for PC"));
+    assert!(page.pane().own().is_empty(), "they show only once");
+    // The computer is back. A later reply does not overtake the first one.
+    page.contact.answered();
+    assert!(page.pane().queues());
+    for reply in &mut page.outgoing {
+        reply.failed = Some("The message queue is full.".into());
+    }
+    assert!(!page.pane().queues());
+
+    page.outgoing.clear();
+    page.went_out = true;
+    assert!(says(&page.draw("", None).1, "Queued reply sent to PC."));
+}
+
+#[test]
+fn a_page_says_when_this_phone_kept_nothing_of_it() {
+    let mut page = Page::new(json!({}), json!({"canSend": true}));
+    let silent = "This agent hasn’t shared messages from this session.";
+    assert!(says(&page.draw("", None).1, silent));
+    page.contact.away();
+    page.may_queue = true;
+    let words = page.draw("", None).1;
+    assert!(says(&words, NOT_SAVED) && !says(&words, silent));
+    page.may_queue = false;
+    let words = page.draw("", None).1;
+    assert!(says(&words, UNAVAILABLE) && says(&words, "PC is offline."));
+    let outdated = anyhow::Error::new(DeviceUpdateRequired);
+    page.contact.failed(&outdated);
+    let words = page.draw("", None).1;
+    let help = UpdateHelp::of(device_channel()).computer;
+    assert!(says(&words, help) && !says(&words, "PC is offline."));
+}
+
+#[test]
+fn a_session_in_someones_own_terminal_only_reads_along() {
+    for state in ["idle", "working", "waiting"] {
+        let row = json!({"nativeElsewhere": true, "state": state, "canSend": true});
+        let page = Page::new(may_send(), row);
+        assert!(!page.pane().can_send());
+        assert_eq!(page.pane().foot(true), Foot::ReadOnly, "{state}");
+        let words = page.draw("", None).1;
+        let text = "It runs in its own window on PC, where it is answered.";
+        assert!(says(&words, text), "{state}");
+    }
+}
+
+#[test]
+fn an_app_that_needs_a_sign_in_asks_at_the_foot_of_the_page() {
+    let site = "https://chatgpt.com/apps/github/asdk_app-1";
+    let ask = json!({"id": "s", "kind": "question", "appSignIn": site,
+        "question": "Sign in to GitHub on ChatGPT to use it in Codex.",
+        "choices": AppSignIn::ANSWERS});
+    let report = json!({"canSend": true, "state": "waiting", "pending": [ask]});
+    let yolo = json!({"yolo": {"enabled": true}});
+    let mut page = Page::new(report.clone(), yolo);
+    assert_eq!(page.pane().foot(false), Foot::SignIn);
+    let (shown, words) = page.draw("", Some("Sign in to GitHub"));
+    let opened = matches!(&shown.event, Some(Event::SignIn { request, page })
+        if request == "s" && page == site);
+    assert!(opened);
+    let text =
+        "Codex needs GitHub. YOLO can’t sign you in. Use this session’s account on chatgpt.com.";
+    assert!(says(&words, text), "{words:?}");
+    assert!(
+        !says(&words, AppSignIn::ANSWERS[0]),
+        "only after the page was open"
+    );
+    page.signing = Some("s".into());
+    let (shown, words) = page.draw("", Some(AppSignIn::ANSWERS[0]));
+    let answered = matches!(&shown.event,
+        Some(Event::Act(DeviceAction::Choice { request, index: 0 })) if request == "s");
+    assert!(answered && says(&words, "Open again"));
+    let text = "Finish signing in to GitHub, then confirm here to let Codex retry.";
+    assert!(says(&words, text));
+    page.press(DeviceAction::Choice {
+        request: "s".into(),
+        index: 0,
+    });
+    assert_eq!(page.pane().foot(false), Foot::Reply);
+    // Without the right to answer, this phone only shows the question.
+    let page = Page::new(report, json!({"mine": false}));
+    assert_ne!(page.pane().foot(false), Foot::SignIn);
+}
+
+#[test]
+fn an_agent_that_can_not_go_on_says_what_it_needs() {
+    let failed = json!({"state": "failed", "agent": "codex",
+        "line": "Codex needs an update to use o9-mini."});
+    let page = Page::new(json!({"state": "failed"}), failed);
+    let words = page.draw("", None).1;
+    let text = "Codex needs an update to use o9-mini. Open this session on your managing computer to update the agent on PC. Your message hasn’t been resent.";
+    assert!(says(&words, text), "{words:?}");
+    assert!(!says(&words, "Codex needs an update to use o9-mini."));
+
+    let line = json!({"line": "The build is green."});
+    let page = Page::new(json!({}), line.clone());
+    let silent = "This agent hasn’t shared messages from this session.";
+    let words = page.draw("", None).1;
+    assert!(says(&words, "The build is green.") && !says(&words, silent));
+    let said = json!({"activity": [{"kind": "agent", "text": "Done"}]});
+    assert!(!says(
+        &Page::new(said, line).draw("", None).1,
+        "The build is green."
+    ));
+
+    let page = Page::new(json!({}), json!({"setup": "model-provider"}));
+    let words = page.draw("", None).1;
+    assert!(says(&words, "Agent setup needed") && !says(&words, silent));
+    let text = "Run hermes model on PC to connect a model provider, then send your request again.";
+    assert!(says(&words, text));
+}
+
+#[test]
+fn the_first_request_shows_before_the_messages_of_the_agent() {
+    let asked = json!({"prompt": {"text": "Build the page"},
+        "activity": [{"kind": "agent", "text": "Done"}]});
+    let words = Page::new(asked, json!({})).draw("", None).1;
+    assert!(says(&words, "Build the page") && says(&words, "Done"));
 }
 
 #[test]
@@ -239,16 +458,20 @@ fn the_first_request_stands_in_the_heading_of_its_task() {
 #[test]
 fn only_lines_with_something_to_read_show() {
     let read = |value: Value| serde_json::from_value::<ChatLine>(value).unwrap();
-    assert!(line(&read(json!({"kind": "you", "text": " "}))).is_none());
-    assert!(line(&read(json!({"kind": "agent", "text": ""}))).is_none());
+    let page = Page::new(json!({}), json!({}));
+    let pane = page.pane();
+    let blank = read(json!({"kind": "you", "text": " "}));
+    assert!(pane.line(&blank).is_none());
+    let blank = read(json!({"kind": "agent", "text": ""}));
+    assert!(pane.line(&blank).is_none());
     let picture = json!({"kind": "you", "text": "", "attachments": [{"name": "", "picture": "p"}]});
     let picture = read(picture);
-    let Some(Line::You(yours)) = line(&picture) else {
+    let Some(Line::You(yours)) = pane.line(&picture) else {
         panic!("a picture is a message");
     };
     assert_eq!(yours.pictures[0].name, "Image");
     let queued = read(json!({"kind": "you", "text": "Next", "queued": true}));
-    let Some(Line::You(yours)) = line(&queued) else {
+    let Some(Line::You(yours)) = pane.line(&queued) else {
         panic!("a message that waits");
     };
     assert_eq!(yours.reached, Reached::Queued);

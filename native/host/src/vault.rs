@@ -18,9 +18,20 @@ const MAX: usize = 256 * 1024;
 #[cfg(windows)]
 static DEVICE_KEYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// It is full, as Windows gets with some 600 credentials.
+    NewKeys,
+    /// It is locked, or the person said no.
+    AllKeys,
+}
+
 pub struct Vault {
     root: PathBuf,
     device_key: String,
+    #[cfg(test)]
+    system: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +48,8 @@ pub enum Record {
     ServerRegistration,
     #[cfg(feature = "geni-api")]
     GeniHistory(sha2::digest::Output<Sha256>),
+    #[cfg(feature = "geni-api")]
+    GeniWork(sha2::digest::Output<Sha256>),
     #[cfg(all(target_os = "linux", feature = "geni-api"))]
     GeniConnection,
 }
@@ -56,30 +69,132 @@ impl Record {
             Self::ServerRegistration => "server-registration",
             #[cfg(feature = "geni-api")]
             Self::GeniHistory(_) => "geni-history",
+            #[cfg(feature = "geni-api")]
+            Self::GeniWork(_) => "geni-work",
             #[cfg(all(target_os = "linux", feature = "geni-api"))]
             Self::GeniConnection => "geni-connection",
         }
     }
 }
 
+/// The device key, read once for records that have files of their own.
+#[cfg(feature = "geni-api")]
+#[derive(Clone)]
+pub struct Sealer(Zeroizing<[u8; 32]>);
+
+#[cfg(feature = "geni-api")]
+impl Sealer {
+    /// The text of a sealed file. Its name is part of the seal, so that one record can never stand in for another.
+    pub fn read(
+        &self,
+        path: &Path,
+        name: &str,
+        limit: usize,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut nonce = [0; 12];
+        file.read_exact(&mut nonce)?;
+        let mut body = Vec::new();
+        file.take((limit + 17) as u64).read_to_end(&mut body)?;
+        ensure!(body.len() <= limit + 16, "The saved record is too large");
+        let text = Aes256Gcm::new((&*self.0).into())
+            .decrypt(
+                &Nonce::from(nonce),
+                Payload {
+                    msg: &body,
+                    aad: name.as_bytes(),
+                },
+            )
+            .map_err(|_| anyhow!("Could not verify the saved record"))?;
+        Ok(Some(Zeroizing::new(text)))
+    }
+
+    /// Replaces the file only once the new one is complete.
+    pub fn write(&self, path: &Path, name: &str, value: &[u8]) -> Result<()> {
+        let folder = path.parent().context("Missing record folder")?;
+        let mut nonce = [0; 12];
+        getrandom::fill(&mut nonce).map_err(|_| anyhow!("Could not protect the record"))?;
+        let sealed = Aes256Gcm::new((&*self.0).into())
+            .encrypt(
+                &Nonce::from(nonce),
+                Payload {
+                    msg: value,
+                    aad: name.as_bytes(),
+                },
+            )
+            .map_err(|_| anyhow!("Could not protect the record"))?;
+        std::fs::create_dir_all(folder)?;
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        file.write_all(&nonce)?;
+        file.write_all(&sealed)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn fixture() -> Self {
+        Self(Zeroizing::new([7; 32]))
+    }
+}
+
 impl Vault {
+    /// Reading alone never creates the key.
+    #[cfg(feature = "geni-api")]
+    pub fn sealer(&self, create: bool) -> Result<Sealer> {
+        Ok(Sealer(self.key(create)?))
+    }
+
     pub fn new(root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
         let scope = root
             .to_str()
             .context("Choose a Unicode Native Dev data path")?;
         let device_key = format!("{:x}", Sha256::digest(scope.as_bytes()));
-        Ok(Self { root, device_key })
+        Ok(Self {
+            root,
+            device_key,
+            #[cfg(test)]
+            system: false,
+        })
     }
 
-    #[cfg(all(test, target_os = "windows"))]
+    /// The one test of the system's own store. All others keep their keys in memory.
+    #[cfg(all(test, windows))]
+    fn with_system_key(root: &Path) -> Result<Self> {
+        Ok(Self {
+            system: true,
+            ..Self::new(root)?
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn remove_test_key(&self) -> Result<()> {
+        if !self.system {
+            tests::keys().remove(&self.device_key);
+            return Ok(());
+        }
+        #[cfg(windows)]
         let _guard = DEVICE_KEYS.lock().unwrap_or_else(|err| err.into_inner());
         let entry = keyring::Entry::new("app.togle.native.dev.reach", &self.device_key)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// What the pretend store of the unit tests refuses for this folder from now on.
+    #[cfg(test)]
+    pub(super) fn refuse_test_keys(&self, what: Option<Refused>) {
+        let mut names = tests::refused();
+        match what {
+            Some(what) => names.insert(self.device_key.clone(), what),
+            None => names.remove(&self.device_key),
+        };
     }
 
     pub fn read(&self, record: Record) -> Result<Option<Zeroizing<String>>> {
@@ -142,13 +257,18 @@ impl Vault {
 
     fn path(&self, record: Record) -> PathBuf {
         #[cfg(feature = "geni-api")]
-        if let Record::GeniHistory(owner) = record {
-            return self.root.join(format!("geni-history-{owner:x}.sealed"));
+        if let Record::GeniHistory(owner) | Record::GeniWork(owner) = record {
+            let name = record.name();
+            return self.root.join(format!("{name}-{owner:x}.sealed"));
         }
         self.root.join(format!("reach-{}.sealed", record.name()))
     }
 
     fn key(&self, create: bool) -> Result<Zeroizing<[u8; 32]>> {
+        #[cfg(test)]
+        if !self.system {
+            return tests::key(&self.device_key, || Ok(create && self.empty()?));
+        }
         #[cfg(windows)]
         let _guard = DEVICE_KEYS.lock().unwrap_or_else(|err| err.into_inner());
         #[cfg(target_os = "linux")]
@@ -204,7 +324,12 @@ impl Vault {
         for entry in std::fs::read_dir(&self.root)? {
             let name = entry?.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("geni-history-") && name.ends_with(".sealed") {
+            if name.starts_with("geni-") && name.ends_with(".sealed") {
+                return Ok(false);
+            }
+            if name == "calendars.sealed"
+                || name == "calls" && sealed_inside(&self.root.join("calls"))
+            {
                 return Ok(false);
             }
         }
@@ -230,12 +355,52 @@ impl Vault {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+
+    type Key = Zeroizing<[u8; 32]>;
+
+    /// Unit tests never write into the credential store of the person who runs them.
+    pub fn keys() -> MutexGuard<'static, BTreeMap<String, Key>> {
+        static KEYS: LazyLock<Mutex<BTreeMap<String, Key>>> = LazyLock::new(Mutex::default);
+        KEYS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn refused() -> MutexGuard<'static, BTreeMap<String, Refused>> {
+        static REFUSED: LazyLock<Mutex<BTreeMap<String, Refused>>> = LazyLock::new(Mutex::default);
+        REFUSED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn key(name: &str, create: impl FnOnce() -> Result<bool>) -> Result<Key> {
+        let refused = refused().get(name).copied();
+        ensure!(
+            refused != Some(Refused::AllKeys),
+            "Could not open the device key in the system credential store"
+        );
+        let mut keys = keys();
+        if let Some(key) = keys.get(name) {
+            return Ok(key.clone());
+        }
+        if !create()? {
+            return bail_missing_key();
+        }
+        ensure!(refused.is_none(), "Could not save the device key");
+        let mut fresh = Key::new([0; 32]);
+        getrandom::fill(fresh.as_mut()).map_err(|_| anyhow!("Could not create the device key"))?;
+        keys.insert(name.into(), fresh.clone());
+        Ok(fresh)
+    }
+}
+
 #[cfg(all(windows, test))]
 #[test]
 fn concurrent_first_grants_reopen_in_the_same_workspace() -> Result<()> {
     use std::{sync::Barrier, thread};
     let folder = tempfile::tempdir()?;
-    let vault = Vault::new(folder.path())?;
+    let vault = Vault::with_system_key(folder.path())?;
     let records = [
         Record::ProjectTaskGrants,
         Record::ChatGrants,
@@ -254,7 +419,7 @@ fn concurrent_first_grants_reopen_in_the_same_workspace() -> Result<()> {
         for job in jobs {
             job.join().map_err(|_| anyhow!("Access writer stopped"))??;
         }
-        let reopened = Vault::new(folder.path())?;
+        let reopened = Vault::with_system_key(folder.path())?;
         for record in records {
             let value = reopened.read(record)?.context("Missing grant")?;
             ensure!(value.as_str() == record.name(), "Wrong grant");
@@ -262,6 +427,14 @@ fn concurrent_first_grants_reopen_in_the_same_workspace() -> Result<()> {
         Ok(())
     });
     result.and(vault.remove_test_key())
+}
+
+fn sealed_inside(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().ends_with(".sealed"))
+    })
 }
 
 fn bail_missing_key<T>() -> Result<T> {

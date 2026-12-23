@@ -67,14 +67,7 @@ impl Launch {
 
     fn bind(&self, thread: String) -> Option<ResumeRecord> {
         let binding = self.current_profile().ok()?;
-        Some(ResumeRecord {
-            thread,
-            binding,
-            folder: self.folder.clone(),
-            rollout: None,
-            original_header: None,
-            found: false,
-        })
+        Some(ResumeRecord::new(thread, self.folder.clone(), binding))
     }
 }
 

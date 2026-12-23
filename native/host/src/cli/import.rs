@@ -235,6 +235,7 @@ fn new_archive(id: u64, title: &str, copy: &Copy) -> Archive {
         )),
         sign_in: false,
         waiting: 0,
+        commands_running: false,
         new_turn: None,
         working: false,
         background_job: None,
@@ -244,6 +245,7 @@ fn new_archive(id: u64, title: &str, copy: &Copy) -> Archive {
         updated_at: 0,
         imported: Some(source.clone()),
         outside: None,
+        program: None,
     };
     let next = copy
         .unsent
@@ -675,9 +677,10 @@ mod tests {
             chat.notice.as_deref(),
             Some(super::super::HERMES_ARCHIVE_NOTICE)
         );
-        let result = super::super::Journal::resume(root.path(), imported.session, |_, _, _| {
-            panic!("A Hermes archive must not open an agent profile")
-        });
+        let result =
+            super::super::Journal::resume(root.path(), imported.session, Vec::new(), |_, _, _| {
+                panic!("A Hermes archive must not open an agent profile")
+            });
         assert_eq!(
             result
                 .err()

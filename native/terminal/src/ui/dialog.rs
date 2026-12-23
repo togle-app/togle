@@ -7,7 +7,7 @@ use super::{
 use crate::theme::palette;
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, Frame, Id, Layout, Margin, Modal, ModalResponse,
-    Order, ScrollArea, Stroke, Ui, Vec2, vec2,
+    Order, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, vec2,
 };
 
 /// The desktop's title bar stays outside the space for dialogs.
@@ -19,6 +19,10 @@ pub struct Dialog {
     density: Density,
     form: bool,
     order: Order,
+    /// The width of a form's words, when it is not the usual one.
+    width: Option<f32>,
+    /// A page of its own size that arranges its parts itself.
+    panel: Option<Vec2>,
 }
 
 impl Dialog {
@@ -29,12 +33,26 @@ impl Dialog {
             density,
             form: false,
             order: Order::Foreground,
+            width: None,
+            panel: None,
         }
     }
 
     /// Something to fill in has more room.
     pub fn form(mut self) -> Self {
         self.form = true;
+        self
+    }
+
+    /// A form whose words are this wide.
+    pub fn sheet(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self.form()
+    }
+
+    /// A page of this size, or as much of it as the window has room for. Its parts scroll by themselves.
+    pub fn panel(mut self, size: Vec2) -> Self {
+        self.panel = Some(size);
         self
     }
 
@@ -52,7 +70,12 @@ impl Dialog {
             });
         }
         let window = ctx.content_rect().size();
-        let (most, margin, radius) = if self.form {
+        if let Some(size) = self.panel {
+            return self.whole(ctx, size.min(window - vec2(36., 42. + TITLE_BAR)), content);
+        }
+        let (most, margin, radius) = if let Some(width) = self.width {
+            (width, Margin::symmetric(22, 20), 15)
+        } else if self.form {
             (438., Margin::symmetric(20, 18), 12)
         } else {
             (366., Margin::same(16), 10)
@@ -83,6 +106,34 @@ impl Dialog {
                     ui.spacing_mut().item_spacing = vec2(8., 12.);
                     content(ui)
                 })
+            })
+    }
+}
+
+impl Dialog {
+    fn whole<T>(
+        self,
+        ctx: &Context,
+        size: Vec2,
+        content: impl FnOnce(&mut Ui) -> T,
+    ) -> ModalResponse<T> {
+        let colors = palette(&ctx.style().visuals);
+        let area = Modal::default_area(self.id).order(self.order);
+        Modal::new(self.id)
+            .area(area.anchor(Align2::CENTER_CENTER, vec2(0., TITLE_BAR / 2.)))
+            .backdrop_color(Color32::from_rgba_unmultiplied(8, 10, 14, 209))
+            .frame(
+                Frame::new()
+                    .fill(colors.surface)
+                    .stroke(Stroke::new(1_f32, colors.line))
+                    .corner_radius(16),
+            )
+            .show(ctx, |ui| {
+                let size = size.max(Vec2::splat(1.)).floor();
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                // Nothing may show beside the round corners.
+                ui.shrink_clip_rect(rect);
+                content(&mut ui.new_child(UiBuilder::new().max_rect(rect)))
             })
     }
 }

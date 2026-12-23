@@ -1,3 +1,4 @@
+use crate::voice::{Dictating, Order, Remote};
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -24,6 +25,7 @@ use windows_sys::{
 const TRAY_EVENT: u32 = WM_APP + 31;
 const NOTIFY: u32 = WM_APP + 32;
 const MICROPHONE: u32 = WM_APP + 33;
+type Orders = Option<Remote>;
 const OPEN: u8 = 1;
 const REVIEW: u8 = 2;
 const QUICK: u8 = 4;
@@ -32,13 +34,20 @@ const CHECK_ICON: usize = 1;
 const QUICK_TASK: usize = 1;
 
 #[derive(Clone, Copy)]
-struct WorkspaceWindow {
+pub(crate) struct WorkspaceWindow {
     hwnd: usize,
     thread: u32,
     process: u32,
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn of(frame: &eframe::Frame) -> Option<Self> {
+        let RawWindowHandle::Win32(raw) = frame.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        Self::new(raw.hwnd.get() as HWND)
+    }
+
     fn new(hwnd: HWND) -> Option<Self> {
         let mut process = 0;
         // The handle comes from eframe or from a disposable Win32 test window.
@@ -58,7 +67,7 @@ impl WorkspaceWindow {
         (thread == self.thread && process == self.process).then_some(hwnd)
     }
 
-    fn show(self, focus: bool) -> bool {
+    pub(crate) fn show(self, focus: bool) -> bool {
         let Some(hwnd) = self.handle() else {
             return false;
         };
@@ -221,15 +230,18 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(ctx: egui::Context, frame: &eframe::Frame) -> Option<Self> {
-        let RawWindowHandle::Win32(raw) = frame.window_handle().ok()?.as_raw() else {
-            return None;
-        };
-        let workspace = WorkspaceWindow::new(raw.hwnd.get() as HWND)?;
-        Self::start(ctx, workspace, true)
+    /// Without voice typing the tray takes the Quick Task keys itself.
+    pub fn new(ctx: egui::Context, frame: &eframe::Frame, voice: Orders) -> Option<Self> {
+        let hotkey = voice.is_none();
+        Self::start(ctx, WorkspaceWindow::of(frame)?, voice, hotkey)
     }
 
-    fn start(ctx: egui::Context, workspace: WorkspaceWindow, hotkey: bool) -> Option<Self> {
+    fn start(
+        ctx: egui::Context,
+        workspace: WorkspaceWindow,
+        voice: Orders,
+        hotkey: bool,
+    ) -> Option<Self> {
         let window = Arc::new(AtomicUsize::new(0));
         let ready = Arc::new(AtomicBool::new(false));
         let actions = Arc::new(AtomicU8::new(0));
@@ -239,7 +251,7 @@ impl Tray {
         std::thread::Builder::new()
             .name("togle-windows-tray".into())
             .spawn(move || {
-                run(target, events, icon_ready, workspace, ctx, hotkey);
+                run(target, events, icon_ready, workspace, ctx, (voice, hotkey));
             })
             .ok()?;
         Some(Self {
@@ -306,7 +318,7 @@ fn run(
     ready: Arc<AtomicBool>,
     workspace: WorkspaceWindow,
     ctx: egui::Context,
-    hotkey: bool,
+    (voice, hotkey): (Orders, bool),
 ) {
     // The invisible window and its message loop live on the same OS thread.
     unsafe {
@@ -348,7 +360,8 @@ fn run(
             },
             ..Default::default()
         };
-        fill(&mut data.szTip, tip(false));
+        let mut microphone = false;
+        fill(&mut data.szTip, &tip(false, None));
         let mut has_tray = Shell_NotifyIconW(NIM_ADD, &data) != 0;
         // If Explorer restarts, restore a hidden Workspace when the icon cannot be re-added.
         let timer = SetTimer(window, CHECK_ICON, 5_000, None);
@@ -371,7 +384,27 @@ fn run(
                     OPEN
                 }
                 TRAY_EVENT if matches!(event.lParam as u32, WM_RBUTTONUP | WM_CONTEXTMENU) => {
-                    menu(window)
+                    let look = voice.as_ref().and_then(Remote::look);
+                    match menu(window, &lines(look.as_ref())) {
+                        Some(Press::Window(action)) => action,
+                        Some(Press::Voice(order)) => {
+                            if let Some(voice) = &voice {
+                                voice.ask(order);
+                            }
+                            0
+                        }
+                        None => 0,
+                    }
+                }
+                // The tip shows after the pointer rested here for a moment.
+                TRAY_EVENT if event.lParam as u32 == WM_MOUSEMOVE => {
+                    let look = voice.as_ref().and_then(Remote::look);
+                    let before = data.szTip;
+                    fill(&mut data.szTip, &tip(microphone, look.as_ref()));
+                    if has_tray && data.szTip != before {
+                        Shell_NotifyIconW(NIM_MODIFY, &data);
+                    }
+                    0
                 }
                 WM_TIMER if event.wParam == CHECK_ICON => {
                     if !has_tray || workspace.hidden() {
@@ -386,7 +419,9 @@ fn run(
                     0
                 }
                 MICROPHONE => {
-                    fill(&mut data.szTip, tip(event.wParam != 0));
+                    microphone = event.wParam != 0;
+                    let look = voice.as_ref().and_then(Remote::look);
+                    fill(&mut data.szTip, &tip(microphone, look.as_ref()));
                     if has_tray {
                         Shell_NotifyIconW(NIM_MODIFY, &data);
                     }
@@ -416,7 +451,10 @@ fn run(
             };
             if action != 0 && target.load(Ordering::Acquire) != usize::MAX {
                 events.fetch_or(action, Ordering::AcqRel);
-                workspace.show(true);
+                // The task box has its own window, over any app.
+                if action != QUICK {
+                    workspace.show(true);
+                }
                 ctx.request_repaint();
             }
         }
@@ -438,44 +476,156 @@ fn run(
     }
 }
 
-fn tip(recording: bool) -> &'static str {
-    if recording {
-        "Togle Dev · Microphone on"
-    } else {
-        "Togle Dev"
+fn tip(recording: bool, voice: Option<&Dictating>) -> String {
+    let status = match voice {
+        _ if recording => "Microphone on",
+        Some(voice) => voice.status,
+        None => "",
+    };
+    let keys = voice.map(|voice| voice.keys.as_str()).unwrap_or_default();
+    let parts = ["Togle Dev", status, keys].into_iter();
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" · ")
+}
+
+/// What a line of the menu does.
+#[derive(Clone, Debug, PartialEq)]
+enum Press {
+    Window(u8),
+    Voice(Order),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    Between,
+    Note(String),
+    Press(String, Press),
+    Tick(String, bool, Press),
+    More(String, Vec<(String, Press)>),
+}
+
+fn lines(voice: Option<&Dictating>) -> Vec<Line> {
+    let press = |text: &str, what| Line::Press(text.into(), what);
+    let quit = press("Quit Togle Dev", Press::Window(QUIT));
+    let Some(voice) = voice else {
+        return vec![
+            press("Open Togle Dev", Press::Window(OPEN)),
+            Line::Between,
+            quit,
+        ];
+    };
+    let keys = voice.keys.as_str();
+    let mut lines = vec![Line::Note(voice.status.into()), Line::Between];
+    lines.push(press(
+        if voice.in_call {
+            "Open Togle Dev · call in progress"
+        } else {
+            "Open Togle Dev"
+        },
+        Press::Window(OPEN),
+    ));
+    // Opening this menu takes the cursor out of its field, so a dictation
+    // can only be ended here.
+    lines.push(match (voice.listening, keys) {
+        (true, "") => press("Finish dictation", Press::Voice(Order::Finish)),
+        (true, _) => press(
+            &format!("Finish dictation ({keys})"),
+            Press::Voice(Order::Finish),
+        ),
+        (false, "") => Line::Note("Click the voice bar to dictate".into()),
+        (false, _) => Line::Note(format!("Dictate with {keys}")),
+    });
+    if voice.entering {
+        lines.push(Line::Note("Cancel dictation".into()));
+    } else if voice.listening || voice.busy {
+        lines.push(press("Cancel dictation", Press::Voice(Order::Cancel)));
+    }
+    let bar = Press::Voice(Order::ShowBar(!voice.shows_bar));
+    lines.push(Line::Tick("Show voice bar".into(), voice.shows_bar, bar));
+    if let Some((label, order)) = &voice.last {
+        lines.push(press(label, Press::Voice(order.clone())));
+    }
+    if voice.recent.len() > 1 {
+        let recent = voice.recent.iter();
+        let recent = recent.map(|(text, order)| (text.clone(), Press::Voice(order.clone())));
+        lines.push(Line::More(
+            "Copy a recent dictation".into(),
+            recent.collect(),
+        ));
+    }
+    lines.push(press("Dictation settings", Press::Voice(Order::Settings)));
+    lines.push(Line::Between);
+    lines.push(quit);
+    lines
+}
+
+/// A menu of Windows with these lines. The number of a line is its place in
+/// the list that comes with it, counted from 1.
+fn build(lines: &[Line]) -> Option<(HMENU, Vec<Press>)> {
+    // An ampersand would underline the next letter.
+    let wide = |text: &str| -> Vec<u16> {
+        let text = text.replace('&', "&&");
+        text.encode_utf16().chain([0]).collect()
+    };
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return None;
+        }
+        let mut presses = Vec::new();
+        let add = |menu, presses: &mut Vec<Press>, text: &str, flags, what: &Press| {
+            presses.push(what.clone());
+            AppendMenuW(menu, MF_STRING | flags, presses.len(), wide(text).as_ptr());
+        };
+        for line in lines {
+            match line {
+                Line::Between => {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                }
+                Line::Note(text) => {
+                    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(text).as_ptr());
+                }
+                Line::Press(text, what) => add(menu, &mut presses, text, 0, what),
+                Line::Tick(text, on, what) => {
+                    let flags = if *on { MF_CHECKED } else { 0 };
+                    add(menu, &mut presses, text, flags, what);
+                }
+                Line::More(text, rows) => {
+                    let more = CreatePopupMenu();
+                    for (text, what) in rows {
+                        add(more, &mut presses, text, 0, what);
+                    }
+                    // It goes away with the menu it hangs on.
+                    AppendMenuW(menu, MF_POPUP, more as usize, wide(text).as_ptr());
+                }
+            }
+        }
+        Some((menu, presses))
     }
 }
 
-fn menu(owner: HWND) -> u8 {
+fn menu(owner: HWND, lines: &[Line]) -> Option<Press> {
     // The owner is the invisible top-level tray window, so Windows can route menu input.
     unsafe {
         let mut pos = POINT::default();
         if GetCursorPos(&mut pos) == 0 {
-            return 0;
+            return None;
         }
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return 0;
-        }
-        let mut action = 0;
-        if AppendMenuW(menu, MF_STRING, OPEN.into(), w!("Open Togle Dev")) != 0
-            && AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0
-            && AppendMenuW(menu, MF_STRING, QUIT.into(), w!("Quit Togle Dev")) != 0
-        {
-            SetForegroundWindow(owner);
-            action = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                pos.x,
-                pos.y,
-                0,
-                owner,
-                null(),
-            ) as u8;
-            PostMessageW(owner, WM_NULL, 0, 0);
-        }
+        let (menu, presses) = build(lines)?;
+        SetForegroundWindow(owner);
+        let line = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            pos.x,
+            pos.y,
+            0,
+            owner,
+            null(),
+        );
+        PostMessageW(owner, WM_NULL, 0, 0);
         DestroyMenu(menu);
-        action
+        let line = usize::try_from(line).ok()?.checked_sub(1)?;
+        presses.into_iter().nth(line)
     }
 }
 
@@ -568,6 +718,77 @@ mod tests {
         assert!(lifecycle.confirming);
     }
 
+    fn texts(menu: HMENU) -> Vec<String> {
+        let count = unsafe { GetMenuItemCount(menu) };
+        let line = |at: i32| unsafe {
+            let mut text = [0_u16; 128];
+            let state = GetMenuState(menu, at as u32, MF_BYPOSITION);
+            if state & MF_SEPARATOR != 0 {
+                return String::new();
+            }
+            let length = GetMenuStringW(menu, at as u32, text.as_mut_ptr(), 128, MF_BYPOSITION);
+            let text = String::from_utf16_lossy(&text[..length as usize]);
+            let off = if state & MF_GRAYED != 0 { "-" } else { "" };
+            let on = if state & MF_CHECKED != 0 { "+" } else { "" };
+            format!("{off}{on}{text}")
+        };
+        (0..count).map(line).collect()
+    }
+
+    #[test]
+    fn the_menu_ends_a_dictation_and_copies_earlier_ones() {
+        assert_eq!(lines(None).len(), 3);
+        let copy = |text: &str| (text.to_owned(), Order::Copy(text.into()));
+        let mut voice = Dictating {
+            status: "Listening to dictation",
+            keys: "F9".into(),
+            listening: true,
+            shows_bar: true,
+            recent: vec![copy("Rice & beans"), copy("two")],
+            ..Dictating::default()
+        };
+        let (menu, presses) = build(&lines(Some(&voice))).unwrap();
+        assert_eq!(
+            texts(menu),
+            [
+                "-Listening to dictation",
+                "",
+                "Open Togle Dev",
+                "Finish dictation (F9)",
+                "Cancel dictation",
+                "+Show voice bar",
+                "Copy a recent dictation",
+                "Dictation settings",
+                "",
+                "Quit Togle Dev",
+            ]
+        );
+        let more = unsafe { GetSubMenu(menu, 6) };
+        assert_eq!(texts(more), ["Rice && beans", "two"]);
+        let second = unsafe { GetMenuItemID(more, 1) } as usize;
+        assert_eq!(presses[second - 1], Press::Voice(Order::Copy("two".into())));
+        let quit = unsafe { GetMenuItemID(menu, 9) } as usize;
+        assert_eq!(presses[quit - 1], Press::Window(QUIT));
+        assert_eq!(unsafe { GetMenuItemID(menu, 0) }, 0);
+        unsafe { DestroyMenu(menu) };
+
+        voice.listening = false;
+        voice.status = "Ready to dictate";
+        voice.recent.truncate(1);
+        voice.last = Some(("Copy last dictation", Order::Copy("two".into())));
+        let calm = lines(Some(&voice));
+        assert!(calm.contains(&Line::Note("Dictate with F9".into())));
+        let last = Press::Voice(Order::Copy("two".into()));
+        assert!(calm.contains(&Line::Press("Copy last dictation".into(), last)));
+        assert!(!calm.iter().any(|line| matches!(line, Line::More(..))));
+        assert_eq!(
+            tip(false, Some(&voice)),
+            "Togle Dev · Ready to dictate · F9"
+        );
+        (voice.busy, voice.entering) = (true, true);
+        assert!(lines(Some(&voice)).contains(&Line::Note("Cancel dictation".into())));
+    }
+
     #[test]
     fn a_recording_never_continues_in_a_hidden_window() {
         let ctx = egui::Context::default();
@@ -629,7 +850,8 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(at), press(true)], false);
         assert_eq!(frame(vec![press(false)], false).0, Closing::StopRecording);
         assert!(!lifecycle.confirming && !lifecycle.quitting);
-        assert_eq!(tip(true), "Togle Dev · Microphone on");
+        assert_eq!(tip(true, None), "Togle Dev · Microphone on");
+        assert_eq!(tip(false, None), "Togle Dev");
     }
 
     #[test]
@@ -769,7 +991,7 @@ mod tests {
         let workspace = WorkspaceWindow::new(window.0).unwrap();
         unsafe { ShowWindow(window.0, SW_SHOWNA) };
         let ctx = egui::Context::default();
-        let mut tray = Tray::start(ctx.clone(), workspace, false).unwrap();
+        let mut tray = Tray::start(ctx.clone(), workspace, None, false).unwrap();
         wait_for(|| tray.can_hide());
 
         let mut lifecycle = WindowLifecycle::default();

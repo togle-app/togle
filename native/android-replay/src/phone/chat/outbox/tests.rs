@@ -96,10 +96,14 @@ fn a_lost_computer_never_gets_a_press_later() {
     outbox.add(message("b"));
     outbox.add(choice("ask"));
     outbox.start();
-    let problems = [("a", UNCONFIRMED), ("b", NOT_SENT)];
-    let problems = problems.map(|(id, problem)| Unsent {
+    let problems = [
+        ("a", UNCONFIRMED, Again::Unconfirmed),
+        ("b", NOT_SENT, Again::Unsent),
+    ];
+    let problems = problems.map(|(id, problem, again)| Unsent {
         id: id.into(),
         problem: problem.into(),
+        again,
     });
     assert!(outbox.lost("vps").is_empty());
     assert_eq!(outbox.lost("pc"), problems);
@@ -111,6 +115,37 @@ fn a_lost_computer_never_gets_a_press_later() {
     assert!(outbox.of("vps", "1").trouble(Some("ask")).is_none());
     outbox.calm();
     assert!(outbox.of("pc", "1").trouble(Some("ask")).is_none());
+}
+
+#[test]
+fn a_kept_reply_goes_to_its_session_without_an_open_page() {
+    let mut reply = OutgoingReply {
+        host: "pc".into(),
+        task: "thread/one".into(),
+        id: "a".repeat(24),
+        queued: true,
+        ..OutgoingReply::default()
+    };
+    assert!(Press::kept(&reply, 4).is_none(), "nobody knows its session");
+    reply.session = Some("1".into());
+    assert!(
+        Press::kept(&reply, 4).is_none(),
+        "its first time comes first"
+    );
+    reply.at = Some(7);
+    let press = Press::kept(&reply, 4).unwrap();
+    assert_eq!(press.task, "1");
+    assert_eq!(press.conversation.as_deref(), Some("one"));
+    assert_eq!(press.may_go(None, false, 4), Go::Now);
+    assert_eq!(press.may_go(Some(&report(json!({}))), false, 4), Go::Now);
+    let mut outbox = Outbox::default();
+    outbox.complain("pc", "1", "Nothing runs.".into());
+    outbox.follow_up(press);
+    assert_eq!(outbox.of("pc", "1").trouble(None), Some("Nothing runs."));
+    assert!(outbox.sends(&reply.id));
+    // The conversation there is another one now.
+    let unsent = outbox.refuse_next(CHANGED).unwrap();
+    assert_eq!(unsent.again, Again::Never);
 }
 
 #[test]
@@ -196,4 +231,37 @@ fn leaving_a_conversation_keeps_what_someone_pressed_right_before() {
     let unsent = outbox.away();
     assert_eq!(unsent.len(), 1);
     assert!(unsent[0].id == "b" && outbox.sends("a"));
+}
+
+#[test]
+fn yolo_changes_until_the_list_of_sessions_shows_it() {
+    let mut outbox = Outbox::default();
+    let change = || {
+        press(DeviceAction::Yolo {
+            enabled: true,
+            token: [b'a'; 43],
+        })
+    };
+    let (host, task) = (change().host, change().task);
+    outbox.add(change());
+    assert_eq!(outbox.of(&host, &task).yolo(), Some(false));
+    assert_eq!(outbox.of("other", &task).yolo(), None);
+    outbox.start();
+    assert!(outbox.answered(None).is_none());
+    // The conversation says nothing about it.
+    outbox.follow(&host, &report(json!({})));
+    assert_eq!(outbox.of(&host, &task).yolo(), Some(true));
+    outbox.listed("other");
+    assert_eq!(outbox.of(&host, &task).yolo(), Some(true));
+    outbox.listed(&host);
+    assert_eq!(outbox.of(&host, &task).yolo(), None);
+    // A refusal has a sheet of its own.
+    outbox.add(change());
+    outbox.start();
+    outbox.answered(Some("The setting changed.".into()));
+    let presses = outbox.of(&host, &task);
+    assert_eq!(presses.yolo_trouble(), Some("The setting changed."));
+    assert_eq!(presses.trouble(None), None);
+    outbox.calm();
+    assert_eq!(outbox.of(&host, &task).yolo_trouble(), None);
 }

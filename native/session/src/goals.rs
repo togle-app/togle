@@ -38,6 +38,11 @@ impl GoalTarget {
             |host| format!("{host}/{}", self.session),
         )
     }
+
+    /// The same agent. Its process or the permission may be another one.
+    pub fn same(&self, other: &Self) -> bool {
+        self.session == other.session && self.host == other.host
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +191,9 @@ pub struct SessionUpdate {
     pub session: GoalSession,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// What its owner tells beyond the state. An older computer sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<Box<crate::geni_work::Marks>>,
 }
 
 pub const UPDATE_LIMIT: usize = 24;

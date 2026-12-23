@@ -109,6 +109,12 @@ impl Host {
         } else {
             None
         };
+        let work = if prompt.work && question.is_none() {
+            let viewer = super::geni_work::Viewer::Window(client);
+            Some(self.work_job(viewer, &context, &folder, &prompt.text)?)
+        } else {
+            None
+        };
         let input = Input {
             context,
             folder,
@@ -118,6 +124,7 @@ impl Host {
             phone: false,
             prior: Vec::new(),
             grant: None,
+            work,
         };
         Ok(Reply::GeniTicket(self.geni.ask_workspace(
             client,

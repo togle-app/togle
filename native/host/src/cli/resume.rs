@@ -59,12 +59,8 @@ impl Launch {
             return None;
         }
         Some(ResumeRecord {
-            thread,
-            binding,
-            folder: self.folder.clone(),
             rollout: Some(rollout),
-            original_header: None,
-            found: false,
+            ..ResumeRecord::new(thread, self.folder.clone(), binding)
         })
     }
 }

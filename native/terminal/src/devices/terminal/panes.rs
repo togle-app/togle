@@ -88,7 +88,6 @@ impl Terminals {
             _ => None,
         };
         master.edit = Some(PairedTerminalRequest::ChangePane { token, close });
-        master.notice = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui, provider: Option<togle_session::Provider>) {

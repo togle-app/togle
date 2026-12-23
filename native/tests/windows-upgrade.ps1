@@ -20,7 +20,11 @@ $endpoint = 'togle-native-upgrade-fixture-' + [Guid]::NewGuid().ToString('N')
 $root = Join-Path ([IO.Path]::GetTempPath()) $endpoint
 [IO.Directory]::CreateDirectory($root) | Out-Null
 $original = $env:TOGLE_NATIVE_DEV_DATA
+$originalFind, $originalShare = $env:TOGLE_NATIVE_FIND_AGENTS, $env:TOGLE_NATIVE_SHARE_ALL
 $env:TOGLE_NATIVE_DEV_DATA = $root
+# A release looks for the person's own agents unless this says no.
+$env:TOGLE_NATIVE_FIND_AGENTS = '0'
+$env:TOGLE_NATIVE_SHARE_ALL = '0'
 $waiter = $null
 $running = $null
 $stagingProcess = $null
@@ -592,4 +596,6 @@ try {
     & $candidate $endpoint shutdown 2>$null | Out-Null
     if ($stagingProcess) { $stagingProcess.Dispose() }
     $env:TOGLE_NATIVE_DEV_DATA = $original
+    $env:TOGLE_NATIVE_FIND_AGENTS = $originalFind
+    $env:TOGLE_NATIVE_SHARE_ALL = $originalShare
 }

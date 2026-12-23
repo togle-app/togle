@@ -15,6 +15,12 @@ fn main() -> Result<()> {
     if action == "serve" {
         return Ok(serve(&endpoint)?);
     }
+    if action == "togle" {
+        std::process::exit(togle_native_host::togle::main(endpoint, args).into());
+    }
+    if let Some(result) = togle_native_host::speech_worker(&action, args.by_ref()) {
+        return result;
+    }
     if action == "store-format" {
         println!("{}", togle_native_host::STORE_FORMAT);
         return Ok(());
@@ -361,6 +367,7 @@ fn main() -> Result<()> {
             session: session_id(args.next())?,
             revision: None,
             history_rows: 0,
+            packed: false,
         })?,
         Some("input" | "finish" | "stop") => {
             let session = session_id(args.next())?;

@@ -5,45 +5,63 @@
 //! `trust` asks a question, `exit` ends the program, and
 //! `__fixture_progress__` starts a turn. In a turn it shows its own box, takes
 //! words, and stops at Escape (Ctrl+C for Hermes) or `__fixture_finished__`.
+//!
+//! It runs with an account that Togle made, or with one of a made-up person
+//! (`host/examples/made-up-home.rs`). There it goes on with a conversation as
+//! the real programs do: it looks for the record and adds each turn to it. As
+//! Claude Code it also keeps a note while it runs, works in the background
+//! (`--bg-job <job> --resume <conversation>`) and shows that work (`attach`).
 use std::{
     collections::VecDeque,
     env, fs,
     io::{self, BufRead, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const QUESTION: &str = "Do you trust this folder? Enter to confirm";
 
 fn main() -> io::Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    let homes: Vec<_> = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME"]
-        .iter()
-        .filter_map(|&variable| env::var_os(variable).map(|path| (variable, PathBuf::from(path))))
-        .collect();
-    assert_eq!(homes.len(), 1, "Exactly one CLI configuration directory");
-    let (name, home) = &homes[0];
-    assert!(
-        home.join("togle-profile.json").is_file(),
-        "Expected a disposable Togle profile"
-    );
+    let mut args: Vec<_> = env::args().skip(1).collect();
+    let account = Account::find()?;
+    let Account {
+        name, home, notes, ..
+    } = &account;
     assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
     assert!(env::var_os("OPENAI_API_KEY").is_none());
     assert!(env::var_os("HERMES_YOLO_MODE").is_none());
     if *name == "CLAUDE_CONFIG_DIR" && args == ["auth", "status", "--json"] {
         assert_eq!(home.canonicalize()?, env::current_dir()?.canonicalize()?);
-        print!("{}", fs::read_to_string(home.join("fixture-status.json"))?);
+        print!("{}", fs::read_to_string(notes.join("fixture-status.json"))?);
         return Ok(());
     }
+    // The last two say where Togle hears what this agent asks.
+    // A resumed session can also carry its original model and permission flags.
+    if *name == "CLAUDE_CONFIG_DIR"
+        && matches!(
+            args.first().map(String::as_str),
+            Some("--session-id" | "--resume")
+        )
+        && args.len() >= 4
+        && args[args.len() - 2] == "--settings"
+    {
+        let settings = fs::read_to_string(&args[args.len() - 1])?;
+        assert!(settings.contains("PermissionRequest"));
+        assert!(settings.contains("http://127.0.0.1:"));
+        args.truncate(args.len() - 2);
+    }
     let id = std::process::id();
-    let log = home.join(format!("fixture-{id}.txt"));
+    let log = notes.join(format!("fixture-{id}.txt"));
     let mut record = fs::File::create_new(&log)?;
     writeln!(record, "{}", env::current_dir()?.display())?;
-    writeln!(record, "{name}")?;
+    writeln!(record, "{}", account.given)?;
     writeln!(record, "{}", args.join(" "))?;
+    if args.first().is_some_and(|arg| arg == "--bg-job") {
+        return background(&account, &args);
+    }
     if !io::stdin().is_terminal() {
-        return batch(name, home, &args, &log, record);
+        return batch(name, notes, &args, &log, record);
     }
     assert!(io::stdout().is_terminal());
     let marker = match *name {
@@ -52,9 +70,22 @@ fn main() -> io::Result<()> {
             "›"
         }
         "CLAUDE_CONFIG_DIR" => {
-            assert_eq!(args.len(), 2);
-            assert!(matches!(args[0].as_str(), "--session-id" | "--resume"));
-            assert_eq!(args[1].len(), 36);
+            let [first, name, modes @ ..] = args.as_slice() else {
+                panic!("Expected a conversation")
+            };
+            if first == "attach" {
+                assert!(job(name) && modes.is_empty());
+            } else {
+                assert!(matches!(first.as_str(), "--session-id" | "--resume"));
+                assert_eq!(name.len(), 36);
+                // How the person had started it.
+                let known = ["--model", "--permission-mode", "--effort"];
+                assert!(
+                    modes
+                        .chunks(2)
+                        .all(|mode| known.contains(&mode[0].as_str()))
+                );
+            }
             "❯"
         }
         "HERMES_HOME" => {
@@ -71,18 +102,28 @@ fn main() -> io::Result<()> {
         }
         _ => unreachable!(),
     };
+    let talk = Talk::found(&account, &args)?;
+    // The screen of a session in the background has no note of its own.
+    let note = match &talk {
+        Some(talk) if !talk.codex && args[0] != "attach" => {
+            Some(Note::new(&account, &talk.thread, "interactive", "")?)
+        }
+        _ => None,
+    };
     // The transcript rehearsal holds the same per-thread writer file that
     // the host uses to identify a live Codex terminal. Keep it open on the
     // actual child PID for the entire run, even while the prompt is held.
-    let marker_file = home.join("fixture-writer");
-    let _writer = if *name == "CODEX_HOME" && marker_file.is_file() {
-        let thread = fs::read_to_string(marker_file)?;
+    let writes = match &talk {
+        Some(talk) => Some(talk.thread.clone()),
+        None => fs::read_to_string(notes.join("fixture-writer")).ok(),
+    };
+    let _writer = if let Some(thread) = writes.filter(|_| *name == "CODEX_HOME") {
         assert_eq!(thread.len(), 36);
         assert!(thread.bytes().all(|c| c == b'-' || c.is_ascii_hexdigit()));
         let locks = home.join("thread-writer-locks");
         fs::create_dir_all(&locks)?;
         let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
+        options.write(true).create(true).truncate(false);
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
@@ -101,7 +142,7 @@ fn main() -> io::Result<()> {
     if raw {
         input_mode(Mode::Keys)?;
     }
-    let hold = home.join("fixture-hold-prompt");
+    let hold = notes.join("fixture-hold-prompt");
     for _ in 0..1_200 {
         if !hold.exists() {
             break;
@@ -112,6 +153,7 @@ fn main() -> io::Result<()> {
     let mut agent = Agent {
         keys: Keys::listen(),
         record,
+        note,
         marker,
         hermes,
         raw,
@@ -144,21 +186,282 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
         if value == "trust" {
-            if !agent.question()? {
+            if !agent.question("idle")? {
                 return Ok(());
             }
             // A TUI replaces the choice with its editor after the operator answers.
             print!("\x1b[2J\x1b[H");
         } else {
+            if let Some(talk) = &talk {
+                talk.add(value, &format!("CLI received {value}"))?;
+            }
             println!("\rCLI received {value}");
         }
     }
 }
 
+/// The account that this run uses, and where the test reads about the run.
+struct Account {
+    /// The variable that names the folder of an account.
+    name: &'static str,
+    home: PathBuf,
+    /// The folder of the account itself when Togle made it. Nothing but the
+    /// conversations of the person belongs in another one.
+    notes: PathBuf,
+    /// What the run was told about the account.
+    given: String,
+}
+
+impl Account {
+    /// Where Claude Code keeps a session in the background.
+    fn job(&self, name: &str) -> PathBuf {
+        self.home.join("jobs").join(name)
+    }
+
+    fn find() -> io::Result<Self> {
+        let mut homes = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME"]
+            .into_iter()
+            .filter_map(|name| Some((name, PathBuf::from(env::var_os(name)?))));
+        let given = homes.next();
+        assert!(
+            homes.next().is_none(),
+            "Only one CLI configuration directory"
+        );
+        if let Some((name, home)) = &given
+            && home.join("togle-profile.json").is_file()
+        {
+            return Ok(Self {
+                name,
+                home: home.clone(),
+                notes: home.clone(),
+                given: (*name).into(),
+            });
+        }
+        let notes = env::var_os("TOGLE_TEST_AGENT_NOTES").map(PathBuf::from);
+        let notes = notes.expect("Expected a disposable Togle profile");
+        let (name, home, given) = match given {
+            Some((name, home)) => {
+                let given = format!("{name}={}", home.display());
+                (name, home, given)
+            }
+            // The programs know their ordinary folder themselves.
+            None => {
+                let person = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+                let person = PathBuf::from(env::var_os(person).expect("A home folder"));
+                let program = env::current_exe()?;
+                let (name, folder) = match program.file_stem().and_then(|name| name.to_str()) {
+                    Some("claude") => ("CLAUDE_CONFIG_DIR", ".claude"),
+                    Some("codex") => ("CODEX_HOME", ".codex"),
+                    _ => panic!("Expected a CLI configuration directory"),
+                };
+                (name, person.join(folder), format!("{name} is not set"))
+            }
+        };
+        let made_up = fs::read_to_string(notes.join("made-up-home"))?;
+        assert!(
+            home.canonicalize()?
+                .starts_with(Path::new(&made_up).canonicalize()?),
+            "Expected the account of a made-up person"
+        );
+        Ok(Self {
+            name,
+            home,
+            notes,
+            given,
+        })
+    }
+}
+
+/// What Claude Code keeps about a program of its own while that runs. It stays
+/// behind when someone else ends the program.
+struct Note {
+    file: PathBuf,
+    about: String,
+}
+
+impl Note {
+    fn new(account: &Account, thread: &str, kind: &str, more: &str) -> io::Result<Self> {
+        let folder = account.home.join("sessions");
+        fs::create_dir_all(&folder)?;
+        let id = std::process::id();
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        let since = since.expect("The time").as_millis();
+        let note = Self {
+            file: folder.join(format!("{id}.json")),
+            about: format!(
+                r#""pid":{id},"sessionId":"{thread}","cwd":{},"startedAt":{since},"kind":"{kind}","entrypoint":"cli"{more}"#,
+                here()?
+            ),
+        };
+        note.says("idle")?;
+        Ok(note)
+    }
+
+    /// The host can read it at any moment, so it changes at once.
+    fn says(&self, status: &str) -> io::Result<()> {
+        let next = self.file.with_extension("next");
+        fs::write(&next, format!(r#"{{{},"status":"{status}"}}"#, self.about))?;
+        fs::rename(next, &self.file)
+    }
+}
+
+impl Drop for Note {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+/// The folder of this run, as JSON writes it.
+fn here() -> io::Result<String> {
+    Ok(quoted(env::current_dir()?.to_str().expect("A folder")))
+}
+
+/// Claude Code's name for a session in the background.
+fn job(name: &str) -> bool {
+    name.len() == 8 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A session without a screen. It goes on until someone ends it, or until the
+/// test that started it is gone.
+fn background(account: &Account, args: &[String]) -> io::Result<()> {
+    let Some(talk) = Talk::found(account, args)?.filter(|talk| !talk.codex) else {
+        panic!("Only a conversation of Claude Code works in the background")
+    };
+    let name = &args[1];
+    assert!(job(name));
+    let folder = account.job(name);
+    fs::create_dir_all(&folder)?;
+    let state = format!(
+        r#"{{"sessionId":"{}","cwd":{},"tempo":"idle","fan":[]}}"#,
+        talk.thread,
+        here()?
+    );
+    fs::write(folder.join("state.json"), state)?;
+    let _note = Note::new(
+        account,
+        &talk.thread,
+        "bg",
+        &format!(r#","jobId":"{name}""#),
+    )?;
+    io::copy(&mut io::stdin(), &mut io::sink())?;
+    Ok(())
+}
+
+/// A conversation of the made-up person that goes on here.
+struct Talk {
+    file: PathBuf,
+    thread: String,
+    codex: bool,
+}
+
+impl Talk {
+    /// Nothing for a new conversation, for an account of Togle and for Hermes,
+    /// whose database a plain program cannot write.
+    fn found(account: &Account, args: &[String]) -> io::Result<Option<Self>> {
+        if account.notes == account.home || account.name == "HERMES_HOME" {
+            return Ok(None);
+        }
+        let named = |names: &[&str]| {
+            let mut args = args.iter();
+            args.find(|arg| names.contains(&arg.as_str()))?;
+            args.next().cloned()
+        };
+        let thread = match named(&["attach"]) {
+            Some(job) => {
+                let state = fs::read_to_string(account.job(&job).join("state.json"))?;
+                let thread = state.split(r#""sessionId":""#).nth(1);
+                Some(thread.expect("Its conversation")[..36].to_owned())
+            }
+            None => named(&["resume", "--resume"]),
+        };
+        let Some(thread) = thread else {
+            return Ok(None);
+        };
+        let codex = account.name == "CODEX_HOME";
+        let file = if codex {
+            record(&account.home.join("sessions"), &format!("-{thread}.jsonl"))
+        } else {
+            // Claude Code finds a conversation only from its own folder.
+            let here = env::current_dir()?;
+            let letters = here.to_str().expect("A folder").chars();
+            let here: String = letters
+                .map(|letter| match letter {
+                    letter if letter.is_ascii_alphanumeric() => letter,
+                    _ => '-',
+                })
+                .collect();
+            let folder = account.home.join("projects").join(here);
+            record(&folder, &format!("{thread}.jsonl"))
+        };
+        Ok(Some(Self {
+            file: file.expect("No conversation found with this ID"),
+            thread,
+            codex,
+        }))
+    }
+
+    fn add(&self, asked: &str, answered: &str) -> io::Result<()> {
+        let (asked, answered) = (quoted(asked), quoted(answered));
+        let rows = if self.codex {
+            let event = |kind: &str, words: &str| {
+                format!(r#"{{"type":"event_msg","payload":{{"type":"{kind}"{words}}}}}"#)
+            };
+            [
+                event("task_started", ""),
+                event("user_message", &format!(r#","message":{asked}"#)),
+                event("agent_message", &format!(r#","message":{answered}"#)),
+                event("task_complete", ""),
+            ]
+            .join("\n")
+        } else {
+            let about = format!(
+                r#""sessionId":"{}","cwd":{},"entrypoint":"cli""#,
+                self.thread,
+                here()?
+            );
+            [
+                format!(
+                    r#"{{"type":"user",{about},"message":{{"role":"user","content":{asked}}}}}"#
+                ),
+                format!(
+                    r#"{{"type":"assistant",{about},"message":{{"role":"assistant","stop_reason":"end_turn","content":[{{"type":"text","text":{answered}}}]}}}}"#
+                ),
+            ]
+            .join("\n")
+        };
+        let mut file = fs::OpenOptions::new().append(true).open(&self.file)?;
+        writeln!(file, "{rows}")
+    }
+}
+
+/// The file with this end in its name, in a folder or in one below it.
+fn record(folder: &Path, end: &str) -> Option<PathBuf> {
+    fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return record(&path, end);
+        }
+        path.to_str()?.ends_with(end).then_some(path)
+    })
+}
+
+/// Words as JSON writes them.
+fn quoted(words: &str) -> String {
+    let mut text = String::from("\"");
+    for letter in words.chars() {
+        match letter {
+            '"' | '\\' => text.extend(['\\', letter]),
+            letter if letter < ' ' => text += &format!("\\u{:04x}", u32::from(letter)),
+            letter => text.push(letter),
+        }
+    }
+    text + "\""
+}
+
 /// A scheduled job starts the program without a terminal.
 fn batch(
     name: &str,
-    home: &Path,
+    notes: &Path,
     args: &[String],
     log: &Path,
     mut record: fs::File,
@@ -186,7 +489,7 @@ fn batch(
             .env_remove("NODE_OPTIONS")
             .status()?;
         assert!(status.success());
-    } else if let Ok(reply) = fs::read_to_string(home.join("fixture-report.txt")) {
+    } else if let Ok(reply) = fs::read_to_string(notes.join("fixture-report.txt")) {
         print!("{reply}");
     } else {
         println!("Scheduled response");
@@ -198,6 +501,7 @@ struct Agent {
     keys: Keys,
     /// What came in, one line each, for the test to read.
     record: fs::File,
+    note: Option<Note>,
     marker: &'static str,
     hermes: bool,
     /// The program draws what is typed. Otherwise the terminal does.
@@ -229,14 +533,20 @@ impl Agent {
         Ok(None)
     }
 
+    fn says(&self, status: &str) -> io::Result<()> {
+        self.note.as_ref().map_or(Ok(()), |note| note.says(status))
+    }
+
     /// Asks something and waits for the answer. False when the terminal is gone.
-    fn question(&mut self) -> io::Result<bool> {
+    fn question(&mut self, then: &str) -> io::Result<bool> {
+        self.says("waiting")?;
         print!("\r{QUESTION}");
         io::stdout().flush()?;
         let Some(answer) = self.line(QUESTION)? else {
             return Ok(false);
         };
         writeln!(self.record, "confirmation {}", answer.trim_end())?;
+        self.says(then)?;
         Ok(true)
     }
 
@@ -244,6 +554,7 @@ impl Agent {
     /// the test ends the turn, or the key that stops the agent.
     fn turn(&mut self) -> io::Result<bool> {
         input_mode(Mode::EveryKey)?;
+        self.says("busy")?;
         let mut said: Vec<String> = Vec::new();
         let mut typed = Vec::new();
         self.draw(&said, &typed)?;
@@ -265,7 +576,7 @@ impl Agent {
                         // The question takes the place of the box.
                         print!("\x1b[2J\x1b[H");
                         let raw = std::mem::replace(&mut self.raw, true);
-                        let answered = self.question()?;
+                        let answered = self.question("busy")?;
                         self.raw = raw;
                         if !answered {
                             return Ok(false);
@@ -286,6 +597,7 @@ impl Agent {
             }
         };
         input_mode(if self.raw { Mode::Keys } else { Mode::Lines })?;
+        self.says("idle")?;
         print!("\x1b[2J\x1b[H{ended}");
         Ok(true)
     }

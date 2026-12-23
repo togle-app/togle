@@ -57,8 +57,7 @@ impl<'a> Thread<'a> {
                     .copied()
                     .filter(|row| self.earlier == Earlier::Complete && row.user)
                     .and_then(|row| row.meta.brief(&row.text, !row.images.is_empty()));
-                talk.part(ui, |ui| pane.heading(ui, page, brief));
-                if brief.is_some() {
+                if talk.part(ui, |ui| pane.heading(ui, page, brief)) {
                     rows.next();
                 }
             }

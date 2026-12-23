@@ -1,13 +1,13 @@
 //! The boxes that people write in. An agent has its own reply box. Ask Geni
 //! and Inbox share one composer.
-mod editor;
-mod keys;
+pub(crate) mod editor;
+pub(crate) mod keys;
 mod reply;
 use super::{Density, ToolbarIcon};
 use crate::theme::palette;
 use editor::Editor;
 use egui::{Frame, Id, Margin, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
-pub use reply::{ReplyBox, Turn};
+pub use reply::{ReplyBox, TalkKey, Turn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageAction {
@@ -19,6 +19,8 @@ pub enum MessageAction {
     Stop,
     /// Bring the last queued message back.
     Recall,
+    /// Start or stop speaking into the reply.
+    Talk,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +41,8 @@ impl Default for ComposerResponse {
 }
 
 const ASSISTANT_BYTES: usize = 8_000;
+/// The most characters of a question about a meeting.
+const MEETING_LIMIT: usize = 6_000;
 
 #[derive(Clone, Copy)]
 pub enum MessageComposer<'a> {
@@ -48,6 +52,12 @@ pub enum MessageComposer<'a> {
         /// The assistant's own name.
         name: &'a str,
         shortcuts: bool,
+        responding: bool,
+        available: bool,
+    },
+    /// A question to Geni about one meeting.
+    Meeting {
+        hint: &'a str,
         responding: bool,
         available: bool,
     },
@@ -76,6 +86,20 @@ impl MessageComposer<'_> {
                 lowest: 30.,
                 tallest: 118.,
             },
+            (Self::Meeting { .. }, Density::Desktop) => Look {
+                radius: 14,
+                margin: Margin {
+                    left: 12,
+                    right: 8,
+                    top: 7,
+                    bottom: 7,
+                },
+                gap: 8.,
+                button: 30.,
+                text: 14.,
+                lowest: 33.,
+                tallest: 115.,
+            },
             (Self::Private { .. }, Density::Desktop) => Look {
                 radius: 14,
                 margin: Margin::symmetric(8, 2),
@@ -103,6 +127,7 @@ impl MessageComposer<'_> {
     fn fits(self, text: &str) -> bool {
         match self {
             Self::Private { .. } => text.chars().count() <= togle_session::INBOX_LIMIT,
+            Self::Meeting { .. } => text.chars().count() <= MEETING_LIMIT,
             Self::Assistant { .. } => text.len() <= ASSISTANT_BYTES,
         }
     }
@@ -110,13 +135,14 @@ impl MessageComposer<'_> {
     fn limit(self) -> usize {
         match self {
             Self::Private { .. } => togle_session::INBOX_LIMIT,
+            Self::Meeting { .. } => MEETING_LIMIT,
             Self::Assistant { .. } => ASSISTANT_BYTES,
         }
     }
 
     fn hint(self, touch: bool, width: f32) -> String {
         match self {
-            Self::Private { hint, .. } => hint.to_owned(),
+            Self::Private { hint, .. } | Self::Meeting { hint, .. } => hint.to_owned(),
             Self::Assistant { name, .. } => {
                 if touch && (width < 340. || name.chars().count() > 7) {
                     format!("Ask {name}")
@@ -163,6 +189,10 @@ impl MessageComposer<'_> {
                 (ToolbarIcon::StopAnswer, label)
             }
             Self::Assistant { name, .. } => (ToolbarIcon::Ask, format!("Send to {name}")),
+            Self::Meeting {
+                responding: true, ..
+            } => (ToolbarIcon::StopAnswer, "Stop Geni".to_owned()),
+            Self::Meeting { .. } => (ToolbarIcon::Ask, "Send to Geni".to_owned()),
             _ if density == Density::Desktop => (ToolbarIcon::Send, "Send".to_owned()),
             _ => (ToolbarIcon::Submit, "Send".to_owned()),
         };
@@ -184,6 +214,11 @@ impl MessageComposer<'_> {
         let (ready, responding) = match self {
             Self::Private { can_send, .. } => (can_send, false),
             Self::Assistant {
+                available,
+                responding,
+                ..
+            }
+            | Self::Meeting {
                 available,
                 responding,
                 ..
@@ -213,6 +248,7 @@ impl MessageComposer<'_> {
                 let hint = self.hint(touch, ui.ctx().content_rect().width());
                 let label = match self {
                     Self::Private { .. } => hint.clone(),
+                    Self::Meeting { .. } => "Message Geni about this meeting".to_owned(),
                     Self::Assistant { name, .. } => format!("Ask {name} a question"),
                 };
                 let editor = Editor {
@@ -225,7 +261,7 @@ impl MessageComposer<'_> {
                     // A long paste stays whole on the desktop. Its first
                     // part alone must never go out without notice.
                     limit: match self {
-                        Self::Private { .. } if !touch => usize::MAX,
+                        Self::Private { .. } | Self::Meeting { .. } if !touch => usize::MAX,
                         _ => self.limit(),
                     },
                 };
@@ -266,6 +302,7 @@ impl MessageComposer<'_> {
                 colors.danger,
                 match self {
                     Self::Private { .. } => "Messages can be up to 2,000 characters.",
+                    Self::Meeting { .. } => "Messages can be up to 6,000 characters.",
                     Self::Assistant { .. } => "Messages can be up to 8 KB.",
                 },
             );

@@ -32,7 +32,10 @@ use crate::{
 
 #[cfg(all(target_os = "ios", feature = "accesskit"))]
 use super::ios_accesskit;
-use super::{epi_integration, event_loop_context, winit_integration, winit_integration::WinitApp};
+use super::{
+    epi_integration, event_loop_context, winit_integration,
+    winit_integration::{WinitApp, nobody_sees},
+};
 
 // ----------------------------------------------------------------------------
 // Types:
@@ -717,14 +720,19 @@ impl WgpuWinitRunning<'_> {
                 true
             }
         });
-        let vsync_secs = painter.paint_and_update_textures(
-            viewport_id,
-            pixels_per_point,
-            app.clear_color(&egui_ctx.style().visuals),
-            &clipped_primitives,
-            &textures_delta,
-            screenshot_commands,
-        );
+        let vsync_secs = if integration.has_painted() && nobody_sees(window) {
+            update_textures(painter, &textures_delta);
+            0.0
+        } else {
+            painter.paint_and_update_textures(
+                viewport_id,
+                pixels_per_point,
+                app.clear_color(&egui_ctx.style().visuals),
+                &clipped_primitives,
+                &textures_delta,
+                screenshot_commands,
+            )
+        };
 
         for action in viewport.actions_requested.drain(..) {
             match action {
@@ -1123,6 +1131,23 @@ fn render_immediate_viewport(
         painter,
         viewport_from_window,
     );
+}
+
+/// Togle: takes what a frame changed about the textures, without a picture.
+/// A window that nobody sees has no use for one, and waiting for its surface
+/// would hold up the windows it opened.
+fn update_textures(painter: &egui_wgpu::winit::Painter, delta: &egui::TexturesDelta) {
+    let Some(state) = painter.render_state() else {
+        return;
+    };
+    let mut renderer = state.renderer.write();
+    for (id, image) in &delta.set {
+        renderer.update_texture(&state.device, &state.queue, *id, image);
+    }
+    for id in &delta.free {
+        renderer.free_texture(id);
+    }
+    state.queue.submit([]);
 }
 
 pub(crate) fn remove_viewports_not_in(

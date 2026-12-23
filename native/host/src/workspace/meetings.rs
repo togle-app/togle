@@ -2,10 +2,28 @@ use super::Workspace;
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use togle_session::planner::sources::{MOST_AGENTS, MOST_REPORTS};
 use togle_session::{
-    GeniChatMessage, JobRun, Meeting, MeetingCalendar, MeetingSource, Repeat, Schedule,
-    ScheduledJob, ServiceRows,
+    GeniChatMessage, JobRun, Meeting, MeetingCalendar, MeetingSource, MeetingSourceId, Repeat,
+    Schedule, ScheduledJob, ServiceRows,
 };
+
+/// What one Inbox agent found last.
+pub struct InboxSource {
+    pub job: u64,
+    pub service: togle_session::Service,
+    /// The agent account that checks, by its key in a schedule.
+    pub account: String,
+    pub folder: PathBuf,
+    pub label: String,
+    pub at: i64,
+    pub text: String,
+}
+
+/// Geni takes up to 13 messages of 8,000 bytes. Two are left for a transcript and the live words, one is the question.
+const PART: usize = 7_500;
+const PARTS: usize = 3;
+const EARLIER: usize = 8;
 
 impl Workspace {
     pub fn meetings(&self) -> Vec<Meeting> {
@@ -14,6 +32,7 @@ impl Workspace {
             .iter()
             .cloned()
             .map(|mut meeting| {
+                meeting.holds = Some(meeting.holds());
                 meeting.geni_history.clear();
                 meeting.preparation = None;
                 meeting.recap = None;
@@ -95,7 +114,7 @@ impl Workspace {
         })
     }
 
-    pub fn inbox_sources(&self) -> Vec<(u64, String, String)> {
+    pub fn inbox_sources(&self) -> Vec<InboxSource> {
         self.records
             .reports
             .values()
@@ -104,12 +123,21 @@ impl Workspace {
                     return None;
                 };
                 let job = self.records.jobs.iter().find(|job| job.id == report.job)?;
-                let text = items
+                let mut text = items
                     .iter()
                     .map(|item| format!("{} — {}", item.title, item.next))
                     .collect::<Vec<_>>()
                     .join("\n");
-                Some((job.id, job.schedule.title.clone(), text))
+                text.truncate(text.floor_char_boundary(600));
+                Some(InboxSource {
+                    job: job.id,
+                    service: job.schedule.service?,
+                    account: job.schedule.profile.clone(),
+                    folder: job.schedule.folder.clone(),
+                    label: job.schedule.title.clone(),
+                    at: report.updated_at,
+                    text,
+                })
             })
             .collect()
     }
@@ -125,6 +153,7 @@ impl Workspace {
         let mut records = self.records.clone();
         let mut title = title.trim().to_owned();
         let mut starts_at = starts_at;
+        let mut minutes = None;
         if let Some(source) = &calendar {
             if id.is_none()
                 && let Some(existing) = records
@@ -149,6 +178,9 @@ impl Workspace {
                 title.clone_from(&event.title);
             }
             starts_at = Some(event.start);
+            minutes = u32::try_from((event.end - event.start) / 60)
+                .ok()
+                .filter(|&minutes| minutes > 0);
         }
         ensure!(
             !title.is_empty() && title.len() <= 180 && !title.chars().any(char::is_control),
@@ -166,6 +198,7 @@ impl Workspace {
             );
             meeting.title = title;
             meeting.starts_at = starts_at;
+            meeting.minutes = minutes.or(meeting.minutes);
             meeting.calendar = calendar;
             meeting.share_preparation = false;
             meeting.share_chat = false;
@@ -178,29 +211,14 @@ impl Workspace {
         } else {
             ensure!(version.is_none(), "A new meeting has no previous version");
             ensure!(
-                records.meetings.len() < 100,
-                "This Native Dev workspace has reached its meeting limit"
+                records.meetings.len() < super::planner::MOST_MEETINGS,
+                "This workspace has reached its meeting limit. Delete meetings you no longer need."
             );
             records.next_meeting += 1;
             let meeting = Meeting {
-                id: records.next_meeting,
-                version: 1,
-                title,
-                starts_at,
                 calendar,
-                sources: Vec::new(),
-                preparation: None,
-                recap: None,
-                share_preparation: false,
-                share_chat: false,
-                device_preparation: false,
-                preparation_current: false,
-                device_captions: false,
-                geni_private_sources: true,
-                preparation_job: None,
-                geni_history: Vec::new(),
-                geni_context: None,
-                geni_context_start: 0,
+                minutes,
+                ..Meeting::new(records.next_meeting, title, starts_at)
             };
             records.meetings.push(meeting.clone());
             meeting
@@ -225,7 +243,14 @@ impl Workspace {
             meeting.version == version,
             "The meeting changed in another window"
         );
-        ensure!(sources.len() <= 12, "Choose up to 12 preparation sources");
+        let agents = sources
+            .iter()
+            .filter(|(source, _)| matches!(source.id, MeetingSourceId::Agent(_)))
+            .count();
+        ensure!(
+            agents <= MOST_AGENTS && sources.len() - agents <= MOST_REPORTS,
+            "Choose up to 12 agents and 24 Inbox agents"
+        );
         let mut seen = BTreeSet::new();
         ensure!(
             sources.iter().all(|(source, _)| seen.insert(&source.id)),
@@ -435,7 +460,7 @@ impl Workspace {
         })
     }
 
-    #[cfg(feature = "reach-setup")]
+    #[cfg(any(feature = "reach-setup", feature = "geni-api"))]
     pub fn preparation_evidence_matches(
         &self,
         meeting: &Meeting,
@@ -493,12 +518,77 @@ impl Workspace {
         self.replace(records)
     }
 
+    /// The invitation, and the reviewed summaries when the person included them, in parts that fit into messages.
+    fn meeting_context(&self, meeting: &Meeting, include_sources: bool) -> Vec<GeniChatMessage> {
+        let mut rows = vec![super::planner::invitation(meeting)];
+        if include_sources {
+            if let Some(evidence) = self.records.meeting_evidence.get(&meeting.id) {
+                for (source, evidence) in meeting.sources.iter().zip(evidence) {
+                    rows.push(format!("{}\n{evidence}\n", source.label));
+                }
+            }
+            if let Some(preparation) = &meeting.preparation {
+                rows.push(format!("Preparation:\n{preparation}"));
+            }
+        }
+        let mut parts = vec![String::new()];
+        for mut row in rows {
+            row.truncate(row.floor_char_boundary(PART));
+            if parts
+                .last()
+                .is_some_and(|part| part.len() + row.len() > PART)
+            {
+                parts.push(String::new());
+            }
+            if let Some(part) = parts.last_mut() {
+                part.push_str(&row);
+            }
+        }
+        parts.truncate(PARTS);
+        parts
+            .into_iter()
+            .map(|text| GeniChatMessage { user: true, text })
+            .collect()
+    }
+
+    /// Asks for the brief itself. Earlier questions in this meeting don't belong in it.
+    #[cfg(feature = "geni-api")]
+    pub fn brief_question(&self, id: u64, question: &str) -> Result<Vec<GeniChatMessage>> {
+        let mut meeting = self.meeting(id)?;
+        meeting.preparation = None;
+        let mut messages = self.meeting_context(&meeting, true);
+        messages.push(GeniChatMessage {
+            user: true,
+            text: question.into(),
+        });
+        Ok(messages)
+    }
+
+    /// Keeps the brief that Geni wrote. When the meeting changed meanwhile, the brief says that it needs a review.
+    #[cfg(feature = "geni-api")]
+    pub fn save_brief(&mut self, id: u64, version: u64, text: &str) -> Result<()> {
+        let mut records = self.records.clone();
+        let meeting = records
+            .meetings
+            .iter_mut()
+            .find(|meeting| meeting.id == id)
+            .context("This meeting no longer exists.")?;
+        let text = text.trim();
+        ensure!(!text.is_empty(), "Geni did not write a brief. Try again.");
+        meeting.preparation = Some(text[..text.floor_char_boundary(8_000)].to_owned());
+        meeting.preparation_current = meeting.version == version;
+        meeting.share_preparation = false;
+        meeting.version += 1;
+        self.replace(records)
+    }
+
     pub fn meeting_question(
         &self,
         id: u64,
         text: String,
         include_sources: bool,
         connection: &str,
+        closing: Vec<String>,
     ) -> Result<Vec<GeniChatMessage>> {
         let meeting = self
             .records
@@ -506,27 +596,18 @@ impl Workspace {
             .iter()
             .find(|meeting| meeting.id == id)
             .context("Unknown meeting")?;
-        let mut context = format!("Meeting: {}\n", meeting.title);
-        if include_sources {
-            if let Some(evidence) = self.records.meeting_evidence.get(&id) {
-                for (source, evidence) in meeting.sources.iter().zip(evidence) {
-                    context.push_str(&format!("{}\n{evidence}\n", source.label));
-                }
-            }
-            if let Some(preparation) = &meeting.preparation {
-                context.push_str("Preparation:\n");
-                context.push_str(preparation);
-            }
-        }
-        context.truncate(context.floor_char_boundary(7_500));
-        let mut messages = vec![GeniChatMessage {
-            user: true,
-            text: context,
-        }];
+        let mut messages = self.meeting_context(meeting, include_sources);
+        messages.extend(
+            closing
+                .into_iter()
+                .map(|text| GeniChatMessage { user: true, text }),
+        );
         if meeting.geni_context.as_deref() == Some(connection) {
+            // Questions and answers stay together, and the request stays within the limit of messages.
+            let room = EARLIER.min(10_usize.saturating_sub((messages.len() - 1) * 2));
             let start = meeting
                 .geni_context_start
-                .max(meeting.geni_history.len().saturating_sub(10));
+                .max(meeting.geni_history.len().saturating_sub(room));
             messages.extend(meeting.geni_history.iter().skip(start).cloned());
         }
         messages.push(GeniChatMessage { user: true, text });
@@ -539,6 +620,7 @@ impl Workspace {
         question: String,
         answer: String,
         connection: String,
+        after: bool,
     ) -> Result<()> {
         let mut records = self.records.clone();
         let meeting = records
@@ -549,6 +631,10 @@ impl Workspace {
         if meeting.geni_history.len() >= 16 {
             meeting.geni_history.drain(..2);
             meeting.geni_context_start = meeting.geni_context_start.saturating_sub(2);
+            meeting.geni_after = meeting.geni_after.map(|from| from.saturating_sub(2));
+        }
+        if after && meeting.geni_after.is_none() {
+            meeting.geni_after = Some(meeting.geni_history.len());
         }
         if meeting.geni_context.as_ref() != Some(&connection) {
             meeting.geni_context_start = meeting.geni_history.len();

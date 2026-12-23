@@ -38,6 +38,8 @@ fn one_confirmed_task_at_a_time() -> Result<()> {
         .env("TOGLE_TEST_CHECKS_CHILD", &root)
         .env("TOGLE_NATIVE_DEV_DATA", &root)
         .env("TOGLE_NATIVE_CODEX", &exe)
+        .env("TOGLE_NATIVE_FIND_AGENTS", "0")
+        .env("TOGLE_NATIVE_SHARE_ALL", "0")
         .env_remove("TOGLE_NATIVE_UPDATE_GATE")
         .status()?;
     ensure!(

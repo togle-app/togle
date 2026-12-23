@@ -12,6 +12,18 @@ use egui_winit::{EventResponse, WindowSettings};
 
 use crate::epi;
 
+/// The keys that `egui-winit` takes for a paste.
+fn pastes(event: &winit::event::KeyEvent, modifiers: egui::Modifiers) -> bool {
+    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+    let letter = match &event.logical_key {
+        Key::Named(NamedKey::Paste) => return true,
+        Key::Named(NamedKey::Insert) => return cfg!(windows) && modifiers.shift,
+        Key::Character(letter) if letter.is_ascii() => letter.eq_ignore_ascii_case("v"),
+        _ => event.physical_key == PhysicalKey::Code(KeyCode::KeyV),
+    };
+    letter && modifiers.command && !modifiers.alt
+}
+
 #[cfg_attr(target_os = "ios", allow(dead_code, unused_variables, unused_mut))]
 pub fn viewport_builder(
     egui_zoom_factor: f32,
@@ -224,6 +236,11 @@ impl EpiIntegration {
         }
     }
 
+    /// Togle: the window stays hidden until its first picture is there.
+    pub fn has_painted(&self) -> bool {
+        !self.is_first_frame
+    }
+
     /// If `true`, it is time to close the native window.
     pub fn should_close(&self) -> bool {
         self.close
@@ -281,6 +298,15 @@ impl EpiIntegration {
                     }
                 }
             }
+        }
+        // The clipboard holds no words. A widget can look for a picture.
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && egui_winit.egui_input().events.len() == count
+            && pastes(event, egui_winit.egui_input().modifiers)
+        {
+            let events = &mut egui_winit.egui_input_mut().events;
+            events.push(egui::Event::Paste(String::new()));
         }
         response
     }

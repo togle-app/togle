@@ -48,9 +48,9 @@ impl Phone {
             if !reply.belongs_to(host, &key) || self.outbox.sends(&reply.id) {
                 return true;
             }
-            let acknowledged = reply.acknowledged;
+            let before = (reply.acknowledged, reply.queued);
             let settled = reply.settled(chat);
-            changed |= settled || acknowledged != reply.acknowledged;
+            changed |= settled || before != (reply.acknowledged, reply.queued);
             !settled
         });
         if changed {

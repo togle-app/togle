@@ -11,10 +11,12 @@ use egui::{
 mod action;
 mod field;
 mod row;
+mod setting;
 pub use action::{ButtonStyle, Confirm, SmallStyle, actions, button, halves, small_button};
 pub(crate) use action::{Compact, Face, with_buttons};
-pub use field::{Field, Select};
+pub use field::{Field, Select, forget};
 pub use row::{Item, Toggle, segments};
+pub use setting::Setting;
 
 /// One style of words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,7 +200,7 @@ pub fn section(ui: &mut Ui, density: Density, text: &str, add: Option<(&str, boo
             let room =
                 ui.available_width() - face.as_ref().map_or(0., |(face, _)| face.size.x + 8.);
             let words = Passage::new(ui, text, font, color, line, room);
-            aside(ui, words, 23., face)
+            pressed(aside(ui, words, 23., face))
         }
     }
 }
@@ -225,22 +227,39 @@ fn beside(
 ) -> bool {
     let room = ui.available_width() - face.as_ref().map_or(0., |(face, _)| face.size.x + 9.);
     let words = words.passage(ui, density, text, room);
-    aside(ui, words, least, face)
+    pressed(aside(ui, words, least, face))
+}
+
+fn pressed(action: Option<Response>) -> bool {
+    action.is_some_and(|action| action.clicked())
 }
 
 /// Words at the left and one action at the right of the same row.
-fn aside(ui: &mut Ui, words: Passage, least: f32, face: Option<(action::Face, bool)>) -> bool {
+fn aside(
+    ui: &mut Ui,
+    words: Passage,
+    least: f32,
+    face: Option<(action::Face, bool)>,
+) -> Option<Response> {
     let tall = face.as_ref().map_or(0., |(face, _)| face.size.y);
     let size = vec2(ui.available_width(), words.height().max(tall).max(least));
     let (id, row) = ui.allocate_space(size);
     let start = pos2(row.left(), row.center().y - words.height() / 2.);
     words.show(ui, start, id.with("words"));
-    let Some((face, enabled)) = face else {
-        return false;
-    };
+    let (face, enabled) = face?;
     let corner = pos2(row.right() - face.size.x, row.center().y - face.size.y / 2.);
     let place = Rect::from_min_size(corner, face.size);
-    face.place(ui, id.with("action"), place, enabled).clicked()
+    Some(face.place(ui, id.with("action"), place, enabled))
+}
+
+/// What a screen reader says after the name of a control.
+#[cfg_attr(not(feature = "terminal-accessibility"), allow(unused_variables))]
+fn describe(ui: &Ui, control: Id, words: &str) {
+    #[cfg(feature = "terminal-accessibility")]
+    if !words.is_empty() {
+        ui.ctx()
+            .accesskit_node_builder(control, |node| node.set_description(words));
+    }
 }
 
 /// A border around things that belong together.

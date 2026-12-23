@@ -432,6 +432,7 @@ fn bubbles_fit_their_words_and_stay_in_the_column() {
     let picture = Picture {
         name: "Image 1",
         id: Some("a"),
+        loaded: None,
     };
     let lines = [
         you("1", "OK"),
@@ -467,6 +468,30 @@ fn bubbles_fit_their_words_and_stay_in_the_column() {
         };
         assert!(bounds.x0 as f32 >= SIDE && bounds.x1 as f32 <= 360. - SIDE);
     }
+}
+
+#[test]
+fn a_picture_on_this_device_shows_with_its_message() {
+    let screen = Screen::new(700.);
+    let picture = |name, loaded: bool| Picture {
+        name,
+        id: Some("a"),
+        loaded: loaded.then_some(Loaded {
+            texture: egui::TextureId::User(1),
+            size: [640, 480],
+        }),
+    };
+    let pictures = vec![picture("Image 1", true), picture("Image 2", false)];
+    let lines = [Line::You(Yours {
+        pictures,
+        ..asked("3", "Look")
+    })];
+    let seen = screen.settle(&lines);
+    assert_eq!(seen.at("View Image 1").size(), vec2(192., 112.));
+    assert!(seen.at("View Image 2").height() < 60.);
+    let pressed = screen.press(&lines, "View Image 1");
+    let opens = Some(ThreadAction::Picture(picture("Image 1", true)));
+    assert_eq!(pressed.action, opens);
 }
 
 #[test]

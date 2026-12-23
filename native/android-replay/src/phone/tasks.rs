@@ -14,7 +14,7 @@ mod links;
 mod scheduled;
 #[path = "task_shared.rs"]
 mod shared;
-pub(super) use links::{LinkedTask, SessionAction, select_review, session_action};
+pub(super) use links::{LinkedTask, SessionAction, link_label, select_review, session_action};
 #[path = "task_filters.rs"]
 mod filters;
 use filters::DeviceFilter;

@@ -59,6 +59,9 @@ def main():
             "TOGLE_NATIVE_DESKTOP_INSTALL": str(base),
             "TOGLE_NATIVE_DEV_SOCKET": str(endpoint),
             "TOGLE_NATIVE_DEV_DATA": str(root / "workspace"),
+            # A release looks for the person's own agents unless this says no.
+            "TOGLE_NATIVE_FIND_AGENTS": "0",
+            "TOGLE_NATIVE_SHARE_ALL": "0",
         }
         env.pop("WAYLAND_DISPLAY", None)
         terminal = os.environ.get("TOGLE_TEST_TERMINAL_FIXTURE")

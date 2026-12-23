@@ -85,6 +85,7 @@ impl Host {
             workers,
             reading: roster.reading,
             can_refresh,
+            reserve: togle_session::checks::RESERVE,
             day: time.format("%Y-%m-%d").to_string(),
             time: time.format("%H:%M").to_string(),
         };

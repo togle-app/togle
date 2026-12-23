@@ -1,19 +1,23 @@
 //! Paired destinations use the host's serialized device requests. Discovery
 //! can be discarded on a device switch. A send is never retried implicitly.
-use super::{Choice, Draft, PairedReceipt};
+use super::{Call, Choice, Draft, PairedReceipt, view::Recipient};
 use crate::agent_group::paired::Target;
 use std::time::{Duration, Instant};
 use togle_native_terminal::ui::{SessionNames, is_agent_report};
 use togle_session::SharedGroupChange;
 use togle_session::{
-    Action, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup, Reply, SharedSession,
+    Action, AgentProfile, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup, Reply,
+    SharedSession,
 };
 
-type Call<'a> = dyn FnMut(Action) -> std::io::Result<Reply> + 'a;
+mod places;
+pub(super) use places::FolderAsk;
 
 enum Request {
     Sessions,
     Profiles,
+    Folders,
+    NewFolder,
     Start,
     Review(String),
     Sending(String, bool),
@@ -26,9 +30,12 @@ pub(super) struct Remote {
     choose_profile: bool,
     sessions: Vec<SharedSession>,
     setup: Option<DeviceAgentSetup>,
+    /// The first report is here. Later ones replace it without a gap.
+    loaded: bool,
     pending: Option<(u64, Request)>,
     starting: Option<(String, Instant)>,
     checked: Option<Instant>,
+    places: places::Places,
     pub error: Option<String>,
 }
 
@@ -41,9 +48,11 @@ impl Remote {
             choose_profile: false,
             sessions: vec![],
             setup: None,
+            loaded: false,
             pending: None,
             starting: None,
             checked: None,
+            places: places::Places::default(),
             error: None,
         }
     }
@@ -77,45 +86,38 @@ impl Remote {
     }
 
     pub fn loading(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() && !self.loaded
     }
 
-    pub fn folder(&self) -> Option<&str> {
-        self.group_name()
-            .or_else(|| self.setup.as_ref().map(|setup| setup.folder.as_str()))
-    }
-
-    pub fn choices(&self) -> Vec<(Choice, String)> {
-        let agents = self
-            .sessions
-            .iter()
-            .filter(|row| self.target.is_none() && is_agent_report(&row.agent, row.can_read));
+    /// The agents that take a message now.
+    pub fn recipients(&self) -> Vec<Recipient> {
         let names = SessionNames::paired(&self.sessions);
-        let mut rows: Vec<_> = agents
-            .filter(|s| {
-                s.can_send
-                    && s.can_read
-                    && !matches!(s.state.as_str(), "stopped" | "ended" | "offline")
-            })
-            .map(|s| {
-                (
-                    Choice::Remote(s.key.clone()),
-                    format!("{} · {}", names.display(&s.key, &s.title), s.folder),
-                )
-            })
-            .collect();
-        if let Some(setup) = &self.setup {
-            for profile in &setup.profiles {
-                if setup
-                    .agents
-                    .iter()
-                    .any(|agent| agent.provider == profile.provider && agent.installed)
-                {
-                    rows.push(Choice::profile(profile));
-                }
-            }
-        }
-        rows
+        let open = self.sessions.iter().filter(|row| {
+            self.target.is_none()
+                && is_agent_report(&row.agent, row.can_read)
+                && row.can_send
+                && row.can_read
+                && !matches!(row.state.as_str(), "stopped" | "ended" | "offline")
+        });
+        super::view::shared_recipients(open, &names)
+    }
+
+    /// The accounts of agents that are installed there.
+    pub fn profiles(&self) -> Vec<&AgentProfile> {
+        let Some(setup) = &self.setup else {
+            return Vec::new();
+        };
+        let installed = |profile: &&AgentProfile| {
+            let mut agents = setup.agents.iter();
+            agents.any(|agent| agent.provider == profile.provider && agent.installed)
+        };
+        setup.profiles.iter().filter(installed).collect()
+    }
+
+    pub fn offers(&self, choice: &Choice) -> bool {
+        let mut profiles = self.profiles().into_iter().map(Choice::profile);
+        let mut recipients = self.recipients().into_iter();
+        profiles.any(|one| one == *choice) || recipients.any(|one| one.choice == *choice)
     }
 
     fn list(&self) -> Action {
@@ -170,12 +172,11 @@ impl Remote {
     }
 
     pub fn submit(&mut self, call: &mut Call<'_>, choice: &Choice) -> Result<(), String> {
-        if self.pending.is_some()
-            || self.starting.is_some()
-            || !self.choices().iter().any(|(id, _)| id == choice)
-        {
+        if self.sending() || !self.offers(choice) {
             return Err("Refresh the selected destination before sending.".into());
         }
+        // A list that is under way can wait. The message cannot.
+        self.pending = None;
         self.error = None;
         match choice {
             Choice::Remote(task) => {
@@ -191,7 +192,11 @@ impl Remote {
                         profile,
                     })
                 } else {
-                    DeviceAgentRequest::Start { provider, profile }
+                    DeviceAgentRequest::Start {
+                        provider,
+                        profile,
+                        folder: self.places.chosen.clone().unwrap_or_default(),
+                    }
                 };
                 self.issue(call, self.agent(request), Request::Start)
             }
@@ -205,17 +210,23 @@ impl Remote {
         draft: &Draft,
         choice: &mut Option<Choice>,
     ) -> Option<(String, PairedReceipt)> {
+        if self.poll_folder(call) {
+            return None;
+        }
         let launching = matches!(self.pending, Some((_, Request::Start)));
         match self.advance(call, draft, choice) {
             Ok(result) => result,
             Err(error) => {
-                if launching {
-                    *choice = None;
-                }
                 self.pending = None;
                 self.starting = None;
-                self.sessions.clear();
-                self.setup = None;
+                if launching {
+                    // The agents are still the same. Someone looks and chooses.
+                    *choice = None;
+                } else {
+                    self.sessions.clear();
+                    self.setup = None;
+                    self.loaded = false;
+                }
                 self.checked = Some(Instant::now());
                 self.error = Some(error);
                 None
@@ -288,19 +299,22 @@ impl Remote {
                     }
                 }
                 self.sessions = sessions;
-                self.setup = None;
                 if can_setup {
                     self.issue(
                         call,
                         self.agent(DeviceAgentRequest::Inventory),
                         Request::Profiles,
                     )?;
+                } else {
+                    self.setup = None;
+                    self.loaded = true;
                 }
             }
             (Request::Profiles, Reply::DeviceAgentResult(DeviceAgentResult::Setup(setup))) => {
                 self.setup = Some(setup);
+                self.loaded = true;
                 if std::mem::take(&mut self.choose_profile) && choice.is_none() {
-                    *choice = self.choices().into_iter().next().map(|(id, _)| id);
+                    *choice = self.profiles().first().map(|first| Choice::profile(first));
                 }
             }
             (Request::Start, Reply::DeviceAgentResult(DeviceAgentResult::Started(task))) => {
@@ -319,7 +333,8 @@ impl Remote {
                 if view.conversation.is_none() {
                     return Err("Refresh this chat on the paired computer before sending.".into());
                 }
-                if draft.image.is_some() && !view.accepts_image {
+                let image = draft.files.one_picture();
+                if image.is_some() && !view.accepts_image {
                     return Err(
                         "This conversation cannot receive images. Your draft is still here.".into(),
                     );
@@ -333,7 +348,7 @@ impl Remote {
                         message: togle_session::PairedMessage {
                             task: task.clone(),
                             text: draft.text.clone(),
-                            image: draft.image_path(),
+                            image,
                             conversation: view.conversation,
                             link_task,
                         },
@@ -394,6 +409,7 @@ mod tests {
             can_send: true,
             terminal: false,
             elsewhere: false,
+            mine: true,
         });
         remote
     }
@@ -407,15 +423,13 @@ mod tests {
         other.key = "9".into();
         other.agent = "terminal".into();
         remote.sessions.push(other);
-        assert_eq!(
-            remote.choices(),
-            vec![
-                (Choice::Remote("1".into()), "#1 · Test · Shared".into()),
-                (Choice::Remote("8".into()), "#8 · Test · Shared".into()),
-            ]
-        );
+        let rows = remote.recipients();
+        let titles: Vec<_> = rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, ["#1 · Test", "#8 · Test"]);
+        assert_eq!(rows[1].choice, Choice::Remote("8".into()));
+        assert_eq!(rows[1].note, "Claude Code · Design · Shared · Idle");
         remote.sessions[1].state = "stopped".into();
-        assert_eq!(remote.choices().len(), 1);
+        assert_eq!(remote.recipients().len(), 1);
         for key in ["8", "9"] {
             assert!(
                 remote
@@ -429,6 +443,7 @@ mod tests {
         use togle_session::{AgentProfile, DeviceAgent};
         DeviceAgentSetup {
             create_tasks: false,
+            browse_folders: true,
             folder: "Project".into(),
             agents: Provider::ALL
                 .into_iter()
@@ -460,24 +475,30 @@ mod tests {
                 create_tasks: allow,
                 ..setup()
             });
-            assert_eq!(remote.choices().len(), 4);
+            assert_eq!((remote.recipients().len(), remote.profiles().len()), (1, 3));
             let mut choice = Some(Choice::Profile(Provider::Hermes, "one".into()));
             let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
             let path = file.to_path_buf();
-            let draft = Draft {
-                image: Some(file),
+            let mut draft = Draft {
                 text: "Check this picture".into(),
                 ..Draft::default()
             };
+            draft.files.add_own(file).unwrap();
             let mut sends = 0;
             let mut call = |action| {
                 Ok(match action {
                     Action::StartDeviceAgentRequest {
                         device,
-                        request: DeviceAgentRequest::Start { provider, profile },
+                        request:
+                            DeviceAgentRequest::Start {
+                                provider,
+                                profile,
+                                folder,
+                            },
                     } => {
                         assert_eq!(device, "peer");
                         assert_eq!((provider, profile), (Provider::Hermes, "one".into()));
+                        assert_eq!(folder, "", "the shared folder itself");
                         Reply::DeviceReadTicket(10)
                     }
                     Action::DeviceRead { ticket: 10 } => {
@@ -492,12 +513,12 @@ mod tests {
                         assert_eq!((device, task), ("peer".into(), Some("201".into())));
                         Reply::DeviceReadTicket(11)
                     }
-                    Action::DeviceRead { ticket: 11 } => Reply::PairedChat(PairedChat {
+                    Action::DeviceRead { ticket: 11 } => Reply::PairedChat(Box::new(PairedChat {
                         can_send: true,
                         accepts_image: true,
                         conversation: Some("a".repeat(64)),
                         ..Default::default()
-                    }),
+                    })),
                     Action::StartPairedMessage {
                         device,
                         message:
@@ -578,7 +599,7 @@ mod tests {
                     assert_eq!(task.as_deref(), Some("1"));
                     Reply::DeviceReadTicket(4)
                 }
-                Action::DeviceRead { ticket: 4 } => Reply::PairedChat(PairedChat::default()),
+                Action::DeviceRead { ticket: 4 } => Reply::PairedChat(Box::default()),
                 _ => panic!("a revoked Chat must not send"),
             })
         };
@@ -588,6 +609,6 @@ mod tests {
                 .poll(&mut call, &Draft::default(), &mut choice)
                 .is_none()
         );
-        assert!(remote.error.is_some() && remote.choices().is_empty());
+        assert!(remote.error.is_some() && remote.recipients().is_empty());
     }
 }

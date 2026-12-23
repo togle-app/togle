@@ -1,4 +1,5 @@
-use super::*;
+use super::{device::EXPIRE, *};
+use togle_native_reach::DeviceChat;
 
 fn sessions(title: &str, read: bool) -> DeviceTasks {
     serde_json::from_value(serde_json::json!({
@@ -13,8 +14,15 @@ fn hosts() -> Agents {
     let computers = vec![("pc".into(), "Desktop".into())];
     let mut devices = computers.clone();
     devices.push(("server".into(), "VPS".into()));
-    agents.configure(&devices, &computers);
+    agents.configure(&devices, &computers, true);
     agents
+}
+
+fn choose(agents: &mut Agents, device: &str, open: Open) {
+    agents.queued = Some(Selection {
+        device: device.into(),
+        open,
+    });
 }
 
 #[test]
@@ -59,9 +67,13 @@ fn geni_links_match_the_device_and_current_master_permissions() {
     agents.leave();
     agents.receive("server", &report);
     assert!(agents.resolve(Instant::now(), false).is_none());
+    // Its device went away. What this phone kept of the session still opens.
     agents.open_master("server".into(), 7, true).unwrap();
     assert_eq!(agents.fail_read().as_deref(), Some("server"));
-    assert!(agents.resolve(Instant::now(), false).is_none());
+    assert!(matches!(
+        agents.resolve(Instant::now(), false),
+        Some((device, _, Open::Chat(key))) if device == "server" && key == "7"
+    ));
 }
 
 #[test]
@@ -92,53 +104,153 @@ fn queued_taps_follow_the_selected_host_and_current_permissions() {
     agents.receive("server", &sessions("VPS session", true));
     assert!(agents.hosts["server"].server);
     assert!(!agents.hosts["pc"].server);
-    agents.queued = Some(Selection {
-        device: "server".into(),
-        open: Open::Chat("7".into()),
-    });
+    choose(&mut agents, "server", Open::Chat("7".into()));
     agents.receive("pc", &sessions("Desktop session", true));
     let (device, report, _) = agents.resolve(Instant::now(), false).unwrap();
     assert_eq!(device, "server");
     assert_eq!(report.tasks[0].title, "VPS session");
-    agents.queued = Some(Selection {
-        device: "server".into(),
-        open: Open::Chat("7".into()),
-    });
+    choose(&mut agents, "server", Open::Chat("7".into()));
     agents.receive("server", &sessions("VPS session", false));
     assert!(agents.resolve(Instant::now(), false).is_none());
-    agents.queued = Some(Selection {
-        device: "pc".into(),
-        open: Open::Terminal("7".into()),
-    });
-    assert!(agents.resolve(Instant::now() + EXPIRE, false).is_none());
-    agents.queued = Some(Selection {
-        device: "server".into(),
-        open: Open::Terminal("7".into()),
-    });
-    agents.clear_reports();
+    assert_eq!(agents.error.as_deref(), Some(CHANGED));
+
+    // An old list opens nothing, but the choice waits for the next one.
+    let later = Instant::now() + EXPIRE;
+    choose(&mut agents, "pc", Open::Terminal("7".into()));
+    assert!(agents.resolve(later, false).is_none());
+    assert_eq!(agents.next(Some("server"), later).as_deref(), Some("pc"));
+    agents.receive("pc", &sessions("Desktop session", true));
+    assert!(agents.resolve(Instant::now(), false).is_some());
+
+    choose(&mut agents, "server", Open::Terminal("7".into()));
+    agents.ask_again();
     assert!(agents.queued.is_none());
-    assert!(agents.hosts.values().all(|host| host.report.is_none()));
+    let now = Instant::now();
+    assert!(agents.hosts.values().all(|host| host.fresh(now).is_none()));
+}
+
+#[test]
+fn a_silent_device_keeps_its_last_sessions_without_their_rights() {
+    let mut agents = hosts();
+    let now = Instant::now();
+    assert_eq!(agents.link("server", now), DeviceLink::Connecting);
+    let mut report = sessions("Nightly build", true);
+    report.agent_setup = true;
+    report.tasks[0].state = "waiting".into();
+    report.tasks[0].mine = true;
+    report.tasks[0].can_send = true;
+    agents.receive("server", &report);
+    assert_eq!(agents.link("server", now), DeviceLink::Online);
+    assert!(agents.takes_replies("server", "7"));
+
+    agents.unavailable("server");
+    assert_eq!(agents.link("server", now), DeviceLink::Offline);
+    assert!(agents.report("server", now).is_none());
+    let kept = agents.last_report("server").unwrap();
+    assert!(!kept.agent_setup);
+    let row = &kept.tasks[0];
+    assert_eq!(
+        (row.title.as_str(), row.updated_at),
+        ("Nightly build", 9000)
+    );
+    assert_eq!(row.standing().state, "offline");
+    // A reply can wait here until it is back.
+    assert!(agents.takes_replies("server", "7"));
+    agents.needs_update("server");
+    assert_eq!(agents.link("server", now), DeviceLink::Update);
+    assert!(!agents.takes_replies("server", "7"));
+
+    agents.answered("server");
+    assert_eq!(agents.link("server", now), DeviceLink::Online);
+    assert!(
+        agents.report("server", now).is_none(),
+        "the list comes next"
+    );
+    agents.receive("server", &sessions("Nightly build", true));
+    assert!(agents.report("server", Instant::now()).is_some());
+}
+
+#[test]
+fn a_tap_on_a_silent_device_opens_what_this_phone_kept() {
+    let mut agents = hosts();
+    agents.receive("server", &sessions("Nightly build", true));
+    agents.unavailable("server");
+    let now = Instant::now();
+    for open in [Open::Chat("7".into()), Open::Terminal("7".into())] {
+        choose(&mut agents, "server", open);
+        let opened = agents.resolve(now, true);
+        assert!(matches!(opened, Some((_, _, Open::Chat(key))) if key == "7"));
+        assert!(agents.error.is_none());
+    }
+    agents.receive("server", &sessions("Nightly build", false));
+    agents.unavailable("server");
+    choose(&mut agents, "server", Open::Terminal("7".into()));
+    assert!(agents.resolve(now, false).is_none() && agents.queued.is_none());
+    let text = "Reconnect to VPS to see this terminal.";
+    assert_eq!(agents.error.as_deref(), Some(text));
+    choose(&mut agents, "server", Open::New);
+    assert!(agents.resolve(now, false).is_none());
+    assert_eq!(agents.error.as_deref(), Some("VPS is offline."));
+    agents.needs_update("server");
+    choose(&mut agents, "server", Open::New);
+    assert!(agents.resolve(now, false).is_none());
+    let help = UpdateHelp::of(device_channel()).server;
+    assert_eq!(agents.error.as_deref(), Some(help));
+}
+
+#[test]
+fn another_account_or_group_starts_with_nothing() {
+    let mut agents = hosts();
+    let computers = vec![("pc".into(), "Desktop".into())];
+    agents.receive("pc", &sessions("Desktop session", true));
+    agents.receive("server", &sessions("VPS session", true));
+    let read = |task: &str| DeviceChat::unread(task);
+    for host in ["pc", "server"] {
+        agents.kept.keep(host.into(), read("7"), Default::default());
+    }
+    agents.roster.priority = true;
+    // The server left the group.
+    agents.configure(&computers, &computers, true);
+    assert!(agents.last_report("pc").is_some() && agents.last_report("server").is_none());
+    assert!(agents.report("pc", Instant::now()).is_none());
+    assert!(agents.roster.priority && agents.kept.take("server", "7").is_none());
+    let kept = agents.kept.take("pc", "7").unwrap();
+    agents.kept.keep("pc".into(), kept.0, kept.1);
+    agents.configure(&computers, &computers, false);
+    assert!(agents.last_report("pc").is_none() && !agents.roster.priority);
+    assert!(agents.kept.take("pc", "7").is_none());
+}
+
+#[test]
+fn a_session_that_a_device_stops_sharing_leaves_no_copy() {
+    let mut agents = hosts();
+    let read = |task: &str| DeviceChat::unread(task);
+    agents.receive("pc", &sessions("Desktop session", true));
+    agents.kept.keep("pc".into(), read("7"), Default::default());
+    agents.unavailable("pc");
+    agents.receive("pc", &sessions("Desktop session", true));
+    let kept = agents
+        .kept
+        .take("pc", "7")
+        .expect("it still shares this one");
+    agents.kept.keep("pc".into(), kept.0, kept.1);
+    agents.receive("pc", &sessions("Desktop session", false));
+    assert!(agents.kept.take("pc", "7").is_none());
 }
 
 #[test]
 fn a_conversation_opens_while_another_request_runs() {
     let mut agents = hosts();
     agents.receive("pc", &sessions("Desktop session", true));
-    let queue = |agents: &mut Agents, device: &str, open| {
-        agents.queued = Some(Selection {
-            device: device.into(),
-            open,
-        });
-    };
-    queue(&mut agents, "pc", Open::Chat("7".into()));
+    choose(&mut agents, "pc", Open::Chat("7".into()));
     let opened = agents.resolve(Instant::now(), true);
     assert!(opened.is_some_and(|(device, ..)| device == "pc"));
     // A terminal needs the connection, and a computer without a report may
     // send one with the request that runs.
-    queue(&mut agents, "pc", Open::Terminal("7".into()));
+    choose(&mut agents, "pc", Open::Terminal("7".into()));
     assert!(agents.resolve(Instant::now(), true).is_none());
     assert!(agents.resolve(Instant::now(), false).is_some());
-    queue(&mut agents, "server", Open::Chat("7".into()));
+    choose(&mut agents, "server", Open::Chat("7".into()));
     assert!(agents.resolve(Instant::now(), true).is_none());
     agents.receive("server", &sessions("VPS session", true));
     assert!(agents.resolve(Instant::now(), true).is_some());
@@ -177,7 +289,7 @@ fn only_the_same_host_and_agent_can_reopen_a_live_tab() {
     assert_eq!(agents.selected_pane("server", &tasks[0]), None);
     assert_eq!(agents.selected_pane("pc", &tasks[1]), None);
     agents.receive("pc", &report);
-    agents.clear_reports();
+    agents.ask_again();
     agents.receive("pc", &report);
     assert_eq!(
         agents.selected_pane("pc", &report.tasks[0]),
@@ -235,6 +347,7 @@ fn a_notice_rechecks_the_host_request_and_master_even_with_a_remembered_shell() 
     agents.review("server".into(), id);
     agents.unavailable("server");
     assert!(agents.resolve(Instant::now(), false).is_none());
+    assert!(agents.task_agent("server", "7").unwrap().notice.is_none());
     assert!(agents.poll_host("pc", Instant::now()).is_none());
     assert_eq!(
         agents.poll_host("pc", Instant::now() + POLL).as_deref(),
@@ -261,6 +374,17 @@ fn task_navigation_checks_the_same_host_and_rechecks_terminal_access() {
         agents.resolve(Instant::now(), false),
         Some((_, _, Open::Chat(_)))
     ));
+    // Without its terminal there is still what it said last.
+    report.tasks[0].remote_terminal = true;
+    agents.receive("server", &report);
+    agents.unavailable("server");
+    assert!(agents.open_task_agent("server".into(), "7".into()));
+    assert!(matches!(
+        agents.resolve(Instant::now(), false),
+        Some((_, _, Open::Chat(_)))
+    ));
+    report.tasks[0].can_read = false;
+    agents.receive("server", &report);
     agents.unavailable("server");
     assert!(!agents.open_task_agent("server".into(), "7".into()));
     assert!(agents.open_task_agent("pc".into(), "7".into()));
@@ -279,6 +403,8 @@ fn duplicate_titles_share_one_display_label_per_host_without_renaming_the_task()
     assert_eq!(agents.host("pc").title(&report.tasks[1]), "#8 · Build");
     assert_eq!(agents.host("server").title(&report.tasks[0]), "Build");
     assert_eq!(agents.task_agent("pc", "7").unwrap().title, "Build");
-    agents.clear_reports();
-    assert_eq!(agents.host("pc").title(&report.tasks[0]), "Build");
+    agents.unavailable("pc");
+    assert_eq!(agents.host("pc").title(&report.tasks[0]), "#7 · Build");
+    report.tasks[0].title = " ".into();
+    assert_eq!(agents.host("gone").title(&report.tasks[0]), "Codex");
 }

@@ -1,4 +1,5 @@
 use super::{PeerBinding, Query, ReadReply, Reads};
+use crate::reach_setup::files::Sending;
 use anyhow::{Context, Result, ensure};
 use base64::{
     Engine,
@@ -12,7 +13,7 @@ use std::{
 };
 use togle_session::{
     INPUT_BYTES, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Reply,
-    SharedTerminalPane,
+    SharedTerminalPane, TerminalMarks,
 };
 
 const LEASE_TIMEOUT: Duration = Duration::from_secs(24);
@@ -26,7 +27,7 @@ pub(super) struct Operation {
 
 #[derive(Clone)]
 pub(super) enum Pending {
-    Open(PeerBinding),
+    Open { binding: PeerBinding, task: String },
     Update { handle: u64, history: Option<u32> },
     Close,
 }
@@ -42,11 +43,14 @@ pub(super) struct Response {
     pane_error: Option<String>,
     input_notice: Option<String>,
     added_pane: Option<String>,
+    files: bool,
 }
 
 pub(super) struct Lease {
     client: u64,
     binding: PeerBinding,
+    /// The agent session that this terminal belongs to.
+    task: String,
     remote: String,
     revision: u64,
     sequence: u64,
@@ -77,7 +81,10 @@ impl Reads {
             self.terminals.len() < 16,
             "Too many paired terminals are open"
         );
-        let pending = Pending::Open(binding.clone());
+        let pending = Pending::Open {
+            binding: binding.clone(),
+            task,
+        };
         let ticket = self.send_terminal(client, binding, request, pending)?;
         Ok(Reply::DeviceReadTicket(ticket))
     }
@@ -109,12 +116,25 @@ impl Reads {
             .get(&handle)
             .filter(|lease| lease.client == client && lease.expires > Instant::now())
             .context("The paired terminal disconnected")?;
+        if let PairedTerminalRequest::Files { paths } = request {
+            // The terminal goes on while the files are on their way.
+            let sending = Sending::new(lease.task.clone(), &paths)?;
+            let binding = lease.binding.clone();
+            let remote = binding.remote.clone();
+            let query = Query::Files(Box::new(sending));
+            let ticket = self.enqueue(client, remote, query, Some(binding))?;
+            return Ok(Reply::DeviceReadTicket(ticket));
+        }
         ensure!(!lease.busy, "Wait for the previous terminal request");
         let mut history = None;
         let mut sequence = lease.sequence;
         let note = match request {
-            PairedTerminalRequest::Read => {
-                json!({"op": "keep", "lease": lease.remote, "from": lease.revision})
+            PairedTerminalRequest::Read { size } => {
+                let mut note = json!({"op": "keep", "lease": lease.remote, "from": lease.revision});
+                if let Some((cols, rows)) = size {
+                    note["size"] = json!({"cols": cols, "rows": rows});
+                }
+                note
             }
             PairedTerminalRequest::History { rows } => {
                 ensure!(rows <= 50_000, "Invalid terminal history position");
@@ -140,7 +160,9 @@ impl Reads {
                 sequence = sequence.checked_add(1).context("Reopen the terminal")?;
                 json!({"op": "sync", "lease": lease.remote, "from": lease.revision, "sequence": sequence, "input": text})
             }
-            PairedTerminalRequest::Close => unreachable!("close handled before polling"),
+            PairedTerminalRequest::Files { .. } | PairedTerminalRequest::Close => {
+                unreachable!("handled before polling")
+            }
         };
         let ticket = self.send_terminal(
             client,
@@ -221,7 +243,7 @@ impl Reads {
         };
         let expires = Instant::now() + LEASE_TIMEOUT;
         let (handle, response) = match pending {
-            Pending::Open(binding) => {
+            Pending::Open { binding, task } => {
                 let response = frame()?;
                 ensure!(
                     response.screen.is_some(),
@@ -232,6 +254,7 @@ impl Reads {
                     Lease {
                         client,
                         binding,
+                        task,
                         remote: response.lease.clone(),
                         revision: response.revision,
                         sequence: 0,
@@ -287,6 +310,7 @@ impl Reads {
             pane_error: response.pane_error,
             input_notice: response.input_notice,
             added_pane: response.added_pane,
+            files: response.files,
         }))
     }
 }
@@ -348,7 +372,9 @@ fn response(frame: &Value) -> Result<Response> {
             cols: dimension("cols")?,
             rows: dimension("rows")?,
             history,
+            scrolled: frame["scrolled"].as_u64().unwrap_or_default(),
             ansi,
+            marks: marks(frame),
         })
     } else {
         ensure!(
@@ -392,7 +418,20 @@ fn response(frame: &Value) -> Result<Response> {
         revision,
         screen,
         panes,
+        files: frame["files"] == true,
     })
+}
+
+/// Links and wrapped rows only help. A strange one is left out.
+fn marks(frame: &Value) -> TerminalMarks {
+    let mut marks = TerminalMarks {
+        links: serde_json::from_value(frame["links"].clone()).unwrap_or_default(),
+        wrapped: serde_json::from_value(frame["wrapped"].clone()).unwrap_or_default(),
+    };
+    marks.links.truncate(200);
+    marks.links.retain(|link| link.url.len() <= 2048);
+    marks.wrapped.truncate(500);
+    marks
 }
 
 fn valid_id(id: &str) -> bool {

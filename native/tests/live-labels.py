@@ -36,6 +36,8 @@ SENDS = r"(?:type|type_in|terminalLine|terminalInput|rpc|call|send|ask|enter|fil
 
 # Words of Android, GTK and the terminal programs, not of the app.
 SYSTEM = {"Allow", "Close", "Move to group ⏵"}
+# Texts of earlier versions. The tests make sure that they stay away.
+GONE = {"npm run"}
 
 QUOTED = r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`"""
 
@@ -126,6 +128,15 @@ def app_texts(phone):
     return texts
 
 
+def pattern(pieces):
+    """What a text with gaps can say. Only a gap right behind a word can be
+    empty, as in "session{s}" and "It runs{waits}."."""
+    said = re.escape(pieces[0])
+    for before, after in zip(pieces, pieces[1:]):
+        said += ("(.*?)" if before[-1:].isalpha() else "(.+?)") + re.escape(after)
+    return re.compile(said, re.S)
+
+
 class App:
     def __init__(self, phone):
         self.texts = app_texts(phone)
@@ -136,7 +147,7 @@ class App:
             if len(pieces) < 2:
                 continue
             pieces = [piece.replace("\1", "{").replace("\2", "}") for piece in pieces]
-            regex = re.compile("(.+?)".join(map(re.escape, pieces)), re.S)
+            regex = pattern(pieces)
             letters = sum(len(re.sub(r"[\W_]", "", piece)) for piece in pieces)
             if letters >= 3:
                 self.patterns.append((regex, [p for p in pieces if len(re.sub(r"[\W_]", "", p)) >= 3]))
@@ -376,7 +387,7 @@ def main():
         if options.names and not any(name in path.name for name in options.names):
             continue
         for start, _, label, whole in found[path]:
-            known = label in SYSTEM or apps[path.suffix != ".py"].has(label, whole, data)
+            known = label in SYSTEM | GONE or apps[path.suffix != ".py"].has(label, whole, data)
             if known is True:
                 continue
             guess = "a general pattern" if known else ""

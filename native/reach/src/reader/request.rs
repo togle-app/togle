@@ -1,6 +1,7 @@
 //! What an agent asks while it waits, as its computer shared it.
 use serde::Deserialize;
 use std::borrow::Cow;
+use togle_session::connector_title;
 
 #[derive(Clone, Deserialize)]
 pub struct DeviceRequest {
@@ -17,6 +18,9 @@ pub enum DevicePrompt {
         question: String,
         #[serde(default)]
         choices: Vec<String>,
+        /// The page of an app that needs a sign-in before Codex can use it.
+        #[serde(default, rename = "appSignIn")]
+        app: Option<String>,
     },
     Command(DevicePermission),
     /// The agent wants to change files.
@@ -56,12 +60,55 @@ pub struct DeviceReview<'a> {
     pub approval: &'a str,
 }
 
+/// An app on chatgpt.com that someone has to sign in to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppSignIn<'a> {
+    pub name: String,
+    pub page: &'a str,
+}
+
+impl AppSignIn<'_> {
+    /// The answers to a request for a sign-in.
+    pub const ANSWERS: [&'static str; 2] = ["I’ve signed in", "Skip"];
+}
+
 /// The computer sends this in place of a command that it does not share.
 const REVIEW_THERE: &str = "Review this command on its computer";
 /// It stands where a password was.
 const MASKED: &str = "••••";
 
 impl DeviceRequest {
+    /// Only the public directory of apps, with the words that a computer
+    /// uses for it. Any other address stays on the agent's own screen.
+    pub fn app_sign_in(&self) -> Option<AppSignIn<'_>> {
+        let DevicePrompt::Question {
+            question,
+            choices,
+            app: Some(page),
+        } = &self.prompt
+        else {
+            return None;
+        };
+        let path = page.strip_prefix("https://chatgpt.com/apps/")?;
+        let (slug, id) = path.strip_suffix('/').unwrap_or(path).split_once('/')?;
+        let small = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        let any = |byte: u8| byte.is_ascii_alphanumeric();
+        let fits = |text: &str, most: usize, letter: &dyn Fn(u8) -> bool, marks: &[u8]| {
+            let mut bytes = text.bytes();
+            text.len() <= most
+                && bytes.next().is_some_and(letter)
+                && bytes.all(|byte| letter(byte) || marks.contains(&byte))
+        };
+        if !fits(slug, 64, &small, b"-") || !fits(id, 96, &any, b"_-") {
+            return None;
+        }
+        let words = slug.split('-').filter(|word| !word.is_empty());
+        let words: Vec<_> = words.map(app_word).collect();
+        let name = words.join(" ");
+        let asks = format!("Sign in to {name} on ChatGPT to use it in Codex.");
+        (*question == asks && choices[..] == AppSignIn::ANSWERS).then_some(AppSignIn { name, page })
+    }
+
     /// Only what shows in full can be decided here. Anything else belongs to
     /// the computer that asks.
     pub fn review(&self) -> Option<DeviceReview<'_>> {
@@ -140,39 +187,18 @@ fn on_one_line(text: &str, most: usize) -> bool {
     visible(text, most) && !text.contains(['\t', '\n'])
 }
 
-/// "mcp__claude_ai_Slack__sendMessage" reads "Slack · Send Message".
-fn connector_title(tool: &str) -> Option<String> {
-    let name = |text: &str| {
-        let known = |ch: char| ch.is_ascii_alphanumeric() || "_.-".contains(ch);
-        !text.is_empty() && text.chars().all(known)
-    };
-    let rest = tool.strip_prefix("mcp__")?;
-    // The first mark after at least one character ends the name of the server.
-    let end = rest.get(1..)?.find("__")? + 1;
-    let (server, action) = (&rest[..end], &rest[end + 2..]);
-    if !name(server) || !name(action) {
-        return None;
-    }
-    let server = spaced(server.strip_prefix("claude_ai_").unwrap_or(server));
-    let mut words = String::new();
-    let mut last = ' ';
-    for ch in action.chars() {
-        if ch.is_ascii_uppercase() && (last.is_ascii_lowercase() || last.is_ascii_digit()) {
-            words.push(' ');
+fn app_word(word: &str) -> String {
+    match word {
+        "github" => "GitHub".into(),
+        "gitlab" => "GitLab".into(),
+        "onedrive" => "OneDrive".into(),
+        "sharepoint" => "SharePoint".into(),
+        _ => {
+            let mut letters = word.chars();
+            let first = letters.next().map(|letter| letter.to_ascii_uppercase());
+            first.into_iter().chain(letters).collect()
         }
-        words.push(ch);
-        last = ch;
     }
-    let words = spaced(&words);
-    let mut letters = words.chars();
-    let first = letters.next().filter(|_| !server.is_empty())?;
-    let action = first.to_uppercase().chain(letters).collect::<String>();
-    Some(format!("{server} · {action}"))
-}
-
-fn spaced(text: &str) -> String {
-    let words = text.split(['_', '-', ' ']).filter(|word| !word.is_empty());
-    words.collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -182,6 +208,34 @@ mod tests {
 
     fn request(value: Value) -> DeviceRequest {
         serde_json::from_value(value).expect("a request")
+    }
+
+    #[test]
+    fn only_an_app_of_the_public_directory_can_ask_for_a_sign_in() {
+        let ask = |page: &str, name: &str, last: &str| {
+            request(json!({"id": "1", "kind": "question", "appSignIn": page,
+                "question": format!("Sign in to {name} on ChatGPT to use it in Codex."),
+                "choices": ["I’ve signed in", last]}))
+        };
+        let page = "https://chatgpt.com/apps/github-issues/asdk_app-1";
+        let asked = ask(page, "GitHub Issues", "Skip");
+        let app = asked.app_sign_in().expect("a known app");
+        assert_eq!((app.name.as_str(), app.page), ("GitHub Issues", page));
+        assert!(ask(page, "Gmail", "Skip").app_sign_in().is_none());
+        assert!(ask(page, "GitHub Issues", "Later").app_sign_in().is_none());
+        for page in [
+            "https://chatgpt.com/apps/gmail",
+            "https://chatgpt.com/apps/gmail/",
+            "https://chatgpt.com/apps/Gmail/1",
+            "https://chatgpt.com/apps/gmail/1/2",
+            "https://chatgpt.com/apps/gmail/1?next=2",
+            "https://chatgpt.com.example/apps/gmail/1",
+            "http://chatgpt.com/apps/gmail/1",
+        ] {
+            assert!(ask(page, "Gmail", "Skip").app_sign_in().is_none(), "{page}");
+        }
+        let good = "https://chatgpt.com/apps/gmail/1/";
+        assert!(ask(good, "Gmail", "Skip").app_sign_in().is_some());
     }
 
     #[test]
@@ -239,16 +293,6 @@ mod tests {
         // What it would send is missing.
         assert_eq!(call(tool.to_owned()).review(), None);
         assert_eq!(call(format!("{tool}\nHi")).review(), None);
-        let names = [
-            ("mcp__calendar__list-events", Some("calendar · List events")),
-            ("mcp__a__b__c", Some("a · B c")),
-            ("mcp____b", None),
-            ("mcp__calendar", None),
-            ("calendar__list", None),
-        ];
-        for (tool, title) in names {
-            assert_eq!(connector_title(tool).as_deref(), title, "{tool}");
-        }
     }
 
     #[test]

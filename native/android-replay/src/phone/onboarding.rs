@@ -3,7 +3,9 @@ use togle_native_terminal::theme::{BODY, DISPLAY, SEMIBOLD, palette};
 use togle_native_terminal::ui::{
     Density,
     page::{ButtonStyle, button},
-    paragraph, take_back,
+    paragraph,
+    phone_page::app_header,
+    take_back,
 };
 use zeroize::Zeroizing;
 
@@ -197,13 +199,8 @@ impl Forms {
             ));
         }
         let fonts = fonts_loaded(ui);
-        let pressed = header(
-            ui,
-            self.logo.as_ref().expect("onboarding logo loaded"),
-            brand,
-            fonts,
-            account,
-        );
+        let logo = self.logo.as_ref().expect("onboarding logo loaded").id();
+        let pressed = app_header(ui, logo, brand, account);
         (fonts, pressed)
     }
 
@@ -631,79 +628,6 @@ fn fonts_loaded(ui: &egui::Ui) -> Fonts {
             .families
             .contains_key(&egui::FontFamily::Name(DISPLAY.into()))
     }))
-}
-
-fn header(
-    ui: &mut egui::Ui,
-    logo: &egui::TextureHandle,
-    brand: &str,
-    fonts: Fonts,
-    account: Option<&str>,
-) -> bool {
-    let colors = palette(ui.visuals());
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 60.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0, colors.surface);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        egui::Stroke::new(1.0_f32, colors.line),
-    );
-    let mut pressed = false;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(13.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(rect.width() - 26.0, rect.height()),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(egui::Image::new((logo.id(), egui::vec2(32.0, 32.0))).corner_radius(7));
-                    ui.label(
-                        egui::RichText::new(brand)
-                            .font(fonts.id(DISPLAY, 21.0))
-                            .color(colors.ink),
-                    );
-                    if let Some(account) = account {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let (target, button) = ui
-                                .allocate_exact_size(egui::Vec2::splat(44.0), egui::Sense::click());
-                            button.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    "Togle account",
-                                )
-                            });
-                            let fill = if button.hovered() || button.has_focus() {
-                                colors.accent
-                            } else {
-                                colors.accent_soft
-                            };
-                            ui.painter().circle_filled(target.center(), 17.0, fill);
-                            let initial = account
-                                .chars()
-                                .take(2)
-                                .flat_map(char::to_uppercase)
-                                .collect::<String>();
-                            ui.painter().text(
-                                target.center(),
-                                egui::Align2::CENTER_CENTER,
-                                initial,
-                                fonts.id(SEMIBOLD, 12.0),
-                                if button.hovered() || button.has_focus() {
-                                    colors.surface
-                                } else {
-                                    colors.accent
-                                },
-                            );
-                            pressed = button.clicked();
-                        });
-                    }
-                },
-            );
-        });
-    });
-    pressed
 }
 
 fn heading(ui: &mut egui::Ui, fonts: Fonts, title: &str, size: f32) {

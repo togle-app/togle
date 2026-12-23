@@ -47,8 +47,10 @@ impl Phone {
             return InputMode::Deferred;
         }
         // A request in flight belongs to this page. The tab opens after it. A
-        // conversation that reads its next report has nothing to wait for.
-        let quiet = self.refresh_in_background && self.chat_request.is_some();
+        // conversation or a list that reads its next report has nothing to
+        // wait for.
+        let reads = self.chat_request.is_some() || self.agents.reading();
+        let quiet = self.refresh_in_background && reads;
         if self.pending.is_none() || quiet {
             InputMode::Ready
         } else {

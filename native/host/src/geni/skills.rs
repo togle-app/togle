@@ -1,9 +1,12 @@
 //! The host owns the skill library. Desktop and paired requests run on
 //! the same serialized host loop and compare the version before each use.
-use super::Geni;
+use super::{
+    Geni,
+    storage::{Kind, Record},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fs::File, io::ErrorKind};
+use std::collections::BTreeSet;
 use togle_session::{
     GeniChatMessage,
     skills::{
@@ -37,48 +40,75 @@ fn validate(skill: &SkillDraft) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn take_over(record: &Record) -> Result<()> {
+    Library::read(record).map(drop)
+}
+
 impl Library {
+    fn record(root: &std::path::Path) -> Record {
+        Record::new(root, Kind::Skills, "")
+    }
+
     fn load(root: &std::path::Path) -> Result<Self> {
-        let file = match File::open(root.join("geni-skills.json")) {
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok(Self {
-                    format: 1,
-                    entries: Vec::new(),
-                });
-            }
-            file => file?,
-        };
-        ensure!(
-            file.metadata()?.len() <= 1_048_576,
-            "The skill library is too large."
-        );
-        let library: Self = serde_json::from_reader(file)?;
-        ensure!(
-            library.format == 1 && library.entries.len() <= SKILL_LIMIT,
-            "Unsupported skill library."
-        );
-        let mut ids = BTreeSet::new();
-        let mut keys = BTreeSet::new();
-        for entry in &library.entries {
-            validate(&entry.skill)?;
+        let saved = Self::read(&Self::record(root))?;
+        Ok(saved.unwrap_or(Self {
+            format: 1,
+            entries: Vec::new(),
+        }))
+    }
+
+    fn read(record: &Record) -> Result<Option<Self>> {
+        let check = |library: &Self| {
             ensure!(
-                entry.at.version > 0
-                    && entry.at.id.len() == 32
-                    && entry.at.id.bytes().all(|b| b.is_ascii_hexdigit())
-                    && ids.insert(&entry.at.id)
-                    && keys.insert(&entry.skill.key),
-                "Invalid skill library."
+                library.format == 1 && library.entries.len() <= SKILL_LIMIT,
+                "Unsupported skill library."
             );
+            let mut ids = BTreeSet::new();
+            let mut keys = BTreeSet::new();
+            for entry in &library.entries {
+                validate(&entry.skill)?;
+                ensure!(
+                    entry.at.version > 0
+                        && entry.at.id.len() == 32
+                        && entry.at.id.bytes().all(|b| b.is_ascii_hexdigit())
+                        && ids.insert(&entry.at.id)
+                        && keys.insert(&entry.skill.key),
+                    "Invalid skill library."
+                );
+            }
+            Ok(())
+        };
+        record.adopt(check, Self::join)
+    }
+
+    /// An older version of Togle started with an empty library. A shortcut that both use gets a number there.
+    fn join(&mut self, later: Self) -> bool {
+        for mut entry in later.entries.into_iter().rev() {
+            if self.entries.iter().any(|kept| {
+                kept.at.id == entry.at.id
+                    || kept.skill.name == entry.skill.name
+                        && kept.skill.instructions == entry.skill.instructions
+            }) {
+                continue;
+            }
+            let base = entry.skill.key.clone();
+            let mut number = 1;
+            while self
+                .entries
+                .iter()
+                .any(|kept| kept.skill.key == entry.skill.key)
+            {
+                number += 1;
+                let short: String = base.chars().take(29).collect();
+                entry.skill.key = format!("{}-{number}", short.trim_end_matches('-'));
+            }
+            self.entries.insert(0, entry);
         }
-        Ok(library)
+        self.entries.len() <= SKILL_LIMIT
     }
 
     fn persist(&self, geni: &Geni) -> Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(&geni.root)?;
-        serde_json::to_writer(file.as_file_mut(), self)?;
-        file.as_file().sync_all()?;
-        file.persist(geni.root.join("geni-skills.json"))?;
-        Ok(())
+        Self::record(&geni.root).write(self)
     }
 
     fn index(&self, at: &SkillRevision) -> Result<usize> {
@@ -167,7 +197,7 @@ pub(super) fn keys(
 
 impl Geni {
     pub(crate) fn skills(&self, command: SkillCommand) -> Result<SkillResult> {
-        let mut library = Library::load(&self.root).context("Could not open the skill library.")?;
+        let mut library = Library::load(&self.root)?;
         match command {
             SkillCommand::List => return Ok(library.catalog(self)),
             SkillCommand::Read { at } => {
@@ -183,9 +213,7 @@ impl Geni {
                 library.entries.remove(index);
             }
         }
-        library
-            .persist(self)
-            .context("Could not save the skill library.")?;
+        library.persist(self)?;
         Ok(library.catalog(self))
     }
 
@@ -208,7 +236,7 @@ impl Geni {
         let Some(prompt) = messages.last_mut() else {
             bail!("Enter a question.")
         };
-        let library = Library::load(&self.root).context("Could not open the skill library.")?;
+        let library = Library::load(&self.root)?;
         let skill = &library.entries[library.index(at)?].skill;
         prompt.text = skill.expand(&prompt.text).map_err(anyhow::Error::msg)?;
         Ok(())

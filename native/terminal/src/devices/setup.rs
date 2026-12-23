@@ -3,6 +3,7 @@ use super::{invitation, settings_roster};
 use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
+use togle_native_terminal::ui::typing::secret;
 use togle_session::{Action, DeviceInvitation, DeviceSetup, ManageDevices, Reply, SecretText};
 
 #[derive(Default)]
@@ -141,10 +142,9 @@ impl Devices {
                     });
                 }
                 if self.code_sent {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.code)
-                            .hint_text("Code from email")
-                            .password(true),
+                    secret(
+                        ui,
+                        egui::TextEdit::singleline(&mut self.code).hint_text("Code from email"),
                     );
                     if ui
                         .add_enabled(!self.code.trim().is_empty(), egui::Button::new("Sign in"))
@@ -172,10 +172,10 @@ impl Devices {
                         name: self.name.clone(),
                     });
                 }
-                ui.add(
+                secret(
+                    ui,
                     egui::TextEdit::singleline(&mut self.invitation)
-                        .hint_text("Invitation from your managing computer")
-                        .password(true),
+                        .hint_text("Invitation from your managing computer"),
                 );
                 if ui
                     .add_enabled(
@@ -192,8 +192,8 @@ impl Devices {
                 }
                 egui::CollapsingHeader::new("Recover a device group").open((reveal && !self.recovery.is_empty()).then_some(true)).show(ui, |ui| {
                     ui.label("This replaces the managing computer. Pair your other devices again from here.");
-                    ui.add(egui::TextEdit::singleline(&mut self.recovery)
-                        .hint_text("Saved recovery key").password(true).char_limit(128));
+                    secret(ui, egui::TextEdit::singleline(&mut self.recovery)
+                        .hint_text("Saved recovery key").char_limit(128));
                     if ui.add_enabled(!self.name.trim().is_empty() && !self.recovery.trim().is_empty(),
                         egui::Button::new("Replace managing computer")).clicked()
                     {
@@ -207,8 +207,8 @@ impl Devices {
             } else {
                 egui::CollapsingHeader::new("Pair with a replacement computer").open((reveal && (!self.invitation.is_empty() || self.name_edited)).then_some(true)).show(ui, |ui| {
                     self.name_edited |= ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Name for this computer").char_limit(60)).changed();
-                    ui.add(egui::TextEdit::singleline(&mut self.invitation)
-                        .hint_text("Invitation from the replacement computer").password(true).char_limit(1200));
+                    secret(ui, egui::TextEdit::singleline(&mut self.invitation)
+                        .hint_text("Invitation from the replacement computer").char_limit(1200));
                     if ui.add_enabled(!self.name.trim().is_empty() && !self.invitation.trim().is_empty(),
                         egui::Button::new("Pair with replacement")).clicked()
                     {

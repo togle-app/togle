@@ -1,0 +1,720 @@
+//! The keys that work from every app: how they are written, which ones can be
+//! used, and the rows in Settings that change them.
+use super::{
+    Density,
+    page::{SmallStyle, Words, small_button},
+};
+use crate::theme::palette;
+use egui::{
+    Align, Event, EventFilter, FontFamily, FontId, Id, Key, Layout, Modifiers, Response, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
+};
+use std::fmt;
+
+/// What a key does, whichever app is in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hotkey {
+    /// Speak, and the words go where the cursor is.
+    Talk,
+    /// A part of the screen, drawn on while speaking.
+    Show,
+    /// The box that starts a task.
+    Task,
+}
+
+impl Hotkey {
+    pub const ALL: [Self; 3] = [Self::Talk, Self::Show, Self::Task];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Talk => "Talk",
+            Self::Show => "Show",
+            Self::Task => "Task",
+        }
+    }
+
+    /// A Dev build runs beside the installed app, which has the plain keys.
+    pub fn default_keys(self, dev: bool) -> Keys {
+        let key = match self {
+            Self::Talk => "F9",
+            Self::Show => "F8",
+            Self::Task => "F10",
+        };
+        Keys {
+            ctrl: dev,
+            shift: dev,
+            key: key.into(),
+            ..Keys::default()
+        }
+    }
+}
+
+/// Keys pressed together, as Settings writes them: "Ctrl+Alt+Space".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// The Windows key, or Command on a Mac.
+    pub system: bool,
+    /// Empty while only the others are down.
+    pub key: String,
+}
+
+/// Keys besides letters, digits and F keys: their name, egui's key and the
+/// number Windows gives them.
+const NAMED: &[(&str, Key, u16)] = &[
+    ("Space", Key::Space, 0x20),
+    ("Enter", Key::Enter, 0x0d),
+    ("Tab", Key::Tab, 0x09),
+    ("Backspace", Key::Backspace, 0x08),
+    ("Delete", Key::Delete, 0x2e),
+    ("Insert", Key::Insert, 0x2d),
+    ("Home", Key::Home, 0x24),
+    ("End", Key::End, 0x23),
+    ("PageUp", Key::PageUp, 0x21),
+    ("PageDown", Key::PageDown, 0x22),
+    ("Up", Key::ArrowUp, 0x26),
+    ("Down", Key::ArrowDown, 0x28),
+    ("Left", Key::ArrowLeft, 0x25),
+    ("Right", Key::ArrowRight, 0x27),
+];
+
+/// The number pad. egui reports its keys like the ones above the letters.
+const PAD: &[(&str, u16)] = &[
+    ("num0", 0x60),
+    ("num1", 0x61),
+    ("num2", 0x62),
+    ("num3", 0x63),
+    ("num4", 0x64),
+    ("num5", 0x65),
+    ("num6", 0x66),
+    ("num7", 0x67),
+    ("num8", 0x68),
+    ("num9", 0x69),
+    ("nummult", 0x6a),
+    ("numadd", 0x6b),
+    ("numsub", 0x6d),
+    ("numdec", 0x6e),
+    ("numdiv", 0x6f),
+];
+
+impl Keys {
+    pub fn parse(text: &str) -> Self {
+        let mut keys = Self::default();
+        for part in text.split('+').map(str::trim) {
+            match part.to_lowercase().as_str() {
+                "" => {}
+                "ctrl" | "control" | "commandorcontrol" | "cmdorctrl" => keys.ctrl = true,
+                "alt" | "option" => keys.alt = true,
+                "shift" => keys.shift = true,
+                "super" | "meta" | "win" | "windows" | "cmd" | "command" => keys.system = true,
+                name => {
+                    let known = NAMED
+                        .iter()
+                        .map(|(known, ..)| *known)
+                        .chain(PAD.iter().map(|(known, _)| *known))
+                        .find(|known| known.eq_ignore_ascii_case(name));
+                    keys.key = known.map_or_else(|| part.to_uppercase(), str::to_owned);
+                }
+            }
+        }
+        keys
+    }
+
+    /// The keys that are down when `key` is pressed. A letter goes by what the
+    /// keyboard writes, the rest by where it is.
+    pub fn pressed(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Self {
+        let place = physical.unwrap_or(key);
+        let letter = key.name();
+        let name = if letter.len() == 1 && letter.as_bytes()[0].is_ascii_uppercase() {
+            letter
+        } else {
+            NAMED
+                .iter()
+                .find(|(_, named, _)| *named == place)
+                .map_or(place.name(), |(name, ..)| name)
+        };
+        Self {
+            ctrl: modifiers.ctrl,
+            alt: modifiers.alt,
+            shift: modifiers.shift,
+            system: modifiers.mac_cmd,
+            key: name.into(),
+        }
+    }
+
+    fn function(&self) -> Option<u16> {
+        let number: u16 = self.key.strip_prefix('F')?.parse().ok()?;
+        (1..=24).contains(&number).then_some(number)
+    }
+
+    fn types_a_character(&self) -> bool {
+        self.key.len() == 1 && self.key.as_bytes()[0].is_ascii_alphanumeric()
+    }
+
+    /// The number Windows gives the key. None for a key that can't be used.
+    pub fn code(&self) -> Option<u16> {
+        if let Some(number) = self.function() {
+            return Some(0x6f + number);
+        }
+        if self.types_a_character() {
+            return Some(u16::from(self.key.as_bytes()[0]));
+        }
+        let named = NAMED.iter().map(|(name, _, code)| (name, code));
+        let pad = PAD.iter().map(|(name, code)| (name, code));
+        named
+            .chain(pad)
+            .find_map(|(name, code)| (*name == self.key).then_some(*code))
+    }
+
+    /// Only an F key: a code editor uses F8 to F10 itself.
+    pub fn alone(&self) -> bool {
+        !(self.ctrl || self.alt || self.shift || self.system)
+    }
+
+    /// Why these keys can't work from every app, which also takes them away
+    /// from every other app. Whether another app has them shows on trying.
+    pub fn problem(&self) -> Option<&'static str> {
+        let Self {
+            ctrl, alt, shift, ..
+        } = *self;
+        let system = self.system;
+        if self.key.is_empty() {
+            return Some("Press a key too, with Ctrl or Alt.");
+        }
+        if matches!(self.key.as_str(), "Esc" | "Escape" | "ESC" | "ESCAPE") {
+            return Some("Esc closes things in every app: pick another key.");
+        }
+        if self.code().is_none() {
+            return Some(
+                "That key can't be a shortcut: use a letter, a digit, an F key, Space, Enter or an arrow.",
+            );
+        }
+        if self.function().is_none() && !ctrl && !alt && !system {
+            return Some(
+                "Add Ctrl or Alt: without them, that key would stop working in every other app.",
+            );
+        }
+        if !self.types_a_character() || system {
+            return None;
+        }
+        match (ctrl, alt, shift) {
+            (true, true, false) => Some(
+                "On many keyboards Ctrl+Alt with a letter types a character (AltGr, as @ or €): add Shift, or pick another key.",
+            ),
+            (true, false, _) => Some(
+                "Ctrl with a letter or a digit is a shortcut in most apps (Ctrl+C copies): add Alt, or pick another key.",
+            ),
+            (false, true, false) => {
+                Some("Alt with a letter opens menus in most apps: add Ctrl, or pick another key.")
+            }
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Keys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+            (self.system, "Super"),
+            (!self.key.is_empty(), self.key.as_str()),
+        ];
+        let mut first = true;
+        for (_, name) in names.into_iter().filter(|(down, _)| *down) {
+            if !std::mem::take(&mut first) {
+                f.write_str("+")?;
+            }
+            f.write_str(name)?;
+        }
+        Ok(())
+    }
+}
+
+/// One of the three in Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyRow {
+    pub what: Hotkey,
+    /// None is turned off.
+    pub keys: Option<Keys>,
+    pub default: Keys,
+    /// Another app has them, so they do nothing here.
+    pub taken: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyChange {
+    /// The next keys pressed are meant for Settings: none of the three may
+    /// act on them.
+    Listen,
+    /// The keys work again as they were.
+    Stop,
+    /// None turns it off. The keys work again after it.
+    Set(Hotkey, Option<Keys>),
+}
+
+/// How long a reason stays. What was in the way may be gone by then.
+const PROBLEM_SECONDS: f64 = 10.;
+
+/// Records new keys for one row at a time.
+#[derive(Default)]
+pub struct KeyEditor {
+    recording: Option<Hotkey>,
+    /// The keys down so far, while no whole shortcut is pressed.
+    held: String,
+    problem: Option<(Hotkey, String, Option<f64>)>,
+}
+
+impl KeyEditor {
+    /// Keys pressed now belong to Settings.
+    pub fn recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    /// Says why the keys were not taken.
+    pub fn refuse(&mut self, what: Hotkey, reason: impl Into<String>) {
+        self.problem = Some((what, reason.into(), None));
+    }
+
+    /// The page with the rows is gone. The keys must work again.
+    pub fn leave(&mut self) -> Option<KeyChange> {
+        self.recording.take().map(|_| KeyChange::Stop)
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, density: Density, rows: &[KeyRow]) -> Option<KeyChange> {
+        let mut change = None;
+        for (at, row) in rows.iter().enumerate() {
+            if at > 0 {
+                let line = palette(ui.visuals()).line;
+                let edge = ui.cursor().top();
+                ui.painter()
+                    .hline(ui.max_rect().x_range(), edge, Stroke::new(1_f32, line));
+                ui.add_space(1.);
+            }
+            change = self.row(ui, density, row).or(change);
+        }
+        change
+    }
+
+    fn row(&mut self, ui: &mut Ui, density: Density, row: &KeyRow) -> Option<KeyChange> {
+        let label = row.what.label();
+        let recording = self.recording == Some(row.what);
+        let mut change = None;
+        ui.add_space(4.8);
+        let place = ui.available_rect_before_wrap();
+        let place = place.with_max_y(place.top() + 24.);
+        let mut line = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("hotkey", label))
+                .max_rect(place)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        Words::Body.show(&mut line, density, label);
+        line.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            if recording {
+                change = self.listen(ui, row.what);
+            }
+            let keys = row.keys.as_ref().map(Keys::to_string);
+            let text = match (recording, &keys) {
+                (true, _) if self.held.is_empty() => "Press keys…",
+                (true, _) => &self.held,
+                (false, Some(keys)) => keys,
+                (false, None) => "Off",
+            };
+            let cap = key_cap(ui, label, text, recording, keys.is_some());
+            if recording {
+                keep_keys(ui, cap.id);
+                let left = cap.lost_focus() || !cap.has_focus() && !cap.gained_focus();
+                if change.is_none() && (cap.clicked() || left) {
+                    self.recording = None;
+                    change = Some(KeyChange::Stop);
+                }
+            } else if cap.clicked() {
+                cap.request_focus();
+                self.recording = Some(row.what);
+                self.held.clear();
+                self.problem = None;
+                change = Some(KeyChange::Listen);
+            }
+            if !recording
+                && row.keys.as_ref() != Some(&row.default)
+                && small_button(ui, density, "Reset", SmallStyle::Quiet, true).clicked()
+            {
+                change = Some(KeyChange::Set(row.what, Some(row.default.clone())));
+            }
+        });
+        ui.advance_cursor_after_rect(place);
+        let now = ui.input(|input| input.time);
+        if let Some((_, _, since)) = &mut self.problem {
+            let since = *since.get_or_insert(now);
+            if now - since >= PROBLEM_SECONDS {
+                self.problem = None;
+            } else {
+                let rest = PROBLEM_SECONDS - (now - since);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(rest));
+            }
+        }
+        let own = self.problem.as_ref().filter(|(what, ..)| *what == row.what);
+        if let Some((_, reason, _)) = own {
+            Words::Problem.show(ui, density, reason);
+        } else if let Some(keys) = row.keys.as_ref().filter(|_| row.taken) {
+            let reason = format!("Another app has {keys}: pick other keys.");
+            Words::Problem.show(ui, density, reason);
+        }
+        ui.add_space(4.8);
+        change
+    }
+
+    /// Takes the keys that are pressed now, before anything else acts on them.
+    fn listen(&mut self, ui: &mut Ui, what: Hotkey) -> Option<KeyChange> {
+        let (keys, modifiers) = ui.input_mut(|input| {
+            let mut keys = Vec::new();
+            input.events.retain(|event| match event {
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                } => {
+                    if *pressed && !repeat {
+                        keys.push(Keys::pressed(*key, *physical_key, *modifiers));
+                    }
+                    false
+                }
+                Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) => false,
+                _ => true,
+            });
+            (keys, input.modifiers)
+        });
+        let held = Keys::pressed(Key::F1, None, modifiers);
+        self.held = match held.to_string().strip_suffix("F1") {
+            Some("") | None => String::new(),
+            Some(held) => format!("{held}…"),
+        };
+        for keys in keys {
+            if keys.alone() && keys.key == "Escape" {
+                self.recording = None;
+                return Some(KeyChange::Stop);
+            }
+            let off = keys.alone() && matches!(keys.key.as_str(), "Backspace" | "Delete");
+            // Other keys can be pressed at once.
+            if let Some(reason) = keys.problem().filter(|_| !off) {
+                self.refuse(what, reason);
+                continue;
+            }
+            self.recording = None;
+            return Some(KeyChange::Set(what, (!off).then_some(keys)));
+        }
+        None
+    }
+}
+
+/// Tab, the arrows and Esc are keys to record here, not a way to leave.
+fn keep_keys(ui: &Ui, button: Id) {
+    let filter = EventFilter {
+        tab: true,
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        escape: true,
+    };
+    ui.memory_mut(|memory| memory.set_focus_lock_filter(button, filter));
+}
+
+/// The keys as they look on a keyboard.
+fn key_cap(ui: &mut Ui, label: &str, text: &str, recording: bool, on: bool) -> Response {
+    let colors = palette(ui.visuals());
+    let ink = match (recording, on) {
+        (true, _) => colors.accent,
+        (false, true) => colors.ink,
+        (false, false) => colors.muted,
+    };
+    let edge = if recording {
+        colors.accent
+    } else {
+        colors.line
+    };
+    let font = FontId::new(11., FontFamily::Monospace);
+    let words = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let size = vec2((words.size().x + 12.).round(), 20.);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let name = format!("{label} shortcut");
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), &name);
+        info.current_text_value = Some(text.to_owned());
+        info
+    });
+    let edge = if response.has_focus() {
+        colors.accent
+    } else {
+        edge
+    };
+    let painter = ui.painter();
+    let border = Stroke::new(1_f32, edge);
+    painter.rect(rect, 6, colors.surface, border, StrokeKind::Inside);
+    // The lower edge is twice as thick.
+    let below = rect.bottom() - 1.5;
+    let line = rect.left() + 5.0..=rect.right() - 5.;
+    painter.hline(line, below, border);
+    let corner = rect.center() - words.size() / 2.;
+    painter.galley(pos2(corner.x, corner.y - 0.5), words, ink);
+    response.on_hover_text(if recording {
+        "Press the keys (Esc: as it was, Backspace: off)"
+    } else {
+        "Click, then press other keys"
+    })
+}
+
+/// Keys inside a sentence: "Hold F9 to speak".
+pub fn key_words(ui: &mut Ui, text: &str, size: f32, most: f32) -> Response {
+    let colors = palette(ui.visuals());
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        FontId::proportional(size),
+        colors.ink,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(most - 10.);
+    let words = ui.painter().layout_job(job);
+    let size = vec2(
+        (words.size().x + 10.).round(),
+        (words.size().y + 3.).round(),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let border = Stroke::new(1_f32, colors.line);
+    ui.painter()
+        .rect(rect, 4, colors.raised, border, StrokeKind::Inside);
+    let corner = rect.center() - words.size() / 2.;
+    ui.painter().galley(corner, words, colors.ink);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    response
+}
+
+/// Where one row's button is, for a test or a link that opens it.
+pub fn key_row_id(ui: &Ui, what: Hotkey) -> Id {
+    ui.id().with(("hotkey", what.label()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, RawInput};
+
+    #[test]
+    fn keys_are_written_one_way_and_only_safe_ones_are_taken() {
+        for (written, kept) in [
+            ("alt+ctrl+space", "Ctrl+Alt+Space"),
+            ("CommandOrControl+Shift+F9", "Ctrl+Shift+F9"),
+            ("control + shift + alt + k", "Ctrl+Alt+Shift+K"),
+            ("Ctrl+NUM5", "Ctrl+num5"),
+        ] {
+            let keys = Keys::parse(written);
+            assert_eq!(keys.to_string(), kept);
+            assert_eq!(Keys::parse(kept), keys);
+            assert_eq!(keys.problem(), None, "{kept}");
+        }
+        for (keys, starts) in [
+            ("Ctrl", "Press a key too"),
+            ("Ctrl+Esc", "Esc closes"),
+            ("Ctrl+;", "That key can't be"),
+            ("Space", "Add Ctrl or Alt"),
+            ("Shift+Enter", "Add Ctrl or Alt"),
+            ("Ctrl+Alt+Q", "On many keyboards"),
+            ("Ctrl+C", "Ctrl with a letter"),
+            ("Ctrl+Shift+5", "Ctrl with a letter"),
+            ("Alt+F", "Alt with a letter"),
+            ("F25", "That key can't be"),
+        ] {
+            let problem = Keys::parse(keys).problem().unwrap_or_default();
+            assert!(problem.starts_with(starts), "{keys}: {problem}");
+        }
+        assert_eq!(Keys::parse("Alt+Shift+F").problem(), None);
+        assert_eq!(Keys::parse("Super+K").problem(), None);
+        assert_eq!(Keys::parse("F9").code(), Some(0x78));
+        assert_eq!(Keys::parse("Ctrl+Alt+Shift+K").code(), Some(0x4b));
+        assert_eq!(
+            Hotkey::Task.default_keys(true).to_string(),
+            "Ctrl+Shift+F10"
+        );
+        assert_eq!(Hotkey::Talk.default_keys(false).to_string(), "F9");
+    }
+
+    #[test]
+    fn a_letter_goes_by_what_the_keyboard_writes_and_the_rest_by_place() {
+        let both = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        // Z on a German keyboard is where Y is on an English one.
+        let keys = Keys::pressed(Key::Z, Some(Key::Y), both);
+        assert_eq!(keys.to_string(), "Ctrl+Shift+Z");
+        // Shift makes an exclamation mark of the 1.
+        let keys = Keys::pressed(Key::Exclamationmark, Some(Key::Num1), both);
+        assert_eq!(keys.to_string(), "Ctrl+Shift+1");
+        let keys = Keys::pressed(Key::ArrowLeft, Some(Key::ArrowLeft), both);
+        assert_eq!(keys.to_string(), "Ctrl+Shift+Left");
+    }
+
+    struct Stage {
+        ctx: Context,
+        editor: KeyEditor,
+        rows: Vec<KeyRow>,
+        time: f64,
+    }
+
+    impl Stage {
+        fn new() -> Self {
+            let ctx = Context::default();
+            crate::theme::apply_desktop_style(&ctx);
+            ctx.enable_accesskit();
+            let rows = Hotkey::ALL.map(|what| KeyRow {
+                what,
+                keys: Some(what.default_keys(false)),
+                default: what.default_keys(false),
+                taken: what == Hotkey::Show,
+            });
+            Self {
+                ctx,
+                editor: KeyEditor::default(),
+                rows: rows.into(),
+                time: 0.,
+            }
+        }
+
+        fn frame(
+            &mut self,
+            events: Vec<Event>,
+            modifiers: Modifiers,
+        ) -> (Option<KeyChange>, String) {
+            self.time += 0.1;
+            let input = RawInput {
+                events,
+                modifiers,
+                time: Some(self.time),
+                ..RawInput::default()
+            };
+            let mut change = None;
+            let output = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    change = self.editor.show(ui, Density::Desktop, &self.rows);
+                });
+            });
+            let words = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            (change, words.collect::<Vec<_>>().join("|"))
+        }
+
+        fn press(&mut self, label: &str) -> Option<KeyChange> {
+            let output = self.ctx.run(RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    self.editor.show(ui, Density::Desktop, &self.rows);
+                });
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let (target, _) = nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("no {label}"));
+            let request = egui::accesskit::ActionRequest {
+                target: *target,
+                action: egui::accesskit::Action::Click,
+                data: None,
+            };
+            self.frame(
+                vec![Event::AccessKitActionRequest(request)],
+                Modifiers::NONE,
+            )
+            .0
+        }
+    }
+
+    fn key(key: Key, modifiers: Modifiers) -> Vec<Event> {
+        vec![Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    }
+
+    #[test]
+    fn new_keys_are_recorded_checked_and_can_be_turned_off() {
+        let mut stage = Stage::new();
+        let (_, words) = stage.frame(Vec::new(), Modifiers::NONE);
+        assert!(
+            words.contains("Another app has F8: pick other keys."),
+            "{words}"
+        );
+        assert!(!words.contains("Reset"));
+
+        assert_eq!(stage.press("Talk shortcut"), Some(KeyChange::Listen));
+        assert!(stage.editor.recording());
+        assert!(
+            stage
+                .frame(Vec::new(), Modifiers::NONE)
+                .1
+                .contains("Press keys…")
+        );
+        let (none, words) = stage.frame(Vec::new(), Modifiers::CTRL);
+        assert_eq!(none, None);
+        assert!(words.contains("Ctrl+…"), "{words}");
+        // Wrong keys: the reason shows, and other keys can be pressed at once.
+        let (none, words) = stage.frame(key(Key::C, Modifiers::CTRL), Modifiers::CTRL);
+        assert_eq!(none, None);
+        assert!(words.contains("Ctrl with a letter"), "{words}");
+        let (tab, _) = stage.frame(key(Key::Tab, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!(tab, None);
+        assert!(stage.editor.recording());
+        let wanted = Keys::parse("Ctrl+Shift+F9");
+        let both = Modifiers::CTRL | Modifiers::SHIFT;
+        let (set, _) = stage.frame(key(Key::F9, both), both);
+        assert_eq!(
+            set,
+            Some(KeyChange::Set(Hotkey::Talk, Some(wanted.clone())))
+        );
+        assert!(!stage.editor.recording());
+
+        stage.rows[0].keys = Some(wanted);
+        assert!(stage.frame(Vec::new(), Modifiers::NONE).1.contains("Reset"));
+        let reset = KeyChange::Set(Hotkey::Talk, Some(Keys::parse("F9")));
+        assert_eq!(stage.press("Reset"), Some(reset));
+
+        stage.press("Task shortcut");
+        let (off, _) = stage.frame(key(Key::Backspace, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!(off, Some(KeyChange::Set(Hotkey::Task, None)));
+        stage.press("Task shortcut");
+        let (stop, _) = stage.frame(key(Key::Escape, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!(stop, Some(KeyChange::Stop));
+        // Leaving the page must not leave the keys dead.
+        stage.press("Task shortcut");
+        assert_eq!(stage.editor.leave(), Some(KeyChange::Stop));
+        assert_eq!(stage.editor.leave(), None);
+    }
+
+    #[test]
+    fn a_refusal_goes_away_after_a_while() {
+        let mut stage = Stage::new();
+        stage.editor.refuse(Hotkey::Task, "Taken.");
+        assert!(
+            stage
+                .frame(Vec::new(), Modifiers::NONE)
+                .1
+                .contains("Taken.")
+        );
+        stage.time += PROBLEM_SECONDS;
+        assert!(
+            !stage
+                .frame(Vec::new(), Modifiers::NONE)
+                .1
+                .contains("Taken.")
+        );
+    }
+}

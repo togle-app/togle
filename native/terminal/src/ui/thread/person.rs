@@ -1,5 +1,9 @@
 //! What a person said, in their bubble on a phone, and how far it got.
-use super::{ThreadAction, reply::press};
+use super::{
+    ThreadAction,
+    picture::{Loaded, small},
+    reply::press,
+};
 use crate::{
     theme::{Palette, palette, semibold},
     ui::{
@@ -48,6 +52,8 @@ pub struct Picture<'a> {
     pub name: &'a str,
     /// Asks its computer for it. Without one, only the name shows.
     pub id: Option<&'a str>,
+    /// It is on this device and shows with the message.
+    pub loaded: Option<Loaded>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -155,6 +161,7 @@ impl<'a> Yours<'a> {
         }
         ui.add_space(2. * GAP);
         let mut action = None;
+        let most = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8., 8.);
             for (index, picture) in self.pictures.iter().enumerate() {
@@ -162,10 +169,15 @@ impl<'a> Yours<'a> {
                     Words::Note.show(ui, TOUCH, picture.name);
                     continue;
                 }
-                let face = Face::link(ui, TOUCH, &format!("View {}", picture.name));
-                let (_, place) = ui.allocate_space(face.size);
                 let id = id.with(("picture", index));
-                if face.place(ui, id, place, true).clicked() {
+                let pressed = if let Some(loaded) = picture.loaded {
+                    small(ui, id, picture.name, loaded, most)
+                } else {
+                    let face = Face::link(ui, TOUCH, &format!("View {}", picture.name));
+                    let (_, place) = ui.allocate_space(face.size);
+                    face.place(ui, id, place, true).clicked()
+                };
+                if pressed {
                     action = Some(ThreadAction::Picture(*picture));
                 }
             }

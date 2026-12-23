@@ -32,7 +32,7 @@ pub(crate) fn request_id(request: &Value, now: u64) -> Result<&str> {
     Ok(id)
 }
 
-pub(super) fn shared_tasks<'a>(
+pub(crate) fn shared_tasks<'a>(
     workspace: &Workspace,
     sessions: &'a [Session],
     folder: &'a Path,

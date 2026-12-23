@@ -4,12 +4,13 @@ use super::{Audience, Board, Sessions, Source};
 use crate::cli::Journal;
 use anyhow::{Context, Result, ensure};
 use std::cmp::Reverse;
-use togle_session::goals::{
-    CHANGED, GoalResult, GoalState, GoalTarget, SessionUpdate, UPDATE_LIMIT,
+use togle_session::{
+    geni_work::Detail,
+    goals::{CHANGED, GoalResult, GoalState, GoalTarget, SessionUpdate, UPDATE_LIMIT},
 };
 
 impl Sessions<'_> {
-    fn visible(&self, audience: &Audience, journal: &Journal) -> bool {
+    pub(crate) fn visible(&self, audience: &Audience, journal: &Journal) -> bool {
         let id = journal.session.id;
         audience.allowed(journal)
             && !self.groups.archived.contains(&id)
@@ -33,19 +34,46 @@ impl Sessions<'_> {
             }
             _ => None,
         };
+        let marks = include_detail.then(|| {
+            let mut marks = journal.marks();
+            if !terminal {
+                marks.read_only();
+            }
+            Box::new(marks)
+        });
         Some(SessionUpdate {
             updated_at: journal.last_activity(),
             session: source.row,
             detail,
+            marks,
         })
     }
 
-    pub(super) fn updates(
+    /// One session with its last messages. The caller checked who asks.
+    pub(crate) fn detail(&self, id: u64, terminal: bool, before: Option<&str>) -> Result<Detail> {
+        let journal = self.journals.get(&id).context(CHANGED)?;
+        let row = self.recent(journal, terminal, true).context(CHANGED)?;
+        let mut detail = Detail {
+            session: row.session,
+            host: crate::computer::label(),
+            updated_at: row.updated_at,
+            marks: row.marks.map(|marks| *marks).unwrap_or_default(),
+            messages: Vec::new(),
+            earlier: None,
+            queue: Vec::new(),
+            context: None,
+        };
+        journal.excerpt(before, &mut detail);
+        Ok(detail)
+    }
+
+    /// The agents that someone can see here, together with those of paired
+    /// computers. The ones that wait for a person come first.
+    pub(crate) fn roster(
         &self,
         audience: &Audience,
         mut rows: Vec<SessionUpdate>,
-        partial: bool,
-    ) -> GoalResult {
+    ) -> (Vec<SessionUpdate>, bool) {
         rows.extend(
             self.journals
                 .values()
@@ -53,6 +81,16 @@ impl Sessions<'_> {
                 .filter_map(|journal| self.recent(journal, audience.terminal(), true)),
         );
         let limited = bound(&mut rows);
+        (rows, limited)
+    }
+
+    pub(super) fn updates(
+        &self,
+        audience: &Audience,
+        rows: Vec<SessionUpdate>,
+        partial: bool,
+    ) -> GoalResult {
+        let (rows, limited) = self.roster(audience, rows);
         GoalResult::Updates {
             rows,
             partial: partial || limited,
@@ -178,6 +216,7 @@ mod tests {
             },
             detail: (state == GoalState::Idle).then_some("Saved answer".into()),
             updated_at: at,
+            marks: None,
         }
     }
 

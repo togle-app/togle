@@ -328,6 +328,7 @@ impl State {
             return;
         }
         self.follow.finished = true;
+        self.requests.close();
         self.follow.line = None;
         self.follow.pending = None;
         // The verified, full ID takes precedence over an abbreviated exit

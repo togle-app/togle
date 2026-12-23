@@ -1,13 +1,10 @@
 //! Manage the shared project from the local managing desktop. The running
 //! VPS supplies a short-lived review. Every change needs a separate click.
 mod assistant;
-use eframe::egui::{self, RichText, Ui};
-use togle_native_terminal::{
-    theme,
-    ui::{
-        Density,
-        page::{ButtonStyle, button},
-    },
+use super::{DESKTOP, confirmed};
+use eframe::egui::Ui;
+use togle_native_terminal::ui::page::{
+    self, ButtonStyle, Card, Item, SmallStyle, Tip, Words, button, small_button,
 };
 use togle_session::{
     DeviceSetup, PairedHost,
@@ -50,6 +47,15 @@ impl Link {
                 change,
             },
         }
+    }
+    /// The server and the device that a review is about.
+    fn show(&self, ui: &mut Ui) {
+        Card::Plain.show(ui, DESKTOP, |ui| {
+            Words::Title.show(ui, DESKTOP, format!("VPS · {}", self.name));
+            Words::Body.show(ui, DESKTOP, who(&self.recipient));
+            let device = format!("Device ID · {}", self.recipient.device);
+            Words::Small.show(ui, DESKTOP, device);
+        });
     }
 }
 
@@ -95,6 +101,12 @@ fn who(recipient: &Recipient) -> String {
         "This computer"
     };
     format!("{role} · {}", recipient.name)
+}
+fn note(ui: &mut Ui, text: &str) {
+    Words::Note.show(ui, DESKTOP, text);
+}
+fn press(ui: &mut Ui, text: &str, style: ButtonStyle, enabled: bool) -> bool {
+    button(ui, DESKTOP, text, style, enabled).clicked()
 }
 
 impl Sharing {
@@ -150,108 +162,98 @@ impl Sharing {
         status: &DeviceSetup,
         approved: Option<&str>,
     ) -> Option<Operation> {
-        ui.add_space(8.);
-        ui.separator();
-        ui.label(RichText::new("Share a VPS project").font(theme::semibold(16.)));
-        ui.weak("Choose a device to inspect its access. Your SSH destination must match this VPS. Each change needs your approval.");
+        page::section(ui, DESKTOP, "Share a VPS project", None);
+        note(
+            ui,
+            "Choose a device to read or change its access. The SSH destination above must be this VPS.",
+        );
+        let mut picked = None;
         let mut found = false;
         for host in status
             .hosts
             .iter()
             .filter(|h| h.server && approved.is_none_or(|id| id == h.device))
         {
-            ui.add_space(8.);
-            ui.label(RichText::new(format!("VPS · {}", host.name)).font(theme::semibold(14.)));
-            ui.weak(format!("Device ID · {}", host.device));
-            for recipient in &status.server_recipients {
-                let Some(link) = Link::new(host, recipient) else {
-                    continue;
-                };
-                found = true;
-                let mut name = who(recipient);
-                if status
-                    .server_recipients
-                    .iter()
-                    .filter(|r| r.name == recipient.name && r.phone == recipient.phone)
-                    .count()
-                    > 1
-                {
-                    name = format!("{name} · {}", recipient.device);
-                }
-                let clicked = ui
-                    .push_id((&host.device, &recipient.device), |ui| {
-                        button(ui, Density::Desktop, &name, ButtonStyle::Secondary, true).clicked()
-                    })
-                    .inner;
-                if clicked {
-                    let op = link.request(None);
-                    *self = Self {
-                        link: Some(link),
-                        ..Default::default()
-                    };
-                    return Some(op);
-                }
+            Words::Title.show(ui, DESKTOP, format!("VPS · {}", host.name));
+            Words::Small.show(ui, DESKTOP, format!("Device ID · {}", host.device));
+            let links: Vec<_> = status
+                .server_recipients
+                .iter()
+                .filter_map(|recipient| Link::new(host, recipient))
+                .collect();
+            if links.is_empty() {
+                continue;
             }
+            found = true;
+            ui.push_id(&host.device, |ui| {
+                Card::Rows.show(ui, DESKTOP, |ui| {
+                    for (index, link) in links.into_iter().enumerate() {
+                        let recipient = &link.recipient;
+                        let twice = status
+                            .server_recipients
+                            .iter()
+                            .filter(|r| r.name == recipient.name && r.phone == recipient.phone)
+                            .count()
+                            > 1;
+                        let device = if twice { &recipient.device } else { "" };
+                        let name = who(recipient);
+                        let row = Item::new(&name, device).divided(index > 0);
+                        if row.show(ui, DESKTOP, true).clicked() {
+                            picked = Some(link);
+                        }
+                    }
+                });
+            });
         }
         if !found {
-            ui.weak("Check that this server is in the group and update both Dev hosts to review sharing.");
+            Tip::Note.show(
+                ui,
+                DESKTOP,
+                "Check that this server is in the group and that both Dev hosts are up to date.",
+            );
         }
-        None
+        let link = picked?;
+        let request = link.request(None);
+        *self = Self {
+            link: Some(link),
+            ..Default::default()
+        };
+        Some(request)
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, status: &DeviceSetup) -> Option<Operation> {
-        let link = self.link.as_ref()?;
+        let link = self.link.clone()?;
         if !link.current(status) {
             *self = Self::default();
-            ui.label("The pairing changed. Choose the server and device again.");
+            let gone = "The pairing changed. Choose the server and device again.";
+            Tip::Warning.show(ui, DESKTOP, gone);
             return None;
         }
-        let colors = theme::palette(ui.visuals());
-        egui::Frame::new()
-            .fill(colors.raised)
-            .corner_radius(10)
-            .inner_margin(10)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new(format!("VPS · {}", link.name)).font(theme::semibold(14.)));
-                ui.label(
-                    RichText::new(who(&link.recipient))
-                        .color(colors.accent)
-                        .font(theme::semibold(14.)),
-                );
-                ui.weak(format!("Device ID · {}", link.recipient.device));
-            });
-        ui.add_space(3.);
+        link.show(ui);
         if let Some(assistant) = &mut self.assistant {
-            if !assistant.edited() && ui.link("Back to project permissions").clicked() {
+            if !assistant.edited()
+                && press(ui, "Back to project permissions", ButtonStyle::Link, true)
+            {
                 self.assistant = None;
                 return Some(link.request(None));
             }
-            return assistant.show(ui, link);
+            return assistant.show(ui, &link);
         }
-        if !self.confirming
-            && ui
-                .link(if self.edited() {
-                    "Discard changes and choose another device"
-                } else {
-                    "Choose another device"
-                })
-                .clicked()
-        {
+        if self.confirming {
+            return self.confirm(ui, &link);
+        }
+        let other = if self.edited() {
+            "Discard changes and choose another device"
+        } else {
+            "Choose another device"
+        };
+        if press(ui, other, ButtonStyle::Link, true) {
             *self = Self::default();
             return None;
         }
         if link.recipient.phone
-            && !self.confirming
             && !self.edited()
-            && button(
-                ui,
-                Density::Desktop,
-                "Ask Geni on this VPS",
-                ButtonStyle::Secondary,
-                true,
-            )
-            .clicked()
+            && press(ui, "Ask Geni on this VPS", ButtonStyle::Secondary, true)
         {
             self.assistant = Some(assistant::Assistant::default());
             self.saved = false;
@@ -259,138 +261,102 @@ impl Sharing {
             self.choices.clear();
             return Some(link.assistant(None));
         }
-        let Some(review) = self.review.as_ref() else {
-            ui.label("Couldn’t verify access. Check the server, shared project and pairing. Read the current settings before trying a change again.");
-            if button(
-                ui,
-                Density::Desktop,
-                "Check access again",
-                ButtonStyle::Secondary,
-                true,
-            )
-            .clicked()
-            {
-                return Some(link.request(None));
-            }
-            return None;
+        self.rights(ui, &link)
+    }
+
+    /// Every right of the device, with the ones that depend on another
+    /// right under it.
+    fn rights(&mut self, ui: &mut Ui, link: &Link) -> Option<Operation> {
+        let Some(review) = self.review.clone() else {
+            Tip::Warning.show(ui, DESKTOP, "Couldn’t read the access. Check the server, its shared project and the pairing. Read the current settings before you try a change again.");
+            return press(ui, "Check access again", ButtonStyle::Secondary, true)
+                .then(|| link.request(None));
         };
-        ui.add_space(8.);
-        ui.label(
-            RichText::new(format!("Shared project · {}", review.project))
-                .font(theme::semibold(15.)),
-        );
+        let project = format!("Shared project · {}", review.project);
+        Words::Title.show(ui, DESKTOP, project);
         if self.saved {
-            ui.colored_label(colors.ok, "VPS confirmed these permissions");
+            confirmed(ui, "VPS confirmed these permissions");
         }
-        if !self.confirming {
-            ui.weak("Private discussions, Geni and terminal access have their own controls.");
-            for right in Right::ALL {
-                let mut selected = self.choices.contains(&right);
-                let supported = right.supported(review.automation) || review.allow.contains(&right);
-                if !supported {
-                    continue;
-                }
-                if right.requires().is_none() {
-                    ui.add_space(8.);
-                }
-                let response = ui
-                    .horizontal_wrapped(|ui| {
-                        if right.requires().is_some() {
-                            ui.add_space(15.);
-                        }
-                        ui.add_enabled(
-                            right.prerequisites_met(&self.choices),
-                            egui::Checkbox::new(&mut selected, label(right)),
-                        )
-                    })
-                    .inner;
-                if response.changed() {
-                    toggle(&mut self.choices, right, selected);
-                    self.saved = false;
-                }
-            }
-            ui.add_space(12.);
-            if button(
-                ui,
-                Density::Desktop,
-                "Review permission changes",
-                ButtonStyle::Primary,
-                self.edited(),
-            )
-            .clicked()
-            {
-                self.confirming = true;
-            }
-            if !self.edited()
-                && button(
-                    ui,
-                    Density::Desktop,
-                    "Refresh permissions",
-                    ButtonStyle::Secondary,
-                    true,
-                )
-                .clicked()
-            {
-                return Some(link.request(None));
-            }
-            return None;
-        }
-        ui.add_space(8.);
-        ui.label(RichText::new("Review permission changes").font(theme::semibold(15.)));
-        ui.add_space(5.);
-        for right in self.choices.difference(&review.allow) {
-            ui.colored_label(colors.ok, format!("Allow · {}", label(*right)));
-        }
-        let mut removed = false;
-        for right in review.allow.difference(&self.choices) {
-            ui.colored_label(colors.wait, format!("Remove · {}", label(*right)));
-            removed = true;
-        }
-        ui.add_space(8.);
-        if removed {
-            ui.label("Removing access also revokes dependent controls, including private Inbox discussions or task edits where applicable. Affected jobs created by this device pause.");
-        }
-        if self.choices.contains(&Right::ScheduleCreation)
-            && !review.allow.contains(&Right::ScheduleCreation)
-        {
-            ui.label("This device will see eligible agents and remaining allowance. It can edit or remove schedules it creates.");
-        }
-        if self.choices.difference(&review.allow).any(|r| {
-            matches!(
-                r,
-                Right::InboxAgents
-                    | Right::GithubAgents
-                    | Right::CalendarAgents
-                    | Right::ScheduleCreation
-            )
-        }) {
-            ui.label("New work can use authorized profiles and their allowance on this VPS. No job starts from this review.");
-        }
-        ui.add_space(12.);
-        if button(
+        note(
             ui,
-            Density::Desktop,
-            &format!("Apply on {}", link.name),
+            "Private discussions, Geni and terminal access have their own controls.",
+        );
+        let shown = Right::ALL
+            .into_iter()
+            .filter(|right| right.supported(review.automation) || review.allow.contains(right));
+        let mut changed = None;
+        Card::Rows.show(ui, DESKTOP, |ui| {
+            for (index, right) in shown.enumerate() {
+                let on = self.choices.contains(&right);
+                let row = Item::new(label(right), "").check(on).divided(index > 0);
+                let allowed = right.prerequisites_met(&self.choices);
+                if row.show(ui, DESKTOP, allowed).clicked() {
+                    changed = Some((right, !on));
+                }
+            }
+        });
+        if let Some((right, on)) = changed {
+            toggle(&mut self.choices, right, on);
+            self.saved = false;
+        }
+        let edited = self.edited();
+        if press(
+            ui,
+            "Review permission changes",
             ButtonStyle::Primary,
-            true,
-        )
-        .clicked()
-        {
+            edited,
+        ) {
+            self.confirming = true;
+        }
+        (!edited
+            && small_button(ui, DESKTOP, "Refresh permissions", SmallStyle::Quiet, true).clicked())
+        .then(|| link.request(None))
+    }
+
+    /// The changes in words, before the server takes them.
+    fn confirm(&mut self, ui: &mut Ui, link: &Link) -> Option<Operation> {
+        let review = self.review.clone()?;
+        Words::Title.show(ui, DESKTOP, "Review permission changes");
+        let added: Rights = self.choices.difference(&review.allow).copied().collect();
+        let removed: Rights = review.allow.difference(&self.choices).copied().collect();
+        Card::Plain.show(ui, DESKTOP, |ui| {
+            for right in &added {
+                Words::Body.show(ui, DESKTOP, format!("Allow · {}", label(*right)));
+            }
+            for right in &removed {
+                Words::Body.show(ui, DESKTOP, format!("Remove · {}", label(*right)));
+            }
+        });
+        if !removed.is_empty() {
+            Tip::Warning.show(ui, DESKTOP, "Removing access also removes the controls that depend on it, including private Inbox discussions or task edits. Jobs that this device created pause.");
+        }
+        if added.contains(&Right::ScheduleCreation) {
+            note(
+                ui,
+                "This device sees the agents of the project and their remaining allowance. It can edit or remove schedules it creates.",
+            );
+        }
+        let works = [
+            Right::InboxAgents,
+            Right::GithubAgents,
+            Right::CalendarAgents,
+            Right::ScheduleCreation,
+        ];
+        if works.iter().any(|right| added.contains(right)) {
+            note(
+                ui,
+                "New work can use authorized profiles and their allowance on this VPS. No job starts from this review.",
+            );
+        }
+        let apply = format!("Apply on {}", link.name);
+        if press(ui, &apply, ButtonStyle::Primary, true) {
             self.saving = true;
             return Some(link.request(Some(Change {
-                review: review.review.clone(),
+                review: review.review,
                 allow: self.choices.clone(),
             })));
         }
-        if button(
-            ui,
-            Density::Desktop,
-            "Back to permissions",
-            ButtonStyle::Secondary,
-            true,
-        )
-        .clicked()
-        {
+        if press(ui, "Back to permissions", ButtonStyle::Secondary, true) {
             self.confirming = false;
         }
         None
@@ -398,80 +364,4 @@ impl Sharing {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn reading_never_enables_controls_and_removing_it_clears_its_dependents() {
-        let mut allow = Rights::new();
-        toggle(&mut allow, Right::ScheduleCreation, true);
-        assert!(allow.is_empty());
-        toggle(&mut allow, Right::Inbox, true);
-        assert_eq!(allow, Rights::from([Right::Inbox]));
-        for r in Right::ALL {
-            toggle(&mut allow, r, true);
-        }
-        toggle(&mut allow, Right::Tasks, false);
-        assert!(
-            !allow.contains(&Right::ScheduleControl) && !allow.contains(&Right::ScheduleCreation)
-        );
-        assert!(allow.contains(&Right::CalendarAgents));
-        toggle(&mut allow, Right::Inbox, false);
-        assert_eq!(
-            allow,
-            Rights::from([Right::Calendar, Right::CalendarAgents])
-        );
-    }
-    #[test]
-    fn a_different_pairing_or_unexpected_receipt_cannot_complete_a_save() {
-        let recipient = Recipient {
-            device: "phone".into(),
-            name: "My phone".into(),
-            phone: true,
-            binding: "one".into(),
-        };
-        let host: PairedHost = serde_json::from_value(serde_json::json!({
-            "name":"Cloud","device":"server","server":true,"project_task_scope":"pairing"
-        }))
-        .unwrap();
-        let link = Link::new(&host, &recipient).unwrap();
-        let mut status = DeviceSetup {
-            hosts: vec![host],
-            server_recipients: vec![recipient],
-            ..Default::default()
-        };
-        assert!(link.current(&status));
-        status.hosts[0].project_task_scope = Some("changed".into());
-        assert!(!link.current(&status));
-        status.hosts[0].project_task_scope = Some("pairing".into());
-        status.server_recipients[0].binding = "new membership".into();
-        assert!(!link.current(&status));
-        let request = serde_json::to_string(&link.request(None)).unwrap();
-        assert!(!request.contains("phone"));
-        let review = Review {
-            review: "a".repeat(32),
-            project: "Shared project".into(),
-            automation: true,
-            allow: Rights::new(),
-        };
-        let mut sharing = Sharing::default();
-        sharing.receive(Some(review.clone()));
-        assert!(!sharing.saved && !sharing.edited());
-        sharing.choices.insert(Right::Inbox);
-        sharing.saving = true;
-        assert!(sharing.edited());
-        sharing.receive(Some(Review {
-            review: "b".repeat(32),
-            ..review.clone()
-        }));
-        assert!(!sharing.saved && sharing.review.is_none());
-        sharing.receive(Some(review.clone()));
-        sharing.choices.insert(Right::Inbox);
-        sharing.saving = true;
-        sharing.receive(Some(Review {
-            review: "c".repeat(32),
-            allow: sharing.choices.clone(),
-            ..review
-        }));
-        assert!(sharing.saved && !sharing.edited());
-    }
-}
+mod tests;

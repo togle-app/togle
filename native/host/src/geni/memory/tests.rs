@@ -246,8 +246,7 @@ fn only_delivered_explicit_corrections_count_and_a_contrary_choice_suspends_the_
     delayed.record(&geni)?;
     assert_eq!(geni.memory(&context, Command::Open)?.at, forgotten.at);
     let active = geni.connection()?;
-    let path = Store::open(root.path(), &active)?.path;
-    let text = std::fs::read_to_string(path)?;
+    let text = storage::words(&Store::open(root.path(), &active)?.record);
     assert!(!text.contains("Explain") && !text.contains("What next"));
     Ok(())
 }
@@ -287,7 +286,7 @@ fn pause_reset_and_profile_changes_drop_old_samples_and_expired_rows_are_purged(
     expired.record(&geni)?;
     assert!(geni.memory(&context, Command::Open)?.habits.is_empty());
     let stored = Store::open(root.path(), &geni.connection()?)?;
-    assert!(!std::fs::read_to_string(stored.path)?.contains("bullets"));
+    assert!(!storage::words(&stored.record).contains("bullets"));
     let switched = signal();
     let other = geni.use_profile("provider-two".into())?.context.unwrap();
     switched.record(&geni)?;
@@ -300,21 +299,22 @@ fn an_inactive_accounts_expired_samples_are_retired_without_losing_its_notes() -
     let (root, mut geni, context) = fixture()?;
     let view = geni.memory(&context, Command::Open)?;
     add(&geni, &context, &view, Area::All, "Start with blockers")?;
-    let path = Store::open(root.path(), &geni.connection()?)?.path;
+    let record = Store::open(root.path(), &geni.connection()?)?.record;
     let mut expired = question(&geni, AskMode::Desktop, "Shorter")?.1.unwrap();
     expired.at = now() - learning::WINDOW;
     expired.record(&geni)?;
-    assert!(std::fs::read_to_string(&path)?.contains("short"));
+    assert!(storage::words(&record).contains("short"));
     geni.use_profile("provider-two".into())?;
-    let outside = path.with_file_name("unrelated.json");
-    std::fs::copy(&path, &outside)?;
+    let outside = record.path().with_file_name("geni-memory-unrelated.sealed");
+    std::fs::copy(record.path(), &outside)?;
+    let copied = std::fs::read(&outside)?;
     for _ in 0..4 {
         geni.expire_habits();
     }
-    let stored: Book = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let stored = record.read(Book::validate)?.context("Saved memory")?;
     assert!(stored.rows.is_empty());
     assert_eq!(stored.notes[0].text, "Start with blockers");
-    assert!(std::fs::read_to_string(outside)?.contains("short"));
+    assert_eq!(std::fs::read(outside)?, copied);
     Ok(())
 }
 
@@ -408,8 +408,7 @@ fn shortcut_ranking_tracks_delivered_uses_on_one_profile_and_never_its_input() -
     )?;
     delayed.record(&geni)?;
     assert_eq!(geni.memory(&context, Command::Open)?.at, on.at);
-    let path = Store::open(temp.path(), &geni.connection()?)?.path;
-    let json = std::fs::read_to_string(path)?;
+    let json = storage::words(&Store::open(temp.path(), &geni.connection()?)?.record);
     for text in ["TEST-INPUT", "Private", "custom-", "Only "] {
         assert!(!json.contains(text));
     }

@@ -12,6 +12,7 @@ pub(super) fn report(setup: &Setup) -> Report<'_> {
 pub(super) fn offer() -> Setup {
     Setup {
         managed: vec![],
+        reserve: 10,
         grant: "a".repeat(32),
         folder: "Project".into(),
         timezone: "UTC".into(),

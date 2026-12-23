@@ -204,6 +204,19 @@ pub fn citations(text: &str) -> Vec<(Range<usize>, Vec<Cited>)> {
         .collect()
 }
 
-pub(super) fn without_citations(text: &str) -> std::borrow::Cow<'_, str> {
-    CITATION.replace_all(text, " ")
+/// The words alone. A full stop after a cited time moves back to the last word.
+pub(super) fn without_citations(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = 0;
+    for found in CITATION.find_iter(text) {
+        plain.push_str(&text[rest..found.start()]);
+        rest = found.end();
+        if text[rest..].starts_with(['.', ',', ';', ':', '!', '?']) {
+            plain.truncate(plain.trim_end().len());
+        } else {
+            plain.push(' ');
+        }
+    }
+    plain.push_str(&text[rest..]);
+    plain
 }

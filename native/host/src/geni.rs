@@ -2,6 +2,8 @@ use anyhow::{Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
+#[cfg(feature = "geni-api")]
+use togle_session::geni_connections::{Job, Source};
 use togle_session::{GeniChatMessage, GeniConnection, GeniResponse, Reply, SecretText};
 
 #[cfg(feature = "geni-api")]
@@ -13,6 +15,8 @@ mod assistant;
 #[cfg(feature = "geni-api")]
 pub(crate) mod checks;
 #[cfg(feature = "geni-api")]
+mod connections;
+#[cfg(feature = "geni-api")]
 pub(crate) mod goals;
 #[cfg(feature = "geni-api")]
 mod history;
@@ -23,19 +27,53 @@ pub(crate) mod models;
 #[cfg(feature = "geni-api")]
 mod skills;
 #[cfg(feature = "geni-api")]
+mod storage;
+#[cfg(feature = "geni-api")]
 pub(crate) mod subjects;
 #[cfg(feature = "geni-api")]
+pub(crate) mod work;
+#[cfg(feature = "geni-api")]
 pub(crate) mod workspace;
+#[cfg(feature = "geni-api")]
+pub(crate) mod writing;
 
+/// The AI account that Geni uses outside named workspaces.
 #[cfg(feature = "geni-api")]
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Selection {
     profile: Option<String>,
     context: String,
+    /// Without one it is the key from before there were several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection: Option<String>,
 }
 
 #[cfg(feature = "geni-api")]
-fn new_context() -> Result<String> {
+impl Selection {
+    fn source(&self) -> Source {
+        match (&self.profile, &self.connection) {
+            (Some(id), _) => Source::Profile(id.clone()),
+            (None, Some(id)) => Source::Connection(id.clone()),
+            (None, None) => Source::Connection(connections::FIRST.into()),
+        }
+    }
+}
+
+#[cfg(feature = "geni-api")]
+fn selection(root: &std::path::Path) -> Result<Selection> {
+    match std::fs::File::open(root.join("geni-connection.json")) {
+        Ok(file) => Ok(serde_json::from_reader(file)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Selection {
+            profile: None,
+            context: "default-api".into(),
+            connection: None,
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(feature = "geni-api")]
+pub(crate) fn new_context() -> Result<String> {
     let mut random = [0; 16];
     getrandom::fill(&mut random)
         .map_err(|_| anyhow::anyhow!("Could not prepare the Geni connection"))?;
@@ -55,6 +93,9 @@ pub(crate) enum AskMode {
     Subjects,
     Skill,
     Meeting,
+    /// Dictated words to clean up. The answer is typed, not shown as chat.
+    #[cfg(feature = "voice")]
+    Dictation,
     #[cfg(feature = "geni-api")]
     Inbox {
         service: togle_session::Service,
@@ -71,7 +112,18 @@ impl AskMode {
             Self::Desktop | Self::Workspace | Self::Goal | Self::Skill => true,
             #[cfg(feature = "reach-setup")]
             Self::Phone => true,
+            #[cfg(feature = "voice")]
+            Self::Dictation => false,
             Self::Meeting | Self::Subjects | Self::Inbox { .. } => false,
+        }
+    }
+
+    /// The kind of work, which can have an AI model of its own.
+    fn job(self) -> Job {
+        match self {
+            Self::Subjects => Job::Suggestions,
+            mode if mode.uses_chat_model() => Job::Planning,
+            _ => Job::Replies,
         }
     }
 }
@@ -80,8 +132,86 @@ impl AskMode {
 /// Legacy requests and private meeting turns carry no chat revision.
 #[derive(Default)]
 pub(crate) struct ChatOptions {
-    pub history: Option<String>,
-    pub skill: Option<togle_session::skills::SkillRevision>,
+    history: Option<String>,
+    skill: Option<togle_session::skills::SkillRevision>,
+    /// This question can read agent work and prepare changes.
+    #[cfg(feature = "geni-api")]
+    work: Option<work::Job>,
+}
+
+impl ChatOptions {
+    pub fn new(
+        history: Option<String>,
+        skill: Option<togle_session::skills::SkillRevision>,
+    ) -> Self {
+        Self {
+            history,
+            skill,
+            #[cfg(feature = "geni-api")]
+            work: None,
+        }
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub fn work(self, job: Option<work::Job>) -> Self {
+        Self { work: job, ..self }
+    }
+}
+
+/// A checked question with the exact connection that will answer it.
+#[cfg(feature = "geni-api")]
+struct Ready {
+    messages: Vec<GeniChatMessage>,
+    model: Option<String>,
+    name: String,
+    engine: work::Engine,
+    observation: Option<memory::Observation>,
+}
+
+#[cfg(feature = "geni-api")]
+impl Ready {
+    fn ask(self, mode: AskMode) -> Turn {
+        let Self {
+            messages,
+            model,
+            name,
+            engine,
+            observation,
+        } = self;
+        let (send, answer) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = send.send(engine.ask(messages, mode, model, &name));
+        });
+        Turn {
+            answer,
+            workspace: None,
+            observation,
+            history: None,
+            live: None,
+        }
+    }
+
+    fn work(self, job: work::Job) -> Turn {
+        let live = work::Watch(job.live.clone());
+        let Self {
+            messages,
+            model,
+            name,
+            engine,
+            observation,
+        } = self;
+        let (send, answer) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = send.send(job.run(engine, messages, model, &name));
+        });
+        Turn {
+            answer,
+            workspace: None,
+            observation,
+            history: None,
+            live: Some(live),
+        }
+    }
 }
 
 /// Only an answer collected in its original session can teach a habit.
@@ -95,9 +225,24 @@ pub(crate) struct Turn {
     observation: Option<memory::Observation>,
     #[cfg(feature = "geni-api")]
     history: Option<history::Pending>,
+    #[cfg(feature = "geni-api")]
+    live: Option<work::Watch>,
 }
 
 impl Turn {
+    /// The model request can go on for a moment. Nobody waits for it.
+    pub fn stop(&self) {
+        #[cfg(feature = "geni-api")]
+        if let Some(work::Watch(live)) = &self.live {
+            live.stop();
+        }
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub fn progress(&self) -> Option<togle_session::geni_work::Progress> {
+        self.live.as_ref().map(|watch| watch.0.progress())
+    }
+
     pub fn delivered(
         &self,
         _geni: &Geni,
@@ -130,15 +275,24 @@ impl Turn {
             observation: None,
             #[cfg(feature = "geni-api")]
             history: None,
+            #[cfg(feature = "geni-api")]
+            live: None,
         }
     }
 }
 
 pub struct Geni {
+    /// Answers in tests, in place of the selected connection.
+    #[cfg(all(test, feature = "geni-api"))]
+    pub(crate) pretend: Option<std::sync::Arc<work::Pretend>>,
     #[cfg(feature = "geni-api")]
     catalog: models::Catalog,
     #[cfg(feature = "geni-api")]
     expiry: memory::Expiry,
+    #[cfg(feature = "geni-api")]
+    desk: connections::Desk,
+    #[cfg(feature = "geni-api")]
+    takeover: storage::Takeover,
     root: PathBuf,
     next_ticket: u64,
     #[cfg(feature = "geni-api")]
@@ -153,6 +307,8 @@ pub struct Geni {
 impl Geni {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            #[cfg(all(test, feature = "geni-api"))]
+            pretend: None,
             root,
             next_ticket: 0,
             #[cfg(feature = "geni-api")]
@@ -163,6 +319,10 @@ impl Geni {
             catalog: models::Catalog::default(),
             #[cfg(feature = "geni-api")]
             expiry: memory::Expiry::default(),
+            #[cfg(feature = "geni-api")]
+            desk: connections::Desk::default(),
+            #[cfg(feature = "geni-api")]
+            takeover: storage::Takeover::default(),
             answers: BTreeMap::new(),
             stopped: Vec::new(),
         }
@@ -170,11 +330,13 @@ impl Geni {
 
     #[cfg(feature = "geni-api")]
     fn active(&self) -> Result<(GeniConnection, Option<api::Credential>)> {
-        let selection = self.selection()?;
-        let credential = if selection.profile.is_some() {
-            None
-        } else {
-            api::load(&self.root)?
+        let selection = selection(&self.root)?;
+        let credential = match selection.source() {
+            Source::Profile(_) => None,
+            Source::Connection(id) => connections::Book::load(&self.root)?
+                .entry(&id)
+                .map(|entry| entry.credential.clone())
+                .filter(|key| !key.model.is_empty()),
         };
         let context = if selection.profile.is_some() {
             Some(selection.context)
@@ -190,6 +352,7 @@ impl Geni {
             context,
             chat_model: None,
             assistant: None,
+            storage: None,
         };
         if connection.connected() {
             connection.assistant = Some(assistant::current(&self.root, &connection)?);
@@ -204,6 +367,7 @@ impl Geni {
             if connection.connected() {
                 connection.chat_model = Some(models::current(&self.root, &connection)?);
             }
+            connection.storage = self.storage_notice();
             Ok(connection)
         }
         #[cfg(not(feature = "geni-api"))]
@@ -217,6 +381,7 @@ impl Geni {
                 context: None,
                 assistant: None,
                 chat_model: None,
+                storage: None,
             })
         }
     }
@@ -245,27 +410,14 @@ impl Geni {
                 !self.busy(),
                 "Finish the current Geni request before switching connections"
             );
-            api::save(&self.root, model, key)?;
-            self.save_profile_choice(None)?;
+            connections::save_openai(&self.root, model, key)?;
+            self.choose(&Source::Connection(connections::FIRST.into()))?;
             self.connection()
         }
         #[cfg(not(feature = "geni-api"))]
         {
             let _ = (&self.root, model, key);
             bail!("Connect a model in a Native Dev desktop host")
-        }
-    }
-
-    #[cfg(feature = "geni-api")]
-    fn selection(&self) -> Result<Selection> {
-        use std::fs::File;
-        match File::open(self.root.join("geni-connection.json")) {
-            Ok(file) => Ok(serde_json::from_reader(file)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Selection {
-                profile: None,
-                context: "default-api".into(),
-            }),
-            Err(error) => Err(error.into()),
         }
     }
 
@@ -277,11 +429,16 @@ impl Geni {
     }
 
     #[cfg(feature = "geni-api")]
-    fn save_profile_choice(&self, profile: Option<&str>) -> Result<()> {
+    fn choose(&self, source: &Source) -> Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
+        let (profile, connection) = match source {
+            Source::Profile(id) => (Some(id.clone()), None),
+            Source::Connection(id) => (None, Some(id.clone())),
+        };
         let selection = Selection {
-            profile: profile.map(str::to_owned),
+            profile,
             context: new_context()?,
+            connection,
         };
         serde_json::to_writer(file.as_file_mut(), &selection)?;
         file.as_file().sync_all()?;
@@ -297,7 +454,7 @@ impl Geni {
                 "Finish the current Geni request before switching connections"
             );
             account::profile(&self.root, &profile)?;
-            self.save_profile_choice(Some(&profile))?;
+            self.choose(&Source::Profile(profile))?;
             self.connection()
         }
         #[cfg(not(feature = "geni-api"))]
@@ -340,22 +497,24 @@ impl Geni {
         } else {
             mode
         };
-        let turn = self.start(
-            messages,
-            mode,
-            context,
-            profiles,
-            #[cfg(feature = "geni-api")]
-            memory::Source {
+        #[cfg(feature = "geni-api")]
+        {
+            let source = memory::Source {
                 skill: options.skill.as_ref(),
                 pending: pending.as_ref(),
-            },
-        )?;
-        Ok(Turn {
-            #[cfg(feature = "geni-api")]
-            history: pending,
-            ..turn
-        })
+            };
+            let ready = self.ready(messages, mode, context, profiles, source)?;
+            let turn = match options.work {
+                Some(job) => ready.work(job),
+                None => ready.ask(mode),
+            };
+            Ok(Turn {
+                history: pending,
+                ..turn
+            })
+        }
+        #[cfg(not(feature = "geni-api"))]
+        self.start(messages, mode, context, profiles)
     }
 
     pub(crate) fn ask(
@@ -370,6 +529,61 @@ impl Geni {
         self.available(client)?;
         let response = self.begin_chat(messages, mode, context, options, profiles)?;
         Ok(self.enqueue(client, response))
+    }
+
+    /// Prepares the connection that cleans up dictated words. The words follow
+    /// once they are final. None without a connection.
+    #[cfg(feature = "voice")]
+    pub(crate) fn editor(
+        &self,
+        spellings: Vec<String>,
+        profiles: &mut crate::codex::Profiles,
+    ) -> Result<Option<crate::voice::Editor>> {
+        use std::sync::mpsc;
+        let (active, credential) = self.active()?;
+        let (send, words) = mpsc::sync_channel::<String>(1);
+        let (done, answer) = mpsc::sync_channel(1);
+        // Dropping the sender without words ends a prepared conversation.
+        let messages = move || -> Result<Vec<GeniChatMessage>> {
+            let text = words
+                .recv()
+                .map_err(|_| anyhow::anyhow!("The dictation was cancelled"))?;
+            let text = serde_json::json!({"dictated_text": text, "spellings": spellings});
+            Ok(vec![GeniChatMessage {
+                user: true,
+                text: text.to_string(),
+            }])
+        };
+        let mode = AskMode::Dictation;
+        if let Some(id) = active.profile {
+            let profile = profiles.geni(&id)?;
+            std::thread::Builder::new()
+                .name("togle-dictation-edit".into())
+                .spawn(move || {
+                    let answer = profile.ask_later(messages, mode, None, "");
+                    let _ = done.send(answer.map(|answer| answer.text));
+                })?;
+        } else if let Some(credential) = credential {
+            std::thread::Builder::new()
+                .name("togle-dictation-edit".into())
+                .spawn(move || {
+                    let answer = messages().and_then(|text| api::ask(credential, text, mode, ""));
+                    let _ = done.send(answer.map(|answer| answer.text));
+                })?;
+        } else {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(move |text| {
+            let _ = send.send(text);
+            answer
+        })))
+    }
+
+    /// Who cleans up dictated words, for Settings.
+    #[cfg(feature = "voice")]
+    pub(crate) fn editor_name(&self) -> Option<String> {
+        let (active, _) = self.active().ok()?;
+        active.profile.or(active.model)
     }
 
     fn available(&mut self, client: u64) -> Result<()> {
@@ -391,14 +605,21 @@ impl Geni {
         }
     }
 
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn progress(
+        &self,
+        client: u64,
+        ticket: u64,
+    ) -> Option<togle_session::geni_work::Progress> {
+        self.answers.get(&(client, ticket))?.progress()
+    }
+
     fn enqueue(&mut self, client: u64, response: Turn) -> u64 {
         self.next_ticket += 1;
         self.answers.insert((client, self.next_ticket), response);
         self.next_ticket
     }
 
-    /// Bind the check to the exact credential or profile moved into the worker.
-    /// A change of provider must never forward an existing conversation.
     fn start(
         &self,
         messages: Vec<GeniChatMessage>,
@@ -408,70 +629,90 @@ impl Geni {
         #[cfg(feature = "geni-api")] source: memory::Source<'_>,
     ) -> Result<Turn> {
         #[cfg(feature = "geni-api")]
-        {
-            use anyhow::Context;
-            validate_messages(&messages)?;
-            if mode.uses_chat_model() {
-                ensure!(
-                    !messages
-                        .iter()
-                        .any(|m| m.user && crate::credentials::contains_secret(&m.text)),
-                    togle_session::credentials::PRIVATE_PROMPT
-                );
-            }
-            let (active, credential) = self.active()?;
-            let actual = active
-                .context
-                .as_deref()
-                .context("Connect an AI model in Settings")?;
-            ensure!(
-                context.is_none_or(|wanted| wanted == actual),
-                "The Geni connection changed. Open Ask Geni again to continue."
-            );
-            let name = active
-                .assistant
-                .as_ref()
-                .context("Assistant settings are unavailable.")?
-                .name
-                .clone();
-            let model = if mode.uses_chat_model() {
-                models::current(&self.root, &active)?.id
-            } else {
-                None
-            };
-            let mut messages = messages;
-            let observation = context.and_then(|_| {
-                memory::prepare(&self.root, &active, mode, &mut messages, source)
-                    .ok()
-                    .flatten()
-            });
-            let (send, receive) = std::sync::mpsc::sync_channel(1);
-            if let Some(id) = active.profile {
-                let profile = profiles.geni(&id)?;
-                std::thread::spawn(move || {
-                    let _ = send.send(profile.ask(messages, mode, model, &name));
-                });
-            } else {
-                let mut credential = credential.context("Connect an AI model in Settings")?;
-                if let Some(id) = model {
-                    credential.model = id;
-                }
-                std::thread::spawn(move || {
-                    let _ = send.send(api::ask(credential, messages, mode, &name));
-                });
-            }
-            Ok(Turn {
-                answer: receive,
-                workspace: None,
-                observation,
-                history: None,
-            })
-        }
+        return Ok(self
+            .ready(messages, mode, context, profiles, source)?
+            .ask(mode));
         #[cfg(not(feature = "geni-api"))]
         {
             let _ = (messages, mode, context, profiles);
             bail!("Connect a model in a Native Dev desktop host")
         }
+    }
+
+    /// Bind the check to the exact credential or profile moved into the worker.
+    /// A change of provider must never forward an existing conversation.
+    #[cfg(feature = "geni-api")]
+    fn ready(
+        &self,
+        mut messages: Vec<GeniChatMessage>,
+        mode: AskMode,
+        context: Option<&str>,
+        profiles: &mut crate::codex::Profiles,
+        source: memory::Source<'_>,
+    ) -> Result<Ready> {
+        use anyhow::Context;
+        validate_messages(&messages)?;
+        if mode.uses_chat_model() {
+            ensure!(
+                !messages
+                    .iter()
+                    .any(|m| m.user && crate::credentials::contains_secret(&m.text)),
+                togle_session::credentials::PRIVATE_PROMPT
+            );
+        }
+        let (active, credential) = self.active()?;
+        let actual = active
+            .context
+            .as_deref()
+            .context("Connect an AI model in Settings")?;
+        ensure!(
+            context.is_none_or(|wanted| wanted == actual),
+            "The Geni connection changed. Open Ask Geni again to continue."
+        );
+        let name = active
+            .assistant
+            .as_ref()
+            .context("Assistant settings are unavailable.")?
+            .name
+            .clone();
+        let connections::Engine {
+            profile,
+            credential,
+            model,
+        } = self.engine(mode.job(), &active, credential)?;
+        let observation = context.and_then(|_| {
+            memory::prepare(&self.root, &active, mode, &mut messages, source)
+                .ok()
+                .flatten()
+        });
+        let engine = self.connect(profile.as_deref(), credential, profiles)?;
+        Ok(Ready {
+            messages,
+            model,
+            name,
+            engine,
+            observation,
+        })
+    }
+
+    #[cfg(feature = "geni-api")]
+    fn connect(
+        &self,
+        profile: Option<&str>,
+        credential: Option<api::Credential>,
+        profiles: &mut crate::codex::Profiles,
+    ) -> Result<work::Engine> {
+        use anyhow::Context;
+        #[cfg(test)]
+        if let Some(model) = &self.pretend {
+            return Ok(work::Engine::Pretend(model.clone()));
+        }
+        Ok(match profile {
+            Some(id) => work::Engine::Codex(Box::new(profiles.geni(id)?)),
+            None => work::Engine::Api(Box::new(
+                credential.context("Connect an AI model in Settings")?,
+            )),
+        })
     }
 
     pub fn answer(&mut self, client: u64, ticket: u64) -> Result<Reply> {

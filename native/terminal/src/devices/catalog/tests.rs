@@ -22,6 +22,7 @@ fn row(key: &str) -> SharedSession {
         can_send: true,
         terminal: true,
         elsewhere: false,
+        mine: true,
     }
 }
 fn report(entry: &mut Entry, at: Instant, rows: Vec<SharedSession>) {

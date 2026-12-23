@@ -1,11 +1,13 @@
 //! A goal can follow a journal across a verified continuation, never a
 //! shell, a profile lookalike or a new CLI launched in the same directory.
-use super::{Journal, Launch, prompt};
+use super::{Archive, Journal, Launch, prompt, queue};
+use crate::geni::{account::digest, goals::act::Act};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use togle_session::{
-    AttentionId, ChatDelivery,
+    AttentionId, ChatDelivery, ChatMessage, ChatRequest, PairedReply, Prompt, TurnControl,
+    geni_work::{Detail, Line, Marks, Open},
     goals::{GoalSession, GoalState, GoalTarget},
 };
 
@@ -27,9 +29,221 @@ fn safe(text: &str, limit: usize) -> String {
         .join(" ")
 }
 
+/// Do not include screenshots, local drafts, pending instructions, tool
+/// output, unconfirmed input or a transient progress line. Newest first.
+fn confirmed(archive: &Archive) -> impl Iterator<Item = &ChatMessage> {
+    archive.messages.iter().rev().filter(|message| {
+        !archive.progress.tentative(&message.id)
+            && (!message.user || message.meta.delivery == Some(ChatDelivery::Delivered))
+            && !message.text.trim().is_empty()
+    })
+}
+
+/// Cut text ends with a mark, so nobody reads it as the whole message.
+fn clipped(text: &str, limit: usize) -> String {
+    let mut short = safe(text, limit);
+    if text.chars().count() > limit && short != "[redacted]" {
+        short.push('…');
+    }
+    short
+}
+
+/// The last messages of a conversation that no agent of Togle runs now. All
+/// of its messages are confirmed.
+pub(crate) fn excerpt(messages: &[ChatMessage], earlier: bool, detail: &mut Detail) {
+    let spoken = messages.iter().filter(|row| !row.text.trim().is_empty());
+    let rows: Vec<_> = spoken.collect();
+    let first = rows.len().saturating_sub(Detail::MESSAGES);
+    detail.messages = rows[first..]
+        .iter()
+        .map(|row| Line {
+            user: row.user,
+            text: clipped(&row.text, Detail::LINE),
+        })
+        .collect();
+    detail.earlier = rows
+        .get(first)
+        .filter(|_| first > 0 || earlier)
+        .map(|row| row.id.clone());
+}
+
+/// Work that another agent's cleanup could break.
+fn verifies(line: &str) -> bool {
+    line.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            matches!(
+                word,
+                "test" | "tests" | "testing" | "build" | "building" | "release" | "benchmark"
+            )
+        })
+}
+
+/// A question with a private answer stays in the agent's own terminal, and
+/// so does a form with several questions.
+fn open(request: &ChatRequest) -> Option<Open> {
+    match &request.prompt {
+        Prompt::Questions { questions } => {
+            let [question] = questions.as_slice() else {
+                return None;
+            };
+            let choices = question.options.iter().take(8);
+            (!question.secret).then(|| Open {
+                id: format!("{}:{}", request.id, question.id),
+                question: true,
+                text: safe(&question.text, Open::TEXT),
+                folder: None,
+                choices: choices.map(|option| safe(option, 200)).collect(),
+                free: question.free,
+                approve: false,
+                refuse: false,
+            })
+        }
+        Prompt::Command {
+            command,
+            folder,
+            approve,
+            deny,
+            ..
+        } => Some(Open {
+            id: request.id.to_string(),
+            question: false,
+            text: safe(command, Open::TEXT),
+            folder: Path::new(folder)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| safe(name, 120)),
+            choices: Vec::new(),
+            free: false,
+            approve: *approve,
+            refuse: *deny,
+        }),
+    }
+}
+
 impl Journal {
     pub(crate) fn last_activity(&self) -> u64 {
         self.port.activity().1
+    }
+
+    /// Facts about the turn for an overview. No message is part of it, except
+    /// the question or the command that waits for a person.
+    pub(crate) fn marks(&self) -> Marks {
+        if self.port.ended() {
+            return Marks::default();
+        }
+        let project = self
+            .session
+            .folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_lowercase);
+        let task = self
+            .opening_question()
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            // "Continue" in two sessions is not the same work.
+            .filter(|text| text.chars().count() >= 12)
+            .and_then(|text| digest(("task", project, text.to_lowercase())).ok());
+        let account = self
+            .session
+            .cli
+            .as_ref()
+            .map(|profile| profile.name.as_str())
+            .filter(|name| togle_session::AgentProfile::valid_shared_name(name))
+            .map(|name| safe(name, 60));
+        let mut marks = Marks {
+            task,
+            account,
+            ..Marks::default()
+        };
+        let (last, review, active) = {
+            let mut state = self.state.lock().unwrap();
+            let status = state.status(&self.port).1;
+            let line = state.follow.line.as_deref().unwrap_or_default();
+            marks.need = (status == prompt::Prompt::Waiting).then_some(state.need);
+            marks.queued = state.waiting().count();
+            marks.can_stop = state.busy();
+            marks.takes = status != prompt::Prompt::Unknown && marks.queued < queue::MOST;
+            marks.checking = status == prompt::Prompt::Working && verifies(line);
+            let last = state.archive.messages.iter().rev().find(|row| row.user);
+            (
+                last.map(|row| row.id.clone()),
+                state.archive.next_review,
+                matches!(status, prompt::Prompt::Working | prompt::Prompt::Waiting),
+            )
+        };
+        if active {
+            let chat = self.chat();
+            let requests = chat.pending.iter().filter_map(open);
+            marks.open = requests.take(Marks::OPEN).collect();
+            marks.yolo = (chat.yolo.version != 0).then_some(chat.yolo.enabled);
+        }
+        let open: Vec<_> = marks.open.iter().map(|open| &open.id).collect();
+        marks.turn = digest((self.session.pid, last, review, marks.can_stop, open)).ok();
+        marks
+    }
+
+    /// One reviewed message, stop or change of what waits. `origin` names the
+    /// device and the request that a message came from.
+    pub(crate) fn act(&self, act: &Act, name: &str, origin: Option<PairedReply>) -> Result<()> {
+        let handoff = |text: &str| {
+            let on_behalf = togle_session::assistant::on_behalf(name);
+            format!("{on_behalf}\n{}", text.trim())
+        };
+        match act {
+            Act::Send { text } => match origin {
+                #[cfg(feature = "reach-setup")]
+                Some(origin) => self.reply(handoff(text), None, origin, None).map(|_| ()),
+                _ => self.send_or_wait(handoff(text), None, None, false),
+            },
+            Act::Interrupt { text } => self.send_or_wait(handoff(text), None, None, true),
+            Act::Stop => self.control(TurnControl::Stop).map(|_| ()),
+            Act::Release => self.control(TurnControl::Send).map(|_| ()),
+            Act::Withdraw { index, text } => {
+                let message = {
+                    let state = self.state.lock().unwrap();
+                    let row = state.waiting().nth(*index).filter(|row| {
+                        // The reviewer saw the short form.
+                        clipped(&row.text, Detail::QUEUED) == *text
+                    });
+                    row.context("That message is no longer waiting.")?.id
+                };
+                self.control(TurnControl::Remove { message }).map(|_| ())
+            }
+            Act::Answer { .. } | Act::Decide { .. } | Act::Yolo { .. } => {
+                anyhow::bail!("Use the agent terminal for this action.")
+            }
+        }
+    }
+
+    /// Adds the last messages of the conversation, or those before `before`.
+    pub(crate) fn excerpt(&self, before: Option<&str>, detail: &mut Detail) {
+        let state = self.state.lock().unwrap();
+        let archive = &state.archive;
+        let mut rows = confirmed(archive).peekable();
+        if let Some(id) = before {
+            while rows.next_if(|row| row.id != id).is_some() {}
+            rows.next();
+        }
+        let mut oldest = None;
+        for row in rows.by_ref().take(Detail::MESSAGES) {
+            oldest = Some(&row.id);
+            detail.messages.push(Line {
+                user: row.user,
+                text: clipped(&row.text, Detail::LINE),
+            });
+        }
+        detail.messages.reverse();
+        detail.earlier = oldest.filter(|_| rows.peek().is_some()).cloned();
+        detail.queue = state
+            .waiting()
+            .take(Detail::QUEUE)
+            .map(|row| clipped(&row.text, Detail::QUEUED))
+            .collect();
+        detail.context = archive
+            .context_usage
+            .as_ref()
+            .map(|usage| (usage.used, usage.capacity));
     }
 
     pub(crate) fn goal_source(
@@ -124,19 +338,7 @@ impl Journal {
         let mut recent = Vec::new();
         let mut turn = String::new();
         if evidence(&key) {
-            // Do not include screenshots, local drafts, pending instructions,
-            // tool output, unconfirmed input or a transient progress line.
-            for message in archive
-                .messages
-                .iter()
-                .rev()
-                .filter(|message| {
-                    !archive.progress.tentative(&message.id)
-                        && (!message.user || message.meta.delivery == Some(ChatDelivery::Delivered))
-                        && !message.text.trim().is_empty()
-                })
-                .take(2)
-            {
+            for message in confirmed(archive).take(2) {
                 recent.push((message.user, safe(&message.text, 440)));
             }
             recent.reverse();

@@ -144,6 +144,7 @@ impl<'a> Item<'a> {
                 WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), on, self.label)
             }
         });
+        super::describe(ui, response.id, self.detail);
         if !ui.is_rect_visible(rect) {
             return response;
         }

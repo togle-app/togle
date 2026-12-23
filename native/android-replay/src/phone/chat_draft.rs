@@ -9,6 +9,10 @@ use std::{
 use togle_native_reach::{ChatLine, DeviceChat, DeviceReplyState};
 use togle_session::{Quote, quote};
 
+/// How many replies can wait on this phone for their computers.
+pub(super) const QUEUED: usize = 60;
+/// They stand with the ones that wait for a word from their computer.
+const OUTGOING: usize = QUEUED + DRAFT_LIMIT;
 /// How many finished messages stay hidden by their id. A computer keeps as
 /// many receipts.
 const DISMISSED: usize = 48;
@@ -40,10 +44,19 @@ pub(super) struct OutgoingReply {
     pub host: String,
     pub task: String,
     pub id: String,
-    /// When someone sent it. With the same time and ID it can go out again
+    /// When it first went out. With the same time and ID it can go out again
     /// without a second copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Its session, as the computer calls it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// It waits on this phone until its computer is back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
+    /// Why it waits no longer and still did not go out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
     #[serde(flatten)]
     pub draft: ChatDraft,
     pub acknowledged: bool,
@@ -63,17 +76,26 @@ impl OutgoingReply {
         self.host == host && self.task == task
     }
 
+    /// It still goes out by itself.
+    pub fn waits(&self) -> bool {
+        self.queued && self.failed.is_none()
+    }
+
     /// Compares it with a new report. Returns whether the conversation shows
     /// it without this copy.
     pub fn settled(&mut self, chat: &DeviceChat) -> bool {
         let Some(receipts) = &chat.receipts else {
-            return self.placed(chat);
+            // Someone may have said the same before, and a reply that waits
+            // goes out once more under its own ID.
+            return !self.queued && self.placed(chat);
         };
         let receipt = receipts.iter().find(|receipt| receipt.id == self.id);
         let state = receipt.map(|receipt| receipt.state);
         self.acknowledged = state == Some(DeviceReplyState::Queued);
         if state.is_some() {
             self.problem = None;
+            self.queued = false;
+            self.failed = None;
         }
         // The report that says so has the message in it.
         state == Some(DeviceReplyState::Delivered)
@@ -172,7 +194,7 @@ impl Drafts {
             }
         }
         anyhow::ensure!(
-            saved.drafts.len() <= DRAFT_LIMIT && outgoing.len() <= DRAFT_LIMIT,
+            saved.drafts.len() <= DRAFT_LIMIT && outgoing.len() <= OUTGOING,
             "Send or clear a saved draft to make space."
         );
         saved.outgoing = outgoing.to_owned();
@@ -209,7 +231,7 @@ impl Drafts {
         let outgoing = self
             .outgoing
             .into_iter()
-            .take(DRAFT_LIMIT)
+            .take(OUTGOING)
             .filter(|reply| {
                 known(&reply.host, &reply.task)
                     && !reply.draft.text.trim().is_empty()
@@ -299,6 +321,7 @@ mod tests {
         } = saved.restore(&devices());
         assert_eq!(drafts.len(), 2);
         assert!(dismissed.is_empty() && outgoing[0].at.is_none());
+        assert!(!outgoing[0].queued && outgoing[0].session.is_none());
         assert!(bind_legacy(
             &mut drafts,
             &mut outgoing,
@@ -333,6 +356,9 @@ mod tests {
             task: "thread/two".into(),
             id: "f".repeat(24),
             at: Some(1_700_000_000_000),
+            session: Some("2".into()),
+            queued: true,
+            failed: Some("The message queue is full.".into()),
             draft: ChatDraft {
                 text: "界".repeat(4000),
                 ..draft
@@ -353,6 +379,9 @@ mod tests {
         assert_eq!(dismissed, hidden[..1]);
         assert_eq!(outgoing[0].draft, queued.draft);
         assert_eq!(outgoing[0].at, queued.at);
+        assert_eq!(outgoing[0].session, queued.session);
+        assert!(outgoing[0].queued && !outgoing[0].waits());
+        assert_eq!(outgoing[0].failed, queued.failed);
         assert!(outgoing[0].problem.is_none());
         assert!(
             outgoing[0]
@@ -410,6 +439,33 @@ mod tests {
         sent.acknowledged = true;
         assert!(!sent.settled(&report(json!({"receipts": []}))));
         assert!(!sent.acknowledged);
+    }
+
+    #[test]
+    fn a_reply_that_waits_here_goes_once_its_computer_has_it() {
+        let id = "a".repeat(24);
+        let mut waits = OutgoingReply {
+            id: id.clone(),
+            queued: true,
+            draft: ChatDraft {
+                text: "Go on".into(),
+                quote: None,
+            },
+            ..OutgoingReply::default()
+        };
+        // Someone said the same before.
+        let said = json!([{"kind": "you", "text": "Go on", "cursor": "1"}]);
+        assert!(!waits.settled(&report(json!({"activity": said}))));
+        assert!(!waits.settled(&report(json!({"activity": said, "receipts": []}))));
+        assert!(waits.waits());
+        // The answer to the first try got lost on its way here.
+        let receipt = |state: &str| report(json!({"receipts": [{"id": id, "state": state}]}));
+        waits.failed = Some("Delivery could not be confirmed.".into());
+        assert!(!waits.waits());
+        assert!(!waits.settled(&receipt("queued")));
+        assert!(!waits.queued && waits.acknowledged && waits.failed.is_none());
+        waits.queued = true;
+        assert!(waits.settled(&receipt("delivered")));
     }
 
     #[test]

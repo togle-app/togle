@@ -188,7 +188,7 @@ impl Attachment {
             togle_native_reach::PictureFormat::Jpeg
         };
         let mut bytes = self.bytes()?;
-        super::picture::decode(togle_native_reach::DevicePicture {
+        super::picture::whole(&togle_native_reach::DevicePicture {
             format,
             bytes: std::mem::take(&mut *bytes),
         })

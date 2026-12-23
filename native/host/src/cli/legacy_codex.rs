@@ -1,7 +1,8 @@
 //! Convert an explicit, identity-checked Codex checkpoint into one PTY
 //! journal. The original checkpoint and imported archive stay read-only.
 use super::{
-    Archive, Delivery, Journal, Process, Provider, ResumeRecord, Session, history, profile::Binding,
+    Archive, Delivery, Journal, Process, Provider, Ready, ResumeRecord, Session, history,
+    profile::Binding,
 };
 use crate::codex::{images, terminal::Verified};
 use anyhow::{Context, Result, ensure};
@@ -84,12 +85,9 @@ impl SavedCodex {
         );
         let header = header(&original, &thread, &folder)?;
         let source = ResumeRecord {
-            thread,
-            folder,
-            binding,
             rollout: Some(rollout),
             original_header: Some(header.digest),
-            found: false,
+            ..ResumeRecord::new(thread, folder, binding)
         };
         let (messages, imported_images) = if saved.imported.is_some() {
             let archive = history::base_archive(root, id)?;
@@ -170,7 +168,7 @@ impl SavedCodex {
             !has_continued_codex(root, id)?,
             "This conversation is already open"
         );
-        let result = Journal::resume_record(root, id, self.archive, check)?;
+        let result = Ready::check(root, id, self.archive, check)?.start(root)?;
         for mut file in self.staged {
             file.disable_cleanup(true);
         }

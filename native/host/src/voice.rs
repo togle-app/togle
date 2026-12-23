@@ -1,9 +1,21 @@
 mod capture;
+mod commands;
+mod dictation;
+#[expect(dead_code, reason = "calls use the rest")]
+mod input;
+mod keep;
 mod playback;
+#[cfg(feature = "geni-api")]
+mod recordings;
+#[expect(dead_code, reason = "calls use the rest")]
+mod sound;
+#[expect(dead_code, reason = "calls use the rest")]
+pub mod speech;
 mod store;
 
 use crate::realtime_captions::{self as realtime, capture_stopped, stop_capture};
 use anyhow::{Context, Result, ensure};
+pub use dictation::Editor;
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -11,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use store::{Key, Scope};
+use togle_session::voice::DictationPhase;
 use togle_session::{MeetingAudio, MeetingClip};
 
 const MAX_CLIPS: u64 = 24;
@@ -29,14 +42,6 @@ struct Transcription {
     clip: u64,
     key: Key,
     result: Receiver<Result<String>>,
-}
-
-struct Dictation {
-    owner: u64,
-    session: u64,
-    control: Arc<AtomicU64>,
-    upload: Arc<AtomicBool>,
-    result: Receiver<Result<Option<String>>>,
 }
 
 struct Playback {
@@ -59,16 +64,22 @@ pub struct Voice {
     root: PathBuf,
     recording: Option<Recording>,
     transcription: Option<Transcription>,
-    dictation: Option<Dictation>,
+    dictation: Option<dictation::Dictation>,
     live: Option<LiveCaptions>,
     playback: Option<Playback>,
     notice: Option<(u64, String)>,
     key: Option<Key>,
+    keep: keep::Keep,
+    speech: speech::Speech,
+    inputs: Arc<dyn input::Inputs>,
 }
 
 impl Voice {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            keep: keep::Keep::new(root.clone()),
+            speech: speech::Speech::new(speech::home()),
+            inputs: Arc::new(input::Devices),
             root,
             recording: None,
             transcription: None,
@@ -92,13 +103,6 @@ impl Voice {
                 self.notice = Some((playback.meeting, error.to_string()));
             }
             self.playback = None;
-        }
-        if let Some(recording) = &self.dictation
-            && capture_stopped(recording.control.load(Ordering::Acquire))
-            && !recording.upload.load(Ordering::Acquire)
-            && finished(&recording.result).is_some()
-        {
-            self.dictation = None;
         }
         if let Some(recording) = &self.recording
             && let Some(result) = finished(&recording.result)
@@ -165,9 +169,15 @@ impl Voice {
         self.tick();
         self.recording.is_some()
             || self.transcription.is_some()
-            || self.dictation.is_some()
+            || self.dictating()
             || self.live.is_some()
             || self.playback.is_some()
+    }
+
+    fn dictating(&self) -> bool {
+        self.dictation
+            .as_ref()
+            .is_some_and(|running| running.active())
     }
 
     pub fn disconnect(&mut self, client: u64) {
@@ -180,27 +190,19 @@ impl Voice {
     }
 
     /// Ends every recording and dictation that this window started.
-    pub fn release(&self, client: u64) {
+    pub fn release(&mut self, client: u64) {
         if let Some(recording) = &self.recording
             && recording.owner == client
         {
             stop_capture(&recording.control);
         }
-        if let Some(recording) = &self.dictation
-            && recording.owner == client
-        {
-            recording.upload.store(false, Ordering::Release);
-            stop_capture(&recording.control);
-        }
+        self.dictation.take_if(|running| running.owner == client);
     }
 
     pub fn start(&mut self, client: u64, meeting: u64, live: bool) -> Result<()> {
         self.tick();
         ensure!(
-            self.recording.is_none()
-                && self.dictation.is_none()
-                && self.live.is_none()
-                && self.playback.is_none(),
+            self.recording.is_none() && self.live.is_none() && self.playback.is_none(),
             "Finish recording or playback first"
         );
         let key = self.key(true)?;
@@ -281,88 +283,39 @@ impl Voice {
         Ok(())
     }
 
+    /// Windows from before the voice bar dictate into one Chat with these.
     pub fn start_dictation(&mut self, client: u64, session: u64) -> Result<()> {
-        self.tick();
-        ensure!(
-            self.recording.is_none() && self.dictation.is_none() && self.playback.is_none(),
-            "Finish recording or playback first"
-        );
-        let credential = crate::geni::api::load(&self.root)?
-            .context("Connect an AI model in Settings to use dictation")?;
-        let directory = tempfile::Builder::new()
-            .prefix("dictation-")
-            .tempdir_in(&self.root)?;
-        let control = Arc::new(AtomicU64::new(0));
-        let upload = Arc::new(AtomicBool::new(false));
-        let capture_control = control.clone();
-        let capture_upload = upload.clone();
-        let (tx, result) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("togle-dictation".into())
-            .spawn(move || {
-                let result = (|| -> Result<Option<String>> {
-                    let key = Key::temporary()?;
-                    let scope = Scope {
-                        meeting: 0,
-                        clip: session,
-                        rate: 0,
-                    };
-                    let path = directory.path().join("audio.sealed");
-                    let files = capture::Files {
-                        clips: [(path.clone(), scope)].into(),
-                        active: None,
-                    };
-                    capture::record(files, key.clone(), capture_control, 45, None)?;
-                    if !capture_upload.load(Ordering::Acquire) || !path.is_file() {
-                        return Ok(None);
-                    }
-                    let audio = wav(&path, scope, &key)?;
-                    if audio.len() == 44 {
-                        return Ok(None);
-                    }
-                    let text = crate::geni::api::transcribe(credential, audio)?;
-                    Ok(Some(text))
-                })();
-                let _ = tx.send(result);
-            })?;
-        self.dictation = Some(Dictation {
-            owner: client,
-            session,
-            control,
-            upload,
-            result,
-        });
+        self.dictate(client, session, false, false)?;
         Ok(())
     }
 
     pub fn finish_dictation(&mut self, client: u64, session: u64, upload: bool) -> Result<()> {
-        let recording = self
+        let running = self
             .dictation
             .as_ref()
-            .filter(|recording| recording.owner == client && recording.session == session)
+            .filter(|running| running.owner == client && running.id == session)
             .context("This window has no matching dictation")?;
-        if capture_stopped(recording.control.load(Ordering::Acquire)) {
-            return Ok(());
+        if upload {
+            running.finish();
+        } else {
+            self.dictation = None;
         }
-        recording.upload.store(upload, Ordering::Release);
-        stop_capture(&recording.control);
         Ok(())
     }
 
     pub fn dictation(&mut self, client: u64, session: u64) -> Result<(bool, Option<String>)> {
-        let Some(recording) = self
-            .dictation
-            .as_ref()
-            .filter(|recording| recording.owner == client && recording.session == session)
-        else {
-            return Ok((false, None));
-        };
-        if let Some(result) = finished(&recording.result) {
-            self.dictation = None;
-            Ok((false, result?))
-        } else {
-            Ok((true, None))
+        let status = self.dictation_status(client, session);
+        if status.phase.active() {
+            return Ok((true, None));
         }
+        if status.phase != DictationPhase::Gone {
+            self.dictation = None;
+        }
+        ensure!(
+            status.phase != DictationPhase::Failed,
+            status.problem.unwrap_or_default()
+        );
+        Ok((false, status.text))
     }
 
     pub fn pause(&self, client: u64, meeting: u64, paused: bool) -> Result<()> {
@@ -386,7 +339,7 @@ impl Voice {
     pub fn play(&mut self, client: u64, meeting: u64, clip: u64) -> Result<()> {
         self.tick();
         ensure!(
-            self.recording.is_none() && self.dictation.is_none() && self.playback.is_none(),
+            self.recording.is_none() && !self.dictating() && self.playback.is_none(),
             "Finish recording or playback first"
         );
         ensure!((1..=MAX_CLIPS).contains(&clip), "Unknown recording");
@@ -488,7 +441,13 @@ impl Voice {
             .spawn(move || {
                 let _ = tx.send(
                     wav(&path, scope, &worker_key)
-                        .and_then(|wav| crate::geni::api::transcribe(credential, wav)),
+                        .and_then(|wav| {
+                            crate::geni::api::transcribe(credential, wav, Default::default())
+                        })
+                        .and_then(|text| {
+                            ensure!(!text.is_empty(), "No speech was transcribed");
+                            Ok(text)
+                        }),
                 );
             })?;
         self.transcription = Some(Transcription {
@@ -636,7 +595,13 @@ fn open_transcript(directory: &Path, clip: u64) -> Result<Option<(File, bool)>> 
 fn wav(path: &Path, scope: Scope, key: &Key) -> Result<Vec<u8>> {
     let mut wave = vec![0; 44];
     let (rate, bytes) = store::scan(File::open(path)?, scope, Some((key, &mut wave)))?;
-    let size = u32::try_from(bytes)?;
+    wave[..44].copy_from_slice(&wave_header(rate, u32::try_from(bytes)?));
+    Ok(wave)
+}
+
+/// The start of a wave file with 16-bit mono sound.
+fn wave_header(rate: u32, size: u32) -> [u8; 44] {
+    let mut wave = [0; 44];
     wave[..4].copy_from_slice(b"RIFF");
     wave[4..8].copy_from_slice(&(36 + size).to_le_bytes());
     wave[8..16].copy_from_slice(b"WAVEfmt ");
@@ -649,7 +614,7 @@ fn wav(path: &Path, scope: Scope, key: &Key) -> Result<Vec<u8>> {
     wave[34..36].copy_from_slice(&16_u16.to_le_bytes());
     wave[36..40].copy_from_slice(b"data");
     wave[40..44].copy_from_slice(&size.to_le_bytes());
-    Ok(wave)
+    wave
 }
 
 #[cfg(test)]
@@ -689,33 +654,34 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_dictation_cannot_upload_and_keeps_the_microphone_until_drained() -> Result<()> {
+    fn an_older_window_dictates_into_its_chat() -> Result<()> {
+        use togle_session::voice::{SpeechPlace, VoiceSettings};
         let directory = tempfile::tempdir()?;
         let mut voice = Voice::new(directory.path().into());
-        let (finished, result) = mpsc::sync_channel(1);
-        let control = Arc::new(AtomicU64::new(0));
-        let upload = Arc::new(AtomicBool::new(false));
-        voice.dictation = Some(Dictation {
-            owner: 2,
-            session: 7,
-            control: control.clone(),
-            upload: upload.clone(),
-            result,
-        });
+        voice.inputs = Arc::new(input::fixture::Tape::says(vec![0.0; 16_000]));
+        voice.keep.save(VoiceSettings {
+            place: SpeechPlace::Online,
+            ..VoiceSettings::default()
+        })?;
+        voice.start_dictation(2, 7)?;
         assert!(voice.finish_dictation(3, 7, true).is_err());
         assert!(voice.finish_dictation(2, 8, true).is_err());
-        voice.finish_dictation(2, 7, false)?;
+        assert!(voice.dictation(2, 7)?.0);
         voice.finish_dictation(2, 7, true)?;
-        assert!(capture_stopped(control.load(Ordering::Acquire)));
-        assert!(!upload.load(Ordering::Acquire));
-
-        voice.disconnect(2);
-        assert!(voice.busy());
-        assert_eq!(
-            voice.start_dictation(3, 7).unwrap_err().to_string(),
-            "Finish recording or playback first"
-        );
-        finished.send(Ok(None))?;
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let text = loop {
+            let (busy, text) = voice.dictation(2, 7)?;
+            if !busy {
+                break text;
+            }
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        // Silence never reaches a recognizer.
+        assert_eq!(text, None);
+        assert!(!voice.busy());
+        voice.start_dictation(2, 7)?;
+        voice.finish_dictation(2, 7, false)?;
         assert!(!voice.busy());
         Ok(())
     }

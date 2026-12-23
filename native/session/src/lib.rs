@@ -6,8 +6,8 @@ mod cell;
 mod chat;
 pub use cell::{CellStyle, ColorSource};
 pub use chat::{
-    ChatDelivery, ChatMeta, ChatSteps, CliContinuation, PAIRED_MESSAGE_UNITS, PAIRED_REPLY_UNITS,
-    keep_older, paired_text,
+    ChatDelivery, ChatMeta, ChatSteps, CliContinuation, CliTakeover, PAIRED_MESSAGE_UNITS,
+    PAIRED_REPLY_UNITS, keep_older, paired_text,
 };
 pub mod assistant;
 pub mod calls;
@@ -15,24 +15,40 @@ pub mod checks;
 pub mod credentials;
 mod display_names;
 pub use display_names::DisplayNames;
+pub mod geni_connections;
 pub mod geni_history;
+pub mod geni_manage;
+pub mod geni_work;
 pub mod geni_workspace;
 pub mod goals;
 pub mod memory;
 pub mod models;
+pub mod planner;
 pub mod schedules;
 pub mod server_setup;
 pub mod service_agents;
 pub mod skills;
 pub mod task_launch;
+pub mod voice;
 use goals::{GoalCommand, GoalResult};
 use skills::{SkillCommand, SkillResult, SkillRevision};
 mod activity;
 pub use activity::{GeniActivity, UpcomingJobs};
+mod agent_programs;
+pub use agent_programs::{
+    AgentDirectory, AgentProgram, ListedAgent, ProgramExit, TASK_WORDS, TerminalAgent,
+    agent_problem, agent_program_id,
+};
+mod agent_start;
+pub use agent_start::{AgentStart, AgentStarted, TITLE_LENGTH, WindowRequest};
 mod groups;
 pub use groups::{
     AgentGroup, AgentGroups, GroupAccess, GroupChange, SharedAgentGroup, SharedGroupChange,
     SharedGroupKind, SortedTask, SubjectFold, Subjects, project_folder,
+};
+mod packed;
+pub use packed::{
+    LARGE_TERMINAL_CELLS, PackedFrame, ScreenView, TERMINAL_SIDE, TerminalLink, TerminalMarks,
 };
 mod inbox;
 pub use inbox::{
@@ -42,6 +58,8 @@ pub use inbox::{
 pub mod group_reports;
 mod project;
 mod queue;
+mod requests;
+pub use requests::{RequestDetails, connector_title};
 pub mod quote;
 pub use queue::{PairedQueue, QueueState, Taken, TerminalNeed, TurnControl, confirms_delivery};
 pub use quote::Quote;
@@ -58,7 +76,7 @@ pub const INPUT_BYTES: usize = 4 * 1024;
 pub const TERMINAL_CELLS: u32 = 4_800;
 /// One master agent and up to five ordinary project terminals.
 pub const MAX_TERMINAL_PANES: usize = 6;
-const MAX_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request<T = Action> {
@@ -219,6 +237,20 @@ pub enum Action {
         text: String,
         image: Option<PathBuf>,
     },
+    /// Opens an agent, leaves its first words and links its task.
+    StartAgentTask {
+        start: Box<AgentStart>,
+    },
+    /// Asks the open window for something, or whether it has looked yet.
+    /// `program` limits this to a window of that same build.
+    AskWindow {
+        request: Option<WindowRequest>,
+        program: Option<PathBuf>,
+    },
+    /// The open window looks for a request.
+    TakeWindowRequest {
+        program: PathBuf,
+    },
     SaveTask {
         id: Option<u64>,
         version: Option<u64>,
@@ -297,6 +329,14 @@ pub enum Action {
         text: String,
         follow_ups: Vec<String>,
     },
+    /// Saved calls: what was said, notes, and the agents that work with them.
+    Calls {
+        command: calls::CallCommand,
+    },
+    /// Meetings, their calendars, sources and recordings.
+    Planner {
+        command: planner::PlannerCommand,
+    },
     MeetingSources,
     SetMeetingSources {
         id: u64,
@@ -367,6 +407,12 @@ pub enum Action {
         folder: PathBuf,
         prompt: geni_workspace::Prompt,
     },
+    /// Progress, reviews and pages about agent work.
+    GeniWork {
+        context: String,
+        folder: PathBuf,
+        request: geni_work::Request,
+    },
     GeniChecks {
         context: String,
         folder: Option<PathBuf>,
@@ -382,6 +428,12 @@ pub enum Action {
         at: SkillRevision,
         messages: Vec<GeniChatMessage>,
         context: String,
+    },
+    GeniConnections {
+        command: geni_connections::Command,
+    },
+    GeniManage {
+        command: geni_manage::Command,
     },
     UseGeniProfile {
         profile: String,
@@ -445,6 +497,28 @@ pub enum Action {
     },
     AgentUsage,
     LocalSetup,
+    /// What a new session can start besides the agents with a Chat.
+    AgentDirectory,
+    /// Adds an agent by the command that starts it, or changes its command.
+    SaveAgentProgram {
+        id: Option<String>,
+        name: String,
+        command: String,
+    },
+    /// Puts an agent on Togle's lists or takes it off.
+    ListAgent {
+        agent: ListedAgent,
+        listed: bool,
+    },
+    StartAgentProgram {
+        id: String,
+        folder: PathBuf,
+        task: String,
+    },
+    /// Types a task that still waits above the terminal, without Enter.
+    TypeAgentTask {
+        session: u64,
+    },
     InstallAgent {
         provider: Provider,
     },
@@ -487,6 +561,11 @@ pub enum Action {
         session: u64,
     },
     ResumeCodex {
+        session: u64,
+    },
+    /// Someone has this conversation open in a terminal. That program ends,
+    /// and the conversation goes on here.
+    TakeOver {
         session: u64,
     },
     CodexChat {
@@ -535,6 +614,8 @@ pub enum Action {
     Dictation {
         session: u64,
     },
+    /// Speech and dictation of this computer. Never sent to a paired device.
+    Voice(voice::VoiceCommand),
     AddCodexImage {
         session: u64,
         source: PathBuf,
@@ -563,6 +644,9 @@ pub enum Action {
         session: u64,
         request: u64,
         allow: bool,
+        /// The agent stops asking for what the request offers.
+        #[serde(default)]
+        always: bool,
     },
     CodexInterrupt {
         session: u64,
@@ -589,6 +673,9 @@ pub enum Action {
         revision: Option<u64>,
         #[serde(default)]
         history_rows: u32,
+        /// The viewer reads a packed picture, so the screen can be large.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        packed: bool,
     },
     Acquire {
         session: u64,
@@ -622,6 +709,10 @@ pub enum Action {
     Stop {
         session: u64,
     },
+    /// Offered with `Session::commands_running`.
+    EndCommands {
+        session: u64,
+    },
     Shutdown,
 }
 
@@ -652,6 +743,9 @@ pub struct Session {
     /// The provider running in this pane. Its input and output use the same PTY as Terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<AgentProfile>,
+    /// Another agent, which has no Chat. This pane shows its own screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<AgentProgram>,
     #[serde(default)]
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -662,6 +756,9 @@ pub struct Session {
     pub waiting: u16,
     #[serde(default)]
     pub working: bool,
+    /// Someone stopped the agent, and a command it started goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands_running: bool,
     /// Only on a local list snapshot, for a completed, unseen CLI turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_turn: Option<u64>,
@@ -699,10 +796,19 @@ impl Session {
         matches!(self.outside, Some(Outside::Terminal | Outside::Window))
     }
 
+    /// Claude Code in a terminal can end there and go on in Togle.
+    pub fn can_move_here(&self) -> bool {
+        let claude = |cli: &AgentProfile| cli.provider == Provider::Claude;
+        self.outside == Some(Outside::Terminal) && self.cli.as_ref().is_some_and(claude)
+    }
+
     /// Only the root of an interactive agent session belongs in Agents.
     /// Saved conversations keep their original root identity after exit.
     pub fn agent_item(&self) -> bool {
-        self.parent.is_none() && self.background_job.is_none() && !self.sign_in && self.has_chat()
+        self.parent.is_none()
+            && self.background_job.is_none()
+            && !self.sign_in
+            && (self.has_chat() || self.program.is_some())
     }
 
     /// Project terminals are leaves. Folder names, titles and profile names
@@ -717,6 +823,7 @@ impl Session {
             && !self.sign_in
             && self.background_job.is_none()
             && !self.has_chat()
+            && self.program.is_none()
     }
 
     pub fn has_chat(&self) -> bool {
@@ -872,6 +979,19 @@ pub enum DeviceAgentRequest {
     Start {
         provider: Provider,
         profile: String,
+        /// Inside the shared folder, with "/" between the names. Empty is the
+        /// shared folder itself. Only for a host that lists its folders.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        folder: String,
+    },
+    /// The folders directly inside a shared one.
+    Folders {
+        folder: String,
+        offset: usize,
+    },
+    CreateFolder {
+        parent: String,
+        name: String,
     },
     SignIn {
         profile: String,
@@ -886,7 +1006,10 @@ pub enum DeviceAgentRequest {
 
 impl DeviceAgentRequest {
     pub fn mutates(&self) -> bool {
-        !matches!(self, Self::Inventory | Self::SignInStatus { .. })
+        !matches!(
+            self,
+            Self::Inventory | Self::SignInStatus { .. } | Self::Folders { .. }
+        )
     }
 }
 
@@ -904,9 +1027,22 @@ pub struct PairedMessage {
 pub struct DeviceAgentSetup {
     #[serde(default, skip_serializing_if = "is_false")]
     pub create_tasks: bool,
+    /// It lists the folders inside the shared one and starts agents in them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub browse_folders: bool,
     pub folder: String,
     pub agents: Vec<DeviceAgent>,
     pub profiles: Vec<AgentProfile>,
+}
+
+/// A page of the folders directly inside a shared one. Paths begin there, so
+/// a device never learns where the folder is on the disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFolders {
+    pub path: String,
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -927,6 +1063,8 @@ pub enum DeviceAgentResult {
     Setup(DeviceAgentSetup),
     Arranged,
     Started(String),
+    Folders(SharedFolders),
+    FolderCreated(String),
     SignIn(DeviceSignIn),
     Unavailable,
     Error(String),
@@ -1181,6 +1319,29 @@ pub struct Meeting {
     pub geni_context: Option<String>,
     #[serde(default)]
     pub geni_context_start: usize,
+    /// The part of `geni_history` from here on was asked after the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geni_after: Option<usize>,
+    /// How long it takes. Records from before lengths existed have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guests: Vec<String>,
+    /// Off its calendar. What was prepared for it is kept.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancelled: bool,
+    /// The event of a Google or Outlook calendar that this computer is signed in to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<planner::direct::DirectLink>,
+    /// Tasks that the person linked to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<u64>,
+    /// A source says something else than when the brief was written.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub brief_outdated: bool,
+    /// Lists leave the private texts out and say here which of them exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<planner::Holds>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1338,6 +1499,9 @@ pub struct GeniConnection {
     pub profile: Option<String>,
     #[serde(default)]
     pub context: Option<String>,
+    /// What a person should know about Geni's saved files, such as a key store that takes no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<String>,
 }
 
 impl GeniConnection {
@@ -1375,6 +1539,10 @@ pub enum DeviceGeniRequest {
         previous: Option<String>,
         prompt: geni_workspace::Prompt,
     },
+    Work {
+        scope: DeviceGeniScope,
+        request: geni_work::Request,
+    },
     Checks {
         scope: DeviceGeniScope,
         grant: String,
@@ -1399,6 +1567,11 @@ pub enum DeviceGeniRequest {
     Skills {
         scope: DeviceGeniScope,
         command: SkillCommand,
+    },
+    /// The workspace that this phone uses, and how Geni works in it.
+    Manage {
+        scope: DeviceGeniScope,
+        command: geni_manage::Command,
     },
     AskSkill {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1441,6 +1614,9 @@ pub enum DeviceGeniResult {
     Workspace {
         data: geni_workspace::Answer,
     },
+    Work {
+        data: geni_work::Response,
+    },
     Checks {
         data: checks::CheckView,
     },
@@ -1459,6 +1635,9 @@ pub enum DeviceGeniResult {
     NoConnection,
     Skills {
         data: SkillResult,
+    },
+    Manage {
+        data: Box<geni_manage::View>,
     },
     Goal {
         data: GoalResult,
@@ -1483,8 +1662,14 @@ pub enum DeviceGeniResult {
         scheduling: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         choose_schedule_host: bool,
+        /// This host answers `Manage`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        manage: bool,
         #[serde(default)]
         model: Option<String>,
+        /// Answers about agent work, with reviews and pages.
+        #[serde(default, skip_serializing_if = "is_false")]
+        work: bool,
     },
     Activity {
         report: GeniActivity,
@@ -1497,6 +1682,8 @@ pub enum DeviceGeniResult {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         receipt: Option<geni_history::Receipt>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work: Option<Box<geni_work::Outcome>>,
     },
     Canceled,
     Unavailable,
@@ -1526,6 +1713,8 @@ pub enum GeniScreen {
 pub struct GeniResponse {
     pub text: String,
     pub screen: Option<GeniScreen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Box<geni_work::Outcome>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1566,6 +1755,9 @@ pub struct Chat {
 pub struct Yolo {
     pub enabled: bool,
     pub version: u64,
+    /// Someone can switch it for this session.
+    #[serde(default)]
+    pub available: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1702,6 +1894,8 @@ pub enum Prompt {
         folder: String,
         approve: bool,
         deny: bool,
+        #[serde(default)]
+        details: RequestDetails,
     },
 }
 
@@ -1712,6 +1906,9 @@ pub struct Question {
     pub options: Vec<String>,
     pub free: bool,
     pub secret: bool,
+    /// The text is a plan that the agent wrote.
+    #[serde(default)]
+    pub plan: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1749,6 +1946,9 @@ pub struct Screen {
     pub frame: Option<Frame>,
     pub exit_code: Option<u32>,
     pub history_rows: u32,
+    /// Comes with each new picture. An earlier host sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<ScreenView>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1794,7 +1994,9 @@ pub enum Reply {
     },
     SharedChat(Vec<SharedMessage>),
     PairedTerminal(PairedTerminalView),
-    PairedChat(PairedChat),
+    PairedTerminalFiles(Vec<String>),
+    CommandsEnded(usize),
+    PairedChat(Box<PairedChat>),
     PairedChatPage(PairedChatPage),
     DeviceChatTicket {
         ticket: u64,
@@ -1852,23 +2054,51 @@ pub enum Reply {
         geni_checks: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         geni_workspace: bool,
+        /// How much of Geni's setup this host knows: 1 has several AI connections, 2 also named workspaces, pausing
+        /// and a reserve of one's own.
+        #[serde(default)]
+        geni_setup: u8,
+        #[serde(default, skip_serializing_if = "is_false")]
+        geni_work: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         chat_quotes: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        agent_directory: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        agent_start: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        saved_calls: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        meeting_planner: bool,
+        /// The host hears speech: it was built with audio support.
+        #[serde(default, skip_serializing_if = "is_false")]
+        voice: bool,
+        /// Moves a conversation here from a terminal.
+        #[serde(default, skip_serializing_if = "is_false")]
+        take_over: bool,
     },
     HostUpdateReview {
         host: [u8; 16],
         blockers: Vec<UpdateBlocker>,
     },
     MeetingAudio(MeetingAudio),
+    Voice(Box<voice::VoiceReply>),
     Dictation {
         busy: bool,
         text: Option<String>,
     },
     Started(Session),
+    AgentStarted(Box<AgentStarted>),
+    WindowAsked {
+        open: bool,
+        waits: bool,
+    },
+    WindowRequest(Option<WindowRequest>),
     Sessions(Vec<Session>),
     AgentGroups(AgentGroups),
     AgentUsage(AgentUsage),
     LocalSetup(LocalSetup),
+    AgentDirectory(AgentDirectory),
     Profile(AgentProfile),
     Tasks(Vec<Task>),
     TaskSuggestions(Vec<TaskSuggestion>),
@@ -1887,6 +2117,8 @@ pub enum Reply {
     Meetings(Vec<Meeting>),
     Meeting(Meeting),
     MeetingSources(Vec<MeetingSource>),
+    Calls(calls::CallResult),
+    Planner(planner::PlannerResult),
     ScheduledJob(ScheduledJob),
     JobRun(JobRun),
     ServiceConnected {
@@ -1895,10 +2127,13 @@ pub enum Reply {
     },
     Attention(Vec<Attention>),
     GeniConnection(GeniConnection),
+    GeniConnections(geni_connections::View),
+    GeniManage(Box<geni_manage::View>),
     GeniSkills(SkillResult),
     GeniGoal(GoalResult),
     GeniChecks(checks::CheckView),
     GeniWorkspace(geni_workspace::Answer),
+    GeniWork(geni_work::Response),
     GeniHistory(geni_history::View),
     GeniSaved {
         answer: GeniResponse,
@@ -2103,12 +2338,19 @@ pub struct SharedSession {
     /// Its agent runs in a window that Togle did not open.
     #[serde(default, skip_serializing_if = "is_false")]
     pub elsewhere: bool,
+    /// Togle runs its agent on that device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mine: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PairedTerminalRequest {
-    Read,
+    Read {
+        /// The columns and rows of this window, when they changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<(u16, u16)>,
+    },
     Input {
         text: String,
     },
@@ -2118,6 +2360,10 @@ pub enum PairedTerminalRequest {
     ChangePane {
         token: String,
         close: Option<String>,
+    },
+    /// Copies files to the other device. The answer has their paths there.
+    Files {
+        paths: Vec<PathBuf>,
     },
     Close,
 }
@@ -2138,6 +2384,9 @@ pub struct PairedTerminalView {
     pub input_notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_pane: Option<String>,
+    /// The other device takes files for its programs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2145,7 +2394,12 @@ pub struct PairedTerminalScreen {
     pub cols: u16,
     pub rows: u16,
     pub history: u32,
+    /// How many rows scrolled out above the live screen.
+    #[serde(default)]
+    pub scrolled: u64,
     pub ansi: String,
+    #[serde(flatten)]
+    pub marks: TerminalMarks,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2215,6 +2469,10 @@ pub enum PairedChatAction {
     Continue {
         offer: CliContinuation,
     },
+    /// Ends the agent in its terminal over there and goes on in Togle.
+    TakeOver {
+        takeover: CliTakeover,
+    },
     Send {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2263,6 +2521,11 @@ pub struct PairedChat {
     pub state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<CliContinuation>,
+    /// Its agent runs it without a window. Togle can open its screen.
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<CliTakeover>,
     #[serde(default)]
     pub working: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2372,6 +2635,19 @@ pub enum PairedChatPrompt {
         command: String,
         folder: String,
         approval: SecretText,
+        #[serde(default)]
+        danger: Option<String>,
+        /// The tool of a connected app. The command then holds what it gets.
+        #[serde(default)]
+        connector: Option<String>,
+    },
+    /// The agent wants to change files.
+    Edit {
+        files: Vec<String>,
+        folder: String,
+        approval: SecretText,
+        #[serde(default)]
+        danger: Option<String>,
     },
 }
 

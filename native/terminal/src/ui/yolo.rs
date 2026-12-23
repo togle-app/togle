@@ -12,18 +12,19 @@ pub const STOPPED_PERMISSIONS: &str = "Continue this session in Togle before cha
 pub const PHONE_PERMISSIONS: &str = "On your managing computer, open Devices in Settings. Allow Terminal and session YOLO for this phone and project.";
 
 #[derive(Clone, Copy)]
-pub struct YoloMode<K> {
+pub struct YoloMode<'a, K> {
     pub enabled: bool,
-    pub control: Result<K, &'static str>,
+    /// What changes it, or why this device can't.
+    pub control: Result<K, &'a str>,
 }
 
-impl<K> YoloMode<K> {
+impl<'a, K> YoloMode<'a, K> {
     /// The words on its button.
     pub fn label(&self) -> &'static str {
         if self.enabled { "YOLO on" } else { "YOLO off" }
     }
 
-    pub fn unavailable(reason: &'static str) -> Self {
+    pub fn unavailable(reason: &'a str) -> Self {
         Self {
             enabled: false,
             control: Err(reason),
@@ -33,7 +34,8 @@ impl<K> YoloMode<K> {
 
 #[derive(Clone, Copy)]
 pub struct YoloControl<K> {
-    dialog: Option<Result<K, &'static str>>,
+    /// The version that someone looks at, or nothing when it can't change.
+    dialog: Option<Option<K>>,
 }
 
 impl<K> Default for YoloControl<K> {
@@ -54,7 +56,7 @@ impl<K: Copy + Eq> YoloControl<K> {
         &mut self,
         ui: &mut Ui,
         density: Density,
-        mode: YoloMode<K>,
+        mode: YoloMode<'_, K>,
         session: &str,
     ) -> Option<(K, bool)> {
         let touch = density == Density::Touch;
@@ -83,9 +85,10 @@ impl<K: Copy + Eq> YoloControl<K> {
         #[cfg(feature = "terminal-accessibility")]
         ui.ctx()
             .accesskit_node_builder(response.id, |n| n.set_description(hint));
+        let now = mode.control.ok();
         if self
             .dialog
-            .is_some_and(|seen| seen != mode.control || seen.is_ok() && mode.enabled)
+            .is_some_and(|seen| seen != now || seen.is_some() && mode.enabled)
         {
             self.dismiss();
         }
@@ -100,19 +103,19 @@ impl<K: Copy + Eq> YoloControl<K> {
                 self.dismiss();
                 return Some((key, false));
             }
-            self.dialog = Some(mode.control);
+            self.dialog = Some(now);
         }
         let seen = self.dialog?;
         let id = ui.make_persistent_id("session-yolo");
         let modal = dialog(ui.ctx(), id, density, |ui| {
-            review(ui, density, seen.err(), session)
+            review(ui, density, mode.control.err(), session)
         });
         let closed = modal.should_close();
         if closed || modal.inner.is_some() {
             self.dismiss();
             if !closed
                 && modal.inner == Some(true)
-                && let Ok(key) = seen
+                && let Some(key) = seen
             {
                 return Some((key, true));
             }
@@ -122,12 +125,7 @@ impl<K: Copy + Eq> YoloControl<K> {
 }
 
 /// What YOLO allows, or why it isn't available. Returns the answer.
-fn review(
-    ui: &mut Ui,
-    density: Density,
-    problem: Option<&'static str>,
-    session: &str,
-) -> Option<bool> {
+fn review(ui: &mut Ui, density: Density, problem: Option<&str>, session: &str) -> Option<bool> {
     if let Some(problem) = problem {
         Words::Heading.show(ui, density, "YOLO mode");
         Words::Note.show(ui, density, problem);

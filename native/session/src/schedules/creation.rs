@@ -25,6 +25,13 @@ pub struct Setup {
     pub workers: Vec<Worker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub managed: Vec<super::ScheduleRef>,
+    /// What Geni leaves of a plan on this computer, in percent.
+    #[serde(default = "usual_reserve")]
+    pub reserve: u16,
+}
+
+fn usual_reserve() -> u16 {
+    RESERVE
 }
 
 pub(super) fn token(key: &str, length: usize) -> bool {
@@ -83,7 +90,9 @@ impl Setup {
                     && plain(&worker.name, 256)
                     && worker.remaining.is_none_or(|percent| percent <= 100)
                     && (!worker.automatic
-                        || worker.remaining.is_some_and(|percent| percent > RESERVE))
+                        || worker
+                            .remaining
+                            .is_some_and(|percent| percent > self.reserve))
             })
     }
 }
@@ -152,6 +161,7 @@ mod tests {
     fn the_computer_must_still_offer_the_same_subscription_in_the_same_project() {
         let mut setup = Setup {
             managed: vec![],
+            reserve: RESERVE,
             grant: "b".repeat(32),
             folder: "Project".into(),
             timezone: "UTC".into(),

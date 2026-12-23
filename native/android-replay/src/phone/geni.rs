@@ -321,6 +321,8 @@ impl Panel {
                 choose_schedule_host,
                 ref assistant,
                 skills,
+                manage: _,
+                work: _,
             } => {
                 if self.skill_scope.as_ref() != Some(scope) {
                     self.draft.connection_changed();
@@ -408,7 +410,11 @@ impl Panel {
                     self.error = None;
                 }
             }
-            Reply::Answer { text, receipt } => {
+            Reply::Answer {
+                text,
+                receipt,
+                work: _,
+            } => {
                 if let Request::Answer { scope, ticket } = request
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.ticket.as_ref() == Some(&ticket)
@@ -617,6 +623,8 @@ impl Panel {
                     self.assistant.receive_memory(data, &mut self.skills);
                 }
             }
+            // These replies belong to the desktop review and account editors.
+            Reply::Work { .. } | Reply::Manage { .. } => {}
             Reply::Pending | Reply::AttentionRead { .. } => {}
         }
     }

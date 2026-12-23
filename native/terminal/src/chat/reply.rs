@@ -1,14 +1,15 @@
 //! What stands over the foot of a conversation: what the agent asks, what
 //! waits for it and the reply box.
-use super::{ChatPanel, DESKTOP, Pressed, Request, Reveal, images};
+use super::{Asked, ChatPanel, DESKTOP, Pressed, Request, Reveal, images, provider, requests};
 use eframe::egui::{Id, Ui};
 use togle_native_host::Client;
 use togle_native_terminal::ui::{
-    self as shared, Asks, MessageAction, MessageQueue, QueueAction, Reopen, ReplyBox,
+    self as shared, Asks, MessageAction, MessageQueue, QueueAction, Reopen, ReplyBox, TalkKey,
     TerminalQuestion, Turn, Waiting, chat_foot, foot_line,
     page::{SmallStyle, Words, small_button},
+    typing::{Takes, press_talk, takes, talk},
 };
-use togle_session::{Action, Chat, Delivery, PairedQueue, Provider, Session, TurnControl};
+use togle_session::{Action, Chat, Delivery, PairedQueue, Session, TurnControl};
 
 /// The most pictures that go with one message.
 const PICTURES: usize = 4;
@@ -26,10 +27,7 @@ pub(super) struct Dock<'a> {
 
 impl Dock<'_> {
     fn agent(&self) -> &'static str {
-        let session = self.original;
-        let cli = session.cli.as_ref().map(|cli| cli.provider);
-        let copy = session.imported.as_ref().map(|source| source.provider);
-        cli.or(copy).unwrap_or(Provider::Codex).label()
+        provider(self.original).label()
     }
 
     fn control(&mut self, control: TurnControl) {
@@ -44,25 +42,26 @@ impl Dock<'_> {
     }
 
     fn parts(&mut self, ui: &mut Ui, client: &mut Client, id: Id, reveal: Reveal) {
-        #[cfg(feature = "voice")]
-        if let Some(line) = self.panel.dictation_line() {
-            foot_line(ui, Words::Note, line);
-        }
         if let Some(notice) = &self.view.notice {
             foot_line(ui, Words::Note, notice);
         }
-        self.panel.requests.show(
-            ui,
-            self.original.id,
-            &self.view.pending,
+        let asked = Asked {
+            session: self.original.id,
+            agent: provider(self.original),
+            pending: &self.view.pending,
             reveal,
-            self.pressed,
-        );
+        };
+        self.panel.requests.show(ui, asked, self.pressed);
         // The line over the conversation offers it, and says what went wrong.
         let above = self.original.outside.is_some() && !self.task;
+        let reopen = if self.panel.opening.is_some() {
+            Reopen::Running
+        } else {
+            Reopen::Offered
+        };
         if self.view.can_resume
             && !above
-            && shared::continue_session(ui, DESKTOP, None, Reopen::Offered, None)
+            && shared::continue_session(ui, DESKTOP, None, reopen, None)
         {
             self.panel.resume(ui.ctx(), client, self.original);
         }
@@ -72,7 +71,8 @@ impl Dock<'_> {
         self.question(ui);
         let last = self.queue(ui);
         if self.writes {
-            if !self.view.disconnected && !self.view.queue.accepts {
+            let answers = requests::question(&self.view.pending).is_some();
+            if !self.view.disconnected && !self.view.queue.accepts && !answers {
                 foot_line(ui, Words::Note, PairedQueue::FULL);
             }
             self.reply(ui, id.with("reply"), last);
@@ -162,6 +162,10 @@ impl Dock<'_> {
     fn reply(&mut self, ui: &mut Ui, field: Id, last: Option<u64>) {
         let view = self.view;
         let connected = !view.disconnected;
+        // The agent waits for an answer. What someone sends now is one, in
+        // words only.
+        let question = requests::question(&view.pending).map(|(request, _)| request);
+        let answers = question.is_some();
         if let Some(quote) = self.pressed.quote.take() {
             self.panel.draft.quote = Some(quote);
             self.pressed.changed = true;
@@ -170,22 +174,33 @@ impl Dock<'_> {
         if std::mem::take(&mut self.panel.focus_reply) {
             ui.memory_mut(|memory| memory.request_focus(field));
         }
-        self.pressed.changed |= shared::reply_quote(ui, field, &mut self.panel.draft.quote);
+        if !answers {
+            self.pressed.changed |= shared::reply_quote(ui, field, &mut self.panel.draft.quote);
+        }
         let session = self.original.id;
         let images = &view.draft.images;
         let conflict = self.panel.draft.conflict;
+        let can_attach = !answers && !conflict && images.len() < PICTURES;
+        let kind = if can_attach {
+            Takes::Files
+        } else {
+            Takes::Words
+        };
+        takes(ui.ctx(), field, kind);
+        let voice = talk(ui.ctx());
         let reply = ReplyBox {
             agent: self.agent(),
-            can_attach: !conflict && images.len() < PICTURES,
-            attached: self.panel.draft.quote.is_none() && !images.is_empty(),
-            can_send: view.queue.accepts && !conflict && !images.iter().any(|image| image.copied),
-            waits: view.queue.holds,
+            can_attach,
+            attached: !answers && self.panel.draft.quote.is_none() && !images.is_empty(),
+            can_send: !conflict
+                && (answers || view.queue.accepts && !images.iter().any(|image| image.copied)),
+            waits: !answers && view.queue.holds,
             turn: (view.can_interrupt && view.asks.is_none()).then_some(Turn {
                 stopping: view.queue.stopping,
-                interrupts: true,
+                interrupts: !answers,
             }),
             task: self.task,
-            talk: cfg!(feature = "voice").then_some("F9"),
+            talk: voice.as_ref().map(TalkKey::from),
         };
         let (draft, pressed) = (&mut self.panel.draft.text, &mut *self.pressed);
         let output = ui.add_enabled_ui(connected, |ui| {
@@ -195,18 +210,22 @@ impl Dock<'_> {
         });
         let output = output.inner;
         self.pressed.changed |= output.changed;
-        self.pressed.files = dropped(ui, connected);
+        self.pressed.files = dropped(ui, connected && !answers);
         match output.action {
             Some(MessageAction::Attach) => self.pressed.files.extend(images::choose()),
             Some(MessageAction::Send) => {
-                self.pressed.request = Some(Request::Send { interrupt: false });
+                self.pressed.request = Some(match question {
+                    Some(request) => Request::Answer(request),
+                    None => Request::Send { interrupt: false },
+                });
             }
             Some(MessageAction::Interrupt) => {
                 self.pressed.request = Some(Request::Send { interrupt: true });
             }
             Some(MessageAction::Stop) => self.control(TurnControl::Stop),
+            Some(MessageAction::Talk) => press_talk(ui.ctx(), field),
             Some(MessageAction::Recall) => {
-                if let Some(message) = last {
+                if let Some(message) = last.filter(|_| !answers) {
                     self.edit(message);
                 }
             }
@@ -233,4 +252,142 @@ fn dropped(ui: &Ui, connected: bool) -> Vec<std::path::PathBuf> {
             .take(PICTURES)
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{session, working};
+    use super::*;
+    use eframe::egui::{self, accesskit};
+    use togle_session::{ChatRequest, Prompt, Question, Quote};
+
+    /// The reply box of a session that works.
+    struct Desk {
+        ctx: egui::Context,
+        panel: ChatPanel,
+        view: Chat,
+    }
+
+    struct Seen {
+        nodes: Vec<(accesskit::NodeId, String)>,
+        request: Option<Request>,
+    }
+
+    impl Seen {
+        fn has(&self, name: &str) -> bool {
+            self.nodes.iter().any(|(_, text)| text == name)
+        }
+    }
+
+    impl Desk {
+        fn new(prompt: Prompt) -> Self {
+            let ctx = egui::Context::default();
+            togle_native_terminal::theme::apply_desktop(&ctx);
+            ctx.enable_accesskit();
+            let mut desk = Self {
+                ctx,
+                panel: ChatPanel::default(),
+                view: working(vec![ChatRequest { id: 7, prompt }]),
+            };
+            desk.look();
+            desk
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Seen {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let (original, mut pressed) = (session(), Pressed::default());
+            let (panel, view) = (&mut self.panel, &self.view);
+            let output = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut dock = Dock {
+                        panel: &mut *panel,
+                        original: &original,
+                        view,
+                        task: false,
+                        writes: true,
+                        pressed: &mut pressed,
+                    };
+                    dock.reply(ui, Id::new("reply"), Some(5));
+                });
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            let nodes = update.nodes.iter().filter_map(|(id, node)| {
+                let name = node.label().or(node.value())?;
+                Some((*id, name.to_owned()))
+            });
+            Seen {
+                nodes: nodes.collect(),
+                request: pressed.request,
+            }
+        }
+
+        fn look(&mut self) -> Seen {
+            self.frame(Vec::new())
+        }
+
+        fn press(&mut self, name: &str) -> Option<Request> {
+            let seen = self.look();
+            let node = seen.nodes.iter().find(|(_, text)| text == name);
+            let request = accesskit::ActionRequest {
+                target: node
+                    .unwrap_or_else(|| panic!("no {name} in {:?}", seen.nodes))
+                    .0,
+                action: accesskit::Action::Click,
+                data: None,
+            };
+            self.frame(vec![egui::Event::AccessKitActionRequest(request)])
+                .request
+        }
+
+        fn write(&mut self, words: &str) {
+            self.panel.draft.text = words.into();
+            self.panel.draft.quote = Quote::from_visible_text("Earlier words");
+        }
+    }
+
+    #[test]
+    fn words_answer_the_question_that_the_agent_asks() {
+        let mut desk = Desk::new(Prompt::Questions {
+            questions: vec![Question {
+                id: "0".into(),
+                text: "Which name?".into(),
+                options: vec!["The old one".into()],
+                free: true,
+                secret: false,
+                plan: false,
+            }],
+        });
+        // It asks at its prompt, so nothing would wait for a later turn.
+        desk.view.queue.holds = true;
+        let seen = desk.look();
+        assert!(seen.has("Stop") && !seen.has("Attach image"));
+        desk.write("Both for one release");
+        let seen = desk.look();
+        assert!(seen.has("Send") && !seen.has("Interrupt"));
+        assert!(!seen.has("Earlier words"));
+        assert!(matches!(desk.press("Send"), Some(Request::Answer(7))));
+        // A queue that is full does not keep someone from answering.
+        desk.view.queue.accepts = false;
+        assert!(matches!(desk.press("Send"), Some(Request::Answer(7))));
+    }
+
+    #[test]
+    fn a_message_beside_an_approval_stays_a_message() {
+        let mut desk = Desk::new(Prompt::Command {
+            command: "cargo test".into(),
+            folder: "/work/project".into(),
+            approve: true,
+            deny: true,
+            details: Default::default(),
+        });
+        desk.view.queue.holds = true;
+        assert!(desk.look().has("Attach image"));
+        desk.write("Then clean up");
+        assert!(desk.look().has("Earlier words"));
+        let request = desk.press("Send when it finishes");
+        assert!(matches!(request, Some(Request::Send { interrupt: false })));
+    }
 }

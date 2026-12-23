@@ -2,6 +2,7 @@
 use super::{Call, Speaker, TITLE_LIMIT, TitledBy};
 use regex::Regex;
 use std::sync::LazyLock;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub const UNTITLED: &str = "Untitled call";
 
@@ -57,6 +58,40 @@ pub fn typed(value: &str) -> Result<String, &'static str> {
         return Err("Use a call title between 1 and 140 characters.");
     }
     Ok(title.into())
+}
+
+/// A file name from the title: lowercase letters, digits and single hyphens, such as `sprint-review`.
+pub fn file_name(title: &str) -> String {
+    let mut name = String::new();
+    for letter in title
+        .to_lowercase()
+        .chars()
+        .flat_map(|letter| match letter {
+            'đ' => vec!['d'],
+            'ł' => vec!['l'],
+            'ø' => vec!['o'],
+            'ß' => vec!['s', 's'],
+            'æ' => vec!['a', 'e'],
+            'œ' => vec!['o', 'e'],
+            'þ' => vec!['t', 'h'],
+            other => vec![other],
+        })
+        .nfkd()
+        .filter(|&letter| !is_combining_mark(letter))
+    {
+        if letter.is_ascii_lowercase() || letter.is_ascii_digit() {
+            name.push(letter);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    name.truncate(64);
+    let name = name.trim_end_matches('-');
+    if name.is_empty() {
+        "call".into()
+    } else {
+        name.into()
+    }
 }
 
 impl Call {

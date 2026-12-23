@@ -1,3 +1,4 @@
+use super::super::storage::{self, Kind};
 use super::*;
 use std::fs;
 
@@ -199,11 +200,9 @@ fn repeated_reports_require_actual_history_two_days_and_a_new_review() -> Result
         assert!(
             matches!(geni.skills(SkillCommand::List)?,SkillResult::Catalog{skills} if skills.is_empty())
         );
-        let file = fs::read_dir(temp.path().join("geni-memory"))?
-            .next()
-            .unwrap()?
-            .path();
-        let stored = fs::read_to_string(&file)?;
+        let owner = storage::owners(temp.path(), Kind::Memory).pop_first();
+        let saved = storage::Record::new(temp.path(), Kind::Memory, &owner.unwrap());
+        let stored = storage::words(&saved);
         for word in [
             "List open decisions",
             "Pricing",
@@ -235,7 +234,7 @@ fn repeated_reports_require_actual_history_two_days_and_a_new_review() -> Result
         )?;
         assert!(memory(Memory::Open)?.habits.is_empty());
         assert!(memory(review(&again.at, &id)).is_err());
-        assert!(!fs::read_to_string(&file)?.contains("fingerprint"));
+        assert!(!storage::words(&saved).contains("fingerprint"));
         Ok(())
     })();
     result.and(vault.remove_test_key())

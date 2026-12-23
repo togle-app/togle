@@ -223,7 +223,7 @@ fn a_phone_reviews_the_right_update_and_requests_an_explicit_private_draft() {
     inbox.receive("desktop", request.clone(), answer()).unwrap();
     let output = frame(&ctx, &mut inbox, &data, vec![]).0;
     assert!(position(&output, "Private reply").is_some());
-    assert!(position(&output, "Create task").is_none());
+    assert!(position(&output, "Make task").is_none());
     let Some(Effect::Message(_, draft)) = tap(&ctx, &mut inbox, &data, "Draft reply") else {
         panic!("request draft")
     };

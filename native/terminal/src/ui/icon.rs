@@ -1,7 +1,7 @@
 //! The product's original mobile glyphs, tinted by the active theme.
 //! An egui context owns each decoded texture, including after surface recreation.
 use crate::theme::palette;
-use egui::{Color32, Context, Id, Rect, Sense, TextureHandle, Ui, pos2, vec2};
+use egui::{Color32, Context, Id, Mesh, Rect, Sense, TextureHandle, Ui, emath::Rot2, pos2, vec2};
 use togle_session::Provider;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -40,6 +40,7 @@ pub enum Icon {
     Email,
     Slack,
     Jira,
+    Alert,
 }
 
 impl From<Provider> for Icon {
@@ -130,6 +131,7 @@ impl Icon {
             Self::Email => icon!("email"),
             Self::Slack => icon!("slack"),
             Self::Jira => icon!("jira"),
+            Self::Alert => icon!("alert"),
         };
         decode(ctx, name, png, false)
     }
@@ -145,6 +147,21 @@ impl Icon {
             Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
             tint,
         );
+    }
+
+    /// Turned clockwise around its middle by an angle in radians.
+    pub fn paint_turned(self, ui: &Ui, rect: Rect, tint: Color32, angle: f32) {
+        if angle == 0. {
+            return self.paint(ui, rect, tint);
+        }
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let whole = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
+        let mut mesh = Mesh::with_texture(self.texture(ui.ctx()).id());
+        mesh.add_rect_with_uv(rect, whole, tint);
+        mesh.rotate(Rot2::from_angle(angle), rect.center());
+        ui.painter().add(mesh);
     }
 
     pub fn show(self, ui: &mut Ui, side: f32, tile: bool) {

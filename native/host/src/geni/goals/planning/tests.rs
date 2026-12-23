@@ -33,6 +33,7 @@ fn answered(sources: &[Source], payload: serde_json::Value) -> Plan {
     send.send(Ok(GeniResponse {
         text: payload.to_string(),
         screen: None,
+        work: None,
     }))
     .unwrap();
     Plan::new("goal".into(), "ticket".into(), sources, receive)

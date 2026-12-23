@@ -18,6 +18,17 @@ pub(super) struct Open {
     pub pid: u32,
     pub working: bool,
     pub waiting: bool,
+    /// The turn is over, and a command that it started still runs.
+    pub commands: bool,
+    /// Claude Code runs it in the background, and knows it by this name.
+    pub job: Option<String>,
+}
+
+impl Open {
+    /// Whether the program that the last look found still runs.
+    pub fn runs(&self) -> bool {
+        self.pid == 0 || alive(self.pid).is_some()
+    }
 }
 
 /// Most programs that one account can have open.
@@ -59,11 +70,15 @@ fn note_state(row: &Value, pid: u32) -> Open {
         (Some("interactive") | None, _) => Outside::Window,
         _ => Outside::Background,
     };
+    let job = row["jobId"].as_str().filter(|_| how == Outside::Background);
+    let job = job.filter(|id| id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
     Open {
         how,
         pid,
         working: row["status"] == "busy",
         waiting: row["status"] == "waiting",
+        commands: row["status"] == "shell",
+        job: job.map(str::to_owned),
     }
 }
 
@@ -140,6 +155,8 @@ pub(super) fn codex_state(path: &Path, size: u64, window: bool) -> Open {
         pid: 0,
         working: turn == Some(false),
         waiting: false,
+        commands: false,
+        job: None,
     }
 }
 
@@ -151,6 +168,8 @@ pub(super) fn hermes(updated: u64, ended: bool) -> Option<Open> {
         pid: 0,
         working: true,
         waiting: false,
+        commands: false,
+        job: None,
     })
 }
 
@@ -163,6 +182,8 @@ pub(super) fn now(home: &Path, provider: Provider, thread: &str) -> Option<Open>
             pid: 0,
             working: false,
             waiting: false,
+            commands: false,
+            job: None,
         }),
         Provider::Hermes => None,
     }
@@ -178,7 +199,7 @@ fn running(pid: u32, noted: u64) -> bool {
 /// When a running program began, in milliseconds since 1970. Zero when the
 /// system does not tell.
 #[cfg(windows)]
-fn alive(pid: u32) -> Option<u64> {
+pub(super) fn alive(pid: u32) -> Option<u64> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, FILETIME, WAIT_TIMEOUT},
         System::Threading::{
@@ -209,16 +230,12 @@ fn alive(pid: u32) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn alive(pid: u32) -> Option<u64> {
+pub(super) fn alive(pid: u32) -> Option<u64> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name of the program can hold spaces and brackets.
-    let ticks: u64 = text
-        .rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()?;
+    let mut rest = text.rsplit_once(')')?.1.split_whitespace();
+    let ended = rest.next()? == "Z";
+    let ticks: u64 = rest.nth(18).filter(|_| !ended)?.parse().ok()?;
     let system = std::fs::read_to_string("/proc/stat").ok()?;
     let boot: u64 = system
         .lines()
@@ -232,7 +249,7 @@ fn alive(pid: u32) -> Option<u64> {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn alive(pid: u32) -> Option<u64> {
+pub(super) fn alive(pid: u32) -> Option<u64> {
     // SAFETY: Signal 0 only asks whether the process is there.
     let there = i32::try_from(pid).is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0);
     there.then_some(0)
@@ -259,9 +276,16 @@ mod tests {
             (Outside::Window, false, true)
         );
         assert_eq!(
-            state("background", "cli", "shell"),
+            state("bg", "cli", "shell"),
             (Outside::Background, false, false)
         );
+        let job = |kind: &str, id: &str| {
+            let row = json!({"kind": kind, "entrypoint": "cli", "jobId": id});
+            note_state(&row, 7).job
+        };
+        assert_eq!(job("bg", "3f9c01ab").as_deref(), Some("3f9c01ab"));
+        assert_eq!(job("bg", "--help"), None);
+        assert_eq!(job("interactive", "3f9c01ab"), None);
     }
 
     #[test]
