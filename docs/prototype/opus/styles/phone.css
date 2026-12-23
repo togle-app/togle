@@ -1,0 +1,114 @@
+.phone { position: relative; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; width: 100%; height: 100%; background: var(--surface); font-size: 15px; overflow: hidden; }
+.ph-status { grid-row: 1; display: flex; justify-content: space-between; align-items: center; padding: 14px 30px 6px; font-size: 15px; }
+.ph-status span { display: flex; align-items: flex-end; gap: 2.5px; }
+.ph-status i { width: 3.5px; border-radius: 1px; background: currentColor; height: 6px; } .ph-status i:nth-child(2) { height: 9px; } .ph-status i:nth-child(3) { height: 12px; }
+.ph-top { grid-row: 2; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; padding: 0 6px; }
+.ph-top button { display: grid; place-items: center; width: 44px; height: 44px; }
+.ph-top b { text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-body { grid-row: 4; min-height: 0; overflow: auto; }
+.ph-page { display: grid; align-content: start; gap: 14px; padding: 14px 18px 28px; }
+.ph-page h1 { font-size: 29px; }
+.ph-page > .lead { margin-top: -8px; }
+.ph-page h2 { font-size: 16px; }
+.ph-page > .queue { margin-top: 4px; }
+.ph-tabs { grid-row: 5; display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 8px 22px; border-top: 1px solid var(--line); background: var(--surface); }
+.ph-tabs button { position: relative; display: grid; justify-items: center; align-content: end; gap: 3px; min-height: 50px; font-size: 12px; font-weight: 550; color: var(--muted); }
+.ph-tabs [aria-current='page'] { color: var(--ink); }
+.ph-tabs [aria-current='page'] .icon { color: var(--togle); }
+.ph-tabs em { position: absolute; top: 3px; left: calc(50% + 7px); min-width: 18px; padding: 0 5px; border-radius: 7px; background: var(--wait-soft); color: var(--wait); font-size: 12px; font-style: normal; font-weight: 700; line-height: 18px; text-align: center; box-shadow: 0 0 0 2px var(--surface); }
+.phone small { font-size: 13.5px; }
+.phone .btn { min-height: 44px; padding: 8px 16px; border-radius: 11px; font-size: 15px; }
+.phone .btn.small { min-height: 36px; padding: 5px 13px; font-size: 14px; }
+.phone .btn.quiet { padding-inline: 8px; }
+.phone .actions .push { margin-left: 0; }
+.phone .segmented { display: flex; }
+.phone .segmented button { flex: 1; min-height: 36px; padding-inline: 6px; font-size: 14px; text-align: center; }
+.phone .segmented .account { justify-content: center; }
+.phone .qrow { grid-template-columns: 28px minmax(0, 1fr); padding: 13px 4px 13px 14px; min-height: 66px; }
+.phone .qrow time { display: none; }
+.phone .qtext b { font-size: 15px; white-space: normal; }
+.phone .qtext small { flex-wrap: wrap; white-space: normal; gap: 0 7px; }
+.phone .qbody { padding: 0 14px 16px; }
+.phone .qbody .btn.primary { flex: 1 1 100%; }
+.phone .command { font-size: 13.5px; }
+.phone .commits { padding-left: 0; }
+.phone .composer-head .segmented { flex: 1 1 100%; margin: 0; }
+.phone .facts button, .phone .fact { min-height: 34px; font-size: 13.5px; }
+.phone textarea, .phone input { font-size: 16px; }
+.phone .clash { font-size: 12px; }
+.phone .thread-group h2 { padding-inline: 0; font-size: 15px; }
+.phone .thread-group > .none { padding-inline: 0; }
+.phone .thread-group + .thread-group { margin-top: 2px; }
+.ph-page > .thread-group { gap: 0; }
+.phone .thread-row { grid-template-columns: 32px minmax(0, 1fr); padding: 12px 0; min-height: 64px; border-top: 1px solid var(--hair); }
+.phone .thread-row:hover { background: none; }
+.phone .thread-gist { font-size: 14px; white-space: normal; }
+.phone .thread header h1 { font-size: 23px; }
+.phone .thread header p, .phone .message-by { font-size: 13.5px; }
+.phone .working-on { flex-wrap: wrap; }
+.phone .working-on p { flex: 1 1 200px; }
+.phone .session-list li > button { min-height: 56px; }
+.phone .session-where { display: none; }
+.phone .plan-row h4, .phone .plan-row p { font-size: 15px; }
+.phone .history li > button { padding: 12px 0; font-size: 14.5px; }
+.phone .event-detail h2, .phone .find header h2 { font-size: 22px; }
+.phone .event-detail header p, .phone .fine { font-size: 13.5px; }
+.phone .times button { min-height: 60px; }
+.phone .toasts { inset: auto 12px 96px; justify-items: stretch; }
+.phone .toast { max-width: none; justify-content: space-between; padding: 7px 8px 7px 16px; border-radius: 12px; animation-name: rise; }
+.phone .toast span { flex: 1; }
+.phone .toast button { min-height: 32px; }
+.ph-time { display: grid; min-width: 62px; font-variant-numeric: tabular-nums; }
+.ph-next { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.ph-next > span:nth-child(2) { flex: 1; display: grid; }
+.ph-next b { font-weight: 600; }
+.ph-next > .icon { color: var(--muted); }
+.ph-days { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.ph-days button { display: grid; justify-items: center; padding: 7px 0 8px; border-radius: 12px; }
+.ph-days b { font-size: 17px; font-weight: 600; }
+.ph-days [aria-pressed='true'] { background: var(--raised); }
+.ph-days [aria-pressed='true'] b { color: var(--togle); }
+.agenda { display: grid; gap: 8px; }
+.agenda button { display: flex; gap: 12px; width: 100%; min-height: 62px; padding: 10px 14px; border-radius: 11px; background: var(--acc-soft); box-shadow: inset 4px 0 var(--acc); }
+.agenda button > span:last-child { display: grid; }
+.agenda b { font-weight: 600; }
+.agenda small { display: flex; gap: 10px; }
+.agenda em { font-style: normal; font-weight: 600; color: var(--wait); }
+.agenda em.ok { color: var(--ok); }
+.ph-device h2 { font-size: 16px; }
+.ph-device h2 button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 44px; }
+.ph-device h2 small { flex: 1; font-weight: 400; }
+.ph-device h2 .icon { color: var(--muted); }
+.ph-device + .ph-device { border-top: 1px solid var(--line); }
+.ph-session { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; height: 100%; }
+.ph-session-head { display: grid; gap: 10px; padding: 2px 18px 12px; }
+.ph-session-head p { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13.5px; color: var(--muted); }
+.ph-session .term { --term-size: 13px; padding: 14px 16px; }
+.ph-session > .ask-field { margin: 8px 12px 10px; }
+.ph-session .changes-bar { padding-inline: 16px; }
+.ph-session .file { margin-inline: 14px; }
+.phone .ask-field { min-height: 46px; padding: 5px 6px 5px 14px; border-radius: 13px; }
+.phone .ask-field button { width: 36px; height: 36px; border-radius: 10px; }
+.ph-keys { display: flex; gap: 6px; padding: 8px 12px 0; overflow-x: auto; }
+.ph-keys button { flex: 1 0 38px; min-height: 38px; border-radius: 9px; background: var(--raised); font: 550 13.5px/1 var(--mono); text-align: center; }
+.ph-keys [aria-pressed='true'] { background: var(--togle); color: var(--surface); }
+.ph-geni { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100%; }
+.ph-geni > .ph-page { overflow: auto; gap: 20px; }
+.phone .suggest button { min-height: 46px; font-size: 15px; }
+.ph-talk { display: grid; gap: 6px; padding: 10px 14px 10px; border-top: 1px solid var(--hair); }
+.ph-talk > div { display: grid; grid-template-columns: minmax(0, 1fr) 46px; gap: 8px; }
+.ph-talk > small { text-align: center; }
+.ph-talk > p { text-align: center; font: 600 17px/1.4 var(--display); padding: 6px 0; }
+.talk { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: var(--togle-soft); color: var(--togle); touch-action: none; }
+.talk[data-on] { background: var(--togle); color: var(--surface); box-shadow: 0 0 0 8px color-mix(in srgb, var(--togle) 25%, transparent); }
+.ph-pair { grid-row: 2 / -1; min-height: 0; overflow: auto; display: grid; align-content: safe center; justify-items: center; gap: 14px; padding: 24px 26px 40px; text-align: center; }
+.ph-pair h1 { font-size: 26px; }
+.ph-pair p { color: var(--muted); }
+.viewfinder { position: relative; display: grid; place-items: center; width: 210px; height: 210px; margin: 14px 0; color: var(--ok); }
+.viewfinder i { position: absolute; width: 40px; height: 40px; border: 3px solid var(--line); border-width: 3px 0 0 3px; border-radius: 12px 0 0 0; }
+.viewfinder i:nth-child(1) { top: 0; left: 0; } .viewfinder i:nth-child(2) { top: 0; right: 0; rotate: 90deg; } .viewfinder i:nth-child(3) { bottom: 0; right: 0; rotate: 180deg; } .viewfinder i:nth-child(4) { bottom: 0; left: 0; rotate: 270deg; }
+.viewfinder[data-seen] i { border-color: var(--ok); }
+/* A phone that may only read keeps every list and loses the buttons that change something. */
+.ph-read { grid-row: 3; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 5px 12px; background: var(--raised); color: var(--muted); font-size: 13px; }
+.phone[data-read] :is(.actions, .qhead .btn, .thread-foot, .working-on .btn, .card-list .btn, .btn.big, .composer .segmented, .changes-bar .btn, .switch) { display: none; }
+.phone[data-read] textarea { pointer-events: none; }
