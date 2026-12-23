@@ -163,6 +163,16 @@ To exercise this flow without a live model account, build the host with Cargo an
 
 To include recovery of an earlier desktop thread, run `cargo build --locked -p togle-native-host --example codex-owner-fixture` in `native` and set `TOGLE_NATIVE_TEST_CODEX_OWNER` to the absolute path of that example before running the test. It supplies a local account check. The installed CLI resumes the original test thread. The same variable enables account mismatch, writer lock, duplicate rollout, changed profile and restart checks in the host's `copied_codex_resume` integration test.
 
+## Copy personal phone tasks
+
+Use this when the previous Togle app and Togle Native are both installed on the same phone. Sign in to the same account in both apps. Connect the computers that own any linked sessions before starting.
+
+1. In Togle Native, open **Tasks → Task options → Import phone tasks**. Choose **Copy transfer request** and note the check code.
+2. In the previous app, open **Tasks → Task options → Transfer to Togle Native**. If the codes match, choose **Copy encrypted tasks**.
+3. Return to Togle Native within ten minutes and choose **Paste encrypted tasks**. Review the titles, completion status and links. Choose **Import** with the displayed count to save them.
+
+The original list stays on the phone. The preview skips tasks already imported by ID and duplicate session links. If Native cannot verify that you can read a linked session, the preview offers the task without its link. Close the preview and reconnect the computer before starting again if you want to keep that link.
+
 ## Tasks and Ask Geni
 
 **Tasks → Scheduled** can run a job once, daily, or on weekdays. Choose the profile and project folder when saving it. **Run now** starts a separate background conversation. The picker shows named profiles for installed CLIs. For scheduled Claude Code and Hermes jobs the host sends instructions over standard input and reads the noninteractive result. Automatic ordinary jobs require a verified subscription and a recent included-usage reading above the host's reserve. Use **Run now** for a manual run on a local profile without eligible allowance. Its configured billing may apply. An interrupted run stays in the job's record for review.

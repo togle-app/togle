@@ -4,6 +4,8 @@ On `build`, `npm start`, `npm run android` and `npm run ios` in this folder laun
 
 ## React Native reference
 
+To copy personal tasks while both apps are installed, follow [Copy personal phone tasks](../native/README.md#copy-personal-phone-tasks). Start in Togle Native so you can check the code in this app before copying.
+
 Use `npm run start:legacy`, `npm run android:legacy` or `npm run ios:legacy` for Expo.
 
 Togle’s React Native app for following paired devices. Sign in with your Togle account. On the managing computer, open Togle → Settings → Devices → Add a device and choose **Show invitation**. In Agents on your phone, select **Scan QR code**, point the camera at the invitation, then approve the phone on the computer. Agents shows the visible sessions from your paired desktops and the sessions your Linux hosts share. To-do opens a session in Agents when it has a question you can answer.
