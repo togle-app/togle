@@ -2,7 +2,9 @@
 
 On `build`, `npm run dev:all` runs the Rust Dev workflow for the desktop, mobile clients and Linux host. The legacy Dev commands retain access to the existing Electron and Expo workspaces. The [Dev guide](development.md) documents the launchers and their pairing setup.
 
-Interactive sessions launch the selected profile’s installed CLI directly in the project terminal. The same host process owns the terminal while the window is closed. A paired client views or controls that same session under explicit device permissions. Agent questions and approvals stay in the CLI. Togle does not connect to Agent Client Protocol servers. Scheduled checks and Geni are separate, explicit operations.
+See the [23 December build assessment](native-migration-status.md) for the verified capabilities, remaining work and release checks.
+
+Interactive sessions launch the selected profile’s installed CLI directly in the project terminal. The same host process owns the terminal while the window is closed. A paired client views or controls that same session under explicit device permissions. Chat can present supported questions and approvals from the running agent. Other prompts stay in the terminal. Togle does not connect to Agent Client Protocol servers. Scheduled checks and Geni are separate, explicit operations.
 
 ## Agent session ownership
 
