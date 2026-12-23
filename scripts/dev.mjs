@@ -31,6 +31,7 @@ delete devEnvironment.TOGLE_NATIVE_DEV_RELOAD
 delete devEnvironment.TOGLE_NATIVE_PAIR_ALIAS
 delete devEnvironment.TOGLE_NATIVE_PAIR_NODE
 delete devEnvironment.TOGLE_NATIVE_PAIR_SCRIPT
+delete devEnvironment.TOGLE_NATIVE_PACKAGED_DEV_SERVICES
 for (const key of ['JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SERIAL']) if (tools[key]) devEnvironment[key] ??= tools[key]
 devEnvironment.EXPO_OFFLINE = '1'
 // Metro workers set FORCE_COLOR. Avoid repeating Node's conflicting environment warning for every file.
@@ -89,7 +90,7 @@ function nativeToolEnvironment() {
 
 function nativeEnvironment(config = devConfig(root)) {
   const env = nativeToolEnvironment()
-  for (const name of ['TOGLE_GHOSTTY_VT', 'TOGLE_NATIVE_VPS_GHOSTTY_VT', 'CARGO_TARGET_DIR', 'TOGLE_NATIVE_SHARED_FOLDER', 'TOGLE_NATIVE_FIND_AGENTS', 'TOGLE_NATIVE_SHARE_ALL']) {
+  for (const name of ['TOGLE_GHOSTTY_VT', 'TOGLE_NATIVE_VPS_GHOSTTY_VT', 'CARGO_TARGET_DIR', 'TOGLE_NATIVE_SHARED_FOLDER', 'TOGLE_NATIVE_FIND_AGENTS', 'TOGLE_NATIVE_SHARE_ALL', 'TOGLE_NATIVE_VOICE']) {
     if (tools[name]) env[name] ??= tools[name]
   }
   // The desktop connects a VPS with this script. The SSH name comes from its private form or from the
@@ -240,7 +241,15 @@ async function nativeWatchedDesktop(env = nativeEnvironment()) {
 
 async function nativePack() {
   if (args.length) throw Error('Run npm run pack:dev to package the currently configured Native desktop.')
-  const env = nativeEnvironment()
+  const config = devConfig(root)
+  const env = nativeEnvironment(config)
+  // A portable launch has no checkout, Node process or services.env.
+  // Package only the same validated public Dev settings as the phone.
+  if (config.accountUrl) {
+    env.TOGLE_NATIVE_PACKAGED_DEV_SERVICES = JSON.stringify([
+      env.TOGLE_NATIVE_ACCOUNT_URL, env.TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY, env.TOGLE_NATIVE_RELAY_URL
+    ])
+  }
   if (!env.TOGLE_GHOSTTY_VT) throw Error('Set TOGLE_GHOSTTY_VT to the verified desktop Ghostty 1.1.0 library.')
   const library = path.resolve(root, env.TOGLE_GHOSTTY_VT)
   if (!existsSync(library)) throw Error('The configured desktop Ghostty library was not found.')
@@ -399,14 +408,32 @@ async function main() {
     return nativeCargo(['run', '--locked', '-p', 'togle-native-terminal', '--features', 'ui-preview',
       '--bin', 'togle-native-ui-preview'], env, stop.signal)
   }
-  if (action === 'native' || action === '--watch') {
+  if (action === 'build') {
+    if (args.length) throw Error('Use npm run build for the native desktop or npm run build:legacy for Electron.')
+    const env = nativeEnvironment()
+    env.CARGO_TARGET_DIR = desktopTarget(env)
+    await buildNativeDesktop(env, stop.signal)
+    if (!stop.signal.aborted) console.log(path.join(env.CARGO_TARGET_DIR, 'debug'))
+    return
+  }
+  if (action === 'build-android') {
+    const { buildNativeAndroid } = await import('./dev-native-android.mjs')
+    for (const output of await buildNativeAndroid(nativeOptions())) console.log(output)
+    return
+  }
+  if (action === 'build-ios') {
+    const { buildNativeIos } = await import('./dev-native-ios.mjs')
+    console.log(await buildNativeIos(nativeOptions()))
+    return
+  }
+  if (action === 'native' || action === 'desktop' || action === '--watch') {
     if (action === '--watch' || args.includes('--watch')) {
       if (args.length !== (action === '--watch' ? 0 : 1)) throw Error('Run npm run dev -- --watch to rebuild the Native desktop on save.')
       return nativeWatchedDesktop()
     }
     return nativeDesktop()
   }
-  if (action === 'desktop') return electronDesktop()
+  if (action === 'legacy-desktop') return electronDesktop()
   if (action === 'preview' || action === 'legacy-preview') {
     const channel = process.env.TOGLE_RELEASE_CHANNEL ?? channels.channelOn(channels.currentBranch()) ?? 'dev'
     if (action === 'preview' && channel === 'dev') return nativeDesktop()
@@ -414,7 +441,7 @@ async function main() {
   }
   if (action === 'services') return services(args[0])
   if (action === 'pack') return nativePack()
-  if (action === 'legacy-pack') return run(node, ['scripts/build.cjs', 'package', '--dir', '--config.directories.output=dist-dev-app'])
+  if (action === 'legacy-pack') return run(node, ['scripts/build.cjs', 'legacy-package', '--dir', '--config.directories.output=dist-dev-app'])
   if (action === 'legacy-cli') return run(node, ['dist-dev/live/main/cli.js', ...args])
   if (action === 'cli') return nativeCli()
   if (action === 'check') return nativeCheck()

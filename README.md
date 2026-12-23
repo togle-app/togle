@@ -159,7 +159,7 @@ On Windows, `npm run setup:whisper` sets up a development copy in `resources/whi
 
 **Daily development.** On `build`, `npm run dev` opens the Rust desktop after [Native Dev setup](native/README.md#open-native-dev). Run `npm run dev:all -- my-vps` to start the Rust desktop, connect available Native phones and sync a Rust Linux test host. Use `npm run dev:legacy` to open the existing Electron workspace. [Dev setup and daily controls](docs/development.md)
 
-**A portable build.** Run `npm run pack:dev` and open the Native launcher or app at the printed path. For signed releases, use `beta` for Togle Beta and `main` for Togle. [Release instructions](docs/releasing.md)
+**Local builds on `build`.** Run `npm run build` for the Rust host and desktop. Run `npm run pack` to create a portable desktop and open the launcher at the printed path. Use `npm run build:android` for both Android packages or `npm run build:ios` on an Apple Silicon Mac for the iPhone simulator. These commands leave installed apps and running sessions alone. See the [build options](docs/development.md#daily-controls) and [release instructions](docs/releasing.md).
 
 ## Project layout
 

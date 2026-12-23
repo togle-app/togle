@@ -51,7 +51,7 @@ if ($Artifacts) {
     }
     Push-Location -LiteralPath $PSScriptRoot
     try {
-        $features = if ($Voice) { "togle-native-terminal/voice" } else { "togle-native-terminal/window" }
+        $features = if ($Voice -or $env:TOGLE_NATIVE_VOICE -eq '1') { "togle-native-terminal/voice" } else { "togle-native-terminal/window" }
         & $cargo build --locked -p togle-native-host -p togle-native-terminal --features $features --target-dir $cargoTarget
         if ($LASTEXITCODE -ne 0) { throw "The Native Dev build failed." }
     } finally {

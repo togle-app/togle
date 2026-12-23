@@ -75,8 +75,12 @@ async function installedNativeDev(device, user = []) {
 }
 
 async function apkFor({ root, get, sdk, ndk, target, signingTarget, config, signal, env }, abi, mode) {
-  const apk = path.join(target, 'android-workspace', abi, 'Togle-Native-Dev.apk')
-  if (mode === 'build') {
+  const fixture = mode === 'fixture'
+  const expected = fixture ? application + '.fixture' : application
+  const apk = fixture
+    ? path.join(target, 'android-workspace-fixture', abi, 'Togle-Native-Dev-Fixture.apk')
+    : path.join(target, 'android-workspace', abi, 'Togle-Native-Dev.apk')
+  if (mode === 'build' || fixture) {
     const jdk = get('JAVA_HOME')
     const ghostty = path.resolve(root, get(ghosttyKeys[abi]) || `dist-dev/native/android/${abi}/libghostty-vt.so`)
     if (!jdk) throw Error('Set JAVA_HOME to the Android build JDK.')
@@ -104,7 +108,7 @@ async function apkFor({ root, get, sdk, ndk, target, signingTarget, config, sign
       ? path.join(env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
       : 'pwsh'
     const args = ['-NoProfile', '-File', path.join(root, 'native/android-replay/build.ps1'), '-Sdk', sdk,
-      '-Ndk', ndk, '-Jdk', buildEnv.JAVA_HOME, '-Ghostty', ghostty, '-Abi', abi, '-Workspace']
+      '-Ndk', ndk, '-Jdk', buildEnv.JAVA_HOME, '-Ghostty', ghostty, '-Abi', abi, fixture ? '-Fixture' : '-Workspace']
     if (signingTarget !== target) args.push('-DevSigningTarget', signingTarget)
     const gradle = get('TOGLE_NATIVE_ANDROID_GRADLE')
     if (gradle) args.push('-Gradle', path.resolve(root, gradle))
@@ -119,7 +123,7 @@ async function apkFor({ root, get, sdk, ndk, target, signingTarget, config, sign
   const aapt = path.join(sdk, 'build-tools', '36.0.0', windows ? 'aapt.exe' : 'aapt')
   if (!existsSync(aapt)) throw Error('Install Android SDK Build Tools 36.0.0 to verify the Native Dev APK.')
   const { stdout } = await execute(aapt, ['dump', 'badging', apk], { env, signal, windowsHide: true, timeout: 8000 })
-  if (!stdout.startsWith(`package: name='${application}' `) ||
+  if (!stdout.startsWith(`package: name='${expected}' `) ||
       !stdout.split(/\r?\n/).some(line => line.startsWith('native-code: ') && line.includes(`'${abi}'`))) {
     throw Error('The cached APK is not the expected Native Dev app for this Android device.')
   }
@@ -374,6 +378,25 @@ async function launch(context, { serial, mode, watch, superseded, changedAfterBu
     }
   }
   throw Error('Native Dev did not stay open. Run npm run dev:connect to try it again.')
+}
+
+// Produce installable workspace APKs even when no emulator or phone is connected.
+// This path never selects a device, opens a tunnel or starts an activity.
+export async function buildNativeAndroid(input) {
+  const args = [...(input.args ?? [])]
+  const fixture = args.indexOf('--fixture')
+  if (fixture !== -1) args.splice(fixture, 1)
+  const supported = Object.keys(ghosttyKeys)
+  if (args.length && (args.length !== 2 || args[0] !== '--abi' || !supported.includes(args[1]))) {
+    throw Error('Use npm run build:android [-- --abi x86_64|arm64-v8a] [--fixture].')
+  }
+  const context = settings(input)
+  const packages = []
+  for (const abi of args.length ? [args[1]] : supported) {
+    input.signal?.throwIfAborted()
+    packages.push(await context.buildApk(context, abi, fixture === -1 ? 'build' : 'fixture'))
+  }
+  return packages
 }
 
 export async function launchNativeAndroid(input) {

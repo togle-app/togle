@@ -1,5 +1,11 @@
 # Togle for Android and iOS
 
+On `build`, `npm start`, `npm run android` and `npm run ios` in this folder launch the Rust workspace. `npm run build:android` and `npm run build:ios` build it without installing or relaunching an app. See [Native Dev setup](../docs/development.md). The iOS build requires a Mac with Xcode.
+
+## React Native reference
+
+Use `npm run start:legacy`, `npm run android:legacy` or `npm run ios:legacy` for Expo.
+
 Togle’s React Native app for following paired devices. Sign in with your Togle account. On the managing computer, open Togle → Settings → Devices → Add a device and choose **Show invitation**. In Agents on your phone, select **Scan QR code**, point the camera at the invitation, then approve the phone on the computer. Agents shows the visible sessions from your paired desktops and the sessions your Linux hosts share. To-do opens a session in Agents when it has a question you can answer.
 
 **Paste invitation** accepts the text from **Copy invitation** on the computer and works without camera access. The Android scanner uses Google Play services. On iOS the scanner uses VisionKit on supported devices and asks for camera access when you scan.

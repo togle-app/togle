@@ -2,7 +2,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { channels, currentBranch, channelOn, displayVersion, releaseChannel } = require('./channels.cjs')
-const [mode = 'build', ...args] = process.argv.slice(2)
+const [requested = 'build', ...args] = process.argv.slice(2)
+const legacy = requested === 'legacy-build' || requested === 'legacy-package'
+const mode = legacy ? requested.slice('legacy-'.length) : requested
 const local = mode === 'package' && args.includes('--dir')
 if (mode === 'release' || (mode === 'package' && !local && process.env.TOGLE_RELEASE_CHANNEL !== 'dev')) {
   process.env.TOGLE_RELEASE_CHANNEL = releaseChannel(currentBranch(), require('../package.json').version, process.env.TOGLE_RELEASE_CHANNEL)
@@ -84,6 +86,16 @@ function packageApp(args, output) {
 }
 
 async function main() {
+  if (!legacy && process.env.TOGLE_RELEASE_CHANNEL === 'dev' && mode === 'package' && !local) {
+    throw Error('Togle Dev is local. Use npm run pack for a portable Rust desktop.')
+  }
+  if (!legacy && process.env.TOGLE_RELEASE_CHANNEL === 'dev' && (mode === 'build' || local)) {
+    const command = local ? 'pack' : 'build'
+    const options = local ? args.filter(arg => arg !== '--dir') : args
+    return execFileSync(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON',
+      '--experimental-strip-types', 'scripts/dev.mjs', command, ...options],
+    { cwd: T.ROOT, stdio: 'inherit', windowsHide: true })
+  }
   if (mode === 'clean') {
     if (args.includes('--all')) { T.assertNotRunning(path.join(T.ROOT, 'dist')); T.cleanDirectory(path.join(T.ROOT, 'dist')) }
     T.cleanDirectory(path.join(T.ROOT, 'out'))

@@ -172,6 +172,10 @@ Use an Apple Silicon Mac with Xcode and an installed iPhone simulator runtime. I
 | What you need | Command |
 | --- | --- |
 | Run the full setup | `npm run dev:all -- my-vps` |
+| Run the Rust desktop | `npm run dev` or `npm run dev:desktop` |
+| Compile the host and desktop without opening a window | `npm run build` |
+| Build Android for a phone or emulator without ADB | `npm run build:android` |
+| Build the iOS simulator app on a Mac without starting Simulator | `npm run build:ios` |
 | Build and open the Native phone on this platform | `npm run dev:mobile` |
 | See desktop Dev tasks | `npm run dev:cli -- tasks` |
 | Verify local Native sign-in and device pairing | `npm run dev:check` |
@@ -179,7 +183,13 @@ Use an Apple Silicon Mac with Xcode and an installed iPhone simulator runtime. I
 | Send a single host revision | `npm run dev:vps -- my-vps` |
 | Watch Rust host changes without starting the UI | `npm run dev:watch -- my-vps` |
 | Run just the local services | `npm run dev:services` |
-| Build a portable Rust desktop | `npm run pack:dev` |
+| Build a portable Rust desktop | `npm run pack` or `npm run pack:dev` |
+
+On `build`, the normal desktop build compiles the native window and its host. The portable Dev package includes the validated public Dev account settings and relay when configured. Loopback services must still be running for pairing. Set all three runtime settings together to use a different Dev instance. A local terminal works without signing in.
+
+The Android build prints paths for both `arm64-v8a` and `x86_64`. To build just one, use `npm run build:android -- --abi arm64-v8a`. For the disposable emulator tests, `npm run build:android -- --abi x86_64 --fixture` produces the separate app `app.togle.native.dev.fixture`. The tests clear that fixture's storage.
+
+For a connected iPhone build on a Mac, install the `aarch64-apple-ios` Rust target, set `TOGLE_NATIVE_IOS_SIGN_IDENTITY` and `TOGLE_NATIVE_IOS_PROVISION`, then run `npm run build:ios -- --device`. This builds and verifies the signed app without installing it. Use Dev services reachable from the phone.
 
 For the local sign-in check, install the root Node test dependencies with `npm ci`, build the Native host, and start the loopback services. The portable bundle launcher path prints when packaging finishes. On `build`, `npm run open` opens the Native workspace from the checkout.
 
@@ -187,7 +197,7 @@ With local services, the watcher forwards account and relay ports 55431 and 1878
 
 ## Legacy Dev commands
 
-`npm run dev:legacy` opens the existing Electron workspace. `npm run dev:legacy:all -- my-vps` runs the Electron, Expo and legacy VPS workflow. Use `dev:legacy:android`, `dev:legacy:ios` and `dev:legacy:connect` with those Expo apps. Use `npm run pack:dev:legacy` for the portable Electron build. [Expo development setup](../mobile/README.md)
+`npm run dev:legacy` opens the existing Electron workspace. `npm run dev:legacy:all -- my-vps` runs the Electron, Expo and legacy VPS workflow. Use `dev:legacy:android`, `dev:legacy:ios` and `dev:legacy:connect` with those Expo apps. Use `npm run build:legacy` before `npm run pack:legacy` for the portable Electron build. [Expo development setup](../mobile/README.md)
 
 ## Environments
 
