@@ -56,3 +56,13 @@ export function calendarPreference(device){
  const saved=readPreference('calendar.'+device)
  return ['week','agenda'].includes(saved)?saved:device==='phone'?'agenda':'week'
 }
+export const sidebar={icons:62,min:200,initial:246,max:440}
+export function sidebarWidth(width,limit=sidebar.max){
+ // Snap to icons instead of squeezing the tree into an unreadable column.
+ if(limit<sidebar.min||width<(sidebar.icons+sidebar.min)/2)return sidebar.icons
+ return Math.max(sidebar.min,Math.min(Math.round(width),limit,sidebar.max))
+}
+export function sidebarPreference(){
+ const value=readPreference('sidebar')
+ return Number.isFinite(value)&&value===sidebarWidth(value)?value:null
+}

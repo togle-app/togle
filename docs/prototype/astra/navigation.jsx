@@ -48,13 +48,9 @@ export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme
  <button className="next-step" onClick={()=>jump(steps[(index+1)%steps.length][0])} aria-label="Next walkthrough step"><span>{steps[(index+1)%steps.length][1]}</span><I n="arrowRight" s={14}/></button></div>}
  </header>
 }
-export function WindowBar({canToggleRail,full,setFull,hide}){
- const {s,v,show,geni,toggleGeni,dialog,navigate,panel,setPanel,small}=useDesk()
+export function WindowBar({full,setFull,hide}){
+ const {s,show,geni,toggleGeni,dialog}=useDesk()
  const live=s.call?.device==='desk'
- function toggleRail(){
-  if(v.page==='agents'&&panel)setPanel(false)
-  navigate({rail:!small})
- }
  const toggleSize=()=>setFull(!full)
  const controls=[
   ['Minimize',()=>hide('minimized'),'M1 6.5h10'],
@@ -62,8 +58,7 @@ export function WindowBar({canToggleRail,full,setFull,hide}){
   ['Close',()=>hide('closed'),'M1.5 1.5l9 9m0-9-9 9']
  ]
  return <header className="window-bar" inert={dialog?true:undefined} onDoubleClick={e=>{if(!e.target.closest('button'))toggleSize()}}>
- <div className="window-brand"><img src={art.icon} alt="" draggable={false}/><strong>Togle</strong>
- {canToggleRail&&<Btn icon="sidebar" label={small?'Expand navigation':'Collapse navigation'} aria-expanded={!small} onClick={toggleRail}/>}</div>
+ <div className="window-brand"><img src={art.icon} alt="" draggable={false}/><strong>Togle</strong></div>
  <div className="workspace-actions">
  <button type="button" className="jump" aria-label="Search and commands" title={'Jump to… · '+keyName+' K'} onClick={()=>show('palette')}>
  <I n="search" s={15}/><span>Jump to…</span><kbd>{keyName} K</kbd></button>

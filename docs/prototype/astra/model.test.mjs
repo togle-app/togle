@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import {seed,agentPane,profilesFor,newPane,newSession,taskGroup,canWrite,linkTask,unlinkTask,prepareOutput,primaryPages,appointments,availableMail,conflict,times,visible,updateTask,scheduleDefaults} from './model.js'
 import {accountAgents,agentView,bind,briefReady,candidates,canAct,execute,inspect,repair,unbind} from './mcp.js'
 import {attention,dependencies,releaseState,watchRelease,finishRelease,mailGroup} from './attention.js'
-import {calendarPreference,defaults,folderKey,fullPath,loadPins,openProject,projectTree,savePreference} from './projects.js'
+import {calendarPreference,defaults,folderKey,fullPath,loadPins,openProject,projectTree,savePreference,sidebar,sidebarPreference,sidebarWidth} from './projects.js'
 import {routeText} from './intents.js'
 
 test('first setup starts without email or calendar and leaves the shells usable',()=>{
@@ -428,11 +428,27 @@ test('the existing agent alone becomes the master of a compatible task',()=>{
  assert.equal(x.taskId,undefined)
 })
 
-test('calendar choices are independent and pinned folders survive reopening the preview',()=>{
+test('the sidebar snaps to icons and leaves room for the workspace',()=>{
+ assert.equal(sidebarWidth(100),sidebar.icons)
+ assert.equal(sidebarWidth(160),sidebar.min)
+ assert.equal(sidebarWidth(312.3),312)
+ assert.equal(sidebarWidth(312,245),245)
+ assert.equal(sidebarWidth(312,180),sidebar.icons)
+ assert.equal(sidebarWidth(1000),sidebar.max)
+})
+
+test('the sidebar width, independent calendar choices and pinned folders survive reopening the preview',()=>{
  const old=Object.getOwnPropertyDescriptor(globalThis,'localStorage')
  const prefs=new Map()
  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:k=>prefs.get(k),setItem:(k,v)=>prefs.set(k,v)}})
  try{
+  assert.equal(sidebarPreference(),null)
+  savePreference('sidebar',319)
+  assert.equal(sidebarPreference(),319)
+  savePreference('sidebar',sidebar.icons)
+  assert.equal(sidebarPreference(),sidebar.icons)
+  savePreference('sidebar',-1)
+  assert.equal(sidebarPreference(),null)
   assert.equal(calendarPreference('desk'),'week')
   assert.equal(calendarPreference('phone'),'agenda')
   savePreference('calendar.desk','agenda')

@@ -1,7 +1,7 @@
 import {startMeeting} from './live'
 import React,{useEffect,useState,useRef,useCallback} from 'react'
 import {createRoot} from 'react-dom/client'
-import {calendarPreference,loadPins,savePreference} from './projects'
+import {calendarPreference,loadPins,savePreference,sidebar,sidebarPreference,sidebarWidth} from './projects'
 import {agentView} from './mcp'
 import {seed,pages,uid,updateTask,agentPane,taskGroup} from './model'
 import {art,Desk,I,useWidth} from './ui'
@@ -36,13 +36,14 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  const start=startPage(tour.step)
  const mobile=device==='phone'
  const [ref,width]=useWidth(mobile?386:1366)
- const [v,setV]=useState(()=>({page:start,taskId:'export',agentId:tour.step==='setup'?'shell':mode==='offline'?'release':'store',mailId:mode==='daily'&&initial!=='email'?'ship':'launch',eventId:'standup',detail:!mobile||start==='agents'||['email','meeting-prep'].includes(initial),scope:'all',mailbox:'focus',host:'all',taskTab:initial==='scheduled'&&start==='tasks'?'scheduled':'all',day:0,calMode:calendarPreference(device),calScope:'all',eventOpen:initial==='meeting-prep',agentFilter:'all',rail:false,mailQuery:'',taskQuery:'',agentQuery:''}))
+ const [v,setV]=useState(()=>({page:start,taskId:'export',agentId:tour.step==='setup'?'shell':mode==='offline'?'release':'store',mailId:mode==='daily'&&initial!=='email'?'ship':'launch',eventId:'standup',detail:!mobile||start==='agents'||['email','meeting-prep'].includes(initial),scope:'all',mailbox:'focus',host:'all',taskTab:initial==='scheduled'&&start==='tasks'?'scheduled':'all',day:0,calMode:calendarPreference(device),calScope:'all',eventOpen:initial==='meeting-prep',agentFilter:'all',mailQuery:'',taskQuery:'',agentQuery:''}))
  const [dialog,setDialog]=useState(()=>tour.preview==='settings'?{name:'settings'}:null)
  const [geni,setGeni]=useState(tour.step==='setup'||tour.preview==='geni'||tour.preview==='live')
  const [geniMode,setGeniMode]=useState(!mobile&&tour.preview==='live'?'meeting':'normal')
  function openLive(){if(mobile)return;setDialog(null);setGeniMode('meeting');setGeni(true);setFocus(false);setPlan(false)}
  const [request,setRequest]=useState(null)
  const [gwidth,setGwidth]=useState(377)
+ const [railSize,setRailSize]=useState(sidebarPreference)
  const [toast,setToast]=useState(null)
  const [panel,setPanel]=useState(false)
  const [focus,setFocus]=useState(false)
@@ -55,8 +56,11 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  // Keep the rail stable while the user drags Geni across a layout breakpoint.
  const availableWidth=geni&&!overlay?width-Math.min(565,width-752):width
  const autoSlim=availableWidth<(['today','devices','agents'].includes(v.page)?920:1170)
- const small=focus||v.rail||(v.page==='agents'&&panel)||autoSlim
  const navHidden=focus&&v.page==='agents'
+ const railLimit=Math.min(sidebar.max,remain-670)
+ const preferred=railSize??(autoSlim?sidebar.icons:sidebar.initial)
+ const railWidth=narrow||navHidden?0:v.page==='agents'&&panel?sidebar.icons:sidebarWidth(preferred,railLimit)
+ const small=railWidth<=sidebar.icons
  const navigate=useCallback(p=>setV(old=>({...old,...(typeof p==='function'?p(old):p)})),[])
  const show=useCallback((name,args={})=>setDialog({name,...args}),[])
  const close=useCallback(()=>setDialog(null),[])
@@ -141,30 +145,59 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  useEffect(()=>{
   if(narrow&&!mobile&&!['agents','today','devices'].includes(v.page)&&!['email','meeting-prep'].includes(initial))navigate({detail:false})
  },[narrow])
+ const resizeRail=useCallback(value=>{
+  const next=sidebarWidth(value,railLimit)
+  if(next>sidebar.icons)setPanel(false)
+  setRailSize(next)
+ },[railLimit])
+ function railKeys(e){
+  const sizes={Home:sidebar.icons,End:railLimit,ArrowLeft:railWidth<=sidebar.min?sidebar.icons:Math.max(sidebar.min,railWidth-16),ArrowRight:small?sidebar.min:railWidth+16}
+  if(!Object.hasOwn(sizes,e.key))return
+  e.preventDefault()
+  resizeRail(sizes[e.key])
+ }
+ function startDrag(e,side,w){
+  if(e.button!==0||!e.isPrimary)return
+  e.preventDefault()
+  e.currentTarget.setPointerCapture(e.pointerId)
+  setDrag({side,w,x:e.clientX,id:e.pointerId})
+ }
  useEffect(()=>{
   if(!drag)return
-  const move=e=>setGwidth(Math.max(322,Math.min(width-752,565,drag.w+drag.x-e.clientX)))
+  const move=e=>{
+   if(e.pointerId!==drag.id)return
+   const dx=e.clientX-drag.x
+   if(drag.side==='rail')resizeRail(drag.w+dx)
+   else setGwidth(Math.max(322,Math.min(width-752,565,drag.w-dx)))
+  }
   const stop=()=>setDrag(null)
-  window.addEventListener('pointermove',move);window.addEventListener('pointerup',stop);window.addEventListener('pointercancel',stop)
-  return()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',stop);window.removeEventListener('pointercancel',stop)}
- },[drag,width])
+  window.addEventListener('pointermove',move);window.addEventListener('pointerup',stop);window.addEventListener('pointercancel',stop);window.addEventListener('blur',stop)
+  return()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',stop);window.removeEventListener('pointercancel',stop);window.removeEventListener('blur',stop)}
+ },[drag,width,resizeRail])
+ useEffect(()=>{
+  if(!mobile&&!drag)savePreference('sidebar',railSize)
+ },[mobile,railSize,drag])
  const phoneOffline=mobile&&!s.live.phone
- const ctx={s,v,change,pins,setPins,navigate,go,select,show,close,dialog,geni,setGeni,geniMode,setGeniMode,openLive,toggleGeni,ask,request,setRequest,notify,device,mobile,narrow,small,width,remain,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
+ const ctx={s,v,change,pins,setPins,navigate,go,select,show,close,dialog,geni,setGeni,geniMode,setGeniMode,openLive,toggleGeni,ask,request,setRequest,notify,device,mobile,narrow,small,width,remain,railWidth,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
  const App={today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
- return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain<925?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px','--terminal-size':s.prefs[device].terminalSize+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
+ return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain-railWidth<863?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px','--rail-width':railWidth+'px','--terminal-size':s.prefs[device].terminalSize+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
  {phoneOffline&&<div className="offline-screen"><I n="offline" s={28}/><h2>Phone offline</h2><p>Reconnect to see updates or control a session. Your computers keep running.</p><button className="btn primary" onClick={()=>change(d=>{d.live.phone=true})}>Reconnect phone</button></div>}
  {!mobile&&(hiddenWindow?
  <div className="window-rest"><button className="btn outline" onClick={()=>setHiddenWindow(null)}><img src={art.icon} width="18" alt=""/>{hiddenWindow==='closed'?'Reopen Togle':'Restore Togle'}</button></div>:
- <WindowBar canToggleRail={!narrow&&!focus&&!autoSlim} full={full} setFull={setFull} hide={state=>{setFull(false);setHiddenWindow(state)}}/>)}
+ <WindowBar full={full} setFull={setFull} hide={state=>{setFull(false);setHiddenWindow(state)}}/>)}
  <div className="window-body" hidden={!!hiddenWindow}>
  <div className="work-row" inert={dialog||overlay||phoneOffline?true:undefined}>
  {!narrow&&!navHidden&&<Navigation/>}
+ {railWidth>0&&railLimit>=sidebar.min&&<div className={'rail-divider'+(drag?.side==='rail'?' resizing':'')} role="separator" tabIndex={0}
+  aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin={sidebar.icons} aria-valuemax={railLimit} aria-valuenow={railWidth}
+  aria-valuetext={small?'Icons only':railWidth+' pixels'} title="Drag to resize sidebar · Double-click to reset"
+  onPointerDown={e=>startDrag(e,'rail',railWidth)} onKeyDown={railKeys} onDoubleClick={()=>{setPanel(false);setRailSize(null)}}/>}
  <main className={'main page-'+v.page}><App/></main>
  </div>
  {narrow&&!navHidden&&!overlay&&!phoneOffline&&<div className="phone-strip" inert={dialog?true:undefined}><Navigation/></div>}
  {overlay&&<div className="panelveil" onClick={()=>setGeni(false)}/>}
  <div className={'dock '+(overlay?'overlay':'')} hidden={!geni||phoneOffline} inert={dialog?true:undefined}>
- {!overlay&&geni&&<div className="sizer" role="separator" aria-label="Resize Ask Geni" tabIndex={0} aria-orientation="vertical" aria-valuenow={dock} aria-valuemin={322} aria-valuemax={Math.min(width-752,565)} onPointerDown={e=>{e.preventDefault();setDrag({w:dock,x:e.clientX})}} onDoubleClick={()=>setGwidth(377)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setGwidth(Math.max(322,Math.min(width-752,565,dock+(e.key==='ArrowLeft'?16:-16))))}}}/>}
+ {!overlay&&geni&&<div className={'sizer'+(drag?.side==='geni'?' resizing':'')} role="separator" aria-label="Resize Ask Geni" tabIndex={0} aria-orientation="vertical" aria-valuenow={dock} aria-valuemin={322} aria-valuemax={Math.min(width-752,565)} onPointerDown={e=>startDrag(e,'geni',dock)} onDoubleClick={()=>setGwidth(377)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setGwidth(Math.max(322,Math.min(width-752,565,dock+(e.key==='ArrowLeft'?16:-16))))}}}/>}
  <Geni/>
  </div>
  </div>

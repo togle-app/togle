@@ -9,7 +9,7 @@ import {Connect} from './inbox'
 import {useDesk,MobileActions,Top,I,Choice,Seg,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
 
 export function Meetings(){
- const {s,v,narrow,navigate,show,device,ask,remain,small}=useDesk()
+ const {s,v,narrow,navigate,show,device,ask,remain,railWidth}=useDesk()
  const [find,setFind]=useState(false)
  const week=v.calMode==='week'
  const days=Array.from({length:7},(_,i)=>v.day-(((v.day+8)%7+7)%7)+i)
@@ -26,7 +26,7 @@ export function Meetings(){
   show('invite',{event:draft,more:true})
  }
  const trouble=Object.keys(accounts).map(id=>inspect(s,id,'cal')).filter(r=>r.id&&r.issue&&(v.calScope==='all'||v.calScope===r.account))
- const wide=!narrow&&remain-(small?62:246)>=745
+ const wide=!narrow&&remain-railWidth>=745
  const grid=wide&&week&&cal.length>0
  function changeView(calMode,day=v.day){
   savePreference('calendar.'+device,calMode)
