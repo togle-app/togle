@@ -22,11 +22,18 @@
 .previewfoot{min-height:28px;font-size:11px}
 .frame-desk{border-radius:12px}
 .fullscreen{padding:0}
-.rail{flex-basis:246px;padding:0 10px;overflow:hidden}
-.brand{height:54px;padding:0 2px 0 9px}
-.brandname strong{font-size:20px;letter-spacing:-.65px}
-.brandname img{width:21px;height:21px}
-.slim .rail .brand{height:54px}
+.desk{--rail-width:246px}
+.window-bar{display:flex;align-items:center;flex:none;height:46px;user-select:none;background:var(--rail);border-bottom:1px solid var(--line)}
+.window-brand{display:flex;align-items:center;gap:9px;width:var(--rail-width);padding:0 10px 0 17px;margin-right:auto}
+.window-brand img{width:19px;height:19px}
+.window-brand strong{font:690 15px/1 var(--head);letter-spacing:-.3px}
+.window-brand .btn{margin-left:auto}
+.window-controls{display:flex;flex:none;align-self:stretch;margin-left:12px}
+.window-controls button{width:46px;border-radius:0;color:var(--muted)}
+.window-controls button:hover{color:var(--ink)}
+.window-controls button:last-child:hover{background:#c42b1c;color:white}
+.window-rest{flex:1;display:grid;place-items:center;background:var(--canvas)}
+.rail{flex-basis:var(--rail-width);padding:0 10px;overflow:hidden}
 .rail .navitem{height:34px;font-size:13px;padding-inline:10px;gap:10px;border-radius:7px;color:var(--body)}
 .rail nav{margin-top:10px;gap:2px}
 .rail .navitem small{font-size:11px;font-weight:480}
@@ -138,7 +145,7 @@
  .previewbar .walk-note{display:none}
  .preview:not(.fullscreen) .previewbar{padding-block:4px}
  .previewfoot{min-height:21px}
- .brand,.slim .rail .brand{height:42px}
+ .window-bar{height:40px}
  .rail nav{margin-top:5px}
  .rail .navitem{height:30px}
 }

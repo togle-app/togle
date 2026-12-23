@@ -103,19 +103,22 @@
 .jump{height:32px;flex:none;gap:8px;padding:0 9px;border-radius:8px;border:1px solid var(--line);background:var(--field);font-size:12px;color:var(--muted);font-weight:480;white-space:nowrap}
 .jump kbd{padding:0;margin-left:15px;font-size:10.5px;color:var(--muted);border:0;background:none}
 .jump:hover{background:var(--raised);border-color:var(--border);color:var(--ink)}
-.top .workspace-actions,.day-stamp .workspace-actions{margin-left:6px}
+@container app (max-width:560px){
+ .window-brand{padding-left:12px}
+ .window-controls{margin-left:8px}
+ .window-controls button{width:38px}
+ .jump kbd{display:none}
+}
+@container app (max-width:440px){
+ .jump span,.open-geni>span:not(.orb,.dot){display:none}
+ .jump,.open-geni{padding:0;width:32px}
+}
+@container app (max-width:310px){
+ .window-brand strong{display:none}
+ .window-controls button{width:32px}
+}
 @container detail (max-width:940px){
- .top .jump kbd{display:none}
  .sessiontop .agent-profile{display:none}
-}
-@container detail (max-width:790px){
- .top .jump span{display:none}
- .top .jump{padding:0 7px;width:31px}
- .top .workspace-actions{gap:5px;margin-left:2px}
-}
-@container detail (max-width:660px){
- .top .open-geni>span:not(.orb){display:none}
- .top .open-geni{width:32px;padding:0}
 }
 @container detail (max-width:520px){
  .sessiontop .link-text{display:none}
@@ -131,10 +134,4 @@
  .sessiontop .headtitle .meta{max-width:100%;overflow:hidden}
  .sessiontop .headtitle .meta svg{display:none}
  .master-badge{display:none}
-}
-.tight .calendar-header .jump :is(span,kbd),.tight .calendar-header .open-geni>span:not(.orb){display:none}
-.tight .calendar-header .open-geni{width:32px;padding:0}
-.tight .calendar-header .workspace-actions{gap:4px}
-@container (max-width:1100px){
- .calendar-header .jump kbd{display:none}
 }

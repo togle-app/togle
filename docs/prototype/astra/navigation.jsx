@@ -2,7 +2,7 @@ import React,{useState} from 'react'
 import {appointments,pages,primaryPages} from './model'
 import {Explorer} from './explorer'
 import {attention,mailGroup} from './attention'
-import {art,Btn,Seg,Choice,Avatar,I,useDesk} from './ui'
+import {art,Btn,Seg,Choice,Avatar,I,Orb,Dot,keyName,useDesk} from './ui'
 
 export const scenarios=[['daily','Daily workspace'],['setup','First launch'],['expired','Access expired'],['missing','Missing MCP tool'],['offline','TSOL offline']]
 export const steps=[
@@ -48,12 +48,36 @@ export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme
  <button className="next-step" onClick={()=>jump(steps[(index+1)%steps.length][0])} aria-label="Next walkthrough step"><span>{steps[(index+1)%steps.length][1]}</span><I n="arrowRight" s={14}/></button></div>}
  </header>
 }
-export function Navigation(){
- const {device,s,v,go,show,narrow,navigate,panel,setPanel,small}=useDesk()
+export function WindowBar({canToggleRail,full,setFull,hide}){
+ const {s,v,show,geni,toggleGeni,dialog,navigate,panel,setPanel,small}=useDesk()
+ const live=s.call?.device==='desk'
  function toggleRail(){
-  if(v.page==='agents'&&panel){setPanel(false);navigate({rail:false})}
-  else navigate({rail:!v.rail})
+  if(v.page==='agents'&&panel)setPanel(false)
+  navigate({rail:!small})
  }
+ const toggleSize=()=>setFull(!full)
+ const controls=[
+  ['Minimize',()=>hide('minimized'),'M1 6.5h10'],
+  full?['Restore down',toggleSize,'M3.5 3.5v-2h7v7h-2 M1.5 3.5h7v7h-7z']:['Maximize',toggleSize,'M1.5 1.5h9v9h-9z'],
+  ['Close',()=>hide('closed'),'M1.5 1.5l9 9m0-9-9 9']
+ ]
+ return <header className="window-bar" inert={dialog?true:undefined} onDoubleClick={e=>{if(!e.target.closest('button'))toggleSize()}}>
+ <div className="window-brand"><img src={art.icon} alt="" draggable={false}/><strong>Togle</strong>
+ {canToggleRail&&<Btn icon="sidebar" label={small?'Expand navigation':'Collapse navigation'} aria-expanded={!small} onClick={toggleRail}/>}</div>
+ <div className="workspace-actions">
+ <button type="button" className="jump" aria-label="Search and commands" title={'Jump to… · '+keyName+' K'} onClick={()=>show('palette')}>
+ <I n="search" s={15}/><span>Jump to…</span><kbd>{keyName} K</kbd></button>
+ <button type="button" className="open-geni" title={live?'Meeting in progress · Alt+G':'Ask Geni · Alt+G'} aria-label="Ask Geni" aria-expanded={geni} onClick={toggleGeni}>
+ <Orb s={21}/><span>Ask Geni</span>{live&&<Dot color={s.call.paused==null?'teal':'grey'}/>}</button>
+ </div>
+ <div className="window-controls" role="group" aria-label="Window controls">
+ {controls.map(([label,action,path])=><button type="button" key={label} title={label} aria-label={label} onClick={action}>
+ <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path d={path}/></svg></button>)}
+ </div>
+ </header>
+}
+export function Navigation(){
+ const {device,s,v,go,show,narrow,panel,small}=useDesk()
  const total=attention(s,device).length
  const next=appointments(s).find(e=>!e.day&&e.at>=555)
  const mail=s.inbox.filter(m=>mailGroup(s,m,device)==='Your turn').length
@@ -64,7 +88,6 @@ export function Navigation(){
  </button>)
  if(narrow)return <nav className="phone-nav" aria-label="Main">{nav}</nav>
  return <aside className="rail">
- <div className="brand row"><button className="brandname" title="Toggle navigation" aria-label="Toggle navigation" onClick={toggleRail}><img src={art.icon} alt=""/><strong>Togle</strong></button><Btn icon="sidebar" size={16} label="Collapse navigation" kind="muted" onClick={()=>navigate({rail:true})}/></div>
  <nav aria-label="Main">{nav}</nav>
  <div className="session-tree grow scroller">
  <button className={'compact-sessions navitem '+(v.page==='agents'?'chosen':'')} aria-label="Browse sessions" title="Browse sessions · Alt+3" onClick={()=>go('agents')}><I n="terminal"/></button>

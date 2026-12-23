@@ -3,7 +3,6 @@
 .geni-modes .seg button{height:32px;gap:6px;padding-inline:5px;font-size:12.5px}
 .geni-modes .seg button.on{color:var(--accent);background:var(--tint);box-shadow:0 1px 2px #0002}
 .geni-modes.in-call button:last-child:after,.live-tag i{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--okbg)}
-.geni-on .workspace-actions .open-geni{display:none}
 .live-body,.live-notes,.live-answers{padding:18px;font-size:13.5px}
 .live-body{display:flex;flex-direction:column;gap:15px}
 .live-body>*{flex:none}

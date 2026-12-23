@@ -33,7 +33,9 @@ The build includes the Togle and Geni artwork, two embedded fonts, CSS and one b
 | #offline | Reconnect TSOL from Devices and return to the original release session. |
 | #research | Review the evidence, open the linked examples and inspect the usability test plan. |
 
-Desktop keeps **Jump to** and **Ask Geni** at the upper right. The session tree goes from computer to folder to group. Arrow keys navigate the tree. Each pinned folder has a terminal button that asks for a title and an agent button that asks for a title and a profile. Press Enter to accept the suggested title. Each opens a single tab. Use the plus beside Sessions for a different project. Phones keep Today, Tasks, Inbox and Calendar in the bottom bar and open sessions from Today or Tasks.
+The desktop title bar keeps **Jump to** and **Ask Geni** immediately beside the Windows controls. Double-click the bar or use Maximize to hide the walkthrough and Restore down to bring it back. Minimize and Close only hide the simulated workspace. Restore or reopen it to continue with your draft.
+
+The session tree goes from computer to folder to group. Arrow keys navigate the tree. Each pinned folder has a terminal button that asks for a title and an agent button that asks for a title and a profile. Press Enter to accept the suggested title. Each opens a single tab. Use the plus beside Sessions for a different project. Phones keep Today, Tasks, Inbox and Calendar in the bottom bar and open sessions from Today or Tasks.
 
 A **standalone group** can start with a shell or an agent. Its tabs appear in the main panel. **Link task** selects a task on the same computer and account or creates a new one. The running agent becomes the master. If there is only a shell, choose a profile and a new master opens first. The task’s requests and replies go to that agent. Unlink after stopping or completing active work. The conversation stays with the task, and all tabs, history and drafts stay in the group. Devices with input permission can type directly and keep independent drafts.
 

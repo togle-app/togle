@@ -4,10 +4,10 @@ import {createRoot} from 'react-dom/client'
 import {calendarPreference,loadPins,savePreference} from './projects'
 import {agentView} from './mcp'
 import {seed,pages,uid,updateTask,agentPane,taskGroup} from './model'
-import {Desk,I,useWidth} from './ui'
+import {art,Desk,I,useWidth} from './ui'
 import {Today,DevicePage} from './today'
 import {releaseState,finishRelease} from './attention'
-import {PreviewBar,Navigation,scenarios,slug} from './navigation'
+import {PreviewBar,WindowBar,Navigation,scenarios,slug} from './navigation'
 import {Inbox} from './inbox'
 import {Meetings} from './meetings'
 import {Agents} from './terminal'
@@ -32,7 +32,7 @@ function stepAt(id){
 const entry=stepAt(initial)
 const navIds={tasks:'taskId',inbox:'mailId',meetings:'eventId',agents:'agentId',devices:'deviceId'}
 const startPage=step=>step==='setup'?'agents':step==='phone'?'today':step
-function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,theme,setTheme,onPage}){
+function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,theme,setTheme,onPage,full,setFull}){
  const start=startPage(tour.step)
  const mobile=device==='phone'
  const [ref,width]=useWidth(mobile?386:1366)
@@ -47,13 +47,15 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  const [panel,setPanel]=useState(false)
  const [focus,setFocus]=useState(false)
  const [drag,setDrag]=useState(null)
+ const [hiddenWindow,setHiddenWindow]=useState(null)
  const narrow=mobile||width<740
  const overlay=geni&&(narrow||width<1080)
  const dock=Math.min(gwidth,Math.max(322,width-752))
  const remain=width-(geni&&!overlay?dock:0)
  // Keep the rail stable while the user drags Geni across a layout breakpoint.
  const availableWidth=geni&&!overlay?width-Math.min(565,width-752):width
- const small=focus||v.rail||(v.page==='agents'&&panel)||availableWidth<(['today','devices','agents'].includes(v.page)?920:1170)
+ const autoSlim=availableWidth<(['today','devices','agents'].includes(v.page)?920:1170)
+ const small=focus||v.rail||(v.page==='agents'&&panel)||autoSlim
  const navHidden=focus&&v.page==='agents'
  const navigate=useCallback(p=>setV(old=>({...old,...(typeof p==='function'?p(old):p)})),[])
  const show=useCallback((name,args={})=>setDialog({name,...args}),[])
@@ -96,7 +98,7 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  const notify=useCallback((text,action,label='Undo')=>setToast({text,action,label}),[])
  useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(null),toast.action?5600:2900);return()=>clearTimeout(t)},[toast])
  useEffect(()=>{
-  if(!active||mobile&&!s.live.phone)return
+  if(!active||hiddenWindow||mobile&&!s.live.phone)return
   const handle=e=>{
    if(document.querySelector('.guide-veil'))return
    if(dialog)return
@@ -128,6 +130,7 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  useEffect(()=>{
   if(upcoming.current===tour)return
   upcoming.current=tour
+  setHiddenWindow(null)
   setGeni(false);setPlan(false);setRequest(null)
   const id=start==='agents'?(mode==='offline'?'release':'store'):start==='inbox'?(mode==='daily'?'ship':'launch'):null
   go(start,id,start==='tasks'?{taskTab:'all',host:'all',taskQuery:''}:{})
@@ -150,6 +153,10 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  const App={today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
  return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain<925?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px','--terminal-size':s.prefs[device].terminalSize+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
  {phoneOffline&&<div className="offline-screen"><I n="offline" s={28}/><h2>Phone offline</h2><p>Reconnect to see updates or control a session. Your computers keep running.</p><button className="btn primary" onClick={()=>change(d=>{d.live.phone=true})}>Reconnect phone</button></div>}
+ {!mobile&&(hiddenWindow?
+ <div className="window-rest"><button className="btn outline" onClick={()=>setHiddenWindow(null)}><img src={art.icon} width="18" alt=""/>{hiddenWindow==='closed'?'Reopen Togle':'Restore Togle'}</button></div>:
+ <WindowBar canToggleRail={!narrow&&!focus&&!autoSlim} full={full} setFull={setFull} hide={state=>{setFull(false);setHiddenWindow(state)}}/>)}
+ <div className="window-body" hidden={!!hiddenWindow}>
  <div className="work-row" inert={dialog||overlay||phoneOffline?true:undefined}>
  {!narrow&&!navHidden&&<Navigation/>}
  <main className={'main page-'+v.page}><App/></main>
@@ -160,8 +167,9 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run,setActive,active,
  {!overlay&&geni&&<div className="sizer" role="separator" aria-label="Resize Ask Geni" tabIndex={0} aria-orientation="vertical" aria-valuenow={dock} aria-valuemin={322} aria-valuemax={Math.min(width-752,565)} onPointerDown={e=>{e.preventDefault();setDrag({w:dock,x:e.clientX})}} onDoubleClick={()=>setGwidth(377)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setGwidth(Math.max(322,Math.min(width-752,565,dock+(e.key==='ArrowLeft'?16:-16))))}}}/>}
  <Geni/>
  </div>
+ </div>
  {dialog&&!phoneOffline&&<Dialogs key={dialog.name}/>}
- {toast&&!phoneOffline&&<div className="toast" role="status"><I n="checkCircle" s={16}/><span>{toast.text}</span>{toast.action&&<button onClick={()=>{setToast(null);toast.action()}}>{toast.label}</button>}<button title="Dismiss" aria-label="Dismiss notification" onClick={()=>setToast(null)}><I n="smallX" s={16}/></button></div>}
+ {toast&&!phoneOffline&&!hiddenWindow&&<div className="toast" role="status"><I n="checkCircle" s={16}/><span>{toast.text}</span>{toast.action&&<button onClick={()=>{setToast(null);toast.action()}}>{toast.label}</button>}<button title="Dismiss" aria-label="Dismiss notification" onClick={()=>setToast(null)}><I n="smallX" s={16}/></button></div>}
  </section></Desk.Provider>
 }
 
@@ -270,11 +278,11 @@ function Preview(){
  <div className="devices-preview" hidden={guide} inert={guide?true:undefined}>
  {['desk','phone'].map(device=><div key={device} className={'frame frame-'+device}>
  {device==='phone'&&<div className="phone-status"><b>9:15</b><span/><svg viewBox="0 0 54 14" width="54" height="14" aria-hidden="true"><path fill="currentColor" d="M1 12V9h2v3zm4 0V7h2v5zm4 0V5h2v7zm4 0V2h2v10zM18 5q7-6 14 0l-7 7zM36 4h13v6H36zM52 5h2v4h-2z"/><rect x="34.5" y="2.5" width="17" height="9" rx="2" stroke="currentColor" fill="none"/></svg></div>}
- <Workspace {...{s,change,pins,setPins,mode,device,run,theme,setTheme,setActive,tour,onPage}} active={!guide&&device===active} key={key} />
+ <Workspace {...{s,change,pins,setPins,mode,device,run,theme,setTheme,setActive,tour,onPage,full,setFull}} active={!guide&&device===active} key={key} />
  </div>)}
  </div>
  <footer className="previewfoot" hidden={guide}><span>Togle Astra · Interactive prototype</span><span><span className="swipe">Swipe between devices · </span>Sample data · Nothing is sent or run</span><button onClick={()=>setGuide(true)}>Explore the research <I n="arrowNE" s={13}/></button></footer>
- {full&&!guide&&<button className="show-preview" onClick={()=>setFull(false)} title="Show preview controls" aria-label="Show preview controls"><I n="chevron" s={14}/></button>}
+ {full&&!guide&&layout==='phone'&&<button className="show-preview" onClick={()=>setFull(false)} title="Show preview controls" aria-label="Show preview controls"><I n="chevron" s={14}/></button>}
  {guide&&<Guide close={()=>setGuide(false)} jump={jump}/>}
  </div>
 }

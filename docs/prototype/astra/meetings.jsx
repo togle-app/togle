@@ -6,7 +6,7 @@ import {accounts,people,visible,relative,niceDate,offsetDate,appointments,confli
 import {Week} from './week'
 import {savePreference} from './projects'
 import {Connect} from './inbox'
-import {useDesk,DesktopActions,MobileActions,Top,I,Choice,Seg,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
+import {useDesk,MobileActions,Top,I,Choice,Seg,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
 
 export function Meetings(){
  const {s,v,narrow,navigate,show,device,ask,remain,small}=useDesk()
@@ -45,7 +45,7 @@ export function Meetings(){
  <div className="row"><h1>Calendar</h1>{!narrow&&choose}<span className="grow"/>
  {!narrow&&cal.length>0&&<Btn kind={grid&&find&&!v.eventOpen?'soft':'outline'} onClick={findTime}><Orb s={18}/>Find a time</Btn>}
  <Btn icon="sliders" label="Calendar connections" onClick={()=>show('settings',{tab:'accounts'})}/>
- <Btn icon="plus" label="New meeting" kind="primary" onClick={add}/><DesktopActions/><MobileActions/></div>
+ <Btn icon="plus" label="New meeting" kind="primary" onClick={add}/><MobileActions/></div>
  <div className="row">{narrow&&choose}<Seg label="Calendar view" value={v.calMode} options={[['agenda','Agenda'],['week','Week']]} set={mode=>changeView(mode)}/></div>
  </header>}
  {grid?<Week {...{days,changeDay,cal,trouble,setFind}} find={find&&!v.eventOpen} openDay={day=>changeView('agenda',day)} rows={list}>

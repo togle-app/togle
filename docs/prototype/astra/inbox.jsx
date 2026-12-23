@@ -1,5 +1,5 @@
 import React,{useState,useRef} from 'react'
-import {useDesk,DesktopActions,MobileActions,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
+import {useDesk,MobileActions,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
 import {mailGroup,releaseState,watchRelease} from './attention'
 import {Suggestions} from './setup'
 import {AgentTag,problem} from './agents'
@@ -45,7 +45,7 @@ export function Inbox(){
  const m=rows.find(m=>m.id===v.mailId)||rows[0]
  React.useEffect(()=>{if(m?.id!==v.mailId)navigate({mailId:m?.id})},[m?.id,v.mailId])
  if(!Object.values(s.bindings).some(a=>Object.values(a).some(Boolean)))return <section className="starter grow">
-  <div className="row"><h1 className="grow">Inbox</h1><Btn icon="settings" label="Manage connections" onClick={()=>show('settings',{tab:'accounts'})}/><DesktopActions/><MobileActions/></div>
+  <div className="row"><h1 className="grow">Inbox</h1><Btn icon="settings" label="Manage connections" onClick={()=>show('settings',{tab:'accounts'})}/><MobileActions/></div>
   <section className="welcome">
    <div className="welcome-orb"><I n="mail" s={19}/><Orb s={78}/><I n="calendar2" s={19}/></div>
    <h2>Use the agents you already have</h2>
