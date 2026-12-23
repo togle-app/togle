@@ -1,12 +1,12 @@
 //! Whether an agent program has a conversation open right now. The agents say
 //! so themselves: Claude Code keeps a note per running program, Codex holds a
 //! lock file. Nothing here takes a lock or changes a note.
-use crate::cli::{legacy_claude::valid_thread, transcript::codex_ends};
+use crate::cli::legacy_claude::valid_thread;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::Read,
     path::Path,
 };
 use togle_session::{Outside, Provider};
@@ -131,36 +131,6 @@ fn held_files() -> HashSet<u64> {
             place.rsplit(':').next()?.parse().ok()
         })
         .collect()
-}
-
-/// The end of the record says whether a turn runs.
-pub(super) fn codex_state(path: &Path, size: u64, window: bool) -> Open {
-    let mut end = Vec::new();
-    let length = size.min(256 * 1024);
-    let _ = File::open(path).and_then(|mut file| {
-        file.seek(SeekFrom::Start(size - length))?;
-        file.take(length).read_to_end(&mut end)
-    });
-    let end = String::from_utf8_lossy(&end);
-    let turn = end
-        .lines()
-        .rev()
-        .filter(|line| line.contains("event_msg"))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|row| codex_ends(&row));
-    Open {
-        how: if window {
-            Outside::Window
-        } else {
-            Outside::Terminal
-        },
-        pid: 0,
-        working: turn == Some(false),
-        waiting: false,
-        #[cfg(feature = "reach-setup")]
-        commands: false,
-        job: None,
-    }
 }
 
 /// Hermes leaves no lock. One that wrote a moment ago still runs.

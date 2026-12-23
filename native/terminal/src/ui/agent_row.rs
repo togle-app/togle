@@ -168,7 +168,7 @@ impl SessionRow<'_> {
             p.rect_stroke(
                 rect,
                 10,
-                Stroke::new(1.0_f32, colors.ink),
+                Stroke::new(2.0_f32, colors.ink.linear_multiply(0.82)),
                 StrokeKind::Inside,
             );
         } else if selected || response.is_pointer_button_down_on() || response.hovered() {
@@ -194,17 +194,20 @@ impl SessionRow<'_> {
         }
         let y = rect.center().y;
         let mid = if touch { 11. } else { 9. };
-        let inset = if touch { 0. } else { 5. };
+        let inset = if touch { 0. } else { 1. };
         let ink = status_icon(ui, pos2(rect.left() + 11. + inset, y), self.status);
-        let left = rect.left() + if touch { 24. } else { 32. };
+        let left = rect.left() + if touch { 24. } else { 26. };
         let right = rect.right()
             - match (self.button, touch) {
                 (true, _) => 96.,
                 (_, true) => 5.,
                 _ => 9.,
             };
-        let trailing = if width >= 185. {
-            ((width - 24.) * 0.30).clamp(46., 86.)
+        let trailing = if width >= 185. && (touch || !self.button || width >= 265.) {
+            // Leave the title readable while allowing a whole account name
+            // in the compact desktop column. Touch rows keep the wider text.
+            let share = if touch { 0.30 } else { 0.40 };
+            ((width - 24.) * share).clamp(46., 86.)
         } else {
             0.
         };
@@ -215,6 +218,7 @@ impl SessionRow<'_> {
                 .layout_no_wrap(profile.into(), semibold(size), colors.ink)
                 .size()
                 .x
+                .ceil()
                 + 10.)
                 .min(trailing);
             let badge = Rect::from_min_size(pos2(right - chip, y - mid - 9.), vec2(chip, 18.));
@@ -239,7 +243,12 @@ impl SessionRow<'_> {
         );
         let small = FontId::proportional(12.);
         // The time says how long an agent rests.
-        let age = if self.elsewhere {
+        let hide_age = if touch {
+            self.elsewhere
+        } else {
+            matches!(self.status, SessionStatus::Waiting | SessionStatus::Working)
+        };
+        let age = if hide_age {
             String::new()
         } else {
             age(self.updated, now)
@@ -270,13 +279,17 @@ impl SessionRow<'_> {
         } else {
             self.status.heading()
         };
-        let text = if self.elsewhere {
+        let mut text = if self.elsewhere && touch {
             "terminal".to_owned()
-        } else if self.subtitle.is_empty() {
+        } else if touch {
             state.to_owned()
         } else {
-            format!("{state} · {}", self.subtitle)
+            state.to_ascii_lowercase()
         };
+        if !(self.subtitle.is_empty() || self.elsewhere && touch) {
+            text.push_str(" · ");
+            text.push_str(self.subtitle);
+        }
         single_line(
             ui,
             pos2(x, y + mid),

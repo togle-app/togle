@@ -1,5 +1,5 @@
-//! Agents that wait for the person, listed above the Geni composer. A row
-//! opens the agent. It is never part of the conversation or a model request.
+//! Live agent and work alerts above the Geni composer. They are never
+//! part of the conversation or a model request.
 use super::sides;
 use crate::{
     theme::{palette, semibold},
@@ -95,7 +95,7 @@ impl Notice {
 
 /// Keeps the rows between the conversation and the composer. Returns the
 /// chosen row and the rows that are on screen.
-pub fn notice_list<K: Copy + std::hash::Hash>(
+pub fn notice_list<K: Clone + std::hash::Hash>(
     ui: &mut Ui,
     density: Density,
     id: Id,
@@ -136,10 +136,10 @@ pub fn notice_list<K: Copy + std::hash::Hash>(
                             })
                             .inner;
                         if row.clicked() {
-                            chosen = Some(*key);
+                            chosen = Some(key.clone());
                         }
                         if visible(ui, row.rect) {
-                            seen.push(*key);
+                            seen.push(key.clone());
                         }
                     }
                 });

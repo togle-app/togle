@@ -43,7 +43,7 @@ pub(super) fn show<'a>(
             return None;
         }
         let mut press = None;
-        if entry.rows.is_empty() {
+        if entry.rows.is_empty() && (entry.history.is_none() || device.rows.is_empty()) {
             let text = match device.link {
                 DeviceLink::Update => help.text(device.server),
                 DeviceLink::Connecting => "Loading shared sessions…",
@@ -51,8 +51,14 @@ pub(super) fn show<'a>(
                 DeviceLink::Online => "No recent sessions shared.",
             };
             note(ui, part(ui, device.id, "note"), text);
-        } else {
+        } else if !entry.rows.is_empty() {
             press = sessions(ui, entry, folded, look);
+        }
+        if device.link == DeviceLink::Online
+            && let Some(history) = entry.history
+            && let Some(page) = super::history_controls(ui, Density::Touch, history)
+        {
+            press = Some(RosterPress::History(device.id, page));
         }
         if device.starts && device.link == DeviceLink::Online && start(ui) {
             press = Some(RosterPress::Start(device.id));
@@ -161,7 +167,7 @@ fn sessions<'a>(
             None => groups.push((folder, vec![row])),
         }
     }
-    let ends = !(device.starts && device.link == DeviceLink::Online);
+    let ends = !((device.starts || entry.history.is_some()) && device.link == DeviceLink::Online);
     let count = groups.len();
     let mut press = None;
     for (index, (folder, rows)) in groups.into_iter().enumerate() {

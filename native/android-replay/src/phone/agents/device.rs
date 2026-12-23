@@ -25,6 +25,8 @@ pub(super) struct Device {
     /// When it answered last.
     seen: Option<Instant>,
     pub report: Option<DeviceTasks>,
+    /// Page requested on this host only. No page survives a new pairing.
+    pub page: u16,
     pub selected_panes: BTreeMap<String, String>,
     /// It did not answer the last time.
     pub failed: bool,
@@ -65,6 +67,24 @@ pub(super) fn owns_pane(task: &DeviceTask, id: &str) -> bool {
 }
 
 impl Device {
+    pub fn history(&self, now: Instant) -> Option<togle_session::SessionPage> {
+        self.fresh(now)?
+            .history
+            .filter(|page| page.page == self.page && page.browsable())
+    }
+
+    pub fn show_page(&mut self, now: Instant, page: u16) -> bool {
+        if !self
+            .history(now)
+            .is_some_and(|current| current.can_show(page))
+        {
+            return false;
+        }
+        self.page = page;
+        self.ask_again();
+        true
+    }
+
     /// The list, while this phone may still act on it.
     pub fn fresh(&self, now: Instant) -> Option<&DeviceTasks> {
         let current = self
@@ -107,6 +127,15 @@ impl Device {
 
     pub fn received(&mut self, report: &DeviceTasks, now: Instant) {
         self.checked = Some(now);
+        if let Some(history) = report.history {
+            // A different request on the same device may have been in
+            // flight when the person changed pages. Refresh immediately.
+            if history.page != self.page {
+                self.checked = None;
+            }
+        } else {
+            self.page = 0;
+        }
         self.seen = Some(now);
         self.failed = false;
         self.outdated = false;

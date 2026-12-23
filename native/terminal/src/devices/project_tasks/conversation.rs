@@ -175,7 +175,6 @@ impl Conversation<'_> {
                 client,
                 PairedSelection::Open(self.device.into(), key.clone()),
             );
-            directory.show_terminal = false;
         }
         if !directory.matches_selection(self.device, key) {
             self.alone_with(ui, "Refreshing the linked agent…");
@@ -252,6 +251,10 @@ impl Conversation<'_> {
                     .clicked();
             }
         });
+    }
+
+    pub(in crate::devices) fn resolved(&self) -> bool {
+        self.task.done
     }
 
     /// An agent that works or waits needs an answer, not a decision.

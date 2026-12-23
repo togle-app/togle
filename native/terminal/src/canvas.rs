@@ -43,10 +43,19 @@ impl Letters {
         let cell = self.cell(ui);
         let cols = frame.rows.first().map_or(0, Vec::len);
         let needs = cell * Vec2::new(cols as f32, frame.rows.len() as f32);
-        let scale = room.map_or(1., |room| {
-            let scale = room / needs.max(Vec2::splat(1.));
-            scale.min_elem().clamp(0.2, 1.)
-        });
+        let Some(room) = room else {
+            return (cell, 1.);
+        };
+        let available = room / needs.max(Vec2::splat(1.));
+        let scale = available.min_elem().clamp(0.2, 1.);
+        if room.y.is_finite() && available.x < available.y && scale < 1. {
+            // An attached console can be much wider than our pane. Use
+            // the spare vertical room for legible rows without resizing
+            // the owner's terminal or changing its column addresses.
+            let rows = available.y.clamp(scale, 1.).min(scale * 1.45);
+            let letters = rows.min(scale * 1.16);
+            return (cell * Vec2::new(scale, rows), letters);
+        }
         (cell * scale, scale)
     }
 }

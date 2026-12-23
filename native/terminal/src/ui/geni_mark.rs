@@ -1,9 +1,12 @@
 //! Geni's mark on both clients. `scripts/render-geni.cjs` renders these layers
 //! from the desktop styles. Each ring turns at its own speed.
-use super::{activity::clock, icon::decode};
+mod atlas;
+
 use crate::theme::palette;
-use egui::{Color32, Mesh, Pos2, Rect, Shape, Stroke, Ui, emath::Rot2, pos2, vec2};
-use std::f32::consts::TAU;
+use egui::{Color32, Mesh, Pos2, Rect, Shape, Stroke, Ui, emath::Rot2, vec2};
+use std::{f32::consts::TAU, time::Duration};
+
+const FRAME: Duration = Duration::from_nanos(16_666_667);
 
 /// The layers leave room for the outer ring and shadow around a 21-unit orb.
 const SPREAD: f32 = 32. / 21.;
@@ -19,59 +22,63 @@ pub enum GeniMark {
     Offline,
 }
 
-macro_rules! layer {
-    ($name:literal) => {
-        (
-            $name,
-            include_bytes!(concat!("../../../../mobile/assets/icons/", $name, ".png")) as &[u8],
-        )
-    };
-}
-
 impl GeniMark {
     /// `size` is the diameter of the orb. The rings extend past it.
     pub fn paint(self, ui: &Ui, center: Pos2, size: f32) {
         let side = size * SPREAD;
         let rect = Rect::from_center_size(center, vec2(side, side));
-        if !ui.is_rect_visible(rect) {
+        if !ui.is_rect_visible(rect) || ui.opacity() <= 0. || size <= 0. {
             return;
         }
-        let draw = |(name, png): (&'static str, &[u8]), keep: bool, turn: f32, scale, tint| {
-            let mut mesh = Mesh::with_texture(decode(ui.ctx(), name, png, keep).id());
-            mesh.add_rect_with_uv(
-                Rect::from_center_size(center, vec2(side, side) * scale),
-                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                tint,
-            );
-            mesh.rotate(Rot2::from_angle(turn * TAU), center);
-            ui.painter().add(Shape::mesh(mesh));
-        };
-        let Self::Online { turning } = self else {
-            return self.rest(ui, center, size, |tint| {
-                draw(layer!("geniSpark"), false, 0., 1., tint)
-            });
-        };
-        let time = turning.then(|| clock(ui, rect)).flatten();
-        let phase = |seconds: f64| time.map_or(0., |t| (t / seconds).rem_euclid(1.) as f32);
-        draw(layer!("geniBase"), true, 0., 1., Color32::WHITE);
-        for (ring, seconds) in [
-            (layer!("geniOrbit"), 4.5),
-            (layer!("geniInner"), -7.2),
-            (layer!("geniOuter"), 9.),
-        ] {
-            draw(ring, true, phase(seconds), 1., Color32::WHITE);
+        let (minimized, focused, time) = ui.input(|input| {
+            (
+                input.viewport().minimized == Some(true),
+                input.focused,
+                input.time,
+            )
+        });
+        if minimized {
+            return;
         }
-        let dim = (1. - (phase(3.) * TAU).cos()) / 2.;
-        draw(
-            layer!("geniSpark"),
-            false,
-            0.,
-            1. - 0.14 * dim,
-            Color32::WHITE.gamma_multiply(1. - 0.15 * dim),
-        );
+        let online = matches!(self, Self::Online { .. });
+        let atlas = atlas::get(ui.ctx(), side * ui.ctx().pixels_per_point(), online);
+        let mut mesh = Mesh::with_texture(atlas.texture.id());
+        let layers = if online { atlas.uv.len() } else { 1 };
+        mesh.reserve_vertices(4 * layers);
+        mesh.reserve_triangles(2 * layers);
+        if let Self::Online { turning } = self {
+            let time = if turning && focused && ui.style().animation_time > 0. {
+                ui.ctx().request_repaint_after(FRAME);
+                time
+            } else {
+                0.
+            };
+            let angle = |seconds: f64| (time / seconds).rem_euclid(1.) as f32 * TAU;
+            mesh.add_rect_with_uv(rect, atlas.uv[0], Color32::WHITE);
+            // All five quads share a draw call. Only each ring's own vertices
+            // turn, leaving the stationary orb and the pulsing spark upright.
+            for (index, seconds) in [(1, 4.5), (2, -7.2), (3, 9.)] {
+                let start = mesh.vertices.len();
+                mesh.add_rect_with_uv(rect, atlas.uv[index], Color32::WHITE);
+                let rotation = Rot2::from_angle(angle(seconds));
+                for vertex in &mut mesh.vertices[start..] {
+                    vertex.pos = center + rotation * (vertex.pos - center);
+                }
+            }
+            let dim = (1. - angle(3.).cos()) / 2.;
+            mesh.add_rect_with_uv(
+                Rect::from_center_size(center, rect.size() * (1. - 0.14 * dim)),
+                atlas.uv[atlas::SPARK],
+                Color32::WHITE.gamma_multiply(1. - 0.15 * dim),
+            );
+        } else {
+            let ink = self.rest(ui, center, size);
+            mesh.add_rect_with_uv(rect, atlas.uv[atlas::SPARK], ink);
+        }
+        ui.painter().add(Shape::mesh(mesh));
     }
 
-    fn rest(self, ui: &Ui, center: Pos2, size: f32, spark: impl FnOnce(Color32)) {
+    fn rest(self, ui: &Ui, center: Pos2, size: f32) -> Color32 {
         let colors = palette(ui.visuals());
         let ink = if self == Self::Paused {
             colors.muted.gamma_multiply(0.68)
@@ -93,70 +100,9 @@ impl GeniMark {
             dash,
             dash,
         ));
-        spark(ink);
+        ink
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn frame(mark: GeniMark, time: f64) -> egui::FullOutput {
-        let ctx = egui::Context::default();
-        crate::theme::register_fonts(&ctx);
-        let draw = || {
-            ctx.run(
-                egui::RawInput {
-                    time: Some(time),
-                    focused: true,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        mark.paint(ui, pos2(60., 60.), 21.);
-                    });
-                },
-            )
-        };
-        // A new window always redraws its first frames.
-        for _ in 0..3 {
-            draw();
-        }
-        draw()
-    }
-
-    fn meshes(output: &egui::FullOutput) -> Vec<Vec<Pos2>> {
-        output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                Shape::Mesh(mesh) => Some(mesh.vertices.iter().map(|v| v.pos).collect()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn only_an_open_view_turns_the_rings_and_keeps_redrawing() {
-        let repaints = |mark| {
-            frame(mark, 1.).viewport_output[&egui::ViewportId::ROOT].repaint_delay
-                < std::time::Duration::from_secs(1)
-        };
-        assert!(repaints(GeniMark::Online { turning: true }));
-        for idle in [
-            GeniMark::Online { turning: false },
-            GeniMark::Paused,
-            GeniMark::Offline,
-        ] {
-            assert!(!repaints(idle), "{idle:?}");
-        }
-        let rest = meshes(&frame(GeniMark::Online { turning: false }, 1.));
-        let turned = meshes(&frame(GeniMark::Online { turning: true }, 1.));
-        assert_eq!(rest.len(), 5);
-        assert_eq!(rest[0], turned[0], "the orb itself stays still");
-        for ring in 1..4 {
-            assert_ne!(rest[ring], turned[ring]);
-        }
-        assert_eq!(meshes(&frame(GeniMark::Offline, 1.)).len(), 1);
-    }
-}
+mod tests;

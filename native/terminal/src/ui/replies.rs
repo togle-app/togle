@@ -9,6 +9,7 @@ mod interaction;
 mod latest;
 mod pinned;
 mod place;
+mod questions;
 #[cfg(feature = "window")]
 mod rail;
 #[cfg(feature = "window")]
@@ -22,6 +23,7 @@ pub(crate) use pinned::Pin;
 pub use pinned::draw_chat_header;
 pub use place::Earlier;
 pub(super) use place::Place;
+pub(super) use questions::Prompt;
 #[cfg(feature = "window")]
 pub(super) use rail::{GUTTER, ThreadRail};
 #[cfg(feature = "window")]

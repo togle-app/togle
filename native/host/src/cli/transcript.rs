@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod activity;
 pub(super) mod claude;
 mod hermes;
 mod jsonl;
@@ -21,16 +22,20 @@ pub(super) mod review;
 #[cfg(test)]
 mod tests;
 mod turn;
-mod work;
 pub(super) use hermes::{database as hermes_database, identify as hermes_thread};
 pub(super) use jsonl::{codex_ends, codex_request};
 use merge::Message;
 pub(super) use merge::Progress;
 pub(super) use owner::thread as codex_thread;
+#[cfg(windows)]
+pub(super) use owner::writer as codex_writer;
 pub(crate) use part::Older;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Cursor {
+    /// Current public session details, never persisted to history.
+    #[serde(skip)]
+    usage: crate::cli::found::usage::Codex,
     key: String,
     offset: u64,
     anchor: String,
@@ -308,10 +313,13 @@ impl State {
             current.is_none_or(|known| known.same_thread(&read.source)),
             "Unexpected CLI thread"
         );
-        if current == Some(&read.source) && read.messages.is_empty() {
-            // Pure tool output or a heartbeat does not dirty the saved chat.
-            // Restarting from the previous checkpoint will skip it again.
+        if current == Some(&read.source)
+            && let Some(update) = self.archive.progress.live_only(&read.messages)
+        {
+            // Restarting from the previous checkpoint replays at most a
+            // transient update. No message ID or receipt can change.
             self.archive.progress.cursor = read.cursor;
+            update.apply(&mut self.follow.line);
             return Ok(());
         }
         let mut next = self.archive.clone();

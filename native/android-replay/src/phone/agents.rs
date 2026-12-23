@@ -229,6 +229,19 @@ impl Agents {
         self.hosts.get(device)?.report.as_ref()
     }
 
+    /// Forward only the page and the currently open session of this device.
+    pub(super) fn window(&self, device: &str, focus: Option<&str>) -> togle_session::SessionWindow {
+        let pending = self
+            .queued
+            .as_ref()
+            .filter(|selection| selection.device == device);
+        let key = focus.or_else(|| pending.and_then(Selection::session));
+        togle_session::SessionWindow {
+            page: self.hosts.get(device).map_or(0, |host| host.page),
+            focus: key.and_then(|key| key.parse().ok()),
+        }
+    }
+
     /// How this phone stands with a device.
     pub(super) fn link(&self, device: &str, now: Instant) -> DeviceLink {
         let host = self.hosts.get(device);

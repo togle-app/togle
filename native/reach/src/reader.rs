@@ -93,6 +93,8 @@ pub struct DevicePane {
 #[derive(Clone, Deserialize)]
 pub struct DeviceTasks {
     pub tasks: Vec<DeviceTask>,
+    #[serde(default, rename = "nativeSessionPage")]
+    pub history: Option<togle_session::SessionPage>,
     #[serde(default, rename = "nativeProjectTasks")]
     pub project_tasks: bool,
     #[serde(default, rename = "nativeProjectInbox")]
@@ -110,6 +112,13 @@ pub struct DeviceTasks {
     /// Whether the limits of its accounts may show here.
     #[serde(default, rename = "agentUsage")]
     usage_shared: Option<bool>,
+}
+
+/// A delayed reply for a different page must not replace the page someone
+/// selected. Hosts without paging still provide their normal list.
+pub fn matches_session_window(report: &Value, window: togle_session::SessionWindow) -> bool {
+    report["nativeSessionPage"].is_null()
+        || report["nativeSessionPage"]["page"].as_u64() == Some(u64::from(window.page))
 }
 
 /// Validate identity across the complete report before either client picks a
@@ -657,6 +666,7 @@ pub struct DeviceReader {
     idle_peers: BTreeMap<String, (Instant, PeerExchange)>,
     membership_changed: Changed,
     initial_report: Option<DeviceTasks>,
+    session_window: togle_session::SessionWindow,
     geni_queries: bool,
 }
 
@@ -722,6 +732,7 @@ impl DeviceReader {
             idle_peers: BTreeMap::new(),
             membership_changed: Box::new(membership_changed),
             initial_report: None,
+            session_window: Default::default(),
             geni_queries: false,
         }
         .establish(deadline)
@@ -766,6 +777,7 @@ impl DeviceReader {
         }
         self.remote = remote;
         self.initial_report = None;
+        self.session_window = Default::default();
         self.geni_queries = false;
         self.establish(deadline)
     }
@@ -787,6 +799,24 @@ impl DeviceReader {
         Ok(self)
     }
 
+    /// The page is specific to this device. Reuse the handshake list only
+    /// if it already covers the requested window or the host lacks paging.
+    pub fn session_window(&mut self, window: togle_session::SessionWindow) {
+        if let Some(report) = &self.initial_report
+            && let Some(history) = report.history
+            && (history.page != window.page
+                || window.focus.is_some_and(|id| {
+                    !report
+                        .tasks
+                        .iter()
+                        .any(|row| row.key.parse::<u64>().ok() == Some(id))
+                }))
+        {
+            self.initial_report = None;
+        }
+        self.session_window = window;
+    }
+
     pub fn tasks(&mut self) -> Result<DeviceTasks> {
         match self.initial_report.take() {
             Some(report) => Ok(report),
@@ -802,8 +832,12 @@ impl DeviceReader {
     }
 
     fn session_report(&mut self, limit: Option<Instant>) -> Result<DeviceTasks> {
-        let request = json!({"kind": "want", "at": now()?, "greeting": true, "nativeAgentUsage": true, "nativeBadges": true});
-        let reply = self.query_by(&request, limit, |note| note["kind"] == "tasks")?;
+        let window = self.session_window;
+        let request = json!({"kind": "want", "at": now()?, "greeting": true, "nativeAgentUsage": true, "nativeBadges": true,
+            "nativeSessionWindow": window});
+        let reply = self.query_by(&request, limit, |note| {
+            note["kind"] == "tasks" && matches_session_window(note, window)
+        })?;
         let tasks = DeviceTasks::from_reply(reply)?;
         self.geni_queries = tasks.geni_queries;
         Ok(tasks)
@@ -1392,6 +1426,33 @@ pub(crate) fn now() -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_page_never_invents_capabilities_for_an_older_host() {
+        let window = togle_session::SessionWindow {
+            page: 2,
+            focus: None,
+        };
+        let mut report = json!({"kind":"tasks","tasks":[]});
+        assert!(matches_session_window(&report, window));
+        assert!(
+            DeviceTasks::from_reply(report.clone())
+                .unwrap()
+                .history
+                .is_none()
+        );
+        report["nativeSessionPage"] = json!({"page":1,"more":true});
+        assert!(!matches_session_window(&report, window));
+        report["nativeSessionPage"] = json!({"page":2,"more":false});
+        assert!(matches_session_window(&report, window));
+        let page = DeviceTasks::from_reply(report.clone())
+            .unwrap()
+            .history
+            .unwrap();
+        assert!(page.can_show(0) && !page.can_show(3));
+        report["nativeSessionPage"] = json!({"page":2,"more":"yes"});
+        assert!(DeviceTasks::from_reply(report).is_err());
+    }
 
     #[test]
     fn a_session_from_outside_only_reads_along() {

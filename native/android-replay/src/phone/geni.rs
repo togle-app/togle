@@ -28,6 +28,8 @@ mod conversation;
 #[cfg(test)]
 #[path = "geni/screen_tests.rs"]
 mod screen_tests;
+#[path = "geni/work.rs"]
+mod work;
 
 pub(super) enum Command {
     Discover(String),
@@ -92,6 +94,12 @@ pub(super) struct Panel {
     previous: Option<String>,
     live_scope: Option<DeviceGeniScope>,
     messages: Conversation,
+    work: assistant::work::Work,
+    progress: Option<togle_session::geni_work::Progress>,
+    /// Only questions sent with work enabled can offer actions or progress.
+    tracking_work: bool,
+    watch_next: bool,
+    completed: Option<String>,
     submitted: Option<String>,
     model: Option<String>,
     draft: PromptDraft,
@@ -126,6 +134,7 @@ impl Panel {
             || self.checks.dirty()
             || self.skills.dirty()
             || self.goal_input()
+            || self.work.reload_reason().is_some()
             || self.flight == Flight::User
     }
 
@@ -174,6 +183,9 @@ impl Panel {
         self.setup.close();
         self.draft.conceal();
         self.goals.interrupt();
+        self.work.interrupt();
+        self.messages.settle(&self.work.take_settled());
+        self.work.close();
         self.skills.interrupt();
         self.models.interrupt();
         self.checks.suspend();
@@ -210,6 +222,11 @@ impl Panel {
         self.pending_send = None;
         self.pending_review = None;
         self.messages.clear();
+        self.work = Default::default();
+        self.progress = None;
+        self.tracking_work = false;
+        self.watch_next = false;
+        self.completed = None;
         self.model = None;
         self.submitted = None;
     }
@@ -244,7 +261,7 @@ impl Panel {
                 return Some(Command::Navigate(host.clone(), page.clone()));
             }
             let interval = if self.ticket.is_some() {
-                Duration::from_millis(750)
+                Duration::from_millis(if self.tracking_work { 375 } else { 750 })
             } else if matches!(self.status.get(host), Some(Availability::Offline)) {
                 // Retry only a status read, never a question or confirmation.
                 Duration::from_secs(15)
@@ -253,6 +270,14 @@ impl Panel {
             };
             if self.last_check.is_none_or(|at| at.elapsed() >= interval) {
                 let request = match (&self.ticket, &self.live_scope) {
+                    (Some(ticket), Some(scope)) if self.watch_next && self.work.available() => {
+                        Request::Work {
+                            scope: scope.clone(),
+                            request: togle_session::geni_work::Request::Watch {
+                                ticket: ticket.clone(),
+                            },
+                        }
+                    }
                     (Some(ticket), Some(scope)) => Request::Answer {
                         ticket: ticket.clone(),
                         scope: scope.clone(),
@@ -307,7 +332,11 @@ impl Panel {
         }
         // A background response can arrive just after Choose desktop.
         // The picker still needs its own discovery request in that case.
-        self.last_check = (!self.picking).then(Instant::now);
+        // A page refresh must never postpone rechecking the grant.
+        if !matches!(&request, Request::Work { request, .. } if !matches!(request, togle_session::geni_work::Request::Watch { .. }))
+        {
+            self.last_check = (!self.picking).then(Instant::now);
+        }
         match reply {
             Reply::Ready {
                 ref scope,
@@ -322,7 +351,7 @@ impl Panel {
                 ref assistant,
                 skills,
                 manage: _,
-                work: _,
+                work,
             } => {
                 if self.skill_scope.as_ref() != Some(scope) {
                     self.draft.connection_changed();
@@ -361,6 +390,12 @@ impl Panel {
                     self.previous = None;
                 }
                 self.messages.configure(history);
+                self.work.configure(work);
+                if !work {
+                    self.tracking_work = false;
+                    self.progress = None;
+                    self.messages.forget_offers();
+                }
                 self.model = model.clone();
                 self.live_scope = Some(scope.clone());
                 self.verified = true;
@@ -406,6 +441,10 @@ impl Panel {
                         prompt.text
                     };
                     self.submitted = Some(message);
+                    self.tracking_work = prompt.work;
+                    self.watch_next = prompt.work;
+                    self.progress = None;
+                    self.completed = None;
                     self.ticket = Some(ticket);
                     self.error = None;
                 }
@@ -413,7 +452,7 @@ impl Panel {
             Reply::Answer {
                 text,
                 receipt,
-                work: _,
+                work,
             } => {
                 if let Request::Answer { scope, ticket } = request
                     && self.live_scope.as_ref() == Some(&scope)
@@ -427,9 +466,11 @@ impl Panel {
                             text,
                             self.model.clone(),
                             receipt,
+                            work.filter(|_| self.tracking_work && self.work.available()),
                         );
                     }
                     self.ticket = None;
+                    self.progress = None;
                 }
             }
             Reply::Workspace { data } => {
@@ -439,6 +480,7 @@ impl Panel {
                     && self.ticket.as_ref() == Some(&ticket)
                 {
                     self.ticket = None;
+                    self.progress = None;
                     if let Some(prompt) = self.submitted.take() {
                         let target = self.messages.workspace_answer(
                             display_input(prompt.trim()).into(),
@@ -467,6 +509,7 @@ impl Panel {
             }
             Reply::Activity { .. } => {}
             Reply::Canceled => {
+                self.progress = None;
                 if let Some(prompt) = self.submitted.take()
                     && self.draft.is_empty()
                 {
@@ -517,22 +560,31 @@ impl Panel {
                 }
             }
             Reply::Goal { data } => {
-                if let Request::Goal { scope, .. } = request
+                if let Request::Goal { scope, command } = request
                     && self.open
                     && self.verified
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.skill_scope.as_ref() == Some(&scope)
                 {
-                    self.goals.receive(data);
+                    if self.work.locating(&command) {
+                        self.work.located(&command, Ok(data));
+                    } else {
+                        self.goals.receive(data);
+                    }
                 }
             }
             Reply::Error { message } => {
+                if let Request::Work { scope, request } = &request {
+                    self.work_reply(&host, scope, request, Err(message));
+                    return;
+                }
                 if let Request::Answer { scope, .. } = &request
                     && message == togle_session::geni_history::CHANGED
                     && self.live_scope.as_ref() == Some(scope)
                 {
                     self.submitted = None;
                     self.ticket = None;
+                    self.progress = None;
                     self.messages.refresh();
                     self.error = Some(message);
                     return;
@@ -575,9 +627,13 @@ impl Panel {
                     }
                     return;
                 }
-                if let Request::Goal { scope, .. } = &request {
+                if let Request::Goal { scope, command } = &request {
                     if self.live_scope.as_ref() == Some(scope) {
-                        self.goals.failed(message);
+                        if self.work.locating(command) {
+                            self.work.located(command, Err(message));
+                        } else {
+                            self.goals.failed(message);
+                        }
                     }
                     return;
                 }
@@ -598,6 +654,7 @@ impl Panel {
                     self.status.insert(host, Availability::Offline);
                 }
                 self.ticket = None;
+                self.progress = None;
                 self.error = Some(message);
             }
             Reply::History { data } => {
@@ -623,9 +680,20 @@ impl Panel {
                     self.assistant.receive_memory(data, &mut self.skills);
                 }
             }
-            // These replies belong to the desktop review and account editors.
-            Reply::Work { .. } | Reply::Manage { .. } => {}
-            Reply::Pending | Reply::AttentionRead { .. } => {}
+            Reply::Work { data } => {
+                if let Request::Work { scope, request } = &request {
+                    self.work_reply(&host, scope, request, Ok(data));
+                }
+            }
+            Reply::Pending => {
+                if let Request::Answer { scope, ticket } = &request
+                    && self.live_scope.as_ref() == Some(scope)
+                    && self.ticket.as_ref() == Some(ticket)
+                {
+                    self.watch_next = self.tracking_work && self.work.available();
+                }
+            }
+            Reply::Manage { .. } | Reply::AttentionRead { .. } => {}
         }
     }
 
@@ -693,6 +761,11 @@ impl Panel {
             && assistant::flash(ui, TOUCH, ui.id().with("geni-notice"), text, true)
         {
             self.error = None;
+        }
+        if let Some(text) = &self.completed
+            && assistant::flash(ui, TOUCH, ui.id().with("geni-completed"), text, false)
+        {
+            self.completed = None;
         }
         let Some(host) = selected.filter(|_| !self.picking) else {
             return ScrollArea::vertical()

@@ -41,6 +41,7 @@ pub use agent_programs::{
 };
 mod agent_start;
 pub use agent_start::{AgentStart, AgentStarted, TITLE_LENGTH, WindowRequest};
+pub mod agent_work;
 mod groups;
 pub use groups::{
     AgentGroup, AgentGroups, GroupAccess, GroupChange, SharedAgentGroup, SharedGroupChange,
@@ -128,6 +129,11 @@ pub enum Action {
         include_setup: bool,
         #[serde(default)]
         rich_chat: bool,
+    },
+    /// Keep the current live sessions and fetch one earlier page on this host.
+    StartDeviceHistory {
+        device: String,
+        window: SessionWindow,
     },
     /// Reads the turns before the first one that a paired device reported.
     StartEarlierPairedChat {
@@ -230,6 +236,10 @@ pub enum Action {
     ImportMarkdownTasks {
         source: PathBuf,
         apply: bool,
+    },
+    /// Preview the previous Dev checklist or confirm that exact preview.
+    PreviousTasks {
+        review: Option<String>,
     },
     QueueAgentTask {
         session: u64,
@@ -393,6 +403,9 @@ pub enum Action {
     GeniHistory {
         context: String,
         command: geni_history::Command,
+    },
+    PreviousGeniHistory {
+        request: geni_history::Previous,
     },
     GeniMemory {
         context: String,
@@ -574,6 +587,19 @@ pub enum Action {
     EarlierChat {
         session: u64,
         before: String,
+    },
+    /// Resolve a local, interactive CLI by its existing conversation.
+    #[cfg(windows)]
+    LocalConsole {
+        session: u64,
+    },
+    /// A displayed attachment, addressed by its message. No file paths cross IPC.
+    ChatPicture {
+        session: u64,
+        message: String,
+        image: u64,
+        #[serde(default)]
+        large: bool,
     },
     CodexSend {
         session: u64,
@@ -1762,6 +1788,9 @@ pub struct Yolo {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Usage {
+    /// The provider's reported model and effort, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<agent_work::AgentModel>,
     pub session_tokens: Option<u64>,
     pub primary: Option<LimitWindow>,
     pub secondary: Option<LimitWindow>,
@@ -1783,7 +1812,7 @@ pub struct SessionCost {
     pub currency: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimitWindow {
     pub used_percent: u16,
     pub duration_mins: Option<u32>,
@@ -1983,6 +2012,8 @@ pub enum Reply {
     DeviceSessions(Vec<SharedSession>),
     PairedSessions {
         sessions: Vec<SharedSession>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<SessionPage>,
         can_setup: bool,
         /// The other host's current grant. None denotes an older report.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2011,6 +2042,14 @@ pub enum Reply {
     TaskImport {
         new: usize,
         existing: usize,
+        applied: bool,
+    },
+    PreviousTasks {
+        new: usize,
+        existing: usize,
+        linked: usize,
+        missing: usize,
+        review: String,
         applied: bool,
     },
     HostInfo {
@@ -2135,6 +2174,7 @@ pub enum Reply {
     GeniWorkspace(geni_workspace::Answer),
     GeniWork(geni_work::Response),
     GeniHistory(geni_history::View),
+    PreviousGeniHistory(geni_history::PreviousResult),
     GeniSaved {
         answer: GeniResponse,
         receipt: geni_history::Receipt,
@@ -2149,6 +2189,16 @@ pub enum Reply {
     ScreenUnavailable,
     Chat(Chat),
     EarlierChat(ChatPage),
+    #[cfg(windows)]
+    LocalConsole {
+        pid: u32,
+        created: u64,
+    },
+    ChatPicture {
+        width: u32,
+        height: u32,
+        rgba: String,
+    },
     Draft(Draft),
     Acquired {
         next_input: u64,
@@ -2311,6 +2361,36 @@ pub struct PairedHost {
     pub project_task_scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_usage: Option<bool>,
+}
+
+/// Page zero is only the usual recent list. Every later page adds a single
+/// bounded set of older sessions to that list. The active conversation can
+/// be kept in view when an update changes the order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionWindow {
+    pub page: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<u64>,
+}
+
+/// The device advertises only whether another page exists. It sends neither
+/// hidden session identifiers nor totals for the rest of its history.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPage {
+    pub page: u16,
+    pub more: bool,
+}
+
+impl SessionPage {
+    pub fn can_show(self, page: u16) -> bool {
+        page < self.page || (self.more && self.page.checked_add(1) == Some(page))
+    }
+
+    pub fn browsable(self) -> bool {
+        self.page != 0 || self.more
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -8,6 +8,23 @@ use togle_session::{Action, Reply, Session};
 
 const UNCONFIRMED: &str = "Could not confirm the original agent terminal. Reopen it from Agents.";
 
+/// The agent is always the primary pane. Only an explicit request for one
+/// of its still-open project shells can change the initial selection.
+pub(crate) fn requested_pane(sessions: &[Session], requested: u64) -> Result<(&Session, PaneId)> {
+    let row = sessions
+        .iter()
+        .find(|row| row.id == requested)
+        .ok_or_else(|| anyhow!("Unknown session"))?;
+    let Some(parent) = row.parent else {
+        return Ok((row, PaneId::Primary));
+    };
+    let root = sessions
+        .iter()
+        .find(|root| root.id == parent && !row.ended && row.shell_of(root))
+        .ok_or_else(|| anyhow!("This project terminal is no longer available."))?;
+    Ok((root, PaneId::Shell(requested)))
+}
+
 /// A conversation on its way into the window. The host reads all of it first,
 /// and a program in a terminal takes a moment to close. The window goes on
 /// meanwhile.
@@ -117,6 +134,9 @@ impl Workspace {
         );
         let pane = Pane::attach(&self.ghostty, &self.endpoint, session)?;
         self.master = session.clone();
+        // A saved conversation can be continued on another device. Reveal
+        // the new PTY without taking its keyboard or replacing the splits.
+        self.show_chat = false;
         self.controls = Default::default();
         self.terminal_history = true;
         if let Some(chat) = &mut self.codex {
@@ -127,6 +147,22 @@ impl Workspace {
 }
 
 impl Window {
+    pub(crate) fn reveal_shell(&mut self, id: u64) -> Result<()> {
+        let live = self
+            .shells
+            .iter()
+            .filter_map(|pane| pane.live.as_ref())
+            .find(|live| live.session == id && !live.ended)
+            .ok_or_else(|| anyhow!("This project terminal is no longer available."))?;
+        if let Some(workspace) = &mut self.workspace {
+            workspace.show_chat = false;
+        }
+        self.active_pane = PaneId::Shell(id);
+        self.maximized = None;
+        self.focus_pane = live.input.is_some().then_some(self.active_pane);
+        Ok(())
+    }
+
     pub(crate) fn master_process(&self) -> Option<(u32, bool)> {
         self.workspace
             .as_ref()
@@ -156,7 +192,10 @@ impl Window {
         let Some(workspace) = self.workspace.as_mut() else {
             return Ok(());
         };
-        if workspace.master.ended || workspace.terminal_history && self.primary.ended() {
+        if !workspace.master.opens_terminal()
+            || workspace.master.ended
+            || workspace.terminal_history && self.primary.ended()
+        {
             let selected = self
                 .shells
                 .iter()
@@ -276,6 +315,30 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_opens_its_own_primary_unless_a_live_child_is_requested() {
+        let mut rows: Vec<Session> = serde_json::from_value(serde_json::json!([
+            {"id":9,"pid":122,"parent":5,"folder":"project"},
+            {"id":6,"pid":121,"folder":"project","cli":{"provider":"codex","id":"first","name":"First"}},
+            {"id":5,"pid":120,"folder":"project","cli":{"provider":"codex","id":"second","name":"Second"}}
+        ])).unwrap();
+        let (root, pane) = requested_pane(&rows, 5).unwrap();
+        assert_eq!((root.pid, pane), (120, PaneId::Primary));
+        assert!(root.opens_terminal());
+        let (root, pane) = requested_pane(&rows, 9).unwrap();
+        assert_eq!((root.pid, pane), (120, PaneId::Shell(9)));
+        rows[0].ended = true;
+        assert!(requested_pane(&rows, 9).is_err());
+        rows[0].ended = false;
+        rows[0].folder = "other".into();
+        assert!(requested_pane(&rows, 9).is_err());
+        rows[2].ended = true;
+        let (saved, pane) = requested_pane(&rows, 5).unwrap();
+        assert_eq!(pane, PaneId::Primary);
+        assert!(!saved.opens_terminal());
+        assert!(saved.has_chat());
+    }
 
     #[test]
     fn focus_only_the_confirmed_process_after_continue() {

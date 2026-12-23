@@ -32,7 +32,7 @@ pub use reader::{
     NotShared, PictureFormat, PictureReply, PictureSubmission, ProjectCalendar, ProjectEvent,
     ProjectInbox, ProjectInboxAgent, ProjectInboxItem, ProjectPrepare, ProjectSchedule,
     ProjectTasks, Refused, SessionUsage, Standing, UsageLimit, YoloToken, inbox_suggestion_key,
-    rests, session_rows,
+    matches_session_window, rests, session_rows,
 };
 pub use relay::{
     Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization, RelayEndpoint,

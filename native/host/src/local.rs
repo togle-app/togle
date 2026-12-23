@@ -12,10 +12,27 @@ use togle_session::{AgentProfile, InstalledAgent, LocalSetup, Provider};
 pub(crate) mod accounts;
 pub(crate) mod directory;
 mod environment;
+mod labels;
 pub(crate) mod programs;
 pub(crate) use accounts::same as same_folder;
 pub(crate) use environment::for_program as environment;
 pub use programs::executable;
+
+/// The data directory of the earlier Dev desktop, never the production profile.
+pub(crate) fn earlier_dev() -> Option<PathBuf> {
+    let dir = |key: &str| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(windows)]
+    let config = dir("APPDATA")?;
+    #[cfg(target_os = "macos")]
+    let config = dir("HOME")?.join("Library/Application Support");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let config = dir("XDG_CONFIG_HOME").or_else(|| Some(dir("HOME")?.join(".config")))?;
+    Some(config.join("togle-dev"))
+}
 
 #[cfg(unix)]
 pub(crate) type ProjectId = (u64, u64);
@@ -208,7 +225,15 @@ pub fn profile(provider: Provider, id: &str) -> Result<AgentProfile> {
 }
 
 pub(crate) fn profile_in(root: &Path, provider: Provider, id: &str) -> Result<AgentProfile> {
-    Ok(read_saved(&notes_in(root, provider, id)?, provider, id)?.profile)
+    let mut saved = read_saved(&notes_in(root, provider, id)?, provider, id)?;
+    if let Some(labels) = labels::Labels::load(root) {
+        let ordinary = saved
+            .home
+            .as_ref()
+            .is_some_and(|home| accounts::ordinary(provider, home));
+        labels.show(&mut saved, ordinary);
+    }
+    Ok(saved.profile)
 }
 
 /// What Togle keeps about an account. Only the profile leaves the host.
@@ -447,6 +472,7 @@ pub(crate) fn profiles_in(root: &Path, provider: Provider) -> Result<Vec<AgentPr
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    let labels = labels::Labels::load(root);
     let mut profiles = Vec::new();
     for entry in entries {
         let entry = entry?;
@@ -456,12 +482,15 @@ pub(crate) fn profiles_in(root: &Path, provider: Provider) -> Result<Vec<AgentPr
         let Ok(id) = entry.file_name().into_string() else {
             continue;
         };
-        let saved = read_saved(&entry.path(), provider, &id)?;
+        let mut saved = read_saved(&entry.path(), provider, &id)?;
         let ordinary = saved
             .home
             .as_ref()
             .is_some_and(|home| accounts::ordinary(provider, home));
         if ordinary || saved.home.as_ref().is_none_or(|home| home.is_dir()) {
+            if let Some(labels) = &labels {
+                labels.show(&mut saved, ordinary);
+            }
             profiles.push((!ordinary, saved.profile));
         }
     }

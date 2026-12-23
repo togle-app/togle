@@ -10,6 +10,7 @@ use std::{
 };
 use togle_session::{ImportedConversation, Provider, Reply, Schedule, ScheduledJob, Task};
 
+mod previous;
 mod rollback;
 pub(super) use rollback::{checklist_id, lower_hex, new_checklist_id};
 
@@ -235,7 +236,7 @@ fn read_copy(source: &Path) -> Result<Records> {
 }
 
 impl Workspace {
-    pub fn import_markdown_tasks(&mut self, path: &Path, apply: bool) -> Result<Reply> {
+    fn read_markdown(path: &Path) -> Result<String> {
         ensure!(
             path.is_absolute(),
             "Choose an absolute path to a copied task list"
@@ -248,6 +249,10 @@ impl Workspace {
             data.len() as u64 <= LIMIT,
             "The copied task list is too large"
         );
+        Ok(data)
+    }
+
+    fn plan_markdown(&self, data: &str) -> Result<(Records, usize, usize)> {
         let mut next = self.records.clone();
         let ids = self.checklist_ids()?;
         let existing_work: BTreeSet<_> = next
@@ -305,6 +310,11 @@ impl Workspace {
             });
             added += 1;
         }
+        Ok((next, added, existing))
+    }
+
+    pub fn import_markdown_tasks(&mut self, path: &Path, apply: bool) -> Result<Reply> {
+        let (next, added, existing) = self.plan_markdown(&Self::read_markdown(path)?)?;
         if apply {
             if added > 0 {
                 self.replace(next)?;

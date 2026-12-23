@@ -13,6 +13,7 @@ mod dev_reload;
 mod geni;
 mod install_lines;
 mod new_session;
+mod previous;
 mod shortcuts;
 mod unseen;
 mod usage;
@@ -69,7 +70,9 @@ pub struct Launcher {
     agents: agents::AgentList,
     usage: usage::UsagePane,
     page: Page,
+    navigation: chrome::Navigation,
     tasks: crate::tasks::TaskPanel,
+    previous_tasks: previous::PreviousTasks,
     geni: crate::geni::Geni,
     inbox: crate::services::ServicePanel,
     meetings: crate::services::ServicePanel,
@@ -138,10 +141,12 @@ impl Launcher {
             active: None,
             filter: SessionFilter::All,
             session_search: String::new(),
-            agents: agents::AgentList::default(),
+            agents: agents::AgentList::load(),
             usage: usage::UsagePane::default(),
             page: Page::Tasks,
+            navigation: chrome::Navigation::load(),
             tasks: crate::tasks::TaskPanel::default(),
+            previous_tasks: previous::PreviousTasks::default(),
             geni,
             inbox: crate::services::ServicePanel::default(),
             meetings: crate::services::ServicePanel::default(),
@@ -254,22 +259,19 @@ impl Launcher {
         }
     }
 
-    fn open(&mut self, id: u64) -> Result<()> {
+    fn open(&mut self, requested: u64) -> Result<()> {
+        let (session, pane) = crate::pane_sync::requested_pane(&self.sessions, requested)?;
+        let id = session.id;
         self.paired.show_local();
-        let id = self
-            .sessions
-            .iter()
-            .find(|row| row.id == id)
-            .and_then(|row| row.parent)
-            .unwrap_or(id);
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|(active, _)| *active == id)
+        if let Some((active, window)) = &mut self.active
+            && *active == id
         {
+            if let crate::PaneId::Shell(shell) = pane {
+                window.reveal_shell(shell)?;
+            }
             return Ok(());
         }
-        let window = Window::open(&self.ghostty, &self.endpoint, &self.sessions, id)?;
+        let window = Window::open(&self.ghostty, &self.endpoint, &self.sessions, session, pane)?;
         self.active = Some((id, window));
         Ok(())
     }
@@ -381,6 +383,12 @@ impl Launcher {
         if jump == Some(SettingsSection::Agents) {
             agents.response.scroll_to_me(Some(egui::Align::TOP));
         }
+        settings_card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if self.previous_tasks.show(ui, &mut self.client) {
+                self.tasks.refresh(ui.ctx(), &mut self.client);
+            }
+        });
         let connection = settings_card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let wish = self.geni.settings(ui, &mut self.client);
@@ -770,6 +778,7 @@ impl eframe::App for Launcher {
             .saturating_add(shared_updates);
         let chosen = chrome::navigation(
             ctx,
+            &mut self.navigation,
             &mut self.page,
             waiting_tasks,
             waiting_agents,
@@ -901,7 +910,7 @@ impl eframe::App for Launcher {
                         .map(|error| error.to_string()),
                     crate::tasks::AgentTarget::Shared(selection) => {
                         self.suspend_local();
-                        self.paired.choose(&mut self.client, selection);
+                        self.paired.open_task_agent(&mut self.client, selection);
                         None
                     }
                 };
@@ -930,10 +939,14 @@ impl eframe::App for Launcher {
         let session_list_max = (ctx.available_rect().width() - 320.0).clamp(140.0, 560.0);
         let palette = togle_native_terminal::theme::palette(&ctx.style().visuals);
         let panel = egui::SidePanel::left("native-sessions")
-            .default_width(304.0_f32.min(session_list_max))
-            .width_range(140.0..=session_list_max)
+            .default_width(256.0_f32.min(session_list_max))
+            .width_range(256.0_f32.min(session_list_max)..=session_list_max)
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(palette.surface).inner_margin(12))
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette.surface)
+                    .inner_margin(egui::Margin::symmetric(16, 18)),
+            )
             .show(ctx, |ui| {
                 self.agents.show(
                     ui,
@@ -949,11 +962,16 @@ impl eframe::App for Launcher {
                     },
                 )
             });
-        let right = panel.response.rect.right();
-        ctx.layer_painter(panel.response.layer_id).vline(
-            right,
+        let divider = ctx.layer_painter(panel.response.layer_id);
+        divider.vline(
+            panel.response.rect.right() - 0.5,
             panel.response.rect.y_range(),
             egui::Stroke::new(1.0_f32, palette.line),
+        );
+        divider.rect_filled(
+            egui::Rect::from_center_size(panel.response.rect.right_center(), egui::vec2(4., 36.)),
+            2.,
+            palette.muted.gamma_multiply(0.55),
         );
         if let Some(next) = panel.inner {
             use agents::Destination;

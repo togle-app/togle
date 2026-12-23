@@ -63,6 +63,8 @@ pub struct RosterDevice<'a> {
     pub rows: Vec<RosterRow<'a>>,
     /// Someone can start an agent there from this phone.
     pub starts: bool,
+    /// A fresh report from this device offers earlier sessions.
+    pub history: Option<togle_session::SessionPage>,
     pub usage: UsageReading<'a>,
 }
 
@@ -130,6 +132,7 @@ pub enum RosterPress<'a> {
         chat: bool,
     },
     Start(&'a str),
+    History(&'a str, u16),
     /// Read the usage of this device once more.
     Usage(&'a str),
 }
@@ -144,10 +147,48 @@ pub struct Roster {
     folded: BTreeSet<(String, String)>,
 }
 
+/// Only one additional page is kept at a time. The live rows stay visible.
+pub fn history_controls(
+    ui: &mut Ui,
+    density: Density,
+    page: togle_session::SessionPage,
+) -> Option<u16> {
+    use super::page::{button, halves};
+    let link = ButtonStyle::Link;
+    if !page.browsable() {
+        return None;
+    }
+    if page.page == 0 {
+        return button(ui, density, "Show older sessions", link, true)
+            .clicked()
+            .then_some(1);
+    }
+    if page.page > 1 || page.more {
+        let [newer, older] = halves(
+            ui,
+            density,
+            [
+                ("Newer", link, page.page > 1),
+                ("Older", link, page.more && page.page < u16::MAX),
+            ],
+        );
+        if newer {
+            return page.page.checked_sub(1);
+        }
+        if older {
+            return page.page.checked_add(1);
+        }
+    }
+    button(ui, density, "Recent only", link, true)
+        .clicked()
+        .then_some(0)
+}
+
 /// A device and those of its sessions that the page shows.
 struct Shown<'a> {
     device: &'a RosterDevice<'a>,
     rows: Vec<&'a RosterRow<'a>>,
+    history: Option<togle_session::SessionPage>,
 }
 
 /// The layout for this width.
@@ -243,7 +284,11 @@ impl Roster {
             for status in SessionStatus::ORDER {
                 press = section(ui, &shown, status, look).or(press);
             }
-            shown.retain(|entry| entry.rows.is_empty() || entry.device.link == DeviceLink::Update);
+            shown.retain(|entry| {
+                entry.rows.is_empty()
+                    || entry.device.link == DeviceLink::Update
+                    || entry.history.is_some()
+            });
             for entry in &mut shown {
                 entry.rows.clear();
             }
@@ -446,11 +491,15 @@ fn shown<'a>(
         Shown {
             device,
             rows: rows.collect(),
+            history: device.history.filter(|_| filter == SessionFilter::All),
         }
     });
     let whole = term.is_empty() && filter == SessionFilter::All;
     let stays = |entry: &Shown<'_>| {
-        whole || !entry.rows.is_empty() || entry.device.link == DeviceLink::Update
+        whole
+            || !entry.rows.is_empty()
+            || entry.device.link == DeviceLink::Update
+            || entry.history.is_some()
     };
     entries.filter(stays).collect()
 }

@@ -75,13 +75,18 @@ fn owners(locks: &Path, pid: u32) -> Option<Vec<String>> {
 
 #[cfg(windows)]
 fn owners(locks: &Path, pid: u32) -> Option<Vec<String>> {
+    other_owners(locks, pid, |_| false)
+}
+
+#[cfg(windows)]
+fn other_owners(locks: &Path, pid: u32, skip: impl Fn(&str) -> bool) -> Option<Vec<String>> {
     let mut held = Vec::new();
     let mut queries = 0;
     for file in fs::read_dir(locks).ok()? {
         let file = file.ok()?;
         let path = file.path();
         let Some(id) = name(&path) else { continue };
-        if !file.file_type().ok()?.is_file() {
+        if skip(id) || !file.file_type().ok()?.is_file() {
             continue;
         }
         // Codex may allow shared opens while locking the entire range of
@@ -96,7 +101,7 @@ fn owners(locks: &Path, pid: u32) -> Option<Vec<String>> {
             if queries > 16 {
                 return None;
             }
-            if owns_lock(&path, pid)? {
+            if lock_owner(&path)?.is_some_and(|(owner, _)| owner == pid) {
                 held.push(id.to_owned());
             }
         }
@@ -105,7 +110,38 @@ fn owners(locks: &Path, pid: u32) -> Option<Vec<String>> {
 }
 
 #[cfg(windows)]
-fn owns_lock(path: &Path, pid: u32) -> Option<bool> {
+pub(in crate::cli) fn writer(
+    home: &Path,
+    id: &str,
+    children: &std::collections::HashSet<String>,
+) -> Option<(u32, u64)> {
+    use std::io::Read;
+    if !valid_thread(id) {
+        return None;
+    }
+    let locks = home.join("thread-writer-locks");
+    let path = locks.join(format!("{id}.lock"));
+    if !locks.symlink_metadata().ok()?.is_dir()
+        || locks.canonicalize().ok()?.parent()? != home.canonicalize().ok()?
+        || !path.symlink_metadata().ok()?.is_file()
+        || !fs::File::open(&path)
+            .and_then(|mut file| file.read(&mut [0]))
+            .is_err_and(|error| matches!(error.raw_os_error(), Some(32 | 33)))
+    {
+        return None;
+    }
+    let (pid, created) = lock_owner(&path)??;
+    // One interactive root can have worker locks on its own PID. No other
+    // independent or unrecognized thread may share the same terminal.
+    other_owners(&locks, pid, |thread| {
+        thread == id || children.contains(thread)
+    })?
+    .is_empty()
+    .then_some((pid, created))
+}
+
+#[cfg(windows)]
+fn lock_owner(path: &Path) -> Option<Option<(u32, u64)>> {
     use std::{os::windows::ffi::OsStrExt, ptr::null};
     use windows_sys::Win32::System::RestartManager::{
         CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
@@ -150,7 +186,10 @@ fn owns_lock(path: &Path, pid: u32) -> Option<bool> {
     {
         return None;
     }
-    Some(count == 1 && users[0].Process.dwProcessId == pid)
+    let process = users[0].Process;
+    let started = process.ProcessStartTime;
+    let ticks = (u64::from(started.dwHighDateTime) << 32) | u64::from(started.dwLowDateTime);
+    Some((count == 1).then_some((process.dwProcessId, ticks)))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -184,13 +223,24 @@ mod tests {
         let _ignored = lock("not-a-thread")?;
         let original = lock(id)?;
         assert_eq!(thread(root.path(), pid).as_deref(), Some(id));
+        #[cfg(windows)]
+        assert!(
+            writer(root.path(), id, &Default::default())
+                .is_some_and(|(p, time)| p == pid && time > 0)
+        );
         assert!(thread(root.path(), pid.wrapping_add(1)).is_none());
         let other = lock(second)?;
         assert!(thread(root.path(), pid).is_none());
+        #[cfg(windows)]
+        assert!(writer(root.path(), id, &Default::default()).is_none());
+        #[cfg(windows)]
+        assert!(writer(root.path(), id, &[second.to_owned()].into()).is_some());
         drop(other);
         assert_eq!(thread(root.path(), pid).as_deref(), Some(id));
         drop(original);
         assert!(thread(root.path(), pid).is_none());
+        #[cfg(windows)]
+        assert!(writer(root.path(), id, &Default::default()).is_none());
         Ok(())
     }
 }

@@ -9,11 +9,25 @@ pub(crate) struct PairedView {
     scope: String,
     key: String,
     terminal: bool,
+    #[serde(default)]
+    history: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     panes: Option<super::terminal::PaneLayout>,
 }
 
 impl PairedSessions {
+    pub(super) fn restore_focus(&self) -> Option<(String, u64)> {
+        let (view, since) = self.resume.as_ref()?;
+        let host = &self.catalog.entries.get(&view.device)?.host;
+        if !view.history
+            || since.elapsed() >= Duration::from_secs(20)
+            || host.project_task_scope.as_ref() != Some(&view.scope)
+        {
+            return None;
+        }
+        Some((view.device.clone(), view.key.parse().ok()?))
+    }
+
     pub(crate) fn dev_view(&self) -> Option<PairedView> {
         if let Some((view, since)) = &self.resume
             && since.elapsed() < Duration::from_secs(20)
@@ -24,8 +38,8 @@ impl PairedSessions {
         let (key, _) = self.selected.as_ref()?;
         let entry = self.catalog.entries.get(device)?;
         let scope = entry.host.project_task_scope.clone()?;
-        entry
-            .current(Instant::now())?
+        let snapshot = entry.current(Instant::now())?;
+        snapshot
             .rows
             .iter()
             .find(|row| row.key == *key && (row.terminal || row.can_read))?;
@@ -34,6 +48,7 @@ impl PairedSessions {
             scope,
             key: key.clone(),
             terminal: self.show_terminal,
+            history: snapshot.history.is_some(),
             panes: if self.reset_terminal {
                 None
             } else {

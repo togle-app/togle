@@ -200,14 +200,13 @@ pub(super) fn rows(db: &Connection, id: &str, input: &mut Read) -> Result<()> {
         let working = !user && row.get::<_, bool>(4)?;
         let calls = if working { row.get::<_, u16>(5)? } else { 0 };
         if let Some(mut message) =
-            entry(user, &content).or_else(|| (calls > 0).then(|| Message::marker(Phase::Progress)))
+            entry(user, &content).or_else(|| working.then(|| Message::marker(Phase::Progress)))
         {
             message.at = row
                 .get::<_, Option<f64>>(3)?
                 .map_or(0, |at| (at * 1000.0) as u64);
             if working {
-                message.phase = Phase::Progress;
-                message.steps.tools = calls;
+                super::activity::hermes(&mut message, calls);
             }
             message.position = position;
             bytes += message.text.len();
@@ -223,12 +222,12 @@ pub(super) fn rows(db: &Connection, id: &str, input: &mut Read) -> Result<()> {
 
 fn entry(user: bool, raw: &str) -> Option<Message> {
     let mut text = raw.trim().to_owned();
-    if text.starts_with("[{")
+    if text.starts_with('[')
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
         && value
             .as_array()?
             .iter()
-            .all(|item| item["type"].is_string())
+            .any(|item| item["type"].is_string())
     {
         text = jsonl::visible_text(&value);
     }
@@ -247,4 +246,22 @@ fn entry(user: bool, raw: &str) -> Option<Message> {
         }
     }
     Message::new(user, text, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hermes_only_reads_public_text_from_formatted_content_blocks() {
+        let raw = r#"[
+            {"type":"reasoning","text":"private"},
+            {"type":"tool_call","arguments":"private"},
+            {"type":"text","text":"Ready"},
+            {"other":"private"}
+        ]"#;
+        assert_eq!(entry(false, raw).unwrap().text, "Ready");
+        assert!(entry(false, r#"[ {"type":"reasoning","text":"private"} ]"#).is_none());
+        assert_eq!(entry(true, "[1, 2]").unwrap().text, "[1, 2]");
+    }
 }

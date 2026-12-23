@@ -9,6 +9,43 @@ pub const NOT_SAVED: &str =
     "This answer is only on this device. It was not saved to the conversation.";
 pub const TURN_LIMIT: usize = 30;
 
+/// Local Dev migration. The owner is derived from the selected sign-in before
+/// the old app opens its copy. Only the matching ordinary conversation follows.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Previous {
+    pub source: String,
+    #[serde(default)]
+    pub copy: Option<PreviousCopy>,
+    #[serde(default)]
+    pub review: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviousCopy {
+    pub owner: String,
+    pub turns: Vec<Entry>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PreviousResult {
+    Match {
+        owner: String,
+    },
+    Preview {
+        add: usize,
+        keep: usize,
+        omitted: usize,
+        review: String,
+    },
+    Imported {
+        added: usize,
+    },
+    AlreadyImported,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {

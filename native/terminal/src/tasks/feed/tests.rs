@@ -1,0 +1,233 @@
+use super::*;
+use crate::tasks::{TaskPanel, task_groups, task_status, wall_millis};
+use togle_session::{Outside, Session, Task};
+
+fn task(id: u64) -> Task {
+    Task {
+        id,
+        version: 1,
+        title: format!("Task {id}"),
+        notes: String::new(),
+        done: false,
+        updated_at: None,
+        sessions: vec![id],
+        links_version: None,
+    }
+}
+
+fn agent(id: u64, at: u64) -> Session {
+    let mut row: Session = serde_json::from_value(serde_json::json!({
+        "id": id, "pid": 42, "folder": "fixture", "working": true,
+        "cli": {"id": "work", "name": "Work", "provider": "codex"}
+    }))
+    .unwrap();
+    row.updated_at = at;
+    row
+}
+
+#[test]
+fn managed_and_external_agents_use_live_status_but_saved_and_resolved_tasks_do_not() {
+    for outside in [
+        None,
+        Some(Outside::Terminal),
+        Some(Outside::Window),
+        Some(Outside::Background),
+    ] {
+        let mut task = task(7);
+        let mut row = agent(7, 1_000);
+        row.ended = outside.is_some();
+        row.outside = outside;
+        let status = |task: &Task, row: &Session| task_status(task, std::slice::from_ref(row));
+        assert_eq!(status(&task, &row), TaskStatus::Working);
+        row.working = false;
+        assert_eq!(status(&task, &row), TaskStatus::Ready);
+        row.waiting = 1;
+        assert_eq!(status(&task, &row), TaskStatus::NeedsInput);
+        task.done = true;
+        assert_eq!(status(&task, &row), TaskStatus::Resolved);
+        task.done = false;
+        row.ended = true;
+        row.outside = outside.map(|_| Outside::Saved);
+        assert_eq!(status(&task, &row), TaskStatus::Open);
+    }
+}
+
+#[test]
+fn session_times_order_the_first_frame_and_polling_preserves_selection_and_age() {
+    let mut panel = TaskPanel {
+        tasks: vec![
+            task(1),
+            Task {
+                updated_at: Some(9),
+                ..task(2)
+            },
+        ],
+        selected: Some(2),
+        ..TaskPanel::default()
+    };
+    let mut rows = [agent(1, 9_555), agent(2, 8_500)];
+    rows[0].outside = Some(Outside::Terminal);
+    rows[0].ended = true;
+    let observe = |panel: &mut TaskPanel, rows: &[Session]| {
+        panel.observe_status(rows, &[]);
+        let (local, _) = task_groups(&panel.tasks, rows, panel.scope());
+        combined(local, vec![], &panel.status_stamps)
+            .into_iter()
+            .map(|row| (row.key, row.updated))
+            .collect::<Vec<_>>()
+    };
+    let first = vec![(TaskTarget::Local(1), 9_555), (TaskTarget::Local(2), 9_000)];
+    assert_eq!(observe(&mut panel, &rows), first);
+    rows[1].updated_at = 10_333;
+    assert_eq!(observe(&mut panel, &rows), first);
+    rows[1].waiting = 1;
+    let reordered = observe(&mut panel, &rows);
+    assert!(reordered[0].0 == TaskTarget::Local(2));
+    assert!(reordered[0].1 > 10_333);
+    assert_eq!(panel.selected, Some(2));
+    assert_eq!(
+        panel
+            .review_pager(&TaskTarget::Local(2), &rows)
+            .unwrap()
+            .position,
+        1
+    );
+}
+
+#[test]
+fn imported_link_tokens_do_not_appear_in_task_summaries() {
+    let mut row = task(1);
+    row.notes = "Original agent session · codex-work:thread".into();
+    let rows = combined(vec![(&row, TaskStatus::Working)], vec![], &BTreeMap::new());
+    assert!(rows[0].detail.is_none());
+    row.notes.push_str("\nCustom notes stay visible");
+    assert_eq!(crate::tasks::visible_notes(&row), row.notes);
+}
+
+#[test]
+fn simultaneous_imports_keep_the_most_recent_agent_first() {
+    let mut panel = TaskPanel {
+        tasks: vec![
+            Task {
+                updated_at: Some(100),
+                ..task(2)
+            },
+            Task {
+                updated_at: Some(100),
+                ..task(1)
+            },
+        ],
+        ..TaskPanel::default()
+    };
+    let rows = [agent(1, 99_123), agent(2, 2_000)];
+    panel.observe_status(&rows, &[]);
+    let (local, _) = task_groups(&panel.tasks, &rows, panel.scope());
+    let feed = combined(local, vec![], &panel.status_stamps);
+    assert!(feed[0].key == TaskTarget::Local(1));
+    assert_eq!(panel.review_pager(&feed[0].key, &rows).unwrap().position, 1);
+}
+
+#[test]
+fn progress_belongs_only_to_the_selected_link_and_device() {
+    let task = task(1);
+    let stamps = BTreeMap::new();
+    let shared = SharedTask {
+        host: "b".into(),
+        name: "Laptop".into(),
+        server: false,
+        id: 1,
+        title: "Shared".into(),
+        activity: togle_native_terminal::ui::TaskActivity::agent(
+            TaskStatus::Working,
+            2_000,
+            "project",
+            "Agent",
+            None,
+        ),
+    };
+    let rows = combined(vec![(&task, TaskStatus::Working)], vec![&shared], &stamps);
+    assert!(rows[0].key == TaskTarget::Shared("b".into(), 1));
+    let active = Some((1, "Checking files\nA second line"));
+    assert_eq!(
+        rows[0].caption(true, active, true).as_deref(),
+        Some("Laptop  ·  project")
+    );
+    assert_eq!(
+        rows[1].caption(true, active, false).as_deref(),
+        Some("Checking files")
+    );
+    assert_eq!(rows[1].caption(false, active, false), None);
+    assert_eq!(
+        rows[1]
+            .caption(true, Some((2, "Unrelated")), false)
+            .as_deref(),
+        Some("Working…")
+    );
+    let stale = combined(vec![(&task, TaskStatus::Open)], vec![], &stamps);
+    assert_eq!(
+        stale[0].caption(true, active, false).as_deref(),
+        Some("Session unavailable")
+    );
+}
+
+#[test]
+fn narrow_desktop_list_paints_status_and_age_and_moves_only_for_reorders() {
+    let ctx = egui::Context::default();
+    togle_native_terminal::theme::apply_desktop_style(&ctx);
+    let mut panel = TaskPanel {
+        tasks: vec![task(1), task(2)],
+        selected: Some(1),
+        ..TaskPanel::default()
+    };
+    let now = wall_millis();
+    let mut rows = [agent(1, now - 65_000), agent(2, now - 185_000)];
+    let mut draw = |time, rows: &[Session]| {
+        panel.observe_status(rows, &[]);
+        let out = ctx.run(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(256., 520.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 16)))
+                    .show(ctx, |ui| panel.feed(ui, rows));
+            },
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|shape| {
+                let egui::Shape::Text(text) = shape.shape else {
+                    return None;
+                };
+                Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = draw(1., &rows);
+    assert!(before["Task 1"].top() < before["Task 2"].top());
+    assert!(before["1m"].left() > before["Task 1"].right());
+    assert!(before["1m"].right() <= 247.);
+    assert!(before["Scheduled"].right() <= 181.);
+    assert!(
+        before
+            .keys()
+            .any(|s| s.starts_with("Working") && s.contains("·") && s.ends_with("Working…"))
+    );
+    rows[1].waiting = 1;
+    let start = draw(1.1, &rows);
+    let middle = draw(1.16, &rows);
+    let end = draw(1.5, &rows);
+    assert!(start["Task 2"].top() > middle["Task 2"].top());
+    assert!(middle["Task 2"].top() > end["Task 2"].top());
+    assert!(end["Task 2"].top() < end["Task 1"].top());
+    ctx.style_mut(|style| style.animation_time = 0.);
+    rows[0].working = false;
+    let reduced = draw(1.6, &rows);
+    assert!(reduced["Task 1"].top() < reduced["Task 2"].top());
+    assert_eq!(panel.selected, Some(1));
+}

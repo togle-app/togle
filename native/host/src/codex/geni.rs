@@ -43,6 +43,28 @@ impl Profiles {
 }
 
 impl GeniProfile {
+    /// Read only the selected subscription's public account metadata. This
+    /// never starts a thread, refreshes a token or enrolls a profile owner.
+    pub(crate) fn previous_identity(self) -> Result<(String, String, String)> {
+        let mut wire = connect(&self.socket, &self.server)?;
+        let (binding, account) = identify(&mut wire, Instant::now() + Duration::from_secs(12))?;
+        ensure!(
+            self.account.found() || allowance::owner(&self.account.home).as_ref() == Some(&binding),
+            "The selected profile owner is unavailable."
+        );
+        let email = account["account"]["email"]
+            .as_str()
+            .filter(|text| !text.is_empty() && text.len() <= 320)
+            .context("Missing subscription email.")?;
+        Ok((
+            binding.user.context("Missing subscription identity.")?,
+            email.to_owned(),
+            binding
+                .workspace
+                .context("Missing subscription workspace.")?,
+        ))
+    }
+
     pub(crate) fn models(self) -> Result<Vec<togle_session::models::ModelOption>> {
         use crate::geni::models::choices::{Choices, Provider};
         let mut wire = connect(&self.socket, &self.server)?;
@@ -112,9 +134,10 @@ fn initialize(
 }
 
 fn identify(wire: &mut WebSocket<UnixStream>, setup: Instant) -> Result<(AccountBinding, Value)> {
-    request(
+    exchange(
         wire,
         setup,
+        Identity::Pending,
         1,
         "initialize",
         json!({
@@ -123,9 +146,10 @@ fn identify(wire: &mut WebSocket<UnixStream>, setup: Instant) -> Result<(Account
         }),
     )?;
     write(wire, json!({"method": "initialized"}))?;
-    let account = request(
+    let account = exchange(
         wire,
         setup,
+        Identity::Pending,
         2,
         "account/read",
         json!({"refreshToken": false}),
@@ -315,6 +339,12 @@ fn parse_answer(text: &str, mode: AskMode) -> Result<GeniResponse> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Identity {
+    Pending,
+    Bound,
+}
+
 fn request(
     wire: &mut WebSocket<UnixStream>,
     deadline: Instant,
@@ -322,9 +352,20 @@ fn request(
     method: &str,
     params: Value,
 ) -> Result<Value> {
+    exchange(wire, deadline, Identity::Bound, id, method, params)
+}
+
+fn exchange(
+    wire: &mut WebSocket<UnixStream>,
+    deadline: Instant,
+    identity: Identity,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
     write(wire, json!({"id": id, "method": method, "params": params}))?;
     loop {
-        let packet = receive(wire, deadline)?;
+        let packet = receive_for(wire, deadline, identity)?;
         if packet["id"] == id {
             return packet
                 .get("result")
@@ -335,8 +376,16 @@ fn request(
 }
 
 fn receive(wire: &mut WebSocket<UnixStream>, deadline: Instant) -> Result<Value> {
+    receive_for(wire, deadline, Identity::Bound)
+}
+
+fn receive_for(
+    wire: &mut WebSocket<UnixStream>,
+    deadline: Instant,
+    identity: Identity,
+) -> Result<Value> {
     while Instant::now() < deadline {
-        if let Some(packet) = poll(wire)? {
+        if let Some(packet) = poll_for(wire, identity)? {
             ensure!(
                 packet["method"].is_null() || packet["id"].is_null(),
                 "The isolated Geni thread requested an unexpected action"
@@ -349,13 +398,24 @@ fn receive(wire: &mut WebSocket<UnixStream>, deadline: Instant) -> Result<Value>
 
 /// One packet, or nothing when none came in for a moment.
 fn poll(wire: &mut WebSocket<UnixStream>) -> Result<Option<Value>> {
+    poll_for(wire, Identity::Bound)
+}
+
+fn poll_for(wire: &mut WebSocket<UnixStream>, identity: Identity) -> Result<Option<Value>> {
     match wire.read() {
         Ok(Message::Text(text)) => {
             let packet: Value = serde_json::from_str(&text)?;
-            ensure!(
-                packet["method"] != "account/updated",
-                "The selected Codex account changed"
-            );
+            // Codex announces the current sign-in immediately after
+            // initialization. Until account/read supplies the identity
+            // there is no previous account to invalidate. Once bound, even
+            // another read of the same account must fail on a change.
+            if packet["method"] == "account/updated" {
+                ensure!(
+                    identity == Identity::Pending && packet["id"].is_null(),
+                    "The selected Codex account changed"
+                );
+                return Ok(None);
+            }
             Ok(Some(packet))
         }
         Ok(Message::Close(_)) => bail!("Codex closed Geni's connection"),

@@ -126,6 +126,7 @@ fn devices(usage: &AgentUsage) -> Vec<RosterDevice<'_>> {
         rows,
         starts: link == DeviceLink::Online,
         usage,
+        history: None,
     };
     let mut asks = row(
         "1",

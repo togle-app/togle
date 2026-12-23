@@ -1,14 +1,16 @@
 //! Pictures of a conversation. Togle keeps copies of the ones that came with
 //! an imported session, and a person can save them.
+mod previews;
 use super::{Pressed, Request};
 use eframe::egui::{Ui, vec2};
+pub(super) use previews::Pictures;
 use togle_native_terminal::ui::{FileAction, FileTag};
 use togle_session::{Action, ImageAttachment};
 
 /// Files that a dialog or the agent accepts.
 const TYPES: [&str; 3] = ["png", "jpg", "jpeg"];
 
-/// Below a message.
+/// A message still on its way has no transcript image to load yet.
 pub(super) fn said(ui: &mut Ui, images: &[ImageAttachment], session: u64, pressed: &mut Pressed) {
     row(
         ui,

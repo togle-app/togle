@@ -67,6 +67,52 @@ fn control(output: &PlatformOutput, name: &str) -> Option<NodeId> {
 const PLACES: [Option<TaskPage>; 2] = [None, Some(TaskPage::Wide)];
 
 #[test]
+fn codex_answers_render_as_quoted_questions_in_chat_and_task_bubbles() {
+    use super::{super::Ticks, YouCard};
+    let text = r#"<send_user_message_question_reply>
+        [{"answer":"Use both","question":"Which devices?","questionItemId":"a"},
+         {"questionItemId":"b","question":"Copy tasks?","answer":"Copy both"}]
+        </send_user_message_question_reply>"#;
+    for page in PLACES {
+        let ctx = setup();
+        let frame = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let card = YouCard {
+                    text,
+                    at: None,
+                    ticks: Ticks::Taken,
+                    pictures: false,
+                    page,
+                };
+                card.show(ui, egui::Id::new("questions"), |_| {});
+            });
+        });
+        let output = &frame.platform_output;
+        for part in ["Which devices?", "Use both", "Copy tasks?", "Copy both"] {
+            assert!(
+                control(output, part).is_some(),
+                "missing {part} on {page:?}"
+            );
+        }
+        assert!(control(output, "Show all").is_none());
+        assert!(
+            !output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    [node.label(), node.value()]
+                        .into_iter()
+                        .flatten()
+                        .any(|t| t.contains("questionItemId") || t.contains("send_user_message"))
+                })
+        );
+    }
+}
+
+#[test]
 fn only_the_answer_menu_offers_copy_and_only_a_writer_can_quote() {
     for page in PLACES {
         for (write, label) in [(true, "Quote"), (false, "Copy"), (true, "Copy")] {

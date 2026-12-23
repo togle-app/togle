@@ -317,6 +317,7 @@ struct Log {
     file: std::fs::File,
     cursor: Cursor,
     chat: Archive,
+    line: Option<String>,
 }
 
 impl Log {
@@ -326,6 +327,7 @@ impl Log {
             file: tempfile::tempfile()?,
             cursor: Cursor::default(),
             chat: archive()?,
+            line: None,
         })
     }
 
@@ -358,7 +360,7 @@ impl Log {
         }
         jsonl::append(&mut read, &mut self.file)?;
         self.cursor = read.cursor;
-        self.chat.merge(read.messages);
+        self.chat.merge(read.messages).apply(&mut self.line);
         // Everything survives a restart of the host.
         self.chat = serde_json::from_slice(&serde_json::to_vec(&self.chat)?)?;
         Ok(())
@@ -399,6 +401,40 @@ fn absorbed(text: &str, seconds: u32) -> [serde_json::Value; 2] {
         remove,
         json!({"type":"attachment","timestamp":stamp(seconds),"attachment":attachment}),
     ]
+}
+
+#[test]
+fn claude_steps_live_on_one_line_until_the_final_answer() -> Result<()> {
+    let mut log = Log::new()?;
+    log.grow(&[
+        asked("Help me plan", 1),
+        json!({"type":"call-started","name":"Read","input":{"file_path":"private"}}),
+    ])?;
+    assert_eq!(log.line.as_deref(), Some("Reading files"));
+    assert_eq!(log.said(), ["Help me plan"]);
+    log.grow(&[
+        json!({"type":"assistant","message":{"content":[
+            {"type":"text","text":"I found two options."},
+            {"type":"tool_use","name":"Read","input":{"file_path":"private"}}
+        ]}}),
+        json!({"type":"user","message":{"content":[{"type":"tool_result","content":"private"}]}}),
+        json!({"type":"call-started","isSidechain":true,"name":"Bash"}),
+        json!({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"private"}]}}),
+    ])?;
+    assert_eq!(log.line.as_deref(), Some("I found two options."));
+    assert_eq!(log.said(), ["Help me plan"]);
+    let before = serde_json::to_string(&log.chat)?;
+    assert!(!before.contains("private") && !before.contains("two options"));
+    log.grow(&[json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","name":"WebSearch","input":{"query":"private"}}
+    ]}})])?;
+    assert_eq!(log.line.as_deref(), Some("Searching the web"));
+    log.grow(&[answered("Here is the plan.")])?;
+    assert_eq!(log.line, None);
+    assert_eq!(log.said(), ["Help me plan", "Here is the plan."]);
+    let counts = log.chat.messages[1].meta.steps;
+    assert_eq!((counts.total(), counts.reads, counts.searches), (2, 1, 1));
+    Ok(())
 }
 
 #[test]
@@ -613,7 +649,23 @@ fn hermes_requires_one_title_and_the_same_project_and_reads_only_visible_rows() 
     }
     hermes::rows(&history, id, &mut read)?;
     let mut chat = archive()?;
-    chat.merge(read.messages);
+    let mut line = None;
+    let done = read.messages.pop().unwrap();
+    let through_calls = read
+        .messages
+        .iter()
+        .rposition(|message| message.steps.tools > 0)
+        .unwrap();
+    chat.merge(read.messages.drain(..through_calls).collect())
+        .apply(&mut line);
+    assert_eq!(line.as_deref(), Some("Looking"));
+    chat.merge(read.messages.drain(..1).collect())
+        .apply(&mut line);
+    assert_eq!(line.as_deref(), Some("Using a tool"));
+    assert!(!serde_json::to_string(&chat)?.contains("private"));
+    read.messages.push(done);
+    chat.merge(read.messages).apply(&mut line);
+    assert_eq!(line, None);
     assert_eq!(
         chat.messages
             .iter()
@@ -751,6 +803,95 @@ fn work_is_attached_once_to_the_answer_after_restarting_mid_turn() -> Result<()>
         event(false, "Next", 10, 10),
     ]);
     assert!(chat.messages.last().unwrap().meta.steps.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_live_only_read_keeps_the_public_update_and_skips_saving_the_conversation() -> Result<()> {
+    use turn::{Phase, Update};
+    let mut chat = archive()?;
+    let before = serde_json::to_vec(&chat)?;
+    let incoming = vec![
+        event(false, "I found the cause.", 3, 4).phase(Phase::Progress),
+        activity::codex_event("exec_command_begin").unwrap(),
+    ];
+    let output = chat.progress.live_only(&incoming).unwrap();
+    assert_eq!(output, Update::Line("I found the cause.".into()));
+    assert_eq!(chat.merge(incoming), output);
+    assert_eq!(serde_json::to_vec(&chat)?, before);
+    assert!(
+        chat.progress
+            .live_only(&[activity::codex_event("exec_command_end").unwrap()])
+            .is_none()
+    );
+    assert!(
+        chat.progress
+            .live_only(&[Message::marker(Phase::Final)])
+            .is_none()
+    );
+    chat.merge(vec![event(false, "Reading", 5, 6).phase(Phase::Pending)]);
+    assert!(
+        chat.progress
+            .live_only(&[activity::codex_event("exec_command_begin").unwrap()])
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn codex_start_updates_the_line_once_and_never_leaves_a_card_or_raw_tool_data() -> Result<()> {
+    for paginated in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut file = tempfile::tempfile()?;
+        let mut read = input(root.path(), Provider::Codex, ID)?;
+        let mut chat = archive()?;
+        let mode = if paginated { "paginated" } else { "full" };
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"session_meta","payload":{
+            "source":"cli","id":ID,"history_mode":mode}})
+        )?;
+        let mut line = None;
+        let mut next = |row: serde_json::Value| -> Result<_> {
+            file.seek(SeekFrom::End(0))?;
+            writeln!(file, "{row}")?;
+            jsonl::append(&mut read, &mut file)?;
+            let messages = std::mem::take(&mut read.messages);
+            assert!(!format!("{messages:?}").contains("private"));
+            chat.merge(messages).apply(&mut line);
+            assert!(chat.messages.is_empty());
+            Ok(line.clone())
+        };
+        let event = |payload| json!({"type":"event_msg","payload":payload});
+        let call = |thread| {
+            json!({"type":"response_item","payload":{
+            "thread_id":thread,"type":"function_call","name":"update_plan","arguments":"private"}})
+        };
+        assert_eq!(next(call(OTHER))?, None);
+        assert_eq!(next(call(ID))?.as_deref(), Some("Updating the plan"));
+        let start = if paginated {
+            json!({"type":"item_started","thread_id":ID,
+                   "item":{"type":"CommandExecution","command":"private"}})
+        } else {
+            json!({"type":"exec_command_begin","command":"private"})
+        };
+        assert_eq!(next(event(start))?.as_deref(), Some("Running a command"));
+        for row in [
+            event(json!({"type":"agent_reasoning","text":"private"})),
+            event(json!({"type":"agent_message","phase":"analysis","message":"private"})),
+            event(json!({"type":"item_completed","thread_id":ID,
+                "item":{"type":"AgentMessage","phase":"internal","content":"private"}})),
+            json!({"type":"response_item","payload":{"type":"function_call_output","output":"private"}}),
+        ] {
+            assert_eq!(next(row)?.as_deref(), Some("Running a command"));
+        }
+        assert_eq!(
+            next(event(json!({"type":"turn_failed","error":"private"})))?,
+            None
+        );
+        assert!(!serde_json::to_string(&chat)?.contains("private"));
+    }
     Ok(())
 }
 

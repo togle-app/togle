@@ -20,6 +20,16 @@ impl PaneLayout {
 }
 
 impl Terminals {
+    /// Reveal the agent on an explicit task link, keeping every split and
+    /// input lease intact. The first frame may still be on its way.
+    pub(in crate::devices) fn focus_master(&mut self) {
+        if let Some(view) = &mut self.restore {
+            view.focus_master();
+        }
+        self.layout.current = PaneId::Primary;
+        self.layout.zoom = None;
+    }
+
     pub(in crate::devices) fn layout_view(&self) -> Option<PaneLayout> {
         if let Some(view) = &self.restore {
             return Some(view.clone());
@@ -94,6 +104,21 @@ mod tests {
             group.panes.insert(Some((*key).into()), Pane::default());
         }
         group
+    }
+
+    #[test]
+    fn opening_an_agent_reveals_the_primary_without_removing_a_split() {
+        let mut group = group(&["shell"]);
+        group.arrange(None);
+        group.layout.current = PaneId::Shell(1);
+        group.layout.zoom = Some(PaneId::Shell(1));
+        group.restore_layout(group.layout_view());
+        group.focus_master();
+        group.arrange(None);
+        assert_eq!(group.layout.current, PaneId::Primary);
+        assert_eq!(group.layout.zoom, None);
+        assert_eq!(group.panes.len(), 2);
+        assert!(!group.input_pending());
     }
 
     #[test]

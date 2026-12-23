@@ -261,6 +261,54 @@ fn the_question_of_the_answer_on_the_screen_stays_above_it() {
 }
 
 #[test]
+fn a_pinned_task_prompt_masks_the_full_answer_row_including_beside_the_bubble() {
+    let ctx = Context::default();
+    crate::theme::apply(&ctx);
+    let mut viewport = Rect::NOTHING;
+    let mut paper = Color32::TRANSPARENT;
+    let output = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let mut rail = ThreadRail::new(ui, Id::new("pinned-task"), 1);
+            let text = r#"<send_user_message_question_reply>[{"questionItemId":"a","question":"Which devices?","answer":"Use both"}]</send_user_message_question_reply>"#;
+            let card = YouCard {
+                text, at:None, ticks:Ticks::Taken, pictures:false, page:Some(crate::ui::TaskPage::Wide),
+            };
+            ui.set_width(620.);
+            rail.question(ui, "turn", card, |_| {});
+            let top = rail.turns[0].rect.bottom() + 10.;
+            viewport = Rect::from_x_y_ranges(rail.column, top..=top + 300.);
+            paper = palette(ui.visuals()).surface;
+            assert!(rail.turns[0].rect.left() > viewport.left() + 80.);
+            assert!(rail.pin(ui, viewport).is_some());
+        });
+    });
+    let covered = output.shapes.iter().any(|shape| {
+        let egui::Shape::Mesh(mesh) = &shape.shape else {
+            return false;
+        };
+        let left = mesh.vertices.iter().any(|v| {
+            v.color == paper && v.pos.x <= viewport.left() && v.pos.y >= viewport.top() + 40.
+        });
+        let right = mesh.vertices.iter().any(|v| {
+            v.color == paper && v.pos.x >= viewport.right() && v.pos.y >= viewport.top() + 40.
+        });
+        left && right
+    });
+    assert!(covered);
+    for part in ["Which devices?", "Use both"] {
+        assert!(
+            output.shapes.iter().any(|shape| {
+                let egui::Shape::Text(label) = &shape.shape else {
+                    return false;
+                };
+                label.galley.text() == part && label.visual_bounding_rect().top() >= viewport.top()
+            }),
+            "missing pinned {part}"
+        );
+    }
+}
+
+#[test]
 fn a_reader_far_from_the_end_can_go_back_to_it() {
     let ctx = Context::default();
     crate::theme::apply(&ctx);

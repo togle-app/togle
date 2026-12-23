@@ -45,7 +45,8 @@ pub(crate) struct Heading {
     location: String,
     provider: Option<Provider>,
     mark: Option<AgentMark>,
-    detail: String,
+    pub(super) detail: String,
+    pub(super) model: Option<String>,
     updated: u64,
     status: SessionStatus,
     /// A command goes on after someone stopped the agent.
@@ -97,6 +98,7 @@ impl Heading {
             provider,
             mark,
             detail,
+            model: None,
             updated: session.updated_at,
             status: SessionStatus::from_local(session),
             commands: session.commands_running,
@@ -133,6 +135,7 @@ impl Heading {
             provider,
             mark,
             detail,
+            model: None,
             updated: row.updated_at,
             status: SessionStatus::from_report(&row.state, row.waiting),
             commands: false,
@@ -247,9 +250,18 @@ impl Heading {
         let task_width = if self.tasks.is_empty() { 0. } else { 99. };
         let mode_width = if permission.is_some() { 80. } else { 0. };
         let controls_width = task_width + mode_width;
+        let inline = ui.available_width() >= controls_width + 290.;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
             self.status.pill(ui, Density::Desktop);
+            if inline {
+                let width = (ui.available_rect_before_wrap().width() - controls_width - 8.).max(1.);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 24.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| self.provider_line(ui),
+                );
+            }
             // A wrapping layout reports the full row in available_width(),
             // including the space already occupied by the status pill.
             let remaining = ui.available_rect_before_wrap().width();
@@ -265,7 +277,9 @@ impl Heading {
                 intent = Some(Intent::Task(id));
             }
         });
-        ui.horizontal(|ui| self.provider_line(ui));
+        if !inline {
+            ui.horizontal(|ui| self.provider_line(ui));
+        }
         ui.add_space(3.);
         intent
     }
@@ -380,7 +394,11 @@ impl Heading {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |value| value.as_millis() as u64);
         let age = age(self.updated, now);
-        let mut tooltip = self.detail.clone();
+        let caption = match &self.model {
+            Some(model) => format!("{} · {model}", self.detail),
+            None => self.detail.clone(),
+        };
+        let mut tooltip = caption.clone();
         if !age.is_empty() {
             tooltip.push_str(" · ");
             tooltip.push_str(&age);
@@ -390,9 +408,9 @@ impl Heading {
             tooltip.push_str(&self.location);
         }
         let shown = if matches!(self.place, Place::Remote(..)) && !age.is_empty() {
-            format!("{} · {age}", self.detail)
+            format!("{caption} · {age}")
         } else {
-            self.detail.clone()
+            caption
         };
         let response = ui
             .add(egui::Label::new(RichText::new(shown).color(colors.muted).size(12.)).truncate())

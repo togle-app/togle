@@ -4,7 +4,7 @@
 //! tool argument or reasoning text can become a progress line here.
 use super::merge::Message;
 use crate::chat_history::display;
-use togle_session::ChatMessage;
+use togle_session::{ChatMessage, agent_work::LiveStep};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -31,11 +31,13 @@ impl Message {
             user: false,
             text: String::new(),
             images: 0,
+            attachments: Vec::new(),
             at: 0,
             whole_seconds: false,
             position: 0,
             source_id: None,
             phase,
+            step: None,
             steps: Default::default(),
         }
     }
@@ -47,6 +49,7 @@ pub(super) enum Update {
     Unchanged,
     Clear,
     Line(String),
+    Step(LiveStep),
 }
 
 impl Update {
@@ -55,6 +58,22 @@ impl Update {
             Self::Unchanged => {}
             Self::Clear => *line = None,
             Self::Line(text) => *line = Some(text),
+            Self::Step(step) => *line = Some(step.label().into()),
+        }
+    }
+
+    /// A single read may contain both a public update and several calls.
+    /// Keep the agent's words visible for this refresh. With no words,
+    /// take the most recent activity.
+    pub(super) fn progress(&mut self, message: &Message, previous: Option<&str>) {
+        if !message.text.is_empty() {
+            *self = Self::Line(display::progress(&message.text));
+        } else if let Some(words) = previous {
+            *self = Self::Line(display::progress(words));
+        } else if let Some(step) = message.step
+            && !matches!(self, Self::Line(_))
+        {
+            *self = Self::Step(step);
         }
     }
 
@@ -67,13 +86,8 @@ impl Update {
     ) -> bool {
         match message.phase {
             Phase::Progress => {
-                if !message.text.is_empty() {
-                    *self = Self::Line(display::progress(&message.text));
-                } else if let Some(previous) =
-                    cards.last().filter(|row| tentative.last() == Some(&row.id))
-                {
-                    *self = Self::Line(display::progress(&previous.text));
-                }
+                let previous = cards.last().filter(|row| tentative.last() == Some(&row.id));
+                self.progress(message, previous.map(|row| row.text.as_str()));
                 if !tentative.is_empty() {
                     cards.retain(|row| !tentative.contains(&row.id));
                     tentative.clear();

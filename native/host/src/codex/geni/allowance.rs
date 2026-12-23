@@ -17,7 +17,7 @@ pub(crate) struct Allowance {
     pub expires: u64,
 }
 
-fn owner(home: &Path) -> Option<AccountBinding> {
+pub(super) fn owner(home: &Path) -> Option<AccountBinding> {
     let path = home.join("togle-account.json");
     let meta = std::fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > 16_384 {

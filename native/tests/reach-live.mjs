@@ -29,7 +29,7 @@ import { pairedDesktopChat, withPairedComputer } from './paired-desktop-chat.mjs
 import { mailboxFixture, checkPairedServices } from './paired-services.mjs'
 import { pairedContinuation, savedSession } from './paired-continuation.mjs'
 import { reviewServer } from './paired-server.mjs'
-import { checkFound, checkFoundOnAndroid, checkFoundOnComputer, checkFoundOnPhone, madeUpHome } from './found-sessions.mjs'
+import { checkFound, checkFoundOnAndroid, checkFoundOnComputer, checkFoundOnPhone, checkPreviousTasks, madeUpHome } from './found-sessions.mjs'
 
 const settings = devConfig(process.cwd())
 assert.equal(settings.accountUrl, 'http://127.0.0.1:55431')
@@ -1477,10 +1477,23 @@ async function androidTerminal(session, manager, ids, local) {
     await tapLabel('Done')
     await until(() => seeLabel('Close terminal') && !seeLabel('Done'), 'the active tab when details close', 12)
     await checkMaster()
-    terminalLine('echo TOGLESECOND')
+    // A narrow Windows prompt can wrap exactly after "echo ", displaying the
+    // marker alone twice. Verify execution via an append-only fixture file,
+    // then display that file in just the selected shell.
+    const markerFile = async file => (await readFile(path.join(share, file), 'utf8').catch(() => ''))
+      .replaceAll('\0', '').match(/TOGLE(?:SECOND|AFTER)/g) ?? []
+    const writeMarker = async (marker, file) => {
+      terminalLine('echo ' + marker + ' >> ' + file)
+      await until(async () => (await markerFile(file)).length > 0, 'the selected terminal executed ' + marker, 12)
+      terminalLine((windows ? 'type ' : 'cat ') + file)
+    }
+    await writeMarker('TOGLESECOND', 'first-pane.txt')
     await until(() => seeTerminalText('TOGLESECOND'), 'the second extra shell receives its input', 12)
     const checkAccount = !verifyPhoneAgentTask && !verifyTerminalReload
-    const agentLabel = checkAccount ? 'Check export layout' : started.label
+    // The provider appears as a separate badge on the phone. Keep the full
+    // session label above for the linked task, which has no such badge.
+    const agentLabel = checkAccount ? 'Check export layout' : name
+    assert.equal(started.label.replace(/ · Claude Code$/, ''), name)
     if (checkAccount) {
       const {version} = (await local.call('agent_groups')).data
       const changed = await local.call('change_agent_groups', {
@@ -1578,13 +1591,15 @@ async function androidTerminal(session, manager, ids, local) {
       await until(() => seeLabel('Close terminal') && seeLabel('Terminal 3'), 'the selected third pane after dev reload', 18)
       assert.deepEqual(await liveIds(), before)
       await checkMaster()
-      terminalLine('echo TOGLEAFTER')
+      await writeMarker('TOGLEAFTER', 'after-pane.txt')
       await until(() => seeTerminalText('TOGLEAFTER'), 'the original second shell accepts new input after reload', 12)
+      assert.deepEqual(await markerFile('first-pane.txt'), ['TOGLESECOND'])
+      assert.deepEqual(await markerFile('after-pane.txt'), ['TOGLEAFTER'])
       for (const row of await shells()) {
         const {data} = await local.call('screen', {session: row.id})
         const lines = data.frame.rows.map(cells => cells.map(cell => cell.text).join('').trim())
         for (const marker of ['TOGLESECOND', 'TOGLEAFTER']) {
-          assert.equal(lines.filter(line => line === marker).length, row.id === child.id ? 0 : 1)
+          assert.equal(lines.some(line => line.includes(marker)), row.id !== child.id, marker + ' reached the wrong shell')
         }
       }
       await tapLabel('Stop typing')
@@ -3142,6 +3157,9 @@ if (!ssh) {
   }
 }
 const home = homeBuilder && madeUpHome({builder: homeBuilder, folder: path.join(root, 'home'), agent: env.TOGLE_NATIVE_CLAUDE, env})
+// The host skips any account inside its own data folder. Keep the pretend
+// person's agent directories outside that folder, just as on a real computer.
+if (home) env.TOGLE_NATIVE_DEV_DATA = path.join(root, 'computer')
 // A long-running Windows host holds its executable open. Keep Cargo's
 // output replaceable for desktop live builds and use one revision throughout.
 const executable = windows && !ssh ? path.join(root, 'fixture-host.exe') : builtHost
@@ -3231,7 +3249,10 @@ try {
       if (!result.busy && !result.paired && result.notice) throw new Error(result.notice)
       return result.manager?.online
     }, 'Native managing computer')
-    if (home) await checkFound({client, home, until})
+    if (home) {
+      await checkFound({client, home, until})
+      await checkPreviousTasks({client, home})
+    }
     if (verifyDesktopChat || verifyDesktopTasks || home) {
       const suffix = verifyDesktopTasks ? '-paired-tasks' : '-paired-chat'
       const peerEndpoint = endpoint + suffix

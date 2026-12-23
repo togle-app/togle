@@ -6,7 +6,7 @@ use togle_native_host::Client;
 use togle_native_terminal::{
     theme,
     ui::{
-        self as components, Density, Listed, MenuItem, ReviewAction, StartPane, TaskOwner, TaskRow,
+        self as components, Density, Listed, MenuItem, ReviewAction, StartPane, TaskOwner,
         TaskStatus, TaskToolbar, ToolbarEvent, ToolbarIcon,
         page::{ButtonStyle, Field, SmallStyle, Words, actions, button, small_button},
         review_actions, task_details, toast,
@@ -98,6 +98,11 @@ impl TaskTab {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 1.;
+        ui.spacing_mut().button_padding = egui::vec2(4., 7.);
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Button, theme::semibold(11.));
         let tabs = [
             (Self::All, "All"),
             (Self::Suggested, "Suggested"),
@@ -206,29 +211,59 @@ impl Default for TaskPanel {
 }
 
 struct TaskStamp {
-    signature: (TaskStatus, Option<AttentionId>),
-    at: Option<i64>,
+    signature: (TaskStatus, Option<AttentionId>, Option<u64>),
+    at: u64,
     sequence: u64,
+}
+
+fn task_time(task: &Task, stamp: Option<&TaskStamp>) -> u64 {
+    // Saved tasks use seconds. Session reports and the shared feed use milliseconds.
+    let saved = (task.updated_at.unwrap_or_default().max(0) as u64).saturating_mul(1000);
+    saved.max(stamp.map_or(0, |stamp| stamp.at))
+}
+
+/// Older imports kept a machine-readable link in the notes until a task
+/// could be paired with its session. Do not use that as conversation text.
+fn visible_notes(task: &Task) -> &str {
+    if !task.sessions.is_empty()
+        && let Some(reference) = task.notes.strip_prefix("Original agent session · ")
+        && let Some((profile, thread)) = reference.split_once(':')
+        && !profile.is_empty()
+        && !thread.is_empty()
+        && !reference.contains(char::is_whitespace)
+    {
+        return "";
+    }
+    &task.notes
+}
+
+fn active_agent(session: &Session) -> bool {
+    use togle_session::Outside;
+    session.agent_item()
+        && (session.elsewhere()
+            || session.outside == Some(Outside::Background)
+            || session.outside.is_none() && !session.ended)
 }
 
 fn task_status(task: &Task, sessions: &[Session]) -> TaskStatus {
     if task.done {
         return TaskStatus::Resolved;
     }
-    let active = || {
-        sessions.iter().filter(|session| {
-            !session.ended && session.agent_item() && task.sessions.contains(&session.id)
-        })
-    };
-    if active().any(|session| session.waiting > 0) {
-        TaskStatus::NeedsInput
-    } else if active().any(|session| session.working) {
-        TaskStatus::Working
-    } else if active().next().is_some() {
-        TaskStatus::Ready
-    } else {
-        TaskStatus::Open
+    let mut status = TaskStatus::Open;
+    for session in sessions {
+        if !task.sessions.contains(&session.id) || !active_agent(session) {
+            continue;
+        }
+        if session.waiting > 0 {
+            return TaskStatus::NeedsInput;
+        }
+        if session.working {
+            status = TaskStatus::Working;
+        } else if status == TaskStatus::Open {
+            status = TaskStatus::Ready;
+        }
     }
+    status
 }
 
 enum SaveKind {
@@ -470,12 +505,12 @@ impl TaskPanel {
         if split {
             let colors = theme::palette(&ctx.style().visuals);
             let feed = egui::SidePanel::left("tasks-feed")
-                .default_width(312.0)
-                .width_range(238.0..=370.0)
+                .default_width(256.0)
+                .width_range(256.0..=370.0)
                 .show_separator_line(false)
                 .frame(
                     egui::Frame::side_top_panel(&ctx.style())
-                        .inner_margin(16)
+                        .inner_margin(egui::Margin::symmetric(9, 16))
                         .fill(colors.surface)
                         .stroke(egui::Stroke::NONE),
                 )
@@ -483,16 +518,21 @@ impl TaskPanel {
                     command = self.feed(ui, sessions);
                 });
             let edge = feed.response.rect;
-            ctx.layer_painter(egui::LayerId::new(
+            let divider = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("tasks-feed-divider"),
-            ))
-            .line_segment(
+            ));
+            divider.line_segment(
                 [
                     edge.right_top() - egui::vec2(0.5, 0.0),
                     edge.right_bottom() - egui::vec2(0.5, 0.0),
                 ],
                 egui::Stroke::new(1.0_f32, colors.line),
+            );
+            divider.rect_filled(
+                egui::Rect::from_center_size(edge.right_center(), egui::vec2(4., 36.)),
+                2.,
+                colors.muted.gamma_multiply(0.55),
             );
         }
         let reads = split
@@ -698,6 +738,8 @@ impl TaskPanel {
     fn observe_status(&mut self, sessions: &[Session], attention: &[Attention]) {
         self.status_stamps
             .retain(|id, _| self.tasks.iter().any(|task| task.id == *id));
+        let now = wall_millis();
+        let mut changed = Vec::new();
         for task in &self.tasks {
             if !task.done && !task.sessions.is_empty() && task_session(task, sessions).is_none() {
                 continue;
@@ -718,16 +760,35 @@ impl TaskPanel {
             } else {
                 None
             };
-            let signature = (status, request);
+            let source = sessions
+                .iter()
+                .filter(|row| !task.done && task.sessions.contains(&row.id) && active_agent(row))
+                .map(|row| row.updated_at)
+                .max()
+                .unwrap_or_default()
+                .min(now);
+            let signature = (status, request, task.sessions.first().copied());
             let stamp = self.status_stamps.entry(task.id).or_insert(TaskStamp {
                 signature,
-                at: None,
+                at: source,
                 sequence: 0,
             });
             if signature != stamp.signature {
-                self.latest_change += 1;
                 stamp.signature = signature;
-                stamp.at = clock();
+                stamp.at = now;
+                changed.push((source, task.id));
+            } else if stamp.at == 0 {
+                // The first report may arrive after the task. Routine progress
+                // on the same turn must not keep bumping it back to the top.
+                stamp.at = source;
+            }
+        }
+        // One refresh can include multiple changes. Keep their order even when
+        // the client observed them in the same millisecond.
+        changed.sort_by_key(|&(source, _)| source);
+        for (_, id) in changed {
+            self.latest_change += 1;
+            if let Some(stamp) = self.status_stamps.get_mut(&id) {
                 stamp.sequence = self.latest_change;
             }
         }
@@ -769,11 +830,12 @@ impl TaskPanel {
         }
     }
 
-    fn feed(&mut self, ui: &mut egui::Ui, sessions: &[Session]) -> Option<Command> {
+    fn feed_header(&mut self, ui: &mut egui::Ui, sessions: &[Session]) -> Option<Command> {
         ui.label(egui::RichText::new("Tasks").font(theme::display(22.0)));
-        ui.add_space(6.0);
+        ui.add_space(13.0);
         let mut focus_search = false;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
             self.tab.show(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ToolbarIcon::search(ui, Density::Desktop, self.searching, "Search tasks")
@@ -838,43 +900,45 @@ impl TaskPanel {
                 });
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            if let Some(device) = &self.device {
-                let label = match device {
-                    TaskDevice::Local => "This computer",
-                    TaskDevice::Shared(host) => self
-                        .shared
-                        .iter()
-                        .find(|task| &task.host == host)
-                        .map_or("Unavailable device", |task| task.name.as_str()),
-                };
-                if clear_facet(ui, label, "device") {
-                    self.device = None;
-                }
-            }
-            if let Some(project) = &self.project {
-                let name = self
-                    .tasks
-                    .iter()
-                    .filter_map(|task| task_session(task, sessions))
-                    .filter_map(project_tag)
-                    .chain(
-                        self.shared
+        if self.device.is_some() || self.project.is_some() || self.filter.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(device) = &self.device {
+                    let label = match device {
+                        TaskDevice::Local => "This computer",
+                        TaskDevice::Shared(host) => self
+                            .shared
                             .iter()
-                            .filter_map(|task| task.activity.project.clone()),
-                    )
-                    .find(|name| name.to_lowercase() == *project)
-                    .unwrap_or_else(|| "Unavailable project".into());
-                if clear_facet(ui, &name, "project") {
-                    self.project = None;
+                            .find(|task| &task.host == host)
+                            .map_or("Unavailable device", |task| task.name.as_str()),
+                    };
+                    if clear_facet(ui, label, "device") {
+                        self.device = None;
+                    }
                 }
-            }
-            if let Some(status) = self.filter
-                && clear_facet(ui, status.label(), "status")
-            {
-                self.filter = None;
-            }
-        });
+                if let Some(project) = &self.project {
+                    let name = self
+                        .tasks
+                        .iter()
+                        .filter_map(|task| task_session(task, sessions))
+                        .filter_map(project_tag)
+                        .chain(
+                            self.shared
+                                .iter()
+                                .filter_map(|task| task.activity.project.clone()),
+                        )
+                        .find(|name| name.to_lowercase() == *project)
+                        .unwrap_or_else(|| "Unavailable project".into());
+                    if clear_facet(ui, &name, "project") {
+                        self.project = None;
+                    }
+                }
+                if let Some(status) = self.filter
+                    && clear_facet(ui, status.label(), "status")
+                {
+                    self.filter = None;
+                }
+            });
+        }
         if self.searching {
             let search = components::search_field(
                 ui,
@@ -894,16 +958,29 @@ impl TaskPanel {
             }
         }
         ui.add_space(10.0);
-        let command = (!self.searching).then(|| self.composer(ui)).flatten();
+        (!self.searching).then(|| self.composer(ui)).flatten()
+    }
+
+    fn feed(&mut self, ui: &mut egui::Ui, sessions: &[Session]) -> Option<Command> {
+        let command = egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(7, 0))
+            .show(ui, |ui| self.feed_header(ui, sessions))
+            .inner;
         ui.add_space(9.0);
 
         let filter = self.scope().filter_id();
         let (important, resolved) = task_groups(&self.tasks, sessions, self.scope());
         let (shared_important, shared_resolved) = shared_groups(&self.shared, self.scope());
         let [important_open, resolved_open] = self.folds.headings(filter);
-        let listed = !shared_important.is_empty() || !shared_resolved.is_empty();
-        // The filter's own label already names a chosen device.
-        let grouped = listed && self.device.is_none();
+        let devices =
+            self.device.is_none() && (!shared_important.is_empty() || !shared_resolved.is_empty());
+        let progress = self.chat.as_ref().and_then(|(id, panel)| {
+            let text = panel.task_progress()?;
+            sessions
+                .iter()
+                .any(|row| row.id == *id && row.working && active_agent(row))
+                .then_some((*id, text))
+        });
 
         let mut selected = None;
         egui::ScrollArea::vertical()
@@ -924,6 +1001,18 @@ impl TaskPanel {
                     );
                 }
                 ui.spacing_mut().item_spacing.y = 2.;
+                let layout = feed::Layout {
+                    id: ui.id().with((
+                        "tasks-list",
+                        filter,
+                        *important_open,
+                        *resolved_open,
+                        ui.available_width().round() as u32,
+                    )),
+                    top: ui.cursor().top(),
+                    devices,
+                    now: wall_millis(),
+                };
                 for (label, rows, shared, open) in [
                     ("Important", important, shared_important, important_open),
                     ("Resolved", resolved, shared_resolved, resolved_open),
@@ -938,10 +1027,7 @@ impl TaskPanel {
                         *open = !*open;
                     }
                     if *open {
-                        let now = wall_millis();
-                        let mut devices = components::TaskDevices::new(grouped);
                         for row in feed::combined(rows, shared, &self.status_stamps) {
-                            devices.heading(ui, Density::Desktop, row.owner);
                             let is_selected = match &row.key {
                                 TaskTarget::Local(id) => self.selected == Some(*id),
                                 TaskTarget::Shared(host, id) => self
@@ -949,23 +1035,7 @@ impl TaskPanel {
                                     .as_ref()
                                     .is_some_and(|(h, k)| h == host && k == id),
                             };
-                            let age = components::task_age(row.updated, now);
-                            if ui
-                                .push_id(&row.key, |ui| {
-                                    TaskRow {
-                                        title: row.title,
-                                        detail: row.detail,
-                                        status: row.status,
-                                        age: age.as_deref(),
-                                        selected: is_selected,
-                                        owner: listed.then_some(row.owner),
-                                        controls: Default::default(),
-                                    }
-                                    .show(ui, Density::Desktop)
-                                })
-                                .inner
-                                .is_some()
-                            {
+                            if row.show(ui, &layout, is_selected, progress) {
                                 selected = Some(row.key);
                             }
                         }
@@ -1140,7 +1210,7 @@ impl TaskPanel {
         if let Some((id, chat)) = &mut active
             && let Some(original) = session
         {
-            chat.refresh(ui.ctx(), client, *id);
+            chat.refresh(ui.ctx(), client, original);
             ui.push_id(("task-chat", task.id, *id), |ui| {
                 chat.show(ui, client, original, Some(&mut pane))
             });
@@ -1539,8 +1609,11 @@ fn task_groups<'a>(
     ordered.sort_by_key(|(task, _)| {
         let stamp = scope.stamps.and_then(|stamps| stamps.get(&task.id));
         std::cmp::Reverse((
-            task.updated_at.max(stamp.and_then(|stamp| stamp.at)),
+            task_time(task, stamp),
             stamp.map_or(0, |stamp| stamp.sequence),
+            // Links imported in one batch can share the same save time.
+            // Fall back to the last real agent event, not the file order.
+            stamp.map_or(0, |stamp| stamp.at),
         ))
     });
     ordered.into_iter().partition(|(task, _)| !task.done)
@@ -1578,10 +1651,6 @@ fn shared_groups<'a>(
     });
     rows.into_iter()
         .partition(|task| task.activity.status != TaskStatus::Resolved)
-}
-
-fn clock() -> Option<i64> {
-    Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
 fn wall_millis() -> u64 {

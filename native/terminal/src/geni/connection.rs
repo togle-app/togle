@@ -78,6 +78,8 @@ impl Geni {
             self.shortcuts = false;
             self.prompt_error = None;
             self.messages.disconnect();
+            self.work = Default::default();
+            self.completed = None;
             self.assistant = Default::default();
             self.models.interrupt();
             self.checks.interrupt();

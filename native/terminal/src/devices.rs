@@ -261,6 +261,10 @@ impl PairedSessions {
         let task = self.selected.as_ref().map(|(key, _)| key.clone());
         if task.is_some() {
             self.chat_requested = Some(Instant::now());
+        } else if let Some(entry) = self.catalog.entries.get(&device) {
+            let focus = self.started.as_deref().and_then(|key| key.parse().ok());
+            self.issue(client, entry.request(focus));
+            return;
         }
         self.issue(
             client,
@@ -450,17 +454,18 @@ impl PairedSessions {
                     ctx.request_repaint_after(Duration::from_millis(350));
                 }
                 Ok(Reply::DeviceSessions(sessions)) => {
-                    self.received_list(sessions, false, None, None, None);
+                    self.received_list(sessions, None, false, None, None, None);
                     self.ticket = None;
                 }
                 Ok(Reply::PairedSessions {
                     sessions,
+                    history,
                     can_setup,
                     can_usage,
                     services,
                     group_access,
                 }) => {
-                    self.received_list(sessions, can_setup, can_usage, group_access, services);
+                    self.received_list(sessions, history, can_setup, can_usage, group_access, services);
                     self.ticket = None;
                     let goal = self.goal_terminal.take();
                     if let Some(id) = self.started.take()
@@ -718,11 +723,11 @@ impl PairedSessions {
                     self.show_terminal = false;
                     self.notice = Some("Terminal is no longer available on this device.".into());
                 }
-                if can_read && can_open_terminal {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.show_terminal, false, "Chat");
-                        ui.selectable_value(&mut self.show_terminal, true, "Terminal");
-                    });
+                // Tasks renders the conversation separately. An old checkpoint
+                // or a task review must not hide a newly available agent PTY.
+                // Keep an unsaved edit visible when explicitly revealed.
+                if can_open_terminal && (!can_read || !self.chat.local.unsaved()) {
+                    self.show_terminal = true;
                 }
                 if self.show_terminal && self.departing.is_some() {
                     ui.horizontal(|ui| {
@@ -769,7 +774,7 @@ impl PairedSessions {
                     text: if empty {
                         "Sessions that this computer shares appear here."
                     } else {
-                        "Select a session to open its conversation."
+                        "Select an agent to open its session."
                     },
                     action: None,
                 }

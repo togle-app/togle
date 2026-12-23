@@ -4,6 +4,28 @@ The Rust workspace develops the local session host and client described in the [
 
 ## Open Native Dev
 
+**Tasks** shows linked conversations, recent activity and the reply box. A working agent’s latest update appears beside the moving dots until the agent answers. **Open agent** follows the link to the terminal in **Agents**. Use **Open task** to return to the conversation.
+
+On Windows, a Codex session already running in the earlier desktop can keep its original terminal. Native Dev checks the writer of the exact thread and the lifetime of the process before attaching. **Hand back** disconnects the viewer. A missing or ambiguous writer leaves the conversation available to read. Use **Reconnect to original terminal** after the original program becomes available. This local view leaves the original terminal size and permissions in place. It gives paired devices no extra access.
+
+When a Windows host update has to wait for a running terminal, the new desktop can still display that computer’s external sessions with its own readers. The existing host keeps its terminals and device connections. Reopening the same build restores its window from the tray.
+
+For an installed Windows Dev bundle, a previously paired LDPlayer profile and an existing Dev VPS tunnel, the manual launcher is `scripts/open-native-dev.ps1 -Bundle <folder-name> -Vps <SSH-alias> -AndroidUser <profile-number>`. Add `-CheckOnly` to check the desktop, tunnel and loopback services. The launcher never starts a source watcher or installs another APK.
+
+### Read an earlier Ask Geni conversation on Windows
+
+If the account cannot be matched, keep the conversation separate. With the owner’s approval, use a disposable copy of the earlier desktop’s encrypted `geni.bin` and its matching `Local State` in a private directory. Set `TOGLE_NATIVE_DEV_DATA` to the existing Native Dev data directory. From the checkout run the local preview with the same Windows user.
+
+```powershell
+& .\node_modules\electron\dist\electron.exe .\native\tools\import-legacy-geni.cjs $copiedGeniBin $nativeHostExe --archive --preview
+```
+
+Both input paths must be absolute. Check the exchange and link counts. Replace `--preview` with `--apply <review>` using the code from that preview. A second preview reports `already_archived` for a matching copy. A different conversation cannot overwrite the first. Remove the disposable copies when finished.
+
+Open **Ask Geni → Earlier on this PC**. The Windows-protected archive belongs to the local user and Native Dev directory. It has no composer. Questions and answers stay out of model context, paired history and exports. A saved page link opens its page only when selected. **Back to chat** returns to the current account.
+
+### Start a new session
+
 Set `TOGLE_GHOSTTY_VT` to the verified Ghostty 1.1.0 library, then run `npm run dev` from the checkout. You can set the library path in the ignored `dist-dev/tools.env` file when using npm. The command uses `native/dev.ps1` on Windows and `native/dev.sh` on Linux and macOS. The launcher builds incrementally, starts the local host if needed and opens the workspace. Close the window to leave its host running. Native Dev stores profile names and CLI state in its own data directory. Use an absolute `TOGLE_NATIVE_DEV_DATA` path to give a test its own directory. Use `npm run dev:legacy` to open the Electron Dev workspace.
 
 In **New session**, choose **This computer**, the folder and an installed agent. Add a profile with a name such as **Personal** or **Company**. Codex has browser and device-code sign-in for that profile. Claude Code and Hermes open in their own terminals for sign-in. Use `TOGLE_NATIVE_CODEX`, `TOGLE_NATIVE_CLAUDE` or `TOGLE_NATIVE_HERMES` on the host to point to an executable outside its normal search paths. Start the host with those variables set.
@@ -24,7 +46,7 @@ Chat and Quick Task can forward a message to a recognized empty editor. A busy a
 
 **Continue** opens the original CLI thread when Togle can verify its profile, project and saved session. Codex reports its thread ID on a clean exit. Claude Code uses its assigned session ID. For a new Hermes chat, Togle checks the session ID, unique title and nonempty message count in the CLI’s exit summary. Continue uses that exact ID in the original project. Changing a sign-in or configuration can disable Continue. Older Hermes archives without this information stay readable. Saved Togle messages and drafts remain available independently of the live process. Reopening a saved conversation never starts a new shell or resends a prompt.
 
-A paired phone or the managing computer can continue a stopped Claude Code session on a shared host, or a stopped Codex session on a server. Both Chat and Terminal access must be enabled on that device. Open the conversation and choose **Continue session** or **Continue**. Opening a shell or viewing Chat never resumes an agent automatically. Continue Hermes, imported sessions and older Codex records on the computer that owns them.
+A paired phone or the managing computer can continue a verified Claude Code, Codex or Hermes conversation on a shared computer or server. Both Chat and Terminal access must be enabled on that device. Open the conversation and choose **Continue session** or **Continue**. Opening a shell or viewing Chat never resumes an agent automatically. Continue imported and unverified older records on the computer that owns them. Taking over a running program on a server remains a separate action for the managing computer.
 
 Use `npm run dev -- --watch` to rebuild on save. Windows tests that the staged client can load its terminal library before it requests a clean reload. If an editor needs attention, **Show edit** returns to it. A replacement window restores only the session and process it can still verify. Changes during compilation trigger another build. Touching unchanged files during startup checks leaves that build usable.
 

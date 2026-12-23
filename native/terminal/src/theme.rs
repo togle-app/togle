@@ -161,6 +161,13 @@ pub fn display(size: f32) -> FontId {
 
 pub fn register_fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
+    #[cfg(windows)]
+    if let Some(symbols) = windows_symbols() {
+        fonts.font_data.insert("Windows symbols".into(), symbols);
+        for names in fonts.families.values_mut() {
+            names.push("Windows symbols".into());
+        }
+    }
     let proportional = FontFamily::Proportional;
     let fallback = fonts
         .families
@@ -206,6 +213,24 @@ pub fn register_fonts(ctx: &Context) {
         fonts.families.insert(FontFamily::Name(name.into()), names);
     }
     ctx.set_fonts(fonts);
+}
+
+/// Fallback for arrows and box drawing characters absent from the bundled
+/// text faces. Leave the embedded text and terminal fonts first.
+#[cfg(windows)]
+fn windows_symbols() -> Option<std::sync::Arc<FontData>> {
+    use std::sync::{Arc, OnceLock};
+    static SYMBOLS: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+    SYMBOLS
+        .get_or_init(|| {
+            let windows = std::path::PathBuf::from(std::env::var_os("WINDIR")?);
+            if !windows.is_absolute() {
+                return None;
+            }
+            let bytes = std::fs::read(windows.join("Fonts").join("seguisym.ttf")).ok()?;
+            Some(Arc::new(FontData::from_owned(bytes)))
+        })
+        .clone()
 }
 
 #[cfg(feature = "window")]

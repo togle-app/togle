@@ -13,12 +13,12 @@ use crate::{
         markdown::{self, Prose},
         message::framed,
         page::{ButtonStyle, Face, Words},
+        replies::Prompt,
     },
 };
 use egui::{
     Color32, FontId, Frame, Id, Margin, Pos2, Rangef, Rect, Sense, Shape, Ui, UiBuilder, pos2, vec2,
 };
-use togle_session::quote::split_quote;
 
 const TOUCH: Density = Density::Touch;
 const SIDE: f32 = 12.;
@@ -75,12 +75,8 @@ impl<'a> Yours<'a> {
         matches!(self.reached, Reached::Ticks(_))
     }
 
-    /// Its own words, without the ones it answers.
-    pub(super) fn words(&self) -> (Option<&'a str>, &'a str) {
-        match split_quote(self.text) {
-            Some((quote, reply)) => (Some(quote), reply),
-            None => (None, self.text),
-        }
+    pub(super) fn words(&self, ui: &Ui) -> Prompt<'a> {
+        Prompt::new(ui, self.text, !self.pictures.is_empty())
     }
 
     /// Draws it at the right side of `row`, from `top` down.
@@ -92,14 +88,14 @@ impl<'a> Yours<'a> {
         top: f32,
     ) -> (Rect, Option<ThreadAction<'a>>) {
         let colors = palette(ui.visuals());
-        let (quote, text) = self.words();
+        let prompt = self.words(ui);
         let most = (row.span() * 0.93 - 2. * SIDE).floor().max(22.);
         let head = Head::new(ui, colors, self);
         let notes = matches!(self.reached, Reached::Unconfirmed | Reached::Failed(_));
         let width = if notes {
             most
         } else {
-            self.width(ui, quote, text)
+            self.width(ui, &prompt)
                 .map_or(most, |width| width.max(head.width()).min(most))
         };
         let left = row.max - width - 2. * SIDE;
@@ -110,13 +106,15 @@ impl<'a> Yours<'a> {
         let mut inside = ui.new_child(UiBuilder::new().max_rect(place).id_salt(id));
         inside.spacing_mut().item_spacing.y = 0.;
         head.show(&mut inside, id);
-        if let Some(quote) = quote {
-            inside.add_space(GAP);
-            quoted(&mut inside, colors, id.with("quote"), quote);
-        }
-        if !text.trim().is_empty() {
-            inside.add_space(GAP);
-            markdown::message(&mut inside, Prose::Phone, text);
+        for (index, (quote, text)) in prompt.parts().enumerate() {
+            if let Some(quote) = quote {
+                inside.add_space(if index == 0 { GAP } else { 2. * GAP });
+                quoted(&mut inside, colors, id.with(("quote", index)), quote);
+            }
+            if !text.trim().is_empty() {
+                inside.add_space(GAP);
+                markdown::message(&mut inside, Prose::Phone, text);
+            }
         }
         let mut action = self.pictures(&mut inside, id);
         action = self.notes(&mut inside, colors).or(action);
@@ -127,23 +125,25 @@ impl<'a> Yours<'a> {
     }
 
     /// The room that its words need, or nothing when they fill the row.
-    fn width(&self, ui: &Ui, quote: Option<&str>, text: &str) -> Option<f32> {
+    fn width(&self, ui: &Ui, prompt: &Prompt<'_>) -> Option<f32> {
         if self.text.len() > 2048 || !self.pictures.is_empty() {
             return None;
         }
-        let words = markdown::width(ui, Prose::Phone, text)?;
-        let quote = quote.map_or(0., |quote| {
-            let words = Passage::new(
-                ui,
-                quote,
-                FontId::proportional(12.),
-                Color32::PLACEHOLDER,
-                17.,
-                f32::INFINITY,
-            );
-            words.width() + QUOTE
-        });
-        Some(words.max(quote).ceil())
+        prompt.parts().try_fold(0_f32, |width, (quote, text)| {
+            let words = markdown::width(ui, Prose::Phone, text)?;
+            let quote = quote.map_or(0., |quote| {
+                let words = Passage::new(
+                    ui,
+                    quote,
+                    FontId::proportional(12.),
+                    Color32::PLACEHOLDER,
+                    17.,
+                    f32::INFINITY,
+                );
+                words.width() + QUOTE
+            });
+            Some(width.max(words).max(quote).ceil())
+        })
     }
 
     fn back(&self, colors: &Palette, bubble: Rect) -> Shape {

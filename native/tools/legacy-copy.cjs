@@ -9,6 +9,13 @@ async function readCopy(source, filename, destination, product, extra) {
     path.isAbsolute(source) && path.basename(source) === filename &&
     path.isAbsolute(destination),
   `Pass the copied ${filename}, a new absolute JSON path and the original Togle app name.`)
+  return decryptCopy(source, filename, product)
+}
+
+// A private pipe can deliver a reviewed projection without a plaintext export.
+async function decryptCopy(source, filename, product) {
+  assert(source && path.isAbsolute(source) && path.basename(source) === filename &&
+    ['Togle Dev', 'Togle Beta', 'Togle'].includes(product), 'Choose a copied Togle data file.')
   app.setName(product)
   app.setPath('userData', path.dirname(source))
   await app.whenReady()
@@ -33,4 +40,4 @@ async function writeCopy(destination, copy) {
   }
 }
 
-module.exports = { readCopy, writeCopy }
+module.exports = { readCopy, writeCopy, decryptCopy }

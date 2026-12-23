@@ -1,8 +1,12 @@
 mod checks;
 mod connection;
+mod dock;
+#[cfg(windows)]
+mod earlier;
 mod page;
 mod panel;
 mod setup;
+mod work;
 mod workspace;
 pub use page::Tab;
 pub use panel::Surroundings;
@@ -22,14 +26,19 @@ use togle_session::{Action, Attention, AttentionId, GeniConnection, GeniScreen, 
 #[derive(Clone)]
 pub enum Destination {
     Agents,
+    Usage,
     Tasks,
     Scheduled,
     ScheduleTask(String),
     Inbox,
     Meetings,
+    Meeting(u64),
+    NewMeeting(String),
+    Calendars,
     Review(AttentionId),
     Master(assistant::SessionLocation),
     AiConnection,
+    Preferences(togle_session::geni_work::Place),
     Devices,
     Profiles,
     Service(Service),
@@ -60,13 +69,21 @@ struct Pending {
     model: Option<String>,
     context: Option<String>,
     navigate: bool,
+    progress: Option<togle_session::geni_work::Progress>,
+    watch_at: Option<Instant>,
+    watch: bool,
 }
 
 #[derive(Default)]
 pub struct Geni {
     pub open: bool,
+    dock: dock::Dock,
+    #[cfg(windows)]
+    earlier: earlier::Earlier,
     attention: Vec<Attention>,
     messages: Conversation,
+    work: assistant::work::Work,
+    completed: Option<String>,
     draft: assistant::PromptDraft,
     skills: Skills,
     goals: Goals,
@@ -169,6 +186,7 @@ impl Geni {
     }
 
     pub(crate) fn set_host_update_record(&mut self, path: Option<std::path::PathBuf>) {
+        self.dock.load();
         self.host_update.record_path = path;
     }
 
@@ -197,8 +215,20 @@ impl Geni {
         self.was_open = open;
     }
 
+    fn work_notices(&self) -> Vec<&togle_session::geni_work::Insight> {
+        let covered = |target: &togle_session::goals::GoalTarget| {
+            target.host.is_none()
+                && self
+                    .attention
+                    .iter()
+                    .any(|row| row.id.session == target.session)
+        };
+        self.work.notices(covered)
+    }
+
     pub fn unread(&self) -> usize {
         self.attention.iter().filter(|alert| alert.unread).count()
+            + self.work_notices().iter().filter(|row| row.unread).count()
     }
 
     /// The connection is first read when the panel opens, so an unread one
@@ -257,6 +287,9 @@ impl Geni {
         self.checks.suspend();
         self.skills.interrupt();
         self.goals.interrupt();
+        self.work.interrupt();
+        self.messages.forget_offers();
+        self.completed = None;
         self.offered_screen = None;
         if let Some(pending) = self.pending.take() {
             self.failed_question(
@@ -288,6 +321,7 @@ impl Geni {
                 if clear {
                     self.offered_screen = None;
                     self.prompt_error = None;
+                    self.work.close();
                 }
             }
             Ok(Reply::Error(message)) => self.messages.failed(message),
@@ -312,10 +346,11 @@ impl Geni {
         self.prompt_error = Some(error);
     }
 
-    fn poll_reply(&mut self, client: &mut Client) -> Option<Destination> {
+    fn poll_reply(&mut self, client: &mut Client, folder: &str) -> Option<Destination> {
         let ticket = self.pending.as_ref()?.ticket;
         let result = client.call(Action::GeniAnswer { ticket });
         if matches!(result, Ok(Reply::GeniPending)) {
+            self.watch_progress(client, folder);
             return None;
         }
         let pending = self.pending.take()?;
@@ -346,8 +381,13 @@ impl Geni {
             }
         };
         let navigate = pending.navigate && self.open;
-        self.messages
-            .delivered(pending.message, answer.text, pending.model, saved);
+        self.messages.delivered(
+            pending.message,
+            answer.text,
+            pending.model,
+            saved,
+            answer.work.filter(|_| pending.watch),
+        );
         if !navigate {
             self.offered_screen = answer.screen;
         }
@@ -425,6 +465,8 @@ impl Geni {
             }
         };
         let navigate = prompt.skill.is_none();
+        prompt.work = self.work.available() && navigate && prompt.review.is_none();
+        let watch = prompt.work;
         let others = togle_session::schedules::chat::Others {
             any: paired.worker_hosts().next().is_some(),
             preferred: paired.worker_hosts().any(|(host, _)| host.server),
@@ -445,6 +487,9 @@ impl Geni {
                     context: Some(context),
                     message: std::mem::take(&mut self.draft.text),
                     navigate,
+                    progress: None,
+                    watch_at: None,
+                    watch,
                 })
             }
             Ok(Reply::Error(error)) => {
@@ -473,7 +518,7 @@ impl Geni {
         if self.setup_ticket.is_some() || self.enrollment.pending() {
             ctx.request_repaint_after(Duration::from_millis(180));
         }
-        let reply_destination = self.poll_reply(client);
+        let reply_destination = self.poll_reply(client, around.folder);
         // A hidden panel must still finish polling a submitted read. It
         // must never start a queued save or send after the user leaves.
         if !self.open && self.goals.waiting_for_plan() {
@@ -481,6 +526,12 @@ impl Geni {
         }
         if self.open || self.page_tab().is_some() {
             self.connect_info(client);
+            self.work
+                .configure(client.supports_geni_work() && self.connected());
+        }
+        if self.work.available() && (self.open || self.page_tab().is_some() || self.work.pending())
+        {
+            self.poll_work(ctx, client, around.folder);
         }
         if !self.open {
             self.draft.conceal();

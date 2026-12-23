@@ -226,3 +226,140 @@ fn a_tap_during_an_access_check_waits_for_the_connection() {
     ));
     assert!(screen.draw(Vec::new()).1.is_none());
 }
+
+#[test]
+fn an_answer_with_an_action_opens_a_review_before_sending_anything() {
+    use togle_session::geni_work::{Outcome, Request as Work, Response, Review};
+    let mut screen = Screen::new();
+    screen.chat.work.configure(true);
+    let ticket = "a".repeat(32);
+    let review = Review {
+        ticket: ticket.clone(),
+        title: "Send a message".into(),
+        button: "Review message".into(),
+        geni: "Laptop".into(),
+        runs_on: "Studio".into(),
+        confirm: "Send message".into(),
+        ..Default::default()
+    };
+    screen.chat.ticket = Some("current".into());
+    screen.chat.tracking_work = true;
+    screen.chat.submitted = Some("Ask the agent to check the draft".into());
+    let incoming = Request::Answer {
+        scope: screen.scope.clone(),
+        ticket: "current".into(),
+    };
+    let result = Reply::Answer {
+        text: "Review the message.".into(),
+        receipt: None,
+        work: Some(Box::new(Outcome {
+            reviews: vec![review],
+            ..Default::default()
+        })),
+    };
+    screen.chat.received("pc".into(), incoming, result);
+    let Some(Command::Request(_, overview)) =
+        screen.chat.work_request("pc", screen.scope.clone(), false)
+    else {
+        panic!("missing overview")
+    };
+    screen.chat.received(
+        "pc".into(),
+        overview,
+        Reply::Work {
+            data: Response::Overview {
+                overview: Box::default(),
+            },
+        },
+    );
+    assert!(screen.sees("Review message"));
+    assert!(!screen.sees("Send message"));
+    assert!(screen.tap("Review message").is_none());
+    assert!(screen.sees("Send message"));
+    assert!(screen.tap("Cancel").is_none());
+    assert!(!screen.chat.work.writing());
+    assert!(screen.tap("Review message").is_none());
+    let Some(Command::Request(host, request)) = screen.tap("Send message") else {
+        panic!("missing confirmation")
+    };
+    assert_eq!(host, "pc");
+    assert!(
+        matches!(&request, Request::Work { scope, request: Work::Apply { ticket: sent, .. } }
+        if scope == &screen.scope && sent == &ticket)
+    );
+    assert!(screen.draw(Vec::new()).1.is_none());
+    screen.chat.received(
+        host,
+        request,
+        Reply::Work {
+            data: Response::Done {
+                text: "Sent.".into(),
+                show: None,
+                setting: None,
+            },
+        },
+    );
+    assert!(!screen.chat.work.shown());
+    assert!(!screen.sees("Review message"));
+    assert_eq!(screen.chat.completed.as_deref(), Some("Sent."));
+}
+
+#[test]
+fn work_progress_is_ephemeral_and_stays_on_the_issuing_grant() {
+    use togle_session::geni_work::{Progress, Request as Work, Response, Stage};
+    let mut screen = Screen::new();
+    let chat = &mut screen.chat;
+    chat.work.configure(true);
+    chat.tracking_work = true;
+    chat.watch_next = true;
+    chat.ticket = Some("current".into());
+    chat.submitted = Some("What needs me?".into());
+    let Some(Command::Request(_, request)) = chat.next() else {
+        panic!()
+    };
+    assert!(
+        matches!(&request, Request::Work { request: Work::Watch { ticket }, .. } if ticket == "current")
+    );
+    let progress = Progress {
+        stage: Stage::Sessions,
+        text: "Checking now".into(),
+        done: false,
+    };
+    let response = || Reply::Work {
+        data: Response::Progress {
+            progress: progress.clone(),
+        },
+    };
+    let mut stale = screen.scope.clone();
+    stale.grant = "previous".into();
+    let watch = Work::Watch {
+        ticket: "current".into(),
+    };
+    chat.received(
+        "pc".into(),
+        Request::Work {
+            scope: stale,
+            request: watch,
+        },
+        response(),
+    );
+    assert!(chat.progress.is_none());
+    chat.received("pc".into(), request, response());
+    assert_eq!(chat.progress.as_ref(), Some(&progress));
+    assert!(chat.messages.is_empty());
+    chat.last_check = None;
+    let Some(Command::Request(host, answer @ Request::Answer { .. })) = chat.next() else {
+        panic!()
+    };
+    chat.received(
+        host,
+        answer,
+        Reply::Answer {
+            text: "Done.".into(),
+            receipt: None,
+            work: None,
+        },
+    );
+    assert!(chat.progress.is_none());
+    assert!(!chat.messages.is_empty());
+}

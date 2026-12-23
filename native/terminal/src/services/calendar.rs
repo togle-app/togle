@@ -1,31 +1,26 @@
 use super::{CachedReport, ServiceDestination, ServicePanel, check_controls, connection_editor};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::DateTime;
 use chrono_tz::Tz;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::theme;
-use togle_native_terminal::ui::{
-    Density,
-    agenda::{AgendaDates, MeetingGroup, MeetingRow, scope_color},
-};
+use togle_native_terminal::ui::agenda::scope_color;
 use togle_session::{
-    Action, AgentProfile, CalendarConnectionRef, CalendarEvent, Meeting, MeetingCalendar, Reply,
-    ScheduledJob, Service, ServiceRows,
+    Action, AgentProfile, CalendarConnectionRef, CalendarEvent, Reply, ScheduledJob, Service,
+    ServiceRows,
+    planner::{Keeper, PlannerCommand, PlannerResult, direct::DirectView},
 };
 
 mod shared;
-pub(crate) use shared::SharedEvent;
-
-pub enum CalendarSelection {
-    Shared(SharedEvent),
-    Saved(u64),
-    Event(MeetingCalendar),
-}
+mod sources;
+pub(crate) use shared::{SharedEvent, SharedRow};
+#[cfg(test)]
+pub(crate) use sources::AgentCalendar;
+pub(crate) use sources::Calendars;
 
 #[derive(Default)]
 pub(super) struct CalendarView {
@@ -33,7 +28,9 @@ pub(super) struct CalendarView {
     ask_geni: Option<super::Suggestion>,
     reports: BTreeMap<u64, CachedReport>,
     visibility: Option<CalendarVisibility>,
-    dates: AgendaDates,
+    direct: DirectView,
+    direct_unavailable: bool,
+    generation: Option<u64>,
     disconnect: Option<PendingDisconnect>,
     unavailable: bool,
 }
@@ -52,7 +49,8 @@ enum CalendarDialog {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct CalendarVisibility {
+pub(crate) struct CalendarVisibility {
+    direct: BTreeSet<Keeper>,
     hidden: BTreeSet<u64>,
     /// Opaque pairing scopes keep a calendar visibility choice on its owner.
     shared: BTreeMap<String, BTreeSet<u64>>,
@@ -60,6 +58,23 @@ struct CalendarVisibility {
 }
 
 impl CalendarVisibility {
+    #[cfg(test)]
+    pub(crate) fn hide_shared(&mut self, scope: &str, id: u64) {
+        self.shared.entry(scope.to_owned()).or_default().insert(id);
+    }
+
+    pub(crate) fn hides_agent(&self, job: u64) -> bool {
+        self.hidden.contains(&job)
+    }
+
+    pub(crate) fn hide_direct(&mut self, keeper: Keeper, hidden: bool) {
+        if hidden {
+            self.direct.insert(keeper);
+        } else {
+            self.direct.remove(&keeper);
+        }
+    }
+
     fn path() -> Option<PathBuf> {
         togle_native_host::dev_home()
             .ok()
@@ -98,10 +113,31 @@ impl ServicePanel {
             .get_or_insert_with(CalendarVisibility::load);
         let interval = Duration::from_secs(2);
         ctx.request_repaint_after(interval);
+        let generation = client.generation();
+        if self.calendar.generation != Some(generation) {
+            self.calendar.generation = Some(generation);
+            self.calendar.reports.clear();
+            self.calendar.direct = DirectView::default();
+            self.refreshed = None;
+        }
         if self.refreshed.is_some_and(|last| last.elapsed() < interval) {
             return;
         }
         self.refreshed = Some(Instant::now());
+        let planner = client.supports_meeting_planner();
+        let direct = planner.then(|| {
+            client.call(Action::Planner {
+                command: PlannerCommand::Calendars,
+            })
+        });
+        self.calendar.direct_unavailable = planner;
+        self.calendar.direct = match direct {
+            Some(Ok(Reply::Planner(PlannerResult::Calendars(view)))) => {
+                self.calendar.direct_unavailable = false;
+                view
+            }
+            _ => DirectView::default(),
+        };
         let Ok(Reply::ScheduledJobs(jobs)) = client.call(Action::ScheduledJobs) else {
             self.calendar.unavailable = true;
             self.calendar.reports.clear();
@@ -160,180 +196,6 @@ impl ServicePanel {
         self.calendar.settings_open = false;
         self.calendar.disconnect = None;
         self.editor = None;
-    }
-
-    pub fn show_scope_dots(&self, ui: &mut egui::Ui) {
-        let jobs = self.jobs.iter().flat_map(|current| &current.jobs);
-        let visible = jobs.filter(|job| {
-            calendar_job(job)
-                && self
-                    .calendar
-                    .visibility
-                    .as_ref()
-                    .is_some_and(|visibility| !visibility.hidden.contains(&job.id))
-        });
-        let local = visible.take(4).map(|job| job.id);
-        let remote = self
-            .shared_sources()
-            .into_iter()
-            .filter_map(|((scope, id), (color, _))| {
-                let hidden = self
-                    .calendar
-                    .visibility
-                    .as_ref()
-                    .and_then(|v| v.shared.get(&scope));
-                (!hidden.is_some_and(|values| values.contains(&id))).then_some(color)
-            });
-        for source in local.chain(remote).take(4) {
-            scope_dot(ui, Some(source));
-        }
-    }
-
-    pub fn show_agenda(
-        &mut self,
-        ui: &mut egui::Ui,
-        meetings: &[Meeting],
-        selected: Option<u64>,
-        remote: Option<&SharedEvent>,
-        search: &str,
-    ) -> Option<CalendarSelection> {
-        let shared = self.shared_rows();
-        let visibility = self
-            .calendar
-            .visibility
-            .get_or_insert_with(CalendarVisibility::load);
-        let jobs = self.jobs.as_ref();
-        let zone = jobs
-            .and_then(|jobs| jobs.timezone.parse::<Tz>().ok())
-            .unwrap_or(chrono_tz::UTC);
-        let today = DateTime::<Utc>::from(SystemTime::now())
-            .with_timezone(&zone)
-            .date_naive();
-        let connections: BTreeMap<_, _> = jobs
-            .into_iter()
-            .flat_map(|jobs| &jobs.jobs)
-            .filter(|job| calendar_job(job))
-            .map(|job| (job.id, job))
-            .collect();
-        let mut rows = agenda_rows(
-            meetings,
-            &connections,
-            &self.calendar.reports,
-            visibility,
-            zone,
-            today,
-        );
-        shared::include_shared(&mut rows, &shared, visibility, zone, today);
-        let mut checks = togle_native_terminal::ui::group::CheckList::default();
-        for (origin, report) in self.group.feed.calendars(Instant::now()) {
-            checks.shared(origin, &report.checks);
-        }
-        for job in connections.values() {
-            checks.local(
-                job,
-                self.calendar
-                    .reports
-                    .get(&job.id)
-                    .and_then(|c| c.report.as_ref()),
-            );
-        }
-        let query = search.trim().to_lowercase();
-        if query.is_empty() {
-            let marked = rows.iter().filter_map(AgendaRow::date).collect();
-            self.calendar
-                .dates
-                .show_week(ui, Density::Desktop, today, &marked);
-        }
-
-        if let Some(prompt) = checks.show(ui, Density::Desktop, true) {
-            self.calendar.ask_geni = Some(prompt);
-        }
-        if let Some(name) = self.group.feed.unavailable(Instant::now()).next() {
-            ui.weak(format!("Couldn’t refresh {name}. Checking again…"));
-        }
-        if let Some(error) = self.group.error.as_ref().filter(|_| remote.is_none()) {
-            ui.colored_label(theme::palette(ui.visuals()).danger, error);
-        }
-        if self.calendar.unavailable {
-            ui.weak("Could not read your calendars.");
-        } else if self.calendar.reports.iter().any(|(job, cache)| {
-            !visibility.hidden.contains(job)
-                && calendar_report(cache).is_some_and(|(_, complete)| !complete)
-        }) {
-            ui.weak("A calendar check returned a partial list.");
-        }
-
-        let rows: Vec<_> = rows
-            .into_iter()
-            .filter(|row| {
-                if query.is_empty() {
-                    self.calendar.dates.includes(row.date())
-                } else {
-                    row.title.to_lowercase().contains(&query)
-                        || row.label.to_lowercase().contains(&query)
-                }
-            })
-            .collect();
-        if rows.is_empty() {
-            ui.add_space(8.0);
-            if !query.is_empty() {
-                ui.weak("No matching meetings.");
-            } else if self.group.feed.checking() {
-                ui.weak("Checking shared calendars…");
-            } else if connections.is_empty()
-                && meetings.is_empty()
-                && shared.is_empty()
-                && checks.is_empty()
-                && !self.calendar.unavailable
-            {
-                ui.label(egui::RichText::new("Bring your meetings into Togle").strong());
-                ui.weak("Use your agent’s calendar to see upcoming meetings.");
-                if togle_native_terminal::ui::assistant::setup::suggest(
-                    ui,
-                    Density::Desktop,
-                    togle_session::group_reports::Page::Meetings,
-                ) {
-                    self.calendar.ask_geni =
-                        Some(togle_session::group_reports::Page::Meetings.into());
-                }
-                if ui.button("Connect calendar").clicked() {
-                    self.open_calendar_settings();
-                }
-            } else {
-                ui.weak("No meetings on the selected dates.");
-            }
-            return None;
-        }
-
-        egui::ScrollArea::vertical()
-            .id_salt("calendar-agenda-rows")
-            .show(ui, |ui| {
-                let mut picked = None;
-                let mut group = None;
-                for row in rows {
-                    if group != Some(row.group) {
-                        group = Some(row.group);
-                        ui.add_space(10.0);
-                        ui.label(
-                            egui::RichText::new(row.group.label())
-                                .small()
-                                .strong()
-                                .weak(),
-                        );
-                        ui.add_space(3.0);
-                    }
-                    let clicked = ui
-                        .push_id(row.target, |ui| {
-                            row.show(ui, selected, remote, self.calendar.dates.day.is_some())
-                        })
-                        .inner;
-                    if clicked {
-                        picked = Some(row.target.selection());
-                    }
-                }
-                picked
-            })
-            .inner
     }
 
     pub fn show_calendar_settings(
@@ -409,6 +271,30 @@ impl ServicePanel {
                             }
                         }
                         visibility.shared.retain(|_, ids| !ids.is_empty());
+                        for direct in self
+                            .calendar
+                            .direct
+                            .calendars
+                            .iter()
+                            .filter(|c| c.state.connected())
+                        {
+                            section_separator(ui);
+                            let label = match &direct.account {
+                                Some(account) => format!("{} · {account}", direct.keeper.label()),
+                                None => direct.keeper.label().into(),
+                            };
+                            let mut checked = !visibility.direct.contains(&direct.keeper);
+                            ui.push_id(direct.keeper, |ui| {
+                                visibility_row(
+                                    ui,
+                                    None,
+                                    &mut checked,
+                                    &label,
+                                    direct.problem.clone(),
+                                );
+                            });
+                            visibility.hide_direct(direct.keeper, !checked);
+                        }
                         if self.calendar.unavailable {
                             ui.weak("Could not read your calendars.");
                             return;
@@ -506,7 +392,8 @@ impl ServicePanel {
                     CalendarDialog::Open
                 }
             });
-        if visibility.hidden != initial_visibility.hidden
+        if visibility.direct != initial_visibility.direct
+            || visibility.hidden != initial_visibility.hidden
             || visibility.hide_local != initial_visibility.hide_local
             || visibility.shared != initial_visibility.shared
         {
@@ -628,171 +515,6 @@ fn disconnect_prompt(ui: &mut egui::Ui, target: &PendingDisconnect) -> CalendarD
     .inner
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum AgendaTarget<'a> {
-    Shared(&'a SharedEvent),
-    Saved(u64),
-    Event(u64, &'a str),
-}
-
-impl AgendaTarget<'_> {
-    fn selection(self) -> CalendarSelection {
-        match self {
-            Self::Shared(event) => CalendarSelection::Shared(event.clone()),
-            Self::Saved(id) => CalendarSelection::Saved(id),
-            Self::Event(job, key) => CalendarSelection::Event(MeetingCalendar {
-                job,
-                event: key.to_owned(),
-            }),
-        }
-    }
-}
-
-struct AgendaRow<'a> {
-    target: AgendaTarget<'a>,
-    title: &'a str,
-    label: &'a str,
-    source: Option<u64>,
-    starts: Option<DateTime<Tz>>,
-    minutes: Option<i64>,
-    brief_ready: bool,
-    group: MeetingGroup,
-}
-
-impl AgendaRow<'_> {
-    fn date(&self) -> Option<NaiveDate> {
-        self.starts.as_ref().map(DateTime::date_naive)
-    }
-
-    fn show(
-        &self,
-        ui: &mut egui::Ui,
-        selected: Option<u64>,
-        remote: Option<&SharedEvent>,
-        single_day: bool,
-    ) -> bool {
-        let selected = selected.is_some_and(|id| self.target == AgendaTarget::Saved(id))
-            || remote.is_some_and(|entry| self.target == AgendaTarget::Shared(entry));
-        let time = self
-            .starts
-            .as_ref()
-            .map(|starts| {
-                let pattern = if single_day
-                    || matches!(self.group, MeetingGroup::Today | MeetingGroup::Tomorrow)
-                {
-                    "%-I:%M %p"
-                } else {
-                    "%b %-d"
-                };
-                starts.format(pattern).to_string()
-            })
-            .unwrap_or_default();
-        let summary = if self.brief_ready {
-            format!("{} · Brief ready", self.label)
-        } else if let Some(minutes) = self.minutes {
-            format!("{} · {minutes} min", self.label)
-        } else {
-            self.label.to_owned()
-        };
-        MeetingRow {
-            title: self.title,
-            summary: &summary,
-            time: &time,
-            source: self.source,
-        }
-        .show(ui, Density::Desktop, selected)
-        .clicked()
-    }
-}
-
-fn agenda_rows<'a>(
-    meetings: &'a [Meeting],
-    connections: &BTreeMap<u64, &'a ScheduledJob>,
-    reports: &'a BTreeMap<u64, CachedReport>,
-    visibility: &CalendarVisibility,
-    zone: Tz,
-    today: NaiveDate,
-) -> Vec<AgendaRow<'a>> {
-    let mut saved: BTreeMap<_, _> = meetings
-        .iter()
-        .filter_map(|meeting| {
-            let link = meeting.calendar.as_ref()?;
-            Some(((link.job, link.event.as_str()), meeting))
-        })
-        .collect();
-    let mut rows = Vec::new();
-    for (id, job) in connections {
-        if visibility.hidden.contains(id) {
-            continue;
-        }
-        let Some((events, _)) = reports.get(id).and_then(calendar_report) else {
-            continue;
-        };
-        for event in events {
-            let Some(starts) = local_time(event.start, zone) else {
-                continue;
-            };
-            let meeting = saved.remove(&(*id, event.remote.as_str()));
-            rows.push(AgendaRow {
-                target: meeting.map_or(AgendaTarget::Event(*id, &event.remote), |meeting| {
-                    AgendaTarget::Saved(meeting.id)
-                }),
-                title: meeting.map_or(event.title.as_str(), |meeting| meeting.title.as_str()),
-                label: calendar_label(job),
-                source: Some(*id),
-                starts: Some(starts),
-                minutes: Some(event.end.saturating_sub(event.start).div_euclid(60).max(1)),
-                brief_ready: meeting.is_some_and(|meeting| meeting.preparation_current),
-                group: MeetingGroup::new(Some(starts.date_naive()), today),
-            });
-        }
-    }
-    let remaining = meetings
-        .iter()
-        .filter(|meeting| meeting.calendar.is_none())
-        .chain(saved.into_values());
-    for meeting in remaining {
-        let source = meeting.calendar.as_ref().map(|link| link.job);
-        let visible = source.map_or(!visibility.hide_local, |job| {
-            !visibility.hidden.contains(&job)
-        });
-        if !visible {
-            continue;
-        }
-        let starts = meeting.starts_at.and_then(|at| local_time(at, zone));
-        let label = match source {
-            Some(job) => connections
-                .get(&job)
-                .map_or("Calendar event", |job| calendar_label(job)),
-            None => "Togle · This device",
-        };
-        rows.push(AgendaRow {
-            target: AgendaTarget::Saved(meeting.id),
-            title: &meeting.title,
-            label,
-            source,
-            starts,
-            minutes: None,
-            brief_ready: meeting.preparation_current,
-            group: MeetingGroup::new(starts.as_ref().map(DateTime::date_naive), today),
-        });
-    }
-    sort_agenda(&mut rows);
-    rows
-}
-
-fn sort_agenda(rows: &mut [AgendaRow<'_>]) {
-    rows.sort_by_key(|row| {
-        let starts = row.starts.map(|value| value.timestamp());
-        let order = if row.group == MeetingGroup::Recent {
-            starts.map(i64::saturating_neg)
-        } else {
-            starts
-        };
-        (row.group, order, Reverse(row.target))
-    });
-}
-
 fn scope_dot(ui: &mut egui::Ui, source: Option<u64>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 16.0), egui::Sense::hover());
     ui.painter().circle_filled(
@@ -868,22 +590,9 @@ fn calendar_report(cached: &CachedReport) -> Option<(&[CalendarEvent], bool)> {
     }
 }
 
-fn local_time(at: i64, zone: Tz) -> Option<DateTime<Tz>> {
-    DateTime::from_timestamp(at, 0).map(|at| at.with_timezone(&zone))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn meeting(id: u64, title: &str, starts_at: Option<&str>) -> Meeting {
-        let starts_at =
-            starts_at.map(|date| DateTime::parse_from_rfc3339(date).unwrap().timestamp());
-        serde_json::from_value(serde_json::json!({
-            "id": id, "version": 1, "title": title, "starts_at": starts_at, "sources": [],
-        }))
-        .unwrap()
-    }
 
     #[test]
     fn only_an_open_calendars_dialog_holds_the_window() {
@@ -898,51 +607,5 @@ mod tests {
         assert!(panel.has_unfinished_input());
         panel.close_calendar_settings();
         assert!(!panel.has_unfinished_input());
-    }
-
-    #[test]
-    fn agenda_groups_and_filters_meetings_in_host_time() {
-        let meetings = [
-            meeting(1, "Review from last week", Some("2026-12-14T16:00:00Z")),
-            meeting(2, "Evening review", Some("2026-12-22T00:15:00Z")),
-            meeting(3, "Review tomorrow", Some("2026-12-22T18:00:00Z")),
-            meeting(4, "Future review", Some("2026-12-24T18:00:00Z")),
-            meeting(5, "Planning", Some("2026-12-20T22:30:00Z")),
-            meeting(6, "Unscheduled review", None),
-            meeting(7, "Recent review", Some("2026-12-19T16:00:00Z")),
-        ];
-        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
-        let connections = BTreeMap::new();
-        let reports = BTreeMap::new();
-        let rows = agenda_rows(
-            &meetings,
-            &connections,
-            &reports,
-            &CalendarVisibility::default(),
-            chrono_tz::America::Los_Angeles,
-            today,
-        );
-        let review_ids: Vec<_> = rows
-            .iter()
-            .filter(|row| row.title.to_lowercase().contains("review"))
-            .map(|row| match row.target {
-                AgendaTarget::Saved(id) => id,
-                AgendaTarget::Shared(_) | AgendaTarget::Event(..) => unreachable!(),
-            })
-            .collect();
-        assert_eq!(review_ids, [2, 3, 4, 7, 1, 6]);
-        assert!(rows[0].group == MeetingGroup::Today);
-        assert!(rows[1].group == MeetingGroup::Tomorrow);
-        assert!(rows[6].group == MeetingGroup::Unscheduled);
-        let dates = AgendaDates {
-            day: Some(today),
-            week: None,
-        };
-        let only_today: Vec<_> = rows
-            .iter()
-            .filter(|row| dates.includes(row.date()))
-            .map(|row| row.title)
-            .collect();
-        assert_eq!(only_today, ["Evening review"]);
     }
 }

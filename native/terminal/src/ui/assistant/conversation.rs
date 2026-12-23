@@ -1,6 +1,9 @@
 //! Private workspace turns and verified controls stay out of shared history.
 //! The host returns either a complete snapshot or an unchanged revision.
-use super::{Density, question, question_font, sides};
+use super::{
+    Density, question, question_font, sides,
+    work::{Below, Pick},
+};
 use crate::ui::{
     Icon,
     markdown::{self, Prose},
@@ -95,11 +98,15 @@ impl Conversation {
             // Keep local operations beside the turn they followed if that
             // turn still exists. Never carry a stale answer over a clear.
             let old = std::mem::take(&mut self.turns);
+            let mut offers = std::collections::BTreeMap::new();
             let mut locals = std::collections::BTreeMap::<Option<String>, Vec<Turn>>::new();
             let mut anchor = None;
             for turn in old {
-                if turn.id.is_some() {
-                    anchor = turn.id;
+                if let Some(id) = turn.id {
+                    if !cleared && let Some(below) = turn.below {
+                        offers.insert(id.clone(), below);
+                    }
+                    anchor = Some(id);
                 } else {
                     locals.entry(anchor.clone()).or_default().push(turn);
                 }
@@ -114,6 +121,7 @@ impl Conversation {
                 let id = Some(entry.id);
                 let after = locals.remove(&id);
                 self.push(Turn {
+                    below: id.as_ref().and_then(|id| offers.remove(id)),
                     id,
                     question: entry.question,
                     answer: entry.answer,
@@ -146,13 +154,23 @@ impl Conversation {
         answer: String,
         model: Option<String>,
         receipt: Option<Receipt>,
+        work: Option<Box<togle_session::geni_work::Outcome>>,
     ) {
+        let below = work.and_then(|answer| Below::new(*answer));
         if !self.history.enabled {
-            self.answered(question, answer, model);
+            self.push(Turn {
+                below,
+                id: None,
+                question,
+                answer,
+                model: model_label(model),
+                status: None,
+            });
             return;
         }
         if let Some(saved) = receipt {
             self.push(Turn {
+                below,
                 id: Some(saved.id),
                 question,
                 answer,
@@ -165,6 +183,7 @@ impl Conversation {
         } else {
             // A failed or superseded write must not enter later model context.
             self.push(Turn {
+                below,
                 id: None,
                 question,
                 answer,
@@ -237,6 +256,8 @@ pub struct Conversation {
 }
 
 struct Turn {
+    /// These stay in the client that received the answer and expire with it.
+    below: Option<Box<Below>>,
     id: Option<String>,
     question: String,
     answer: String,
@@ -264,6 +285,7 @@ impl Conversation {
         status: Option<String>,
     ) {
         self.push(Turn {
+            below: None,
             id: None,
             question,
             answer,
@@ -273,13 +295,39 @@ impl Conversation {
     }
 
     pub fn answered(&mut self, question: String, answer: String, model: Option<String>) {
-        self.push(Turn {
+        self.workspace_turn(question, answer, model, None);
+    }
+
+    /// A display-only turn. An old answer may predate model labels.
+    #[cfg(windows)]
+    pub fn archived(question: String, answer: String, model: Option<String>) -> Self {
+        let mut conversation = Self::default();
+        conversation.push(Turn {
+            below: None,
             id: None,
             question,
             answer,
-            model: model_label(model),
+            model: model.unwrap_or_default(),
             status: None,
         });
+        conversation
+    }
+
+    /// Even an interrupted change must never be offered for a second tap.
+    pub fn settle(&mut self, tickets: &[String]) {
+        if !tickets.is_empty() {
+            for turn in &mut self.turns {
+                if let Some(below) = &mut turn.below {
+                    below.settle(tickets);
+                }
+            }
+        }
+    }
+
+    pub fn forget_offers(&mut self) {
+        for turn in &mut self.turns {
+            turn.below = None;
+        }
     }
 
     fn push(&mut self, turn: Turn) {
@@ -298,6 +346,19 @@ impl Conversation {
         name: &str,
         asked: &mut Vec<(Rect, &'a str)>,
     ) {
+        self.show_with_offers(ui, density, name, asked, "", false);
+    }
+
+    pub fn show_with_offers<'a>(
+        &'a self,
+        ui: &mut Ui,
+        density: Density,
+        name: &str,
+        asked: &mut Vec<(Rect, &'a str)>,
+        host: &str,
+        active: bool,
+    ) -> Option<Pick> {
+        let mut picked = None;
         if let Some(problem) = &self.history.problem {
             ui.weak(problem);
         }
@@ -312,9 +373,17 @@ impl Conversation {
                     Density::Desktop => turn.panel(ui, name),
                     Density::Touch => turn.card(ui, name),
                 }
+                if let Some(below) = &turn.below {
+                    ui.add_space(6.);
+                    let last = index + 1 == self.turns.len();
+                    picked = below
+                        .show(ui, density, host, active, last)
+                        .or(picked.take());
+                }
                 ui.add_space(gap);
             });
         }
+        picked
     }
 }
 

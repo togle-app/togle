@@ -44,6 +44,7 @@ impl<'a> Thread<'a> {
         dock: &ReplyDock,
         mut pane: Option<&mut ReviewPane<'_>>,
         pressed: &mut Pressed,
+        pictures: &mut images::Pictures,
     ) -> bool {
         let questions = self.messages().filter(|row| row.user).take(3).count();
         let talk = Talk::new(ui, id, pane.is_some(), self.can_quote, questions);
@@ -63,14 +64,18 @@ impl<'a> Thread<'a> {
             }
             talk.earlier(ui);
             for row in rows {
-                self.message(ui, talk, row, pressed);
+                self.message(ui, talk, row, pressed, pictures);
             }
             for row in self.outgoing() {
                 nothing = false;
                 opens |= self.on_its_way(ui, talk, row, pressed);
             }
             let resolved = pane.as_ref().is_some_and(|pane| pane.resolved());
-            let working = self.view.working && !self.view.disconnected && !resolved;
+            // An external agent can be actively writing to its transcript
+            // while Chat has no terminal input channel.
+            let working = self.view.working
+                && (!self.view.disconnected || self.session.outside.is_some())
+                && !resolved;
             let answered = self.view.messages.last().is_some_and(|row| !row.user);
             talk.progress(ui, working, self.view.progress.as_deref(), answered);
             if nothing && !working && self.view.pending.is_empty() {
@@ -106,6 +111,7 @@ impl<'a> Thread<'a> {
         talk: &mut Talk<'a>,
         row: &'a ChatMessage,
         pressed: &mut Pressed,
+        pictures: &mut images::Pictures,
     ) {
         let session = self.session.id;
         let key = (session, &row.id);
@@ -117,12 +123,12 @@ impl<'a> Thread<'a> {
         let action = if row.user {
             let ticks = row.meta.into();
             talk.person(ui, key, said, ticks, |ui| {
-                images::said(ui, &row.images, session, pressed)
+                pictures.show(ui, &row.id, &row.images, pressed)
             });
             None
         } else {
             talk.agent(ui, key, said, |ui| {
-                images::said(ui, &row.images, session, pressed)
+                pictures.show(ui, &row.id, &row.images, pressed)
             })
         };
         match action {

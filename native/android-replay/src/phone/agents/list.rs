@@ -95,6 +95,7 @@ fn device<'a>(
         link,
         rows: rows.collect(),
         starts: host.fresh(now).is_some_and(|report| report.agent_setup),
+        history: host.history(now),
         usage: match (link, &host.report) {
             (DeviceLink::Offline, _) => UsageReading::Offline,
             (DeviceLink::Update, _) => UsageReading::Unavailable,
@@ -177,6 +178,7 @@ impl Agents {
         let mut action = None;
         let mut chosen = None;
         let mut again = None;
+        let mut history = None;
         let opening = self.queued.as_ref();
         let opening = opening.and_then(|open| Some((open.device.as_str(), open.session()?)));
         let hosts = self.hosts.iter();
@@ -222,6 +224,9 @@ impl Agents {
                     });
                 }
                 Some(RosterPress::Usage(device)) => again = Some(device.to_owned()),
+                Some(RosterPress::History(device, page)) => {
+                    history = Some((device.to_owned(), page))
+                }
                 None => {}
             }
         });
@@ -241,6 +246,14 @@ impl Agents {
                 Some(Command::Open(selection)) => chosen = Some(selection),
                 Some(Command::Close) | None => {}
             }
+        }
+        if let Some((id, page)) = history
+            && let Some(host) = self.hosts.get_mut(&id)
+            && host.show_page(now, page)
+        {
+            self.queued = None;
+            self.last = None;
+            ui.ctx().request_repaint();
         }
         if let Some(host) = again.and_then(|id| self.hosts.get_mut(&id)) {
             host.ask_again();

@@ -75,16 +75,13 @@ impl Window {
         }
     }
 
-    fn open(ghostty: &Path, endpoint: &Path, sessions: &[Session], requested: u64) -> Result<Self> {
-        let session = sessions
-            .iter()
-            .find(|session| session.id == requested)
-            .context("Unknown session")?;
-        let primary = session.parent.unwrap_or(requested);
-        let session = sessions
-            .iter()
-            .find(|session| session.id == primary && session.parent.is_none())
-            .context("Unknown primary session")?;
+    fn open(
+        ghostty: &Path,
+        endpoint: &Path,
+        sessions: &[Session],
+        session: &Session,
+        active_pane: PaneId,
+    ) -> Result<Self> {
         let codex = session
             .has_chat()
             .then(|| chat::ChatPanel::new(session.terminal_history()));
@@ -102,7 +99,7 @@ impl Window {
         let shells = open_shells
             .map(|session| Pane::shell(ghostty, endpoint, session))
             .collect::<Result<Vec<_>>>()?;
-        let layout_path = terminal_layout::preference_path(endpoint, primary);
+        let layout_path = terminal_layout::preference_path(endpoint, session.id);
         let shell_ids: Vec<_> = shells
             .iter()
             .filter_map(|pane| pane.live.as_ref().map(|live| live.session))
@@ -112,7 +109,7 @@ impl Window {
             primary: first,
             shells,
             layout,
-            active_pane: PaneId::Primary,
+            active_pane,
             focus_pane: None,
             maximized: None,
             workspace: Some(Workspace {
@@ -370,7 +367,7 @@ impl eframe::App for Window {
         if let Some(workspace) = &mut self.workspace
             && let Some(chat) = &mut workspace.codex
         {
-            chat.refresh(ctx, &mut workspace.browser, workspace.master.id);
+            chat.refresh(ctx, &workspace.browser, &workspace.master);
         }
         self.primary.refresh(ctx);
         for pane in &mut self.shells {
@@ -396,41 +393,52 @@ impl eframe::App for Window {
         let mut type_in = false;
         togle_native_terminal::ui::agent_pane(ctx).show(ctx, |ui| {
             if let Some(workspace) = &mut self.workspace {
+                #[cfg(windows)]
+                if let Some(chat) = workspace.codex.as_mut() {
+                    chat.console
+                        .update(ctx, &workspace.browser, &workspace.master, true);
+                }
                 if self.primary.ended() {
                     workspace.heading.stopped();
                 }
                 workspace.session_header(ui, self.primary.live.as_mut());
                 if workspace.codex.is_some() && workspace.master.background_job.is_none() {
-                    let waiting = workspace.codex.as_ref().map_or(0, chat::ChatPanel::pending);
-                    let label = if waiting > 0 {
-                        format!("Chat · {waiting}")
-                    } else {
-                        "Chat".into()
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.selectable_label(workspace.show_chat, label).clicked() {
-                            workspace.show_chat = true;
-                        }
-                        let terminal = egui::Button::selectable(!workspace.show_chat, "Terminal");
-                        let attached = self.primary.live.is_some() || !self.shells.is_empty();
-                        let explains = workspace.master.outside.is_some();
-                        if ui.add_enabled(attached || explains, terminal)
-                            .on_disabled_hover_text("No terminal is attached. Continue the saved conversation when available.")
-                            .clicked()
-                        {
+                    if workspace.terminal_history
+                        && matches!(
+                            workspace.controls,
+                            session_controls::Controls::ConfirmFinish
+                        )
+                        && let Some(live) = self.primary.live.as_mut().filter(|live| !live.ended)
+                    {
+                        ui.horizontal_wrapped(|ui| workspace.finish_confirmation(ui, live));
+                    }
+                    // Only a stopped agent can leave both a retained screen
+                    // and a saved conversation to review.
+                    let attached = self.primary.live.is_some() || !self.shells.is_empty();
+                    if attached && workspace.show_chat {
+                        if ui.button("Back to terminal").clicked() {
                             workspace.show_chat = false;
                             self.focus_pane = Some(self.active_pane);
                         }
-                        if workspace.terminal_history
-                            && let Some(live) =
-                                self.primary.live.as_mut().filter(|live| !live.ended)
-                        {
-                            workspace.finish_confirmation(ui, live);
-                        }
-                    });
+                    } else if attached
+                        && (workspace.master.ended || self.primary.ended())
+                        && ui.button("Review conversation").clicked()
+                    {
+                        workspace.show_chat = true;
+                    }
                 }
                 workspace.control_notice(ui, self.primary.ended());
                 type_in = workspace.agent_terminal(ui, self.primary.live.as_mut());
+                #[cfg(windows)]
+                if self.primary.live.is_none()
+                    && self.shells.is_empty()
+                    && let Some(chat) = &mut workspace.codex
+                    && chat.console.follows()
+                {
+                    chat.show_usage(ui);
+                    chat.console.show(ui, &workspace.heading.detail);
+                    return;
+                }
                 if workspace.show_chat
                     && let Some(chat) = &mut workspace.codex
                 {
@@ -488,6 +496,25 @@ impl eframe::App for Window {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    #[cfg(windows)]
+    if args.peek().is_some_and(|arg| arg == "--show-window") {
+        args.next();
+        let endpoint = args.next().context("Missing local endpoint")?;
+        anyhow::ensure!(args.next().is_none());
+        anyhow::ensure!(
+            launcher::raise_open_window(Path::new(&endpoint)),
+            "The open window did not respond."
+        );
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if args.peek().is_some_and(|arg| arg == "--follow-console") {
+        args.next();
+        let endpoint = args.next().context("Missing local endpoint")?;
+        let id = args.next().context("Missing conversation")?;
+        anyhow::ensure!(args.next().is_none());
+        return local_console::follow(Path::new(&endpoint), id.to_string_lossy().parse()?);
+    }
     if args.peek().is_some_and(|arg| arg == "--licenses") {
         print!("{}", togle_native_terminal::theme::FONT_LICENSES);
         return Ok(());
@@ -575,7 +602,8 @@ fn main() -> Result<()> {
             let Reply::Sessions(sessions) = browser.call(Action::List)? else {
                 bail!("Could not list terminals")
             };
-            Box::new(Window::open(&ghostty, &endpoint, &sessions, requested)?)
+            let (session, pane) = pane_sync::requested_pane(&sessions, requested)?;
+            Box::new(Window::open(&ghostty, &endpoint, &sessions, session, pane)?)
         }
         _ => bail!("Choose workspace, replay or attach"),
     };
@@ -693,6 +721,8 @@ mod geni;
 mod host_update;
 mod jobs;
 mod launcher;
+#[cfg(windows)]
+mod local_console;
 #[cfg(test)]
 mod look;
 #[cfg(target_os = "macos")]

@@ -14,6 +14,7 @@ pub(crate) use broker::{Broker, shares, shares_everything};
 pub(crate) use paired_geni::{Assistant, PairedGeni};
 #[cfg(feature = "geni-api")]
 pub(crate) use reads::goals::{Computer as GoalComputer, GoalRead};
+pub use reports::event_key as shared_calendar_event_key;
 pub(crate) use reports::{
     Caller, Control, GroupDecision, Peer, Shared, ViewGrant, authorize as authorize_group,
     change_task, in_scope, project_report, project_request_id, read_id, redacted, response,
@@ -44,10 +45,45 @@ struct Connection {
 
 impl Connection {
     fn configured() -> Option<Self> {
+        #[cfg(debug_assertions)]
+        let packaged = option_env!("TOGLE_NATIVE_PACKAGED_DEV_SERVICES");
+        #[cfg(not(debug_assertions))]
+        let packaged = None;
+        Self::from_settings(
+            [
+                "TOGLE_NATIVE_ACCOUNT_URL",
+                "TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY",
+                "TOGLE_NATIVE_RELAY_URL",
+            ]
+            .map(std::env::var_os),
+            packaged,
+        )
+    }
+
+    // A partial runtime override must never mix two accounts or relays.
+    fn from_settings(
+        runtime: [Option<std::ffi::OsString>; 3],
+        packaged: Option<&str>,
+    ) -> Option<Self> {
+        let [account_origin, public_key, relay] = match runtime {
+            [None, None, None] => serde_json::from_str::<[String; 3]>(packaged?).ok()?,
+            [Some(url), Some(key), Some(relay)] => [
+                url.into_string().ok()?,
+                key.into_string().ok()?,
+                relay.into_string().ok()?,
+            ],
+            _ => return None,
+        };
+        if [&account_origin, &public_key, &relay]
+            .iter()
+            .any(|value| value.trim().is_empty())
+        {
+            return None;
+        }
         Some(Self {
-            account_origin: std::env::var("TOGLE_NATIVE_ACCOUNT_URL").ok()?,
-            public_key: std::env::var("TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY").ok()?,
-            relay: std::env::var("TOGLE_NATIVE_RELAY_URL").ok()?,
+            account_origin,
+            public_key,
+            relay,
         })
     }
 
@@ -58,6 +94,27 @@ impl Connection {
             self.relay
         )
     }
+}
+
+#[test]
+fn portable_dev_services_are_all_or_nothing() {
+    let bundled =
+        Some(r#"["http://127.0.0.1:55431","sb_publishable_fixture","ws://127.0.0.1:18787/v1"]"#);
+    let empty = || [None, None, None];
+    assert!(Connection::from_settings(empty(), None).is_none());
+    assert!(Connection::from_settings(empty(), Some("[]")).is_none());
+    let known = Connection::from_settings(empty(), bundled).unwrap();
+    assert_eq!(known.public_key, "sb_publishable_fixture");
+    let mut runtime = [Some("http://127.0.0.1:1234".into()), None, None];
+    assert!(Connection::from_settings(runtime.clone(), bundled).is_none());
+    runtime[1] = Some("sb_publishable_override".into());
+    runtime[2] = Some("ws://127.0.0.1:5678/v1".into());
+    let connection = Connection::from_settings(runtime, bundled).unwrap();
+    assert_eq!(connection.public_key, "sb_publishable_override");
+    assert_eq!(
+        connection.scope(),
+        "native-dev|http://127.0.0.1:1234|ws://127.0.0.1:5678/v1"
+    );
 }
 
 pub enum Operation {
@@ -779,6 +836,17 @@ impl Setup {
             rich_chat,
             binding,
         )?))
+    }
+
+    pub fn start_history(
+        &mut self,
+        client: u64,
+        host: &str,
+        window: togle_session::SessionWindow,
+    ) -> Result<Reply> {
+        let binding = self.paired_peer(host)?;
+        let ticket = self.reads.history(client, binding, window)?;
+        Ok(Reply::DeviceReadTicket(ticket))
     }
 
     pub fn start_earlier_chat(

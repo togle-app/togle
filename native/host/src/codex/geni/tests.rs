@@ -64,6 +64,11 @@ pub(super) fn welcome(wire: &mut WebSocket<UnixStream>) {
     assert_eq!(read(wire)["method"], "account/read");
     write(
         wire,
+        json!({"method":"account/updated","params":{"authMode":"chatgpt"}}),
+    )
+    .unwrap();
+    write(
+        wire,
         json!({"id":2,"result":{
             "account":{"type":"chatgpt"},"requiresOpenaiAuth":true,
             "userId":"test-user","workspaceRouting":{"chatgptAccountId":"test-workspace"},
@@ -76,6 +81,37 @@ pub(super) fn account() -> (tempfile::TempDir, crate::local::Account) {
     let home = tempfile::tempdir().unwrap();
     let account = crate::local::Account::own(Provider::Codex, home.path());
     (home, account)
+}
+
+#[test]
+fn allow_the_initial_account_announcement_but_abort_changes_after_binding() -> Result<()> {
+    let (client, peer) = UnixStream::pair()?;
+    client.set_read_timeout(Some(Duration::from_secs(3)))?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let server = std::thread::spawn(move || {
+        let mut wire = WebSocket::from_raw_socket(peer, Role::Server, None);
+        welcome(&mut wire);
+        assert_eq!(read(&mut wire)["method"], "account/read");
+        write(
+            &mut wire,
+            json!({"method":"account/updated","params":{"authMode":"chatgpt"}}),
+        )
+        .unwrap();
+    });
+    let mut wire = WebSocket::from_raw_socket(client, Role::Client, None);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let (binding, _) = identify(&mut wire, deadline)?;
+    assert_eq!(binding.user.as_deref(), Some("test-user"));
+    let changed = request(
+        &mut wire,
+        deadline,
+        4,
+        "account/read",
+        json!({"refreshToken":false}),
+    );
+    assert!(changed.unwrap_err().to_string().contains("account changed"));
+    server.join().unwrap();
+    Ok(())
 }
 
 fn answer_on_fixture(mode: AskMode) -> Result<GeniResponse> {

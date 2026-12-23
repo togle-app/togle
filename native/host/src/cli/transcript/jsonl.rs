@@ -1,6 +1,7 @@
 //! Read public messages and aggregate completed actions by category.
 //! Tool input, output and internal instructions never become Chat text.
-use super::{Cursor, Message, Provider, Read, ResumeRecord, claude, turn::Phase};
+use super::{Cursor, Message, Provider, Read, ResumeRecord, activity, claude, turn::Phase};
+use crate::cli::found::pictures;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -79,10 +80,19 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
         if n == 0 {
             break;
         }
+        let limit = if n >= RECORD
+            && source.found
+            && source.binding.provider == Provider::Codex
+            && pictures::user_record(&line)
+        {
+            pictures::MAX_RECORD
+        } else {
+            RECORD
+        };
         if line.last() != Some(&b'\n') {
             // A writer can be halfway through a record. Come back for
             // the whole row, or skip an oversized non-display payload.
-            if n > RECORD || cursor.skip {
+            if n >= limit || cursor.skip {
                 cursor.offset += n as u64;
                 cursor.skip = true;
             }
@@ -90,12 +100,19 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
         }
         let position = cursor.offset;
         cursor.offset += n as u64;
-        if std::mem::take(&mut cursor.skip) || n > RECORD {
+        if std::mem::take(&mut cursor.skip) || n > limit {
             continue;
         }
         if source.binding.provider == Provider::Codex
-            && !line.windows(9).any(|w| w == b"event_msg")
             && position != 0
+            && !line.windows(9).any(|w| w == b"event_msg")
+            && !(source.found
+                && line[..line.len().min(400)]
+                    .windows(12)
+                    .any(|w| w == b"turn_context"))
+            && !line[..line.len().min(400)]
+                .windows(6)
+                .any(|w| w == b"_call\"")
         {
             continue;
         }
@@ -168,6 +185,12 @@ fn codex(
         cursor.paginated = p["history_mode"] == "paginated";
         return Ok(None);
     }
+    if source.found && (p["thread_id"].is_null() || p["thread_id"] == thread) {
+        cursor.usage.record(row);
+    }
+    if row["type"] == "response_item" && (p["thread_id"].is_null() || p["thread_id"] == thread) {
+        return Ok(activity::codex_call(p));
+    }
     if row["type"] != "event_msg" {
         return Ok(None);
     }
@@ -178,13 +201,25 @@ fn codex(
     }
     #[cfg(feature = "geni-api")]
     cursor.record_end(p);
+    if source.found
+        && let Some(user) = pictures::user(p, thread, cursor.paginated)
+    {
+        let attachments = user.attachments(thread, position);
+        let mut message = Message::new(true, user.words, attachments.len());
+        if let Some(message) = &mut message {
+            message.attachments = attachments;
+        }
+        return Ok(message);
+    }
     let result = match p["type"].as_str() {
+        Some("item_started") if p["thread_id"] == thread && cursor.paginated => p["item"]["type"]
+            .as_str()
+            .and_then(|kind| activity::codex_item(kind, true)),
         Some("item_completed") if p["thread_id"] == thread && cursor.paginated => {
             let item = &p["item"];
             match item["type"].as_str() {
                 Some("AgentMessage" | "agentMessage") => {
-                    Message::new(false, visible_text(&item["content"]), 0)
-                        .map(|message| message.phase(codex_phase(item)))
+                    codex_answer(item, visible_text(&item["content"]), 0)
                 }
                 Some("UserMessage" | "userMessage") => {
                     let images = item["content"]
@@ -207,7 +242,7 @@ fn codex(
                     }
                     Message::new(true, body.to_owned(), images)
                 }
-                Some(kind) => super::work::codex(kind, true),
+                Some(kind) => activity::codex_item(kind, false),
                 None => None,
             }
         }
@@ -218,23 +253,17 @@ fn codex(
                 .filter_map(|k| p[k].as_array())
                 .map(Vec::len)
                 .sum();
-            Message::new(
-                user,
-                p["message"].as_str().unwrap_or_default().to_owned(),
-                images,
-            )
-            .map(|message| {
-                if user {
-                    message
-                } else {
-                    message.phase(codex_phase(p))
-                }
-            })
+            let text = p["message"].as_str().unwrap_or_default().to_owned();
+            if user {
+                Message::new(true, text, images)
+            } else {
+                codex_answer(p, text, images)
+            }
         }
-        Some("turn_aborted" | "task_complete" | "turn_complete") => {
-            Some(Message::marker(Phase::Final))
-        }
-        Some(kind) if !cursor.paginated => super::work::codex(kind, false),
+        Some(
+            "turn_aborted" | "turn_failed" | "task_failed" | "task_complete" | "turn_complete",
+        ) => Some(Message::marker(Phase::Final)),
+        Some(kind) if !cursor.paginated => activity::codex_event(kind),
         _ => None,
     };
     Ok(result)
@@ -265,19 +294,29 @@ pub(in crate::cli) fn codex_request(row: &Value) -> Option<String> {
 pub(in crate::cli) fn codex_ends(row: &Value) -> Option<bool> {
     match row["payload"]["type"].as_str()? {
         "task_started" | "turn_started" => Some(false),
-        "task_complete" | "turn_complete" | "turn_aborted" => Some(true),
+        "task_complete" | "turn_complete" | "turn_aborted" | "task_failed" | "turn_failed" => {
+            Some(true)
+        }
         _ => None,
     }
 }
 
-fn codex_phase(item: &Value) -> Phase {
-    if matches!(item["phase"].as_str(), Some("progress" | "commentary"))
-        && item["questions"].as_array().is_none_or(Vec::is_empty)
-    {
-        Phase::Progress
-    } else {
-        Phase::Final
-    }
+fn codex_answer(item: &Value, words: String, images: usize) -> Option<Message> {
+    // Earlier CLI versions omit the phase. Only public phases can reach
+    // either the typing indicator or the conversation.
+    let phase = match item["phase"].as_str() {
+        None if item["phase"].is_null() => Phase::Final,
+        Some("final_answer" | "finalAnswer" | "final") => Phase::Final,
+        Some("progress" | "commentary") => {
+            if item["questions"].as_array().is_none_or(Vec::is_empty) {
+                Phase::Progress
+            } else {
+                Phase::Final
+            }
+        }
+        _ => return None,
+    };
+    Message::new(false, words, images).map(|message| message.phase(phase))
 }
 
 pub(super) fn visible_text(value: &Value) -> String {

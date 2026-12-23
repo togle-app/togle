@@ -326,9 +326,19 @@ impl<'a> Thread<'a> {
         };
         let row = ui.max_rect().x_range();
         if !section.stays {
-            let top = self.view.top().min(end - LINE);
-            let place = Rect::from_x_y_ranges(row, top..=top + LINE);
-            one_line(ui, place, &section.yours);
+            let prompt = section.yours.words(ui);
+            let answer = prompt.last_answer();
+            let height = if answer.is_some() { LINE + 16. } else { LINE };
+            let top = self.view.top().min(end - height);
+            let place = Rect::from_x_y_ranges(row, top..=top + height);
+            ui.painter()
+                .rect_filled(place, 0, palette(ui.visuals()).surface);
+            ui.interact(
+                place.intersect(self.view),
+                section.id.with("cover"),
+                Sense::click() - Sense::FOCUSABLE,
+            );
+            one_line(ui, place, &section.yours, &prompt);
             return;
         }
         let height = section.rect.height();
@@ -405,7 +415,7 @@ fn typing_dots(ui: &Ui, place: Rect, time: Option<f64>) {
 const LINE: f32 = 42.;
 
 /// The first words of a long question. A screen reader already has all of it.
-fn one_line(ui: &Ui, place: Rect, yours: &Yours<'_>) {
+fn one_line(ui: &Ui, place: Rect, yours: &Yours<'_>, prompt: &super::replies::Prompt<'_>) {
     let colors = palette(ui.visuals());
     let shapes = framed(place, 10, colors.accent, colors.line, colors.accent_soft);
     ui.painter().add(Shape::Vec(shapes.to_vec()));
@@ -433,7 +443,11 @@ fn one_line(ui: &Ui, place: Rect, yours: &Yours<'_>) {
         ticks.paint(ui, TOUCH, Rect::from_min_size(corner, size));
         right -= size.x + 8.;
     }
-    let text = yours.words().1.split_whitespace().collect::<Vec<_>>();
+    let (quote, text) = match prompt.last_answer() {
+        Some((question, answer)) => (Some(question), answer),
+        None => (None, prompt.parts().next().map_or("", |(_, text)| text)),
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>();
     let text = if text.is_empty() {
         let picture = yours.pictures.first();
         picture.map_or("", |picture| picture.name).to_owned()
@@ -443,7 +457,21 @@ fn one_line(ui: &Ui, place: Rect, yours: &Yours<'_>) {
     let font = FontId::proportional(14.);
     let words = line(text, font, colors.ink, 22., right - start);
     name.paint(ui, pos2(left, middle - 8.5));
-    words.paint(ui, pos2(start, middle - 11.));
+    if let Some(quote) = quote {
+        let question = line(
+            quote.to_owned(),
+            FontId::proportional(12.),
+            colors.muted,
+            16.,
+            right - start - 7.,
+        );
+        let bar = Rect::from_min_size(pos2(start, middle - 19.), vec2(2., 16.));
+        ui.painter().rect_filled(bar, 0, colors.accent);
+        question.paint(ui, pos2(start + 7., middle - 19.));
+        words.paint(ui, pos2(start, middle - 3.));
+    } else {
+        words.paint(ui, pos2(start, middle - 11.));
+    }
 }
 
 /// The strip at the foot of the page, for the reply box or what stands in its

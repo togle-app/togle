@@ -32,6 +32,31 @@ impl super::catalog::Catalog {
 }
 
 impl PairedSessions {
+    pub(crate) fn open_task_agent(
+        &mut self,
+        client: &mut Client,
+        selection: super::PairedSelection,
+    ) {
+        let super::PairedSelection::Open(device, task) = selection else {
+            return;
+        };
+        self.choose(
+            client,
+            super::PairedSelection::Open(device.clone(), task.clone()),
+        );
+        if !self.matches_selection(&device, &task) || !self.show_terminal {
+            return;
+        }
+        let Some(key) = self.layout_key() else { return };
+        if self.reset_terminal {
+            if let Some(layout) = self.layouts.get_mut(&key) {
+                layout.focus_master();
+            }
+        } else {
+            self.terminals.focus_master();
+        }
+    }
+
     fn layout_key(&self) -> Option<Key> {
         let device = self.device.as_ref()?;
         let (key, _) = self.selected.as_ref()?;

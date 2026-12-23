@@ -26,6 +26,48 @@ fn choose(agents: &mut Agents, device: &str, open: Open) {
 }
 
 #[test]
+fn earlier_sessions_are_specific_to_the_host_and_rechecked_before_opening() {
+    let mut agents = hosts();
+    let mut report = sessions("Saved work", true);
+    report.history = Some(togle_session::SessionPage {
+        page: 0,
+        more: true,
+    });
+    agents.receive("pc", &report);
+    agents.receive("server", &report);
+    let now = Instant::now();
+    let host = agents.hosts.get_mut("pc").unwrap();
+    assert!(!host.show_page(now, 2));
+    assert!(!host.show_page(now + EXPIRE, 1));
+    assert!(host.show_page(now, 1));
+    assert!(host.fresh(now).is_none());
+    choose(&mut agents, "pc", Open::Chat("7".into()));
+    assert_eq!(
+        agents.window("pc", None),
+        togle_session::SessionWindow {
+            page: 1,
+            focus: Some(7)
+        }
+    );
+    assert_eq!(agents.window("server", None), Default::default());
+    agents.receive("pc", &report);
+    assert!(agents.resolve(Instant::now(), false).is_none());
+    report.history = Some(togle_session::SessionPage {
+        page: 1,
+        more: false,
+    });
+    agents.receive("pc", &report);
+    assert!(
+        matches!(agents.resolve(Instant::now(), false), Some((id, _, Open::Chat(key))) if id == "pc" && key == "7")
+    );
+    agents.unavailable("pc");
+    assert!(agents.hosts["pc"].history(Instant::now()).is_none());
+    agents.configure(&[("pc".into(), "Replacement".into())], &[], false);
+    assert_eq!(agents.window("pc", None), Default::default());
+    assert!(agents.last_report("pc").is_none());
+}
+
+#[test]
 fn geni_links_match_the_device_and_current_master_permissions() {
     let mut agents = hosts();
     let mut report = sessions("Shared label", true);

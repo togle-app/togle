@@ -7,7 +7,10 @@ use crate::agent_group::{
     paired::{Intent, Target},
 };
 use eframe::egui::Ui;
-use std::time::Instant;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 use togle_native_terminal::ui::{
     Icon, SessionFilter, SessionNames, SessionRow, SessionStatus, is_agent_report,
 };
@@ -114,6 +117,7 @@ impl PairedSessions {
         mut scope: Scope<'_>,
         wall: u64,
         intent: &mut Option<Intent>,
+        preferences: &mut BTreeMap<String, (bool, BTreeSet<String>)>,
         mut show_usage: impl FnMut(&mut Ui, &str),
     ) -> Option<Selection> {
         let now = Instant::now();
@@ -124,6 +128,33 @@ impl PairedSessions {
         entries.sort_by_cached_key(|(_, source)| source.host.name.to_lowercase());
         for (id, source) in entries {
             let active = self.device.as_ref() == Some(id);
+            if !source.folds_restored {
+                if let Some((folded, groups)) = preferences.get(id) {
+                    source.folded = *folded;
+                    source.folded_groups.clone_from(groups);
+                } else {
+                    source.folded = !active;
+                }
+                source.folds_restored = true;
+            }
+            let selected = self
+                .selected
+                .as_ref()
+                .filter(|_| active)
+                .map(|(key, _)| key.as_str());
+            if source.revealed.as_deref() != selected {
+                source.revealed = selected.map(str::to_owned);
+                if let Some(key) = selected {
+                    source.folded = false;
+                    if let Some(group) = source
+                        .current(now)
+                        .and_then(|list| list.rows.iter().find(|row| row.key == key))
+                        .map(|row| crate::agent_group::shared(row).0)
+                    {
+                        source.folded_groups.remove(&group);
+                    }
+                }
+            }
             let snapshot = source.current(now);
             let names = snapshot
                 .map(|list| SessionNames::paired(&list.rows))
@@ -137,12 +168,16 @@ impl PairedSessions {
                         && matches(&source.host.name, row, &names, &query)
                 })
                 .collect();
-            if filtering && rows.is_empty() {
+            let history = source
+                .history(now)
+                .filter(|_| scope.filter == SessionFilter::All);
+            if filtering && rows.is_empty() && history.is_none() {
                 continue;
             }
             let can_setup = snapshot.is_some_and(|s| s.can_setup);
             let folded = scope.closed(id, source.folded);
             let mut retry = false;
+            let mut request = None;
             let mut toggle = false;
             let mut section_toggle = None;
             ui.push_id(id, |ui| {
@@ -164,7 +199,11 @@ impl PairedSessions {
                     subtitle: state,
                     label: &format!("Sessions on {}", source.host.name),
                     folded,
-                    counts: Counts::default(),
+                    counts: if folded {
+                        rows.iter().map(|row| status(row)).collect()
+                    } else {
+                        Counts::default()
+                    },
                     add: add.as_deref(),
                 }
                 .show(ui);
@@ -184,14 +223,9 @@ impl PairedSessions {
                 if !filtering && snapshot.is_some_and(|s| s.can_usage == Some(true)) {
                     show_usage(ui, id);
                 }
-                if rows.is_empty() {
-                    ui.weak("No shared sessions on this device.");
+                if rows.is_empty() && !filtering {
+                    ui.weak("No recent sessions shared.");
                 }
-                let selected = self
-                    .selected
-                    .as_ref()
-                    .filter(|_| active)
-                    .map(|(key, _)| key.as_str());
                 let targets = snapshot
                     .filter(|s| s.can_setup)
                     .and_then(|s| {
@@ -213,6 +247,13 @@ impl PairedSessions {
                 if let Some(key) = opened {
                     result = Some(Selection::Open(id.clone(), key));
                 }
+                if let Some(history) = history {
+                    request = togle_native_terminal::ui::roster::history_controls(
+                        ui,
+                        togle_native_terminal::ui::Density::Desktop,
+                        history,
+                    );
+                }
                 if ui.link("Refresh sessions").clicked() {
                     retry = true;
                 }
@@ -220,10 +261,18 @@ impl PairedSessions {
             if toggle {
                 scope.toggle(id, &mut source.folded);
             }
+            if let Some(page) = request {
+                source.show_page(now, page);
+                ui.ctx().request_repaint();
+            }
+            let remember = !filtering && (toggle || section_toggle.is_some());
             if let Some(key) = section_toggle
                 && !source.folded_groups.remove(&key)
             {
                 source.folded_groups.insert(key);
+            }
+            if remember {
+                preferences.insert(id.clone(), (source.folded, source.folded_groups.clone()));
             }
             if retry {
                 source.retry();

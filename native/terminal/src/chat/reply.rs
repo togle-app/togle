@@ -42,6 +42,15 @@ impl Dock<'_> {
     }
 
     fn parts(&mut self, ui: &mut Ui, client: &mut Client, id: Id, reveal: Reveal) {
+        #[cfg(windows)]
+        if self.task && self.original.elsewhere() {
+            self.panel.console.retry(ui);
+        }
+        #[cfg(windows)]
+        if self.task && (self.panel.console.ready() || self.panel.console.unfinished()) {
+            self.original_reply(ui, id.with("reply"));
+            return;
+        }
         if let Some(notice) = &self.view.notice {
             foot_line(ui, Words::Note, notice);
         }
@@ -236,6 +245,79 @@ impl Dock<'_> {
             self.pressed.changed = false;
             let keep = small_button(ui, DESKTOP, "Save this draft", SmallStyle::Main, connected);
             self.pressed.keep = keep.clicked();
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Dock<'_> {
+    /// The earlier app still owns this conversation. Keep the draft in
+    /// this window and submit it only to the verified original CLI.
+    fn original_reply(&mut self, ui: &mut Ui, field: Id) {
+        let agent = self.agent();
+        let console = &mut self.panel.console;
+        if let Some(error) = &console.message {
+            foot_line(ui, Words::Problem, error);
+        }
+        let ready = console.ready() && !console.sending;
+        takes(ui.ctx(), field, Takes::Words);
+        let voice = talk(ui.ctx());
+        let reply = ReplyBox {
+            agent,
+            can_attach: ready && console.files.len() < PICTURES,
+            attached: !console.files.is_empty(),
+            can_send: ready,
+            waits: false,
+            turn: (ready && self.view.working).then_some(Turn {
+                stopping: false,
+                interrupts: false,
+            }),
+            task: true,
+            talk: voice.as_ref().map(TalkKey::from),
+        };
+        let mut remove = None;
+        let result = ui
+            .add_enabled_ui(!console.sending, |ui| {
+                reply.show(ui, DESKTOP, field, &mut console.draft, |ui| {
+                    if !console.files.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for (index, path) in console.files.iter().enumerate() {
+                                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                                if ui
+                                    .small_button(format!("{name}  ×"))
+                                    .on_hover_text("Remove attachment")
+                                    .clicked()
+                                {
+                                    remove = Some(index);
+                                }
+                            }
+                        });
+                    }
+                })
+            })
+            .inner;
+        if let Some(index) = remove {
+            console.files.remove(index);
+        }
+        let mut files = dropped(ui, ready);
+        match result.action {
+            Some(MessageAction::Attach) => files.extend(images::choose()),
+            Some(MessageAction::Send) if ready => {
+                match crate::local_console::reply(&console.draft, &console.files) {
+                    Ok(keys) => console.send(keys, true),
+                    Err(error) => console.message = Some(error.to_string()),
+                }
+            }
+            Some(MessageAction::Stop) if ready && self.view.working => {
+                console.send("\x1b".into(), false);
+            }
+            Some(MessageAction::Talk) => press_talk(ui.ctx(), field),
+            _ => {}
+        }
+        for file in files {
+            if console.files.len() < PICTURES && !console.files.contains(&file) {
+                console.files.push(file);
+            }
         }
     }
 }

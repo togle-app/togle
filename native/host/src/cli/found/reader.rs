@@ -1,6 +1,7 @@
 //! Conversations that somebody has open in Togle. Reading happens in a thread:
 //! a slow disk or a very long record never holds up a terminal.
 use super::{Archive, Row, Stamp, history, row};
+use crate::cli::prompt::Prompt;
 use anyhow::{Context, Result, bail};
 use std::{
     collections::BTreeMap,
@@ -107,17 +108,31 @@ fn with<T>(root: &Path, id: u64, show: impl FnOnce(&Row, &Reader) -> T) -> Resul
 pub(super) fn chat(root: &Path, id: u64) -> Result<Chat> {
     with(root, id, |row, reader| {
         let session = row.session();
+        // An external session has no local input channel. Its active turn
+        // must still filter provisional text and the agent's own queue.
+        let status = if session.waiting > 0 {
+            Prompt::Waiting
+        } else if session.working {
+            Prompt::Working
+        } else {
+            Prompt::Unknown
+        };
         let mut chat = match &reader.ready {
-            Some(ready) => ready.archive.snapshot(),
+            Some(ready) => ready.archive.turn_snapshot(status),
             None => row.archive(root)?.snapshot(),
         };
         chat.can_resume = session.can_resume;
-        chat.working = session.working;
+        if row.profile.provider == togle_session::Provider::Codex
+            && let Some(ready) = &reader.ready
+        {
+            chat.usage = ready.archive.progress.usage();
+        }
+        chat.working = status == Prompt::Working;
         chat.progress = reader
             .ready
             .as_ref()
             .and_then(|ready| ready.line.clone())
-            .filter(|_| session.working);
+            .filter(|_| chat.working);
         chat.notice = match (&reader.ready, &reader.problem) {
             (Some(_), _) => None,
             (None, Some(problem)) => Some(problem.clone()),

@@ -105,7 +105,9 @@ pub(crate) fn raise_open_window(endpoint: &Path) -> bool {
     let Ok(mut client) = Client::connect(endpoint) else {
         return false;
     };
-    if !client.supports_agent_start() {
+    // A fresh connection has not learned the host capabilities yet. Without
+    // this probe a second launch always built a second workspace.
+    if client.call(Action::HostInfo).is_err() || !client.supports_agent_start() {
         return false;
     }
     let_window_rise();

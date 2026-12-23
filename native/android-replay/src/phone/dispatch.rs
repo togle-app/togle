@@ -27,6 +27,20 @@ impl Phone {
             return;
         }
         let asked = operation.target().map(str::to_owned);
+        let window = asked.as_deref().map(|host| {
+            let focus = match &operation {
+                Operation::Resume(
+                    _,
+                    ResumeView::Chat(task) | ResumeView::Terminal { task, .. },
+                ) => Some(task.as_str()),
+                _ => self
+                    .contact
+                    .of()
+                    .filter(|(device, _)| *device == host)
+                    .map(|(_, task)| task),
+            };
+            self.agents.window(host, focus)
+        });
         let service_request = match &operation {
             Operation::Project(host, _)
             | Operation::Inbox(host, _)
@@ -179,6 +193,9 @@ impl Phone {
                             }
                         };
                         let connected = started.elapsed();
+                        if let Some(window) = window {
+                            connection.reader.session_window(window);
+                        }
                         let update = remote_operation(&mut connection.reader, operation)?;
                         if super::device_channel() == "dev"
                             && matches!(
@@ -262,6 +279,14 @@ impl Phone {
                     _,
                     togle_session::DeviceGeniRequest::Status
                         | togle_session::DeviceGeniRequest::Answer { .. }
+                        | togle_session::DeviceGeniRequest::Work {
+                            request: togle_session::geni_work::Request::Overview
+                                | togle_session::geni_work::Request::Watch { .. }
+                                | togle_session::geni_work::Request::Session { .. }
+                                | togle_session::geni_work::Request::Sessions
+                                | togle_session::geni_work::Request::Read { .. },
+                            ..
+                        }
                         | togle_session::DeviceGeniRequest::Goal {
                             command: togle_session::goals::GoalCommand::View
                                 | togle_session::goals::GoalCommand::Resolve { .. }

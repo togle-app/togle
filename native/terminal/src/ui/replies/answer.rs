@@ -12,6 +12,7 @@ use crate::{
 };
 use egui::{Popup, Rect, RectAlign, Sense, Ui, Vec2, WidgetInfo, WidgetType, vec2};
 
+#[derive(Clone, Copy)]
 pub(in crate::ui) struct AgentAnswer<'a> {
     pub text: &'a str,
     pub at: Option<u64>,
@@ -23,8 +24,12 @@ pub(in crate::ui) struct AgentAnswer<'a> {
 }
 
 impl<'a> AgentAnswer<'a> {
+    pub(super) fn id(&self, ui: &Ui) -> egui::Id {
+        ui.make_persistent_id(("reply-actions", self.text, self.at))
+    }
+
     pub fn show(self, ui: &mut Ui) -> Option<ReplyAction<'a>> {
-        let id = ui.make_persistent_id(("reply-actions", self.text, self.at));
+        let id = self.id(ui);
         let size = vec2(28., 30.);
         let (row, corner) = if let Some(page) = self.page {
             let bubble = Bubble::Answer(self.text).show(ui, page, |ui| {

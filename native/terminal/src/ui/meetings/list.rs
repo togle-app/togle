@@ -92,7 +92,7 @@ pub fn agenda_width(page: f32) -> Option<f32> {
 
 const FOOT: f32 = 54.;
 
-impl<K: Clone + PartialEq> AgendaList<'_, K> {
+impl<K: Clone + PartialEq + std::hash::Hash> AgendaList<'_, K> {
     /// Fills the whole place that `ui` has.
     pub fn show(self, ui: &mut Ui, state: &mut AgendaState) -> Option<AgendaEvent<K>> {
         let pane = ui.max_rect();
@@ -160,8 +160,8 @@ impl<K: Clone + PartialEq> AgendaList<'_, K> {
         ui.add_space(13.);
         if let Some(text) = &mut state.search {
             let id = Id::new("search-meetings");
-            let words = "Search meetings and transcripts";
-            let field = TextEdit::singleline(text).id(id);
+            let words = "Search meetings and notes";
+            let field = TextEdit::singleline(text).id(id).char_limit(180);
             let place =
                 Rect::from_min_size(pos2(row.left(), ui.cursor().top()), vec2(row.width(), 33.));
             let mut child = ui.new_child(UiBuilder::new().max_rect(place));
@@ -219,7 +219,13 @@ impl<K: Clone + PartialEq> AgendaList<'_, K> {
                     group_label(ui, &group.title, 18.);
                     for row in &group.rows {
                         let selected = self.selected == Some(&row.key);
-                        if pick(ui, row, selected).clicked() {
+                        // A calendar can refresh between press and release.
+                        // Keep the gesture attached to the original event.
+                        if ui
+                            .push_id(&row.key, |ui| pick(ui, row, selected))
+                            .inner
+                            .clicked()
+                        {
                             event = Some(AgendaEvent::Open(row.key.clone()));
                         }
                     }

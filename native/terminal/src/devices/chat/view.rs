@@ -177,7 +177,8 @@ impl ChatPane<'_> {
             }
             let answered = self.chat.local.local_reply.is_none()
                 && view.messages.last().is_some_and(|row| !row.user);
-            let working = self.fresh() && view.working;
+            let resolved = review.as_ref().is_some_and(|pane| pane.resolved());
+            let working = self.fresh() && view.working && !resolved;
             talk.progress(ui, working, view.progress.as_deref(), answered);
             if let Some(pane) = review
                 && pane.decides()

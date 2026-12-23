@@ -74,10 +74,37 @@ impl Launcher {
         ctx.request_repaint();
         match destination {
             Destination::Agents => self.page = Page::Agents,
+            Destination::Usage => {
+                self.page = Page::Agents;
+                self.usage.active = true;
+            }
             Destination::Tasks => self.page = Page::Tasks,
             Destination::Inbox => self.page = Page::Inbox,
             Destination::Meetings => self.page = Page::Meetings,
+            Destination::Meeting(id) => {
+                self.page = Page::Meetings;
+                if self.preparation.has_unfinished_input() {
+                    self.error = Some("Finish your meeting edits before changing meetings.".into());
+                } else {
+                    self.preparation.select(id);
+                }
+            }
+            Destination::NewMeeting(title) => {
+                self.page = Page::Meetings;
+                self.preparation.draft_meeting(title);
+            }
+            Destination::Calendars => {
+                self.page = Page::Meetings;
+                self.meetings.open_calendar_settings();
+            }
             Destination::AiConnection => self.show_section(SettingsSection::Connection),
+            Destination::Preferences(place) => {
+                use togle_session::geni_work::Place;
+                self.show_section(match place {
+                    Place::Keys => SettingsSection::Keys,
+                    _ => SettingsSection::Agents,
+                })
+            }
             Destination::Devices => self.show_section(SettingsSection::Devices),
             Destination::Profiles => {
                 self.page = Page::Agents;
@@ -87,7 +114,9 @@ impl Launcher {
             }
             Destination::Service(Service::Calendar) => {
                 self.page = Page::Meetings;
-                self.preparation.show_agenda();
+                if !self.preparation.has_unfinished_input() {
+                    self.preparation.show_agenda();
+                }
                 self.meetings.configure(Service::Calendar);
             }
             Destination::Service(service) => {

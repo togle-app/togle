@@ -2,6 +2,7 @@
 //! runs in its own terminal, and this panel reads and answers it.
 mod images;
 mod outside;
+mod refresh;
 mod reply;
 mod requests;
 #[cfg(test)]
@@ -14,10 +15,7 @@ use eframe::egui::{self, Ui};
 pub(crate) use outside::Place;
 use outside::{Banner, Go};
 use requests::{Asked, Requests, Reveal};
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::path::PathBuf;
 use thread::Thread;
 use togle_native_host::Client;
 use togle_native_terminal::ui::{self as shared, Density, Earlier, ReplyDock, page::Words};
@@ -50,6 +48,8 @@ impl LocalDraft {
 
 #[derive(Default)]
 pub struct ChatPanel {
+    #[cfg(windows)]
+    pub(crate) console: crate::local_console::LocalConsole,
     view: Option<Chat>,
     /// Turns from before the ones that the host sends all the time.
     history: Option<ChatPage>,
@@ -57,8 +57,10 @@ pub struct ChatPanel {
     history_failed: bool,
     draft: LocalDraft,
     requests: Requests,
+    /// Ask Geni can point to a request that arrived after the last snapshot.
+    review_after_read: Option<u64>,
     yolo: shared::YoloControl<(u64, u32, u64)>,
-    updated: Option<Instant>,
+    reads: refresh::Reader,
     error: Option<String>,
     terminal_history: bool,
     resumed_cli: Option<Box<Session>>,
@@ -72,6 +74,7 @@ pub struct ChatPanel {
     /// The keys go into the reply box in the next frame.
     focus_reply: bool,
     screenshot: crate::screenshot::Screenshot,
+    pictures: images::Pictures,
 }
 
 /// What the host gets after a frame. The draft is saved first.
@@ -116,9 +119,20 @@ struct UnfinishedReply {
 pub struct UnfinishedChatInput {
     reply: Option<UnfinishedReply>,
     requests: Requests,
+    #[cfg(windows)]
+    console: Option<crate::local_console::LocalConsole>,
 }
 
 impl ChatPanel {
+    pub(crate) fn task_progress(&self) -> Option<&str> {
+        self.view
+            .as_ref()
+            .filter(|view| view.working)?
+            .progress
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+    }
+
     pub fn new(terminal_history: bool) -> Self {
         Self {
             terminal_history,
@@ -126,16 +140,12 @@ impl ChatPanel {
         }
     }
 
-    pub fn pending(&self) -> usize {
-        self.view.as_ref().map_or(0, |view| view.pending.len())
-    }
-
     pub fn attached_cli(&mut self) {
         if !self.terminal_history {
             self.terminal_history = true;
             self.history = None;
             self.requests = Requests::default();
-            self.updated = None;
+            self.reads.invalidate();
         }
     }
 
@@ -158,13 +168,24 @@ impl ChatPanel {
             draft: self.draft,
             error: self.error,
         });
-        (reply.is_some() || self.requests.answering()).then_some(UnfinishedChatInput {
+        let keep = reply.is_some() || self.requests.answering();
+        #[cfg(windows)]
+        let console = self.console.unfinished().then_some(self.console);
+        #[cfg(windows)]
+        let keep = keep || console.is_some();
+        keep.then_some(UnfinishedChatInput {
             reply,
             requests: self.requests,
+            #[cfg(windows)]
+            console,
         })
     }
 
     pub fn restore_unfinished_input(&mut self, input: UnfinishedChatInput) {
+        #[cfg(windows)]
+        if let Some(console) = input.console {
+            self.console = console;
+        }
         self.requests = input.requests;
         if let Some(UnfinishedReply { draft, error }) = input.reply {
             self.draft = draft;
@@ -173,6 +194,10 @@ impl ChatPanel {
     }
 
     pub fn has_unfinished_input(&self) -> bool {
+        #[cfg(windows)]
+        if self.console.unfinished() {
+            return true;
+        }
         self.draft.conflict
             || self.yolo.is_open()
             || self.screenshot.has_unfinished_input()
@@ -181,8 +206,8 @@ impl ChatPanel {
 
     /// Brings a request into view.
     pub fn review(&mut self, request: u64) {
-        self.requests.review(request);
-        self.updated = None;
+        self.review_after_read = Some(request);
+        self.reads.invalidate();
     }
 
     pub fn yolo_control(
@@ -191,10 +216,18 @@ impl ChatPanel {
         client: &mut Client,
         master: &Session,
     ) -> Option<String> {
+        if master.elsewhere() {
+            ui.add_enabled(
+                false,
+                egui::Button::new(egui::RichText::new("YOLO").size(11.5)),
+            )
+            .on_disabled_hover_text("The original app manages this agent’s YOLO setting.");
+            return None;
+        }
         let mode = yolo_mode(master, self.view.as_ref());
         let title = master.label.as_deref().unwrap_or("Agent session");
         let ((session, _, version), enabled) = self.yolo.show(ui, DESKTOP, mode, title)?;
-        self.updated = None;
+        self.reads.invalidate();
         match client.call(Action::SetCodexYolo {
             session,
             enabled,
@@ -210,6 +243,11 @@ impl ChatPanel {
         if let Some(view) = &self.view {
             usage::show(ui, &view.usage);
         }
+    }
+
+    pub fn model(&self) -> Option<String> {
+        let label = self.view.as_ref()?.usage.model.as_ref()?.line();
+        (!label.is_empty()).then_some(label)
     }
 
     /// The approvals that the agent shows on its own screen, over its
@@ -246,17 +284,41 @@ impl ChatPanel {
         self.apply(client, original.id, saved, pressed);
     }
 
-    pub fn refresh(&mut self, ctx: &egui::Context, client: &mut Client, session: u64) {
-        let interval = Duration::from_millis(180);
-        ctx.request_repaint_after(interval);
-        if self.updated.is_some_and(|last| last.elapsed() < interval) {
-            return;
+    pub fn refresh(&mut self, ctx: &egui::Context, client: &Client, session: &Session) {
+        let change = self
+            .reads
+            .select(client.endpoint(), client.generation(), session);
+        match change {
+            refresh::Change::Same => {}
+            refresh::Change::Different => {
+                let reads = std::mem::take(&mut self.reads);
+                *self = Self::new(session.terminal_history());
+                self.reads = reads;
+            }
+            refresh::Change::Reconnected => {
+                // The same conversation can resume on a new process. Keep
+                // unsaved input, but do not expose its predecessor's actions.
+                self.view = None;
+                self.history = None;
+                self.pictures = images::Pictures::default();
+            }
         }
-        self.updated = Some(Instant::now());
-        match client.call(Action::CodexChat { session }) {
-            Ok(Reply::Chat(view)) => {
+        if let Some(snapshot) = self.reads.poll(ctx, self.draft.version) {
+            self.snapshot(snapshot);
+        }
+    }
+
+    fn snapshot(&mut self, snapshot: Result<Chat, ()>) {
+        match snapshot {
+            Ok(view) => {
+                if self.error.as_deref() == Some(refresh::FAILED) {
+                    self.error = None;
+                }
                 self.keep_history(&view);
                 self.requests.keep(&view.pending);
+                if let Some(request) = self.review_after_read.take() {
+                    self.requests.review(request);
+                }
                 if (self.view.is_none() || self.draft.version != view.draft.version)
                     && !self.draft.conflict
                 {
@@ -270,10 +332,11 @@ impl ChatPanel {
             _ => {
                 if let Some(view) = &mut self.view {
                     view.disconnected = true;
+                    view.working = false;
+                    view.progress = None;
                     view.pending.clear();
                 }
-                self.error =
-                    Some("Could not read the conversation. Reopen the window to reconnect.".into());
+                self.error = Some(refresh::FAILED.into());
             }
         }
     }
@@ -341,6 +404,10 @@ impl ChatPanel {
     ) -> Pressed {
         let mut pressed = Pressed::default();
         let task = review.is_some();
+        #[cfg(windows)]
+        if task {
+            self.console.update(ui.ctx(), client, original, false);
+        }
         let id = ui.id().with(("session-chat", original.id, task));
         let reveal = self.requests.reveal(&view.pending);
         if reveal == Reveal::Expired && !view.disconnected {
@@ -377,7 +444,14 @@ impl ChatPanel {
                 && view.queue.accepts
                 && !self.draft.conflict,
         };
-        let opens = thread.show(ui, id, &dock, review, &mut pressed);
+        self.pictures.begin(
+            ui.ctx(),
+            client.endpoint(),
+            client.generation(),
+            original.id,
+        );
+        let opens = thread.show(ui, id, &dock, review, &mut pressed, &mut self.pictures);
+        self.pictures.finish(ui.ctx(), id);
         self.open_terminal |= opens;
         dock.show(ui, |ui| {
             let mut dock = reply::Dock {
@@ -402,6 +476,18 @@ impl ChatPanel {
         continues: bool,
         place: Place,
     ) {
+        #[cfg(windows)]
+        if original.elsewhere() {
+            self.console.retry(ui);
+        }
+        #[cfg(windows)]
+        if original.elsewhere() && self.console.released {
+            if ui.button("Open original terminal").clicked() {
+                self.console.released = false;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         let banner = Banner {
             session: original,
             place,
@@ -457,7 +543,7 @@ impl ChatPanel {
             return;
         };
         self.opening = None;
-        self.updated = None;
+        self.reads.invalidate();
         self.takes_over = false;
         match answer {
             Ok(started) => self.resumed_cli = Some(Box::new(started)),
@@ -497,6 +583,7 @@ impl ChatPanel {
     }
 
     fn read_earlier(&mut self, client: &mut Client, session: u64, before: String) {
+        self.reads.invalidate();
         match client.call(Action::EarlierChat { session, before }) {
             Ok(Reply::EarlierChat(mut page)) => {
                 if let Some(loaded) = self.history.take() {
@@ -526,7 +613,7 @@ impl ChatPanel {
                     return true;
                 }
                 Ok(Reply::Error(error)) => {
-                    self.updated = None;
+                    self.reads.invalidate();
                     error
                 }
                 _ => "Could not save this draft.".into(),
@@ -560,7 +647,7 @@ impl ChatPanel {
                 }
             }
         }
-        self.updated = None;
+        self.reads.invalidate();
     }
 
     fn request(&mut self, client: &mut Client, session: u64, request: Request) {
@@ -605,6 +692,7 @@ impl ChatPanel {
                 version: self.draft.version,
             },
         };
+        self.reads.invalidate();
         match client.call(action) {
             Ok(Reply::Queued | Reply::Ok) => {
                 if sends || answers {
@@ -625,7 +713,6 @@ impl ChatPanel {
             Ok(Reply::Error(error)) => {
                 self.requests.refused();
                 self.error = Some(error);
-                self.updated = None;
                 return;
             }
             _ => {
@@ -635,7 +722,6 @@ impl ChatPanel {
             }
         }
         self.error = None;
-        self.updated = None;
     }
 
     /// F8 takes a picture of the screen for the reply.

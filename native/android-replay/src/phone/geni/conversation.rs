@@ -14,6 +14,11 @@ enum Entry {
     Open(Target, String),
 }
 
+enum Picked {
+    Schedule(String),
+    Work(assistant::work::Pick),
+}
+
 pub(super) struct PendingSend {
     schedule: Option<String>,
     host: String,
@@ -64,6 +69,7 @@ impl Panel {
             OpenPage::Models => self.models.shown(),
             OpenPage::Checks => self.checks.shown(),
             OpenPage::Goals => self.goals.shown(),
+            OpenPage::Work => self.work.shown(),
             OpenPage::Setup => self.setup.shown(),
         }
     }
@@ -113,6 +119,7 @@ impl Panel {
             // The caller draws it, because it needs every computer.
             OpenPage::Setup => None,
             OpenPage::Settings => self.settings(ui, host, desktop, scope, working),
+            OpenPage::Work => self.work_page(ui, host, desktop, scope, working),
             OpenPage::Checks => {
                 self.checks.show(ui, TOUCH, host, None);
                 self.check_request(desktop, scope, working)
@@ -188,7 +195,7 @@ impl Panel {
     }
 
     /// This computer still answers for the access that it confirmed.
-    fn allowed(&self, desktop: &str, scope: &DeviceGeniScope) -> bool {
+    pub(super) fn allowed(&self, desktop: &str, scope: &DeviceGeniScope) -> bool {
         self.notice_host() == Some(desktop)
             && self.live_scope.as_ref() == Some(scope)
             && self.skill_scope.as_ref() == Some(scope)
@@ -221,9 +228,18 @@ impl Panel {
             self.goals.home(ui, TOUCH, self.ticket.is_none() && free)
         });
         let host = agents.host(desktop).name;
-        if let Some(label) = self.conversation(ui, desktop, host, waiting.len(), free) {
-            self.draft.text = label;
-            sent = true;
+        match self.conversation(ui, desktop, host, waiting.len(), free) {
+            Some(Picked::Schedule(label)) => {
+                self.draft.text = label;
+                sent = true;
+            }
+            Some(Picked::Work(pick)) => {
+                if self.allowed(desktop, &scope) {
+                    self.pick_work(scope, pick);
+                }
+                return None;
+            }
+            None => {}
         }
         if self.send_ready(desktop, &scope, sent, working || self.skills.busy()) {
             let mut others = self.hosts.iter().filter(|(id, _)| id != desktop);
@@ -270,7 +286,15 @@ impl Panel {
             let request = Request::History { scope, command };
             return Some(Command::Request(desktop.to_owned(), request));
         }
-        self.goal_request(desktop, scope, working, !self.shortcuts && !touched)
+        if let Some(request) =
+            self.goal_request(desktop, scope.clone(), working, !self.shortcuts && !touched)
+        {
+            return Some(request);
+        }
+        if self.shortcuts || touched || self.pending_send.is_some() {
+            return None;
+        }
+        self.work_request(desktop, scope, working)
     }
 
     /// The composer and, while it completes a shortcut, the list above it.
@@ -369,7 +393,7 @@ impl Panel {
         entry
     }
 
-    /// Returns the answer to a schedule review.
+    /// A typed tap. An agent review only opens a page.
     fn conversation(
         &self,
         ui: &mut Ui,
@@ -377,7 +401,7 @@ impl Panel {
         host: &str,
         waiting: usize,
         free: bool,
-    ) -> Option<String> {
+    ) -> Option<Picked> {
         let quiet = free
             && self.pending_send.is_none()
             && self.ticket.is_none()
@@ -388,7 +412,15 @@ impl Panel {
             if self.messages.is_empty() && self.submitted.is_none() {
                 assistant::greeting(ui, TOUCH, waiting, Some(host));
             }
-            self.messages.show(ui, TOUCH, self.assistant.name(), asked);
+            let active = quiet && self.work.available() && !self.work.writing();
+            let answer = self.messages.show_with_offers(
+                ui,
+                TOUCH,
+                self.assistant.name(),
+                asked,
+                host,
+                active,
+            );
             let schedule = ui
                 .scope(|ui| {
                     ui.spacing_mut().item_spacing.y = 6.;
@@ -398,9 +430,17 @@ impl Panel {
             if let Some(prompt) = &self.submitted {
                 let text = assistant::display_input(prompt.trim());
                 asked.push((assistant::question(ui, TOUCH, text), text));
-                assistant::working(ui, TOUCH);
+                assistant::work::answering(ui, TOUCH, self.progress.as_ref());
             }
+            let link = if self.ticket.is_none() {
+                self.work
+                    .links(ui, TOUCH, free && self.pending_send.is_none())
+            } else {
+                None
+            };
             schedule
+                .map(Picked::Schedule)
+                .or_else(|| answer.or(link).map(Picked::Work))
         })
     }
 
@@ -499,6 +539,7 @@ impl Panel {
         prompt.choose_schedule_host = self.choose_schedule_host
             && prompt.skill.is_none()
             && togle_session::schedules::chat::review_hosts(&prompt.text, others);
+        prompt.work = self.work.available() && prompt.skill.is_none() && prompt.review.is_none();
         self.error = None;
         self.pending_page = None;
         Some(Command::Request(

@@ -49,6 +49,7 @@ enum Query {
     Files(Box<files::Sending>),
     Sessions {
         include_setup: bool,
+        window: togle_session::SessionWindow,
     },
     Service {
         id: String,
@@ -151,9 +152,25 @@ impl Reads {
                 rich: rich_chat,
             }
         } else {
-            Query::Sessions { include_setup }
+            Query::Sessions {
+                include_setup,
+                window: Default::default(),
+            }
         };
         self.enqueue(client, host, query, binding)
+    }
+
+    pub(super) fn history(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        window: togle_session::SessionWindow,
+    ) -> Result<u64> {
+        let query = Query::Sessions {
+            include_setup: true,
+            window,
+        };
+        self.enqueue(client, binding.remote.clone(), query, Some(binding))
     }
 
     /// Reads the turns before `before`, the first one that shows.
@@ -482,6 +499,13 @@ impl Read {
 
     pub fn note(&self, at: u64) -> Value {
         let mut note = match &self.query {
+            Query::Sessions {
+                include_setup: true,
+                window,
+            } => {
+                json!({"kind":"want","at":at,"greeting":true,"nativeGroups":true,
+                    "nativeSessionWindow":window})
+            }
             _ if self.reading_list() => {
                 json!({"kind": "want", "at": at, "greeting": true,"nativeGroups":true})
             }
@@ -691,7 +715,13 @@ impl Read {
             return Some(ReadProgress::Checked);
         }
         let result = match &self.query {
-            Query::Sessions { include_setup } if note["kind"] == "tasks" => {
+            Query::Sessions {
+                include_setup,
+                window,
+            } if note["kind"] == "tasks" => {
+                if !togle_native_reach::matches_session_window(note, *window) {
+                    return None;
+                }
                 session_list(note, *include_setup)
             }
             Query::AgentUsage { id } if note["kind"] == "phone-report" && note["n"] == *id => {
@@ -903,6 +933,7 @@ fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
         };
         Ok(Reply::PairedSessions {
             sessions,
+            history: serde_json::from_value(note["nativeSessionPage"].clone())?,
             group_access,
             can_setup: note["nativeAgentSetup"] == true,
             can_usage: note["nativeUsageShared"].as_bool(),
@@ -945,6 +976,58 @@ fn shared_chat(note: &Value, task: &str) -> Result<Reply> {
 mod tests {
     use super::*;
     use togle_session::{PairedChatPrompt, PairedReplyState, SecretText};
+
+    #[test]
+    fn history_reads_accept_only_the_requested_session_page() -> Result<()> {
+        let (reply, answer) = sync_channel(1);
+        let window = togle_session::SessionWindow {
+            page: 2,
+            focus: Some(9),
+        };
+        let mut read = Read {
+            host: "fixture-host".into(),
+            binding: None,
+            query: Query::Sessions {
+                include_setup: true,
+                window,
+            },
+            reply,
+            requested: Instant::now(),
+            sent: true,
+            protocol_checked: false,
+        };
+        assert_eq!(
+            read.note(1000)["nativeSessionWindow"],
+            json!({"page":2,"focus":9})
+        );
+        let mut result = json!({"kind":"tasks","nativeSessionPage":{"page":1,"more":true},"tasks":[
+            {"key":"9","agent":"codex","title":"Older conversation","canRead":true,
+             "remoteTerminal":true,"folder":"Shared project"}
+        ]});
+        assert!(read.receive(&result).is_none());
+        assert!(matches!(answer.try_recv(), Err(TryRecvError::Empty)));
+        result["nativeSessionPage"] = json!({"page":2,"more":false});
+        assert!(matches!(
+            read.receive(&result),
+            Some(ReadProgress::Complete)
+        ));
+        let ReadReply::Local(value) = answer.try_recv()?? else {
+            panic!("expected the local session list")
+        };
+        let Reply::PairedSessions {
+            sessions,
+            history: Some(page),
+            ..
+        } = *value
+        else {
+            panic!("expected a rich history report")
+        };
+        assert_eq!(page.page, 2);
+        assert!(!page.more && page.can_show(1) && !page.can_show(3));
+        assert_eq!(sessions[0].key, "9");
+        assert!(sessions[0].can_read && !sessions[0].terminal);
+        Ok(())
+    }
 
     #[test]
     fn project_task_ticket_only_accepts_the_current_nonce_and_redacted_shape() -> Result<()> {

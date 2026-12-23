@@ -21,11 +21,14 @@ mod claude;
 mod codex;
 mod hermes;
 mod open;
+pub(in crate::cli) mod pictures;
 mod reader;
 mod takeover;
 #[cfg(test)]
 mod tests;
+pub(in crate::cli) mod usage;
 
+pub(crate) use pictures::picture;
 pub(crate) use reader::settle;
 pub(crate) use takeover::Takeover;
 
@@ -184,7 +187,7 @@ impl Finder {
         let started = std::thread::Builder::new()
             .name("togle-sessions".into())
             .spawn(move || {
-                if fresh {
+                if fresh && std::env::var_os("TOGLE_NATIVE_PENDING_DESKTOP").is_none() {
                     let _ = accounts::refresh(&root);
                 }
                 let rows = look(&root, &mut heads);
@@ -291,13 +294,14 @@ impl Row {
     /// Somebody has the conversation open outside Togle. The look can be a
     /// few seconds old, and the program can have ended since.
     fn opened(&self, session: &mut Session) {
+        // The final answer may have closed the outside program already.
+        session.updated_at = session.updated_at.max(self.updated);
         if let Some(open) = self.open.as_ref().filter(|open| open.runs()) {
             session.outside = Some(open.how);
             session.waiting = u16::from(open.waiting);
             session.working = open.working;
             // Only work in the background has a screen that anyone can open.
             session.can_resume = open.job.is_some() && self.continues;
-            session.updated_at = session.updated_at.max(self.updated);
         }
     }
 
@@ -340,6 +344,17 @@ fn rows(root: &Path) -> Arc<Vec<Row>> {
 
 fn row(root: &Path, id: u64) -> Option<Row> {
     rows(root).iter().find(|row| row.id == id).cloned()
+}
+
+/// The same identities as the Agents list, without reading any transcript.
+pub(crate) fn known_threads(root: &Path) -> BTreeMap<u64, Thread> {
+    if !accounts::enabled() {
+        return BTreeMap::new();
+    }
+    rows(root)
+        .iter()
+        .map(|row| (row.id, row.thread()))
+        .collect()
 }
 
 /// Wait for the first look after a start, so a list does not begin without
@@ -407,6 +422,49 @@ fn joined(
 /// Whether this number stands for a conversation that Togle has not continued.
 pub(crate) fn outside(root: &Path, id: u64) -> bool {
     is(id) && !history::path(root, id).exists()
+}
+
+/// Refresh only rows that the previous host has already listed. Never
+/// replace a terminal, even when its original conversation is still on disk.
+#[cfg(windows)]
+pub(crate) fn refresh_external(root: &Path, sessions: &mut [Session]) {
+    let latest = rows(root);
+    let by_id: BTreeMap<_, _> = latest.iter().map(|row| (row.id, row)).collect();
+    for session in sessions {
+        if session.ended
+            && session.pid == 0
+            && session.outside.is_some()
+            && let Some(row) = by_id.get(&session.id)
+            && session
+                .cli
+                .as_ref()
+                .is_some_and(|cli| cli.provider == row.profile.provider && cli.id == row.profile.id)
+            && session.folder == row.folder
+            && outside(root, session.id)
+        {
+            let fresh = row.session();
+            session.outside = fresh.outside;
+            session.working = fresh.working;
+            session.waiting = fresh.waiting;
+            session.updated_at = fresh.updated_at;
+            session.cli = fresh.cli;
+        }
+    }
+}
+
+/// An earlier desktop can still own this CLI. Only the exact conversation
+/// from the local finder may be followed. A saved label is not an identity.
+#[cfg(windows)]
+pub(crate) fn console_owner(root: &Path, id: u64) -> Option<(u32, u64)> {
+    if !accounts::enabled() || !outside(root, id) {
+        return None;
+    }
+    let row = row(root, id)?;
+    if row.profile.provider != Provider::Codex || row.open?.how == Outside::Background {
+        return None;
+    }
+    let children = codex::console_children(&row.home, row.file.as_deref()?, &row.thread)?;
+    super::transcript::codex_writer(&row.home, &row.thread, &children)
 }
 
 /// The conversation as Chat shows it, or `None` when Togle has its own record.

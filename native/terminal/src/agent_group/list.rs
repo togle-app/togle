@@ -234,10 +234,16 @@ impl Heading<'_> {
                 );
             }
             let start = self.add.is_some_and(|label| {
-                ToolbarIcon::Plus
-                    .show(ui, Density::Desktop, false, label)
-                    .on_hover_text(label)
-                    .clicked()
+                let add = ToolbarIcon::Plus.show(ui, Density::Desktop, false, label);
+                if !device {
+                    ui.painter().rect_stroke(
+                        add.rect.shrink2(vec2(2., 1.)),
+                        8,
+                        Stroke::new(1.0_f32, p.line),
+                        StrokeKind::Inside,
+                    );
+                }
+                add.on_hover_text(label).clicked()
             });
             (button, start)
         });

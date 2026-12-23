@@ -43,7 +43,12 @@ fn group(state: GoalState) -> &'static str {
     }
 }
 
-pub(super) fn matches(row: &GoalSession, host: &str, title: &str, query: &str) -> bool {
+pub(in crate::ui::assistant) fn matches(
+    row: &GoalSession,
+    host: &str,
+    title: &str,
+    query: &str,
+) -> bool {
     if query.trim().is_empty() {
         return true;
     }
@@ -63,7 +68,7 @@ pub(super) fn matches(row: &GoalSession, host: &str, title: &str, query: &str) -
 }
 
 /// The dot of a session in its state.
-pub(super) fn color(ui: &Ui, state: GoalState) -> Color32 {
+pub(in crate::ui::assistant) fn color(ui: &Ui, state: GoalState) -> Color32 {
     let colors = palette(ui.visuals());
     match state {
         GoalState::Waiting => colors.wait,
@@ -85,7 +90,7 @@ pub(super) fn runner(row: &GoalSession, host: &str) -> String {
 
 /// The agent and the computer that a message goes to. A paired session's
 /// project already starts with its computer.
-pub(super) fn runs_on(row: &GoalSession, title: &str, host: &str) -> String {
+pub(in crate::ui::assistant) fn runs_on(row: &GoalSession, title: &str, host: &str) -> String {
     let agent = row.agent.label();
     match (&row.target.host, row.project == title) {
         (Some(_), _) => format!("{agent} · {}", row.project),

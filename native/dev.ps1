@@ -113,8 +113,16 @@ try {
     if ($watcherArtifacts) { $env:TOGLE_NATIVE_DEV_RELOAD = $reloadRequest }
 }
 $env:TOGLE_NATIVE_HOST_UPDATE_RECORD = $hostUpdate.RecordPath
+# A busy host keeps its own terminals until they finish. Let just this
+# window read external sessions with the updated desktop during the wait.
+$env:TOGLE_NATIVE_PENDING_DESKTOP = if ($hostUpdate.Pending) { "$Endpoint/$($hostUpdate.Revision)" } else { $null }
 
-$window = Start-Process -FilePath $devClient -ArgumentList @(('"' + $library + '"'), 'workspace', $Endpoint) -PassThru -NoNewWindow
+try {
+    $window = Start-Process -FilePath $devClient -ArgumentList @(('"' + $library + '"'), 'workspace', $Endpoint) -PassThru -NoNewWindow
+} finally {
+    # The successor host must do its own discovery once the old host is free.
+    $env:TOGLE_NATIVE_PENDING_DESKTOP = $null
+}
 try {
     # Keep the process handle available for the exit code, including a very short-lived window.
     $null = $window.Handle

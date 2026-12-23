@@ -34,8 +34,8 @@ impl Header<'_> {
         let title = RichText::new(format!("Ask {}", self.name)).font(display(15.));
         left.add(Label::new(title).truncate());
         let place = match self.model {
-            Some(model) => format!("Runs on {} · {model}", self.host),
-            None => format!("Runs on {}", self.host),
+            Some(model) => format!("{} · {model}", self.host),
+            None => self.host.to_owned(),
         };
         let detail = RichText::new(&place).size(11.5).color(muted);
         left.add(Label::new(detail).truncate()).on_hover_text(place);

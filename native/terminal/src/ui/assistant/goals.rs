@@ -17,6 +17,7 @@ use editor::Editor;
 pub use progress::updates_command;
 use sessions::Browser;
 pub use sessions::SessionLocation;
+pub(super) use sessions::{color, matches, runs_on};
 #[cfg(test)]
 mod tests;
 

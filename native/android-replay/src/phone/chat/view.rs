@@ -643,12 +643,18 @@ impl<'a> ChatPane<'a> {
         if state == "waiting" {
             return Some((false, words.unwrap_or("Waiting for you")));
         }
-        let working = state == "working" || words.is_some();
-        let working = self.chat.working.unwrap_or(working);
+        // An older host may send a line before the next session list. A
+        // state sent with the line is newer than the list in either case.
+        let reported = if words.is_some() {
+            self.chat.state.as_deref()
+        } else {
+            Some(state)
+        };
+        let working =
+            togle_session::agent_work::reported_working(self.chat.working, reported, words);
         let last = self.chat.activity.last();
         let answered = !waits && last.is_some_and(|row| row.kind == "agent");
-        let shows = working && (words.is_some() || !answered);
-        shows.then(|| (true, words.unwrap_or("Working")))
+        togle_session::agent_work::progress(working, words, answered).map(|words| (true, words))
     }
 
     /// Something that this phone can answer in place of the agent's screen.

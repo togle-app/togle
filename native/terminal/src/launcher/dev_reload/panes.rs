@@ -54,7 +54,7 @@ impl LocalView {
         let Some(workspace) = &mut window.workspace else {
             return;
         };
-        if self.chat && workspace.codex.is_some() {
+        if self.chat && workspace.codex.is_some() && !workspace.master.opens_terminal() {
             workspace.show_chat = true;
         }
         let Some(active) = self.pane(&workspace.master, sessions) else {

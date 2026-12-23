@@ -9,12 +9,16 @@ mod codex;
 mod commands;
 mod computer;
 mod credentials;
+#[cfg(windows)]
+mod earlier_geni;
 mod geni;
 #[cfg(feature = "agent-install")]
 mod install;
 mod local;
 #[cfg(any(feature = "agent-install", feature = "geni-api"))]
 mod network;
+#[cfg(windows)]
+mod pending_desktop;
 mod process;
 #[cfg(feature = "reach-setup")]
 mod reach_setup;
@@ -45,6 +49,10 @@ use std::path::{Path, PathBuf};
 use togle_session::{Action, Reply, Request, UPDATE_REQUIRED, VERSION, read_frame, write_frame};
 
 pub use codex::{dev_home, profile_home};
+#[cfg(windows)]
+pub use earlier_geni::{archive_from_stdin, earlier_geni};
+#[cfg(feature = "reach-setup")]
+pub use reach_setup::shared_calendar_event_key;
 pub use release::verify_update;
 pub use server::serve;
 pub use workspace::FORMAT as STORE_FORMAT;
@@ -213,6 +221,8 @@ pub struct Client {
     generation: u64,
     compatible: bool,
     update_required: bool,
+    #[cfg(windows)]
+    pending_desktop: Option<PathBuf>,
     task_removal: bool,
     inbox_handling: bool,
     inbox_discussion: bool,
@@ -249,6 +259,8 @@ impl Client {
             generation: 0,
             compatible: false,
             update_required: false,
+            #[cfg(windows)]
+            pending_desktop: None,
             task_removal: false,
             inbox_handling: false,
             inbox_discussion: false,
@@ -278,9 +290,45 @@ impl Client {
         })
     }
 
+    /// Clone this address to connect on a worker without opening a pipe on the UI thread.
+    pub fn endpoint(&self) -> &Path {
+        &self.endpoint
+    }
+
     /// A second connection to the same host, for a request that takes long.
     pub fn another(&self) -> io::Result<Self> {
         Self::connect(&self.endpoint)
+    }
+
+    /// The preview contains only decoded pixels of a particular message.
+    pub fn chat_picture(
+        &mut self,
+        session: u64,
+        message: String,
+        image: u64,
+        large: bool,
+    ) -> io::Result<([usize; 2], Vec<u8>)> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        if let Reply::ChatPicture {
+            width,
+            height,
+            rgba,
+        } = self.call(Action::ChatPicture {
+            session,
+            message,
+            image,
+            large,
+        })? && (1..=1024).contains(&width)
+            && (1..=720).contains(&height)
+            && let Ok(data) = STANDARD.decode(rgba)
+            && data.len() == (width * height * 4) as usize
+        {
+            return Ok(([width as usize, height as usize], data));
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Image unavailable",
+        ))
     }
 
     pub fn call(&mut self, action: Action) -> io::Result<Reply> {
@@ -299,7 +347,18 @@ impl Client {
                 return Ok(info);
             }
         }
+        #[cfg(windows)]
+        if let Some(root) = &self.pending_desktop
+            && let Some(reply) = pending_desktop::read(root, &action)
+        {
+            return Ok(reply.unwrap_or_else(|error| Reply::Error(error.to_string())));
+        }
         let reply = self.exchange(action)?;
+        #[cfg(windows)]
+        let reply = match &self.pending_desktop {
+            Some(root) => pending_desktop::display(root, reply),
+            None => reply,
+        };
         self.check_version_error(reply)
     }
 
@@ -479,6 +538,10 @@ impl Client {
                 self.meeting_planner = *meeting_planner;
                 self.voice = *voice;
                 self.take_over = *take_over;
+                #[cfg(windows)]
+                {
+                    self.pending_desktop = pending_desktop::root(&self.endpoint, &reply);
+                }
             }
             Reply::Error(_) => {}
             _ => {

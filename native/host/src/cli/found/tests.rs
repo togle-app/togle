@@ -310,6 +310,124 @@ fn a_long_conversation_opens_at_its_end_and_pages_back_to_the_start() -> Result<
 }
 
 #[test]
+fn an_external_codex_turn_has_one_live_line_and_verified_user_thumbnails() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Codex);
+    let file = folder
+        .join("sessions/2026/12/20")
+        .join(format!("rollout-2026-12-20T10-00-00-{ONE}.jsonl"));
+    let item = |kind: &str, phase: &str, content: Value| {
+        json!({
+            "type":"event_msg","payload":{"type":"item_completed","thread_id":ONE,
+                "item":{"type":kind,"phase":phase,"content":content}}
+        })
+    };
+    write(
+        &file,
+        &[
+            json!({"type":"session_meta","payload":{"id":ONE,"source":"cli","cwd":home.project,
+            "history_mode":"paginated","timestamp":"2026-12-20T10:00:00Z"}}),
+            json!({"type":"event_msg","payload":{"type":"task_started"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"persistent"}}),
+            json!({"type":"event_msg","payload":{"type":"token_count",
+                "info":{"total_token_usage":{"total_tokens":54321}}}}),
+            item(
+                "UserMessage",
+                "",
+                json!([
+                    {"type":"image","url":format!("data:image/png;base64,{PNG}")},
+                    {"type":"localImage","path":"not_an_attachment.png"},
+                    {"type":"text","text":"[Image #1] red [Image #2] blue"}
+                ]),
+            ),
+            item(
+                "AgentMessage",
+                "commentary",
+                json!([{"type":"text","text":"Comparing the pictures."}]),
+            ),
+            json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command",
+            "arguments":"do not show"}}),
+        ],
+    );
+    let refresh = || {
+        let rows = home.look();
+        let session = rows[0].session();
+        FINDERS.lock().unwrap().insert(
+            home.root.clone(),
+            Finder {
+                rows: Arc::new(rows),
+                looked: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+        session
+    };
+    let first = refresh();
+    assert_eq!(first.label.as_deref(), Some("red blue"));
+    assert!(first.ended && first.elsewhere() && first.working && !first.can_resume);
+    let id = first.id;
+    let read = || -> Result<Chat> {
+        settle(&home.root, id, Duration::from_secs(10));
+        chat(&home.root, id).unwrap()
+    };
+    let view = read()?;
+    assert!(view.working && view.disconnected && !view.ready && !view.can_resume);
+    assert_eq!(view.progress.as_deref(), Some("Comparing the pictures."));
+    assert_eq!(view.usage.session_tokens, Some(54321));
+    assert_eq!(
+        view.usage.model.as_ref().unwrap().line(),
+        "GPT 6.3 Astra · persistent"
+    );
+    assert_eq!(view.messages.len(), 1);
+    let card = &view.messages[0];
+    assert_eq!(card.text, "red blue");
+    assert_eq!(card.images.len(), 2);
+    let image = card.images[0].id;
+    assert_eq!(
+        picture(&home.root, id, &card.id, image)?,
+        STANDARD.decode(PNG)?
+    );
+    assert!(picture(&home.root, id, &card.id, card.images[1].id).is_err());
+    assert!(picture(&home.root, id, "cli-0", image).is_err());
+    assert!(picture(&home.root, id, &card.id, image + 1).is_err());
+    assert!(!serde_json::to_string(&view)?.contains("not_an_attachment"));
+    add(
+        &file,
+        &[json!({"type":"event_msg","payload":{"type":"exec_approval_request"}})],
+    );
+    let waiting = refresh();
+    assert!(!waiting.working && waiting.waiting == 1 && !waiting.can_resume);
+    let paused = read()?;
+    assert!(paused.progress.is_none() && !paused.working && paused.disconnected);
+    add(
+        &file,
+        &[
+            item(
+                "AgentMessage",
+                "final_answer",
+                json!([{"type":"text","text":"The colors match."}]),
+            ),
+            json!({"type":"event_msg","payload":{"type":"task_complete"}}),
+        ],
+    );
+    let last = refresh();
+    assert_eq!(last.id, id);
+    assert!(!last.working && last.waiting == 0 && last.updated_at >= first.updated_at);
+    let view = read()?;
+    assert!(!view.working && view.progress.is_none());
+    assert_eq!(view.messages.len(), 2);
+    assert_eq!(view.messages[1].text, "The colors match.");
+    assert_eq!(view.usage.session_tokens, Some(54321));
+    assert_eq!(
+        picture(&home.root, id, &card.id, image)?,
+        STANDARD.decode(PNG)?
+    );
+    Ok(())
+}
+
+#[test]
 fn codex_and_hermes_conversations_page_back_too() -> Result<()> {
     let home = Home::new();
     let (folder, _) = home.account(Provider::Codex);
@@ -355,6 +473,52 @@ fn codex_and_hermes_conversations_page_back_too() -> Result<()> {
         assert_eq!(cards[first].text, "Question 0");
         assert_eq!(cards.last().unwrap().text, "Answer 299");
     }
+    Ok(())
+}
+
+#[test]
+fn a_working_external_session_keeps_pending_words_out_of_saved_chat() -> Result<()> {
+    let home = Home::new();
+    let file = home.claude_file(ONE);
+    let mut words = home.answered(ONE, "I am checking the soil.");
+    words["message"]["stop_reason"] = Value::Null;
+    write(&file, &[home.asked(ONE, "Plant tulips"), words]);
+    let (account, _) = home.account(Provider::Claude);
+    let pid = std::process::id();
+    let note = account.join("sessions").join(format!("{pid}.json"));
+    write(&note, &[json!({"sessionId":ONE,"status":"busy"})]);
+    let row = home.look().remove(0);
+    assert!(row.session().working);
+    let read = || -> Result<Chat> {
+        let limit = Instant::now() + Duration::from_secs(15);
+        loop {
+            settle(&home.root, row.id, Duration::from_secs(5));
+            if let Ok(chat) = chat(&home.root, row.id).unwrap()
+                && chat.notice.is_none()
+            {
+                return Ok(chat);
+            }
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let view = read()?;
+    assert!(view.disconnected && view.working && !view.ready && !view.can_resume);
+    assert_eq!(view.progress.as_deref(), Some("I am checking the soil."));
+    assert_eq!(view.messages.len(), 1);
+    add(
+        &file,
+        &[
+            json!({"type":"assistant","sessionId":ONE,"message":{"role":"assistant",
+            "content":[{"type":"tool_use","name":"Read","input":{"file_path":"private"}}]}}),
+            home.answered(ONE, "Planted"),
+        ],
+    );
+    let view = read()?;
+    assert_eq!(view.progress, None);
+    assert_eq!(view.messages.len(), 2);
+    assert_eq!(view.messages[1].text, "Planted");
+    assert_eq!(view.messages[1].meta.steps.reads, 1);
     Ok(())
 }
 

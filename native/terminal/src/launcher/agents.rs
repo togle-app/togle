@@ -3,6 +3,7 @@
 mod cards;
 mod drag;
 mod editor;
+mod folds;
 mod model;
 mod paired;
 mod subjects;
@@ -12,7 +13,7 @@ use crate::devices::{FilteredFolds, Scope};
 use editor::{Dismiss, Editor, Subject};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use model::Directory;
-use std::{collections::BTreeSet, time::SystemTime};
+use std::{path::PathBuf, time::SystemTime};
 use togle_native_host::Client;
 use togle_native_terminal::{
     theme::{palette, semibold},
@@ -29,12 +30,12 @@ pub(super) struct AgentList {
     pending: Option<paired::Pending>,
     remote_problem: Option<String>,
     problem: Option<String>,
-    folded: BTreeSet<(String, bool)>,
+    folds: folds::Folds,
+    saved: folds::Folds,
+    file: Option<PathBuf>,
+    last_selected: Option<u64>,
     drag: drag::Drag,
-    local_folded: bool,
     filtered: FilteredFolds,
-    earlier: bool,
-    archived: bool,
 }
 
 pub(super) struct View<'a> {
@@ -133,7 +134,7 @@ impl AgentList {
                 self.problem = None;
                 if !setting {
                     self.editor = None;
-                    self.local_folded = false;
+                    self.folds.local = false;
                 }
             }
             fail => {
@@ -177,9 +178,9 @@ impl AgentList {
                 }
             });
         });
-        ui.add_space(4.);
+        ui.add_space(11.);
         ui.separator();
-        ui.add_space(6.);
+        ui.add_space(9.);
         let button_width = (ui.available_width() - 8.) * 0.5;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
@@ -249,24 +250,34 @@ impl AgentList {
             view.search,
             now,
         );
+        let active = view.active.filter(|_| !view.paired.in_use());
+        if !filtering {
+            if let Some(id) = active
+                && active != self.last_selected
+            {
+                self.folds.reveal(&directory, id);
+            }
+            self.last_selected = active;
+        }
         let mut counts = directory.counts;
         view.paired.counts(&mut counts, view.search, now);
         view.filter.show(ui, Density::Desktop, counts);
         self.filtered.follow(view.search, *view.filter);
-        ui.add_space(5.);
+        ui.add_space(9.);
         ui.separator();
+        ui.add_space(5.);
         let mut change = None;
         let mut intent = None;
         let mut list = cards::List {
             drag: &mut self.drag,
             groups,
             directory: &directory,
-            active: view.active.filter(|_| !view.paired.in_use()),
+            active,
             now,
             editable: self.known && self.pending.is_none(),
             can_start: view.can_start,
             can_take_over: client.supports_take_over(),
-            folded: &mut self.folded,
+            folded: &mut self.folds.groups,
             editor: &mut self.editor,
             destination: &mut destination,
             change: &mut change,
@@ -285,7 +296,7 @@ impl AgentList {
                     } else if counts[*view.filter as usize] == 0 {
                         ui.weak("No matching sessions.");
                     }
-                } else if list.device(ui, &mut self.local_folded) {
+                } else if list.device(ui, &mut self.folds.local) {
                     view.usage.local(ui, client);
                     if directory.cards.is_empty() {
                         ui.weak("No sessions yet. Start a task to see it here.");
@@ -301,10 +312,15 @@ impl AgentList {
                         .map(|c| c.earlier.len())
                         .sum::<usize>();
                     if earlier > 0 {
-                        if ui.link(format!("Earlier · {earlier}")).clicked() {
-                            self.earlier = !self.earlier;
+                        ui.add_space(8.);
+                        let unit = if earlier == 1 { "task" } else { "tasks" };
+                        let label = RichText::new(format!("Earlier · {earlier} {unit}"))
+                            .size(12.)
+                            .color(p.muted);
+                        if ui.link(label).clicked() {
+                            self.folds.earlier = !self.folds.earlier;
                         }
-                        if self.earlier {
+                        if self.folds.earlier {
                             for card in &directory.cards {
                                 if !card.earlier.is_empty() {
                                     list.card(ui, card, true);
@@ -317,9 +333,9 @@ impl AgentList {
                             .link(format!("Archived · {}", directory.archived.len()))
                             .clicked()
                         {
-                            self.archived = !self.archived;
+                            self.folds.archived = !self.folds.archived;
                         }
-                        if self.archived {
+                        if self.folds.archived {
                             for row in &directory.archived {
                                 list.session(ui, row);
                             }
@@ -335,6 +351,7 @@ impl AgentList {
                     },
                     now,
                     &mut intent,
+                    &mut self.folds.devices,
                     |ui, id| view.usage.paired(ui, id, now),
                 ) {
                     *list.destination = Some(Destination::Paired(selection));
@@ -369,6 +386,7 @@ impl AgentList {
         if self.groups.version != version {
             self.names = ui::SessionNames::local(view.rows, &self.groups);
         }
+        self.remember_folds();
         destination
     }
 }

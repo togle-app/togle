@@ -8,6 +8,7 @@ use std::{
 use togle_session::{AgentUsage, ProfileUsage, Provider};
 
 mod transcripts;
+pub(crate) use transcripts::codex_window;
 
 /// How long a count answers. The next one starts earlier and may still run
 /// when someone confirms what a review showed.

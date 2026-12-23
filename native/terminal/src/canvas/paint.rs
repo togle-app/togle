@@ -14,6 +14,12 @@ pub(super) fn grid(
     selected: impl Fn(usize, usize, bool) -> bool,
 ) {
     let painter = ui.painter_at(rect);
+    let advance = ui.fonts_mut(|fonts| fonts.glyph_width(font, 'M'));
+    let spacing = if advance - size.x > 0.05 {
+        size.x - advance
+    } else {
+        0.
+    };
     let mut palette = Colors::new(ui.visuals().dark_mode);
     painter.rect_filled(rect, 0.0, palette.background);
     let position = |x: usize, y: usize| rect.min + egui::vec2(x as f32 * size.x, y as f32 * size.y);
@@ -64,7 +70,7 @@ pub(super) fn grid(
             glyph(
                 &painter,
                 position(start, y),
-                (part.style, &words),
+                (part.style, &words, spacing),
                 font,
                 size,
                 color,
@@ -102,18 +108,19 @@ fn plain(cell: &Cell) -> bool {
 fn glyph(
     painter: &Painter,
     pos: Pos2,
-    (style, words): (CellStyle, &str),
+    (style, words, spacing): (CellStyle, &str, f32),
     font: &FontId,
     size: Vec2,
     color: Color32,
 ) {
-    if style.flags & !(CellStyle::INVERSE | CellStyle::FAINT) == 0 {
+    if spacing == 0. && style.flags & !(CellStyle::INVERSE | CellStyle::FAINT) == 0 {
         painter.text(pos, egui::Align2::LEFT_TOP, words, font.clone(), color);
         return;
     }
     let mut job =
         egui::text::LayoutJob::simple(words.to_owned(), font.clone(), color, f32::INFINITY);
     let format = &mut job.sections[0].format;
+    format.extra_letter_spacing = spacing;
     format.italics = style.has(CellStyle::ITALIC);
     if style.has(CellStyle::STRIKE) {
         format.strikethrough = Stroke::new(1.0_f32, color);

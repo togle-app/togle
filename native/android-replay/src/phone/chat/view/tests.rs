@@ -422,6 +422,35 @@ fn a_waiting_message_shows_only_in_the_queue_that_lists_it() {
 }
 
 #[test]
+fn the_phone_draws_a_single_live_line_and_replaces_it_with_the_answer() {
+    let mut page = Page::new(
+        json!({
+            "state":"working", "working":true, "progress":"Reading files",
+            "activity":[{"kind":"you","text":"Review the notes"}]
+        }),
+        json!({}),
+    );
+    let drawn = page.draw("", None).1;
+    assert_eq!(
+        drawn
+            .iter()
+            .filter(|text| text.as_str() == "Reading files")
+            .count(),
+        1
+    );
+    page.chat.progress = Some("I found a duplicate.".into());
+    let drawn = page.draw("", None).1;
+    assert!(says(&drawn, "I found a duplicate.") && !says(&drawn, "Reading files"));
+    page.chat.working = Some(false);
+    page.chat.state = Some("idle".into());
+    page.chat
+        .activity
+        .push(serde_json::from_value(json!({"kind":"agent","text":"Review complete."})).unwrap());
+    let drawn = page.draw("", None).1;
+    assert!(says(&drawn, "Review complete.") && !says(&drawn, "I found a duplicate."));
+}
+
+#[test]
 fn the_progress_shows_until_the_agent_answered() {
     let you = json!({"kind": "you", "text": "Go"});
     let agent = json!({"kind": "agent", "text": "Done"});
@@ -440,6 +469,17 @@ fn the_progress_shows_until_the_agent_answered() {
     assert_eq!(progress(named, false, false), expected);
     let idle = json!({"state": "idle", "activity": [you]});
     assert_eq!(progress(idle, false, true), None);
+    for state in ["idle", "stopped"] {
+        let stale = json!({"state": state, "progress": "Reading files", "activity": [you, agent]});
+        assert_eq!(progress(stale, false, true), None);
+    }
+    let stopped = json!({"working": false, "state": "working", "progress": "Reading files"});
+    assert_eq!(progress(stopped, false, true), None);
+    let earlier_host = json!({"progress": "Editing files", "activity": [you]});
+    assert_eq!(
+        progress(earlier_host, false, true),
+        Some((true, "Editing files".to_owned()))
+    );
 }
 
 #[test]

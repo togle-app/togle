@@ -5,9 +5,9 @@ use eframe::egui::{
 };
 use togle_native_terminal::{theme, ui::GeniMark};
 
-const RAIL_DEFAULT: f32 = 136.0;
-const RAIL_COMPACT: f32 = 52.0;
-const RAIL_LABEL_WIDTH: f32 = 132.0;
+mod rail;
+pub(super) use rail::Navigation;
+
 #[cfg(windows)]
 const RESIZE_BORDER: f32 = 5.0;
 
@@ -409,6 +409,7 @@ mod window_tests {
 /// Returns whether someone pressed a tab, also the one in view.
 pub(super) fn navigation(
     ctx: &Context,
+    navigation: &mut Navigation,
     page: &mut Page,
     waiting_tasks: usize,
     waiting_agents: usize,
@@ -417,23 +418,17 @@ pub(super) fn navigation(
 ) -> bool {
     let narrow = ctx.content_rect().width() <= 560.0;
     let palette = theme::palette(&ctx.style().visuals);
-    let frame = Frame::NONE.fill(palette.bg).inner_margin(Margin {
-        left: 10,
-        right: 9,
-        top: 10,
-        bottom: 10,
-    });
-    let rail = if narrow {
-        egui::SidePanel::left("workspace-nav-compact")
-            .resizable(false)
-            .exact_width(RAIL_COMPACT)
-    } else {
-        egui::SidePanel::left("workspace-nav")
-            .default_width(RAIL_DEFAULT)
-            .width_range(RAIL_COMPACT..=240.0)
-    };
+    let frame = Frame::NONE.fill(palette.bg).inner_margin(rail::MARGIN);
+    let width = navigation.width(narrow);
+    let rail = egui::SidePanel::left("workspace-nav")
+        .resizable(false)
+        .exact_width(width)
+        .show_separator_line(false);
     let shown = rail.frame(frame).show(ctx, |ui| {
-        let compact = narrow || ui.available_width() + 19.0 < RAIL_LABEL_WIDTH;
+        let compact = width == rail::COMPACT;
+        if !narrow {
+            navigation.handle(ui);
+        }
         ui.spacing_mut().item_spacing.y = 2.0;
         let mut chosen = false;
         // These are the four places in the Electron shell. Settings stays at the rail's foot.
@@ -484,8 +479,14 @@ pub(super) fn navigation(
         }
         chosen
     });
+    let bounds = shown.response.rect;
+    ctx.layer_painter(shown.response.layer_id).vline(
+        bounds.right() - 0.5,
+        bounds.y_range(),
+        Stroke::new(1.0_f32, palette.line),
+    );
     if !narrow {
-        let edge = pos2(shown.response.rect.right(), shown.response.rect.center().y);
+        let edge = bounds.right_center();
         ctx.layer_painter(shown.response.layer_id).rect_filled(
             Rect::from_center_size(edge, vec2(4.0, 36.0)),
             2.0,
@@ -505,14 +506,14 @@ fn place(
 ) -> Response {
     let palette = theme::palette(ui.visuals());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let description = match badge {
+        Badge::Waiting(count) if count > 0 => format!("{label}, {count} waiting for you"),
+        Badge::Inbox(count) if count > 0 => format!("{label}, {count} open updates"),
+        Badge::Live => format!("{label}, recording"),
+        _ => label.to_owned(),
+    };
     response.widget_info(|| {
-        let label = match badge {
-            Badge::Waiting(count) if count > 0 => format!("{label}, {count} waiting for you"),
-            Badge::Inbox(count) if count > 0 => format!("{label}, {count} open updates"),
-            Badge::Live => format!("{label}, recording"),
-            _ => label.to_owned(),
-        };
-        WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, label)
+        WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, &description)
     });
     if !ui.is_rect_visible(rect) {
         return response;
@@ -554,34 +555,34 @@ fn place(
     };
     if let Some((count, fill, text)) = count_style
         && count > 0
+        && !compact
     {
         let count = if count > 99 {
             "99+".into()
         } else {
             count.to_string()
         };
-        let size = if compact { 10.0 } else { 11.0 };
-        let label = painter.layout_no_wrap(count, theme::semibold(size), text);
-        let width = label.size().x + if compact { 8.0 } else { 14.0 };
-        let badge = if compact {
-            Rect::from_min_size(
-                pos2(rect.right() - width - 2.0, rect.top() + 1.0),
-                vec2(width, 16.0),
-            )
-        } else {
-            Rect::from_center_size(pos2(text_right - width / 2.0, center.y), vec2(width, 17.0))
-        };
+        let label = painter.layout_no_wrap(count, theme::semibold(11.0), text);
+        let width = label.size().x + 14.0;
+        let badge =
+            Rect::from_center_size(pos2(text_right - width / 2.0, center.y), vec2(width, 17.0));
         painter.rect_filled(badge, 9.0, fill);
         painter.galley(badge.center() - label.size() / 2.0, label, text);
         text_right = badge.left() - 4.0;
     }
-    if matches!(badge, Badge::Live) {
+    if compact && count_style.is_some_and(|(count, _, _)| count > 0) || matches!(badge, Badge::Live)
+    {
         let (dot, radius) = if compact {
-            (pos2(rect.right() - 11.5, rect.top() + 9.5), 3.5)
+            (pos2(rect.right() - 5.0, rect.top() + 5.0), 3.0)
         } else {
             (pos2(text_right - 4.0, center.y), 4.0)
         };
-        painter.circle_filled(dot, radius, palette.accent);
+        let color = if matches!(badge, Badge::Waiting(_)) {
+            palette.wait
+        } else {
+            palette.accent
+        };
+        painter.circle_filled(dot, radius, color);
         text_right -= 12.0;
     }
     if !compact {
@@ -599,7 +600,7 @@ fn place(
                 ink,
             );
     }
-    response.on_hover_text(label)
+    response.on_hover_text(description)
 }
 
 fn geni_button(ui: &mut Ui, mark: GeniMark, unread: usize) -> bool {

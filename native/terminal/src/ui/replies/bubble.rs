@@ -75,13 +75,12 @@ fn prompt_width(ui: &Ui, prose: Prose, text: &str) -> Option<f32> {
     if text.len() > 2048 {
         return None;
     }
-    match togle_session::quote::split_quote(text) {
-        None => markdown::width(ui, prose, text),
-        Some((quote, reply)) => {
-            let reply = markdown::width(ui, prose, reply)?;
-            Some(reply.max(you::quote_width(ui, quote)))
-        }
-    }
+    let prompt = super::Prompt::new(ui, text, false);
+    prompt.parts().try_fold(0_f32, |width, (quote, text)| {
+        let reply = markdown::width(ui, prose, text)?;
+        let quoted = quote.map_or(0., |quote| you::quote_width(ui, quote));
+        Some(width.max(reply).max(quoted))
+    })
 }
 
 #[cfg(test)]

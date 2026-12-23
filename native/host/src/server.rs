@@ -20,6 +20,9 @@ mod calls;
 mod checks;
 mod continuation;
 mod conversations;
+mod pictures;
+#[cfg(windows)]
+pub(crate) use pictures::external_picture;
 #[cfg(feature = "geni-api")]
 mod geni_work;
 #[cfg(feature = "geni-api")]
@@ -30,6 +33,8 @@ mod jobs;
 mod panes;
 #[cfg(feature = "geni-api")]
 mod planner;
+#[cfg(feature = "geni-api")]
+mod previous_geni;
 mod programs;
 mod quick_task;
 #[cfg(feature = "geni-api")]
@@ -438,6 +443,17 @@ impl Host {
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
+            Action::StartDeviceHistory { device, window } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.start_history(client, &device, window)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, window);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
             Action::StartEarlierPairedChat {
                 device,
                 task,
@@ -671,6 +687,9 @@ impl Host {
                     anyhow::bail!("Assistant settings are unavailable on this host.")
                 }
             }
+            Action::PreviousGeniHistory { .. } => {
+                anyhow::bail!("Use the local Togle Native Dev conversation transfer.")
+            }
             Action::GeniHistory { context, command } => {
                 #[cfg(feature = "geni-api")]
                 {
@@ -841,6 +860,7 @@ impl Host {
             Action::ImportMarkdownTasks { source, apply } => {
                 self.workspace.import_markdown_tasks(&source, apply)
             }
+            Action::PreviousTasks { review } => self.previous_tasks(review.as_deref()),
             Action::QueueAgentTask {
                 session,
                 pid,
@@ -1363,7 +1383,9 @@ impl Host {
                 self.launch_cli(profile, program, folder)
             }
             Action::ResumeCli { session } => self.resume_cli(session, Vec::new()),
-            Action::ResumeCodex { .. } | Action::TakeOver { .. } => {
+            #[cfg(windows)]
+            Action::LocalConsole { .. } => unreachable!("resolved outside the host lock"),
+            Action::ResumeCodex { .. } | Action::TakeOver { .. } | Action::ChatPicture { .. } => {
                 anyhow::bail!("Continue the saved conversation from this computer")
             }
             Action::CodexChat { session } => {
@@ -3390,8 +3412,22 @@ fn run_client(stream: &mut Stream, host: &Mutex<Host>, client: u64) -> bool {
         };
         let shutdown = matches!(action, Action::Shutdown);
         let reply = match action {
+            #[cfg(feature = "geni-api")]
+            Action::PreviousGeniHistory { request } => previous_geni::read(host, request),
             Action::ResumeCodex { session } => continuation::resume(host, session),
             Action::TakeOver { session } => conversations::take_over(host, session),
+            #[cfg(windows)]
+            Action::LocalConsole { session } => crate::codex::dev_home().and_then(|root| {
+                let (pid, created) = crate::cli::found::console_owner(&root, session)
+                    .context("No single live terminal could be verified for this session.")?;
+                Ok(Reply::LocalConsole { pid, created })
+            }),
+            Action::ChatPicture {
+                session,
+                message,
+                image,
+                large,
+            } => pictures::load(host, session, &message, image, large),
             action => {
                 conversations::prepare(host, &action);
                 host.lock().unwrap().request(client, action)

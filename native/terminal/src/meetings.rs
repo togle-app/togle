@@ -1,4 +1,6 @@
-use crate::services::{CalendarSelection, ServicePanel};
+mod agenda;
+use crate::services::ServicePanel;
+use agenda::Key as CalendarSelection;
 use chrono::DateTime;
 use chrono_tz::Tz;
 use eframe::egui;
@@ -7,6 +9,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::theme;
+use togle_native_terminal::ui::meetings::{AgendaEvent, agenda_width};
+use togle_session::planner::{PlannerCommand, PlannerResult};
 use togle_session::{
     Action, AgentProfile, JobRun, Meeting, MeetingAudio, MeetingCalendar, MeetingSource,
     MeetingSourceId, Reply,
@@ -31,8 +35,7 @@ pub struct Preparation {
     meetings: Vec<Meeting>,
     selected: Option<u64>,
     shared: Option<crate::services::SharedEvent>,
-    search: String,
-    searching: bool,
+    browser: agenda::Browser,
     timezone: Option<Tz>,
     new_title: Option<String>,
     sources: Vec<MeetingSource>,
@@ -166,19 +169,15 @@ impl Preparation {
         {
             self.shared = None;
         }
-        if ctx.available_rect().width() >= 680.0 {
+        if let Some(width) = agenda_width(ctx.available_rect().width()) {
+            self.browser.refresh_search(ctx, client);
             let colors = theme::palette(&ctx.style().visuals);
             let workspace = ctx.available_rect();
-            let width = (workspace.width() * 0.30).clamp(292.0, 340.0);
             let panel = egui::SidePanel::left("meeting-browser")
                 .exact_width(width)
                 .show_separator_line(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(colors.surface)
-                        .inner_margin(egui::Margin::symmetric(12, 14)),
-                )
-                .show(ctx, |ui| self.agenda(ui, calendar));
+                .frame(egui::Frame::new().fill(colors.surface))
+                .show(ctx, |ui| self.agenda(ui, calendar, true));
             let right = panel.response.rect.right() - 0.5;
             ctx.layer_painter(panel.response.layer_id)
                 .with_clip_rect(workspace)
@@ -194,13 +193,17 @@ impl Preparation {
         }
 
         if self.in_agenda() {
+            self.browser.refresh_search(ctx, client);
             let selected = egui::CentralPanel::default()
-                .show(ctx, |ui| self.agenda(ui, calendar))
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| self.agenda(ui, calendar, false))
                 .inner;
             self.open_selection(client, ctx, selected);
             return false;
         }
 
+        self.browser
+            .prepare(&self.meetings, &calendar.calendars(), self.selected);
         egui::TopBottomPanel::top("meeting-preparation").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Agenda").clicked() {
@@ -238,20 +241,39 @@ impl Preparation {
         ctx: &egui::Context,
         selection: Option<CalendarSelection>,
     ) {
+        let Some(selection) = selection else { return };
+        if self.has_unfinished_input() {
+            self.error = Some("Finish the current meeting edits before switching meetings.".into());
+            return;
+        }
+        self.error = None;
         match selection {
-            Some(CalendarSelection::Shared(event)) => {
-                if self.has_unfinished_input() {
+            CalendarSelection::Shared(event) => {
+                self.show_agenda();
+                self.shared = Some(event);
+            }
+            CalendarSelection::Saved(id) => self.select(id),
+            CalendarSelection::Event(event) => self.open_calendar(client, event),
+            CalendarSelection::Direct(event) => {
+                if !client.supports_meeting_planner() {
                     self.error =
-                        Some("Finish the current meeting edits to open a shared brief.".into());
-                } else {
-                    self.error = None;
-                    self.show_agenda();
-                    self.shared = Some(event);
+                        Some("Reconnect to the calendar and open this event again.".into());
+                    return;
+                }
+                let command = PlannerCommand::Open {
+                    event: event.clone(),
+                };
+                match client.call(Action::Planner { command }) {
+                    Ok(Reply::Planner(PlannerResult::Saved(Some(meeting))))
+                        if meeting.direct.as_ref() == Some(&event) =>
+                    {
+                        self.select(meeting.id);
+                        self.refreshed = None;
+                    }
+                    Ok(Reply::Error(message)) => self.error = Some(message),
+                    _ => self.error = Some("Could not open this calendar event.".into()),
                 }
             }
-            Some(CalendarSelection::Saved(id)) => self.select(id),
-            Some(CalendarSelection::Event(event)) => self.open_calendar(client, event),
-            None => return,
         }
         ctx.request_repaint();
     }
@@ -260,70 +282,33 @@ impl Preparation {
         &mut self,
         ui: &mut egui::Ui,
         calendar: &mut ServicePanel,
+        wide: bool,
     ) -> Option<CalendarSelection> {
-        let search_id = ui.id().with("meeting-search-input");
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Meetings").font(theme::display(18.0)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let new_meeting = ui.button("+ New").on_hover_text("New meeting");
-                new_meeting.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New meeting")
-                });
-                if new_meeting.clicked() {
-                    self.new_meeting();
-                }
-                let search = togle_native_terminal::ui::ToolbarIcon::search(
-                    ui,
-                    togle_native_terminal::ui::Density::Desktop,
-                    self.searching,
-                    "Search meetings",
-                );
-                if search.clicked() {
-                    self.searching = !self.searching;
-                    self.search.clear();
-                    if self.searching {
-                        ui.memory_mut(|memory| memory.request_focus(search_id));
-                    }
-                }
-            });
-        });
-        ui.add_space(14.0);
-        if self.searching {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .id(search_id)
-                    .desired_width(ui.available_width())
-                    .char_limit(180)
-                    .hint_text("Search meetings"),
-            );
-            ui.add_space(7.0);
-        }
-        egui::TopBottomPanel::bottom("meetings-calendar-footer")
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                top: 9,
-                ..egui::Margin::ZERO
-            }))
-            .show_inside(ui, |ui| {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(egui::Button::new("Calendars").frame(false))
-                        .clicked()
-                    {
-                        calendar.open_calendar_settings();
-                    }
-                    calendar.show_scope_dots(ui);
-                });
-            });
         self.show_error(ui);
-        calendar.show_agenda(
-            ui,
-            &self.meetings,
-            self.selected,
-            self.shared.as_ref(),
-            &self.search,
-        )
+        calendar.agenda_checks(ui, self.shared.is_some(), self.meetings.is_empty());
+        let calendars = calendar.calendars();
+        let rows = self
+            .browser
+            .prepare(&self.meetings, &calendars, self.selected);
+        if wide
+            && self.in_agenda()
+            && !self.has_unfinished_input()
+            && let Some(id) = self.browser.initial(&rows, calendars.clock)
+        {
+            self.select(id);
+        }
+        let selection = self
+            .selected
+            .map(CalendarSelection::Saved)
+            .or_else(|| self.shared.clone().map(CalendarSelection::Shared));
+        let chosen = self.browser.show(ui, &rows, &calendars, selection.as_ref());
+        match chosen? {
+            AgendaEvent::New => self.new_meeting(),
+            AgendaEvent::Calendars => calendar.open_calendar_settings(),
+            AgendaEvent::Open(key) => return Some(key),
+            _ => {}
+        }
+        None
     }
 
     fn in_agenda(&self) -> bool {
@@ -331,8 +316,16 @@ impl Preparation {
     }
 
     fn new_meeting(&mut self) {
+        self.draft_meeting(String::new());
+    }
+
+    pub fn draft_meeting(&mut self, title: String) {
+        if self.has_unfinished_input() {
+            self.error = Some("Finish your meeting edits before creating another.".into());
+            return;
+        }
         self.show_agenda();
-        self.new_title = Some(String::new());
+        self.new_title = Some(title);
     }
 
     pub fn select(&mut self, id: u64) {
@@ -437,6 +430,9 @@ impl Preparation {
                         calendar: None,
                     });
                 }
+                if ui.button("Cancel").clicked() {
+                    self.show_agenda();
+                }
                 return;
             }
             if self.in_agenda() {
@@ -455,7 +451,9 @@ impl Preparation {
             ui.label(egui::RichText::new(&meeting.title).font(theme::display(24.0)));
             let zone = self.timezone.unwrap_or(chrono_tz::UTC);
             let calendar = meeting_origin(meeting);
-            if let Some(starts) = meeting.starts_at.and_then(|at| DateTime::from_timestamp(at, 0)) {
+            if let Some(summary) = self.browser.summary(meeting.id) {
+                ui.weak(summary);
+            } else if let Some(starts) = meeting.starts_at.and_then(|at| DateTime::from_timestamp(at, 0)) {
                 ui.weak(format!(
                     "{calendar} · {}",
                     starts.with_timezone(&zone).format("%b %-d, %Y · %-I:%M %p %Z"),
@@ -1055,6 +1053,17 @@ mod tests {
         refused.collect_answer(2, |_| Ok(Reply::Error("Connect an AI model.".into())));
         assert!(!refused.has_unfinished_input());
         assert!(refused.error.unwrap().starts_with("Connect an AI model. "));
+    }
+
+    #[test]
+    fn a_suggested_meeting_only_prefills_a_fresh_draft() {
+        let mut page = Preparation::default();
+        page.draft_meeting("Discuss the proposal".into());
+        assert_eq!(page.new_title.as_deref(), Some("Discuss the proposal"));
+        assert!(page.meetings.is_empty());
+        page.draft_meeting("Another meeting".into());
+        assert_eq!(page.new_title.as_deref(), Some("Discuss the proposal"));
+        assert!(page.error.is_some());
     }
 
     #[test]

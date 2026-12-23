@@ -5,7 +5,7 @@ use super::{
     Archive, Cursor, Deserialize, Serialize,
     turn::{Phase, Update},
 };
-use togle_session::{ChatMessage, ChatSteps};
+use togle_session::{ChatMessage, ChatSteps, agent_work::LiveStep};
 
 const MAX_MESSAGES: usize = 512;
 const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
@@ -49,6 +49,27 @@ fn is_zero(value: &u64) -> bool {
 }
 
 impl Progress {
+    pub(in crate::cli) fn usage(&self) -> togle_session::Usage {
+        self.cursor.usage.snapshot()
+    }
+
+    /// A progress-only read can advance the in-memory cursor without
+    /// copying and rewriting the entire saved conversation. An unresolved
+    /// Claude card or a new count always needs the normal merge.
+    pub(super) fn live_only(&self, incoming: &[Message]) -> Option<Update> {
+        let mut update = Update::default();
+        for message in incoming {
+            if !self.tentative.is_empty()
+                || message.phase != Phase::Progress
+                || !message.steps.is_empty()
+            {
+                return None;
+            }
+            update.progress(message, None);
+        }
+        Some(update)
+    }
+
     /// Whether Chat shows only the newest part of the conversation.
     pub(in crate::cli) fn has_older(&self, cards: &[ChatMessage]) -> bool {
         self.older(cards).is_some()
@@ -169,10 +190,14 @@ fn same_words(one: &str, other: &str) -> bool {
 #[derive(Debug)]
 pub(super) struct Message {
     pub phase: Phase,
+    /// Live only. No tool payload or name can become a saved message.
+    pub step: Option<LiveStep>,
     pub steps: ChatSteps,
     pub user: bool,
     pub text: String,
     pub images: usize,
+    /// Local references to verified user records. No paths or inline bytes.
+    pub attachments: Vec<togle_session::ImageAttachment>,
     pub at: u64,
     // Preserve the provider's timestamp, including how much precision it
     // actually supplied. An explicit .000 is still millisecond precision.
@@ -201,10 +226,12 @@ impl Message {
         let text = crate::chat_history::display::local(body);
         Some(Self {
             phase: Phase::Final,
+            step: None,
             steps: ChatSteps::default(),
             user,
             text,
             images,
+            attachments: Vec::new(),
             at: 0,
             whole_seconds: false,
             position: 0,
@@ -234,7 +261,7 @@ impl Message {
 
     fn into_chat(self) -> ChatMessage {
         let id = self.card_id();
-        let text = if self.images == 0 {
+        let text = if self.images == 0 || !self.attachments.is_empty() {
             self.text
         } else {
             let label = match self.images {
@@ -248,7 +275,7 @@ impl Message {
             id,
             user: self.user,
             text,
-            images: Vec::new(),
+            images: self.attachments,
         }
     }
 }

@@ -19,7 +19,7 @@ pub(super) fn prepare(host: &Mutex<Host>, action: &Action) {
         return;
     };
     match action {
-        Action::List => found::first_look(&root, FIRST_LIST),
+        Action::List | Action::PreviousTasks { .. } => found::first_look(&root, FIRST_LIST),
         Action::CodexChat { session } => found::settle(&root, *session, PAGE),
         Action::ResumeCli { session } => found::settle(&root, *session, CONTINUE),
         Action::EarlierChat { session, before } => older(host, &root, *session, before),
@@ -141,6 +141,34 @@ pub(super) fn take_over(host: &Mutex<Host>, id: u64) -> Result<Reply> {
 }
 
 impl Host {
+    /// Only link sessions that are actually available on this computer.
+    /// Signing into a different account with the same display name doesn't
+    /// change the provider, profile and thread in a checklist reference.
+    pub(super) fn previous_tasks(&mut self, review: Option<&str>) -> Result<Reply> {
+        let root = crate::codex::dev_home()?;
+        let external = found::known_threads(&root);
+        let mut threads = Vec::new();
+        for session in self.list_sessions() {
+            if !session.agent_item() {
+                continue;
+            }
+            let id = session.id;
+            let thread = match self.cli.get(&id) {
+                Some(agent) => agent.thread(),
+                None => self
+                    .threads
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| session.imported.as_ref().map(found::Thread::imported))
+                    .or_else(|| session.outside.and_then(|_| external.get(&id).cloned())),
+            };
+            if let Some(thread) = thread {
+                threads.push((id, thread));
+            }
+        }
+        self.workspace.previous_tasks(threads, review)
+    }
+
     pub(super) fn in_terminal(&mut self, root: &Path, id: u64) -> Result<Option<found::Takeover>> {
         anyhow::ensure!(!self.shutting_down, "Host is stopping");
         anyhow::ensure!(

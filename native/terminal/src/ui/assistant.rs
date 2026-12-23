@@ -33,6 +33,7 @@ pub use skills::{Menu, Shortcut, Skills};
 mod workspace;
 pub use workspace::display_input;
 mod conversation;
+pub mod work;
 pub use conversation::{Conversation, transcript, turn_gap};
 
 pub use togle_session::geni_workspace::commands::Page;

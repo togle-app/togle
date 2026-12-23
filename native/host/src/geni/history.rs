@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 // Each turn is one user question and one assistant reply (60 messages).
 const LIMIT: usize = 152_000;
 
+mod previous;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +30,8 @@ struct Book {
     owner: String,
     generation: String,
     turns: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<String>,
 }
 
 struct Store {
@@ -65,6 +68,7 @@ impl Store {
                 owner,
                 generation: "initial".to_owned(),
                 turns: Vec::new(),
+                previous: None,
             },
         };
         Ok((

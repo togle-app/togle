@@ -30,6 +30,7 @@ fn report(entry: &mut Entry, at: Instant, rows: Vec<SharedSession>) {
     entry.receive(
         Some(Reply::PairedSessions {
             sessions: rows,
+            history: None,
             can_setup: true,
             can_usage: Some(true),
             services: None,
@@ -127,6 +128,48 @@ fn shared_review_needs_one_current_readable_agent_on_the_same_pairing() {
 }
 
 #[test]
+fn a_session_page_belongs_to_one_pairing_and_supersedes_a_slow_poll() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("one", "first"), host("two", "second")]);
+    let at = Instant::now();
+    let source = paired.catalog.entries.get_mut("one").unwrap();
+    report(source, at, vec![row("2")]);
+    assert!(matches!(
+        source.request(Some(2)),
+        Action::StartDeviceRead { .. }
+    ));
+    source.show_page(at, 1);
+    assert_eq!(source.page, 0, "older hosts have no history controls");
+    source.snapshot.as_mut().unwrap().history = Some(togle_session::SessionPage {
+        page: 0,
+        more: true,
+    });
+    source.show_page(at, 2);
+    assert_eq!(source.page, 0);
+    source.show_page(at + EXPIRY, 1);
+    assert_eq!(source.page, 0);
+    source.ticket = Some((3, at));
+    source.show_page(at, 1);
+    source.receive(Some(Reply::DeviceSessions(vec![row("stale")])), at);
+    assert_eq!(source.current(at).unwrap().rows[0].key, "2");
+    let Action::StartDeviceHistory { device, window } = source.request(Some(2)) else {
+        panic!("expected a history request")
+    };
+    assert_eq!(device, "one");
+    assert_eq!(
+        window,
+        togle_session::SessionWindow {
+            page: 1,
+            focus: Some(2)
+        }
+    );
+    assert_eq!(paired.catalog.entries["two"].page, 0);
+    paired.replace_hosts(vec![host("one", "replacement")]);
+    assert_eq!(paired.catalog.entries["one"].page, 0);
+    assert!(paired.catalog.entries["one"].current(at).is_none());
+}
+
+#[test]
 fn paired_usage_follows_only_the_current_incoming_session_report() {
     let mut paired = PairedSessions::default();
     let mut device = host("one", "scope");
@@ -135,11 +178,11 @@ fn paired_usage_follows_only_the_current_incoming_session_report() {
     let access = |paired: &PairedSessions, now: Instant| paired.usage_hosts(now).next().unwrap().1;
     assert_eq!(access(&paired, Instant::now()), UsageAccess::Offline);
     paired.device = Some("one".into());
-    paired.received_list(Vec::new(), false, Some(true), None, None);
+    paired.received_list(Vec::new(), None, false, Some(true), None, None);
     assert_eq!(access(&paired, Instant::now()), UsageAccess::Shared);
-    paired.received_list(Vec::new(), true, Some(false), None, None);
+    paired.received_list(Vec::new(), None, true, Some(false), None, None);
     assert_eq!(access(&paired, Instant::now()), UsageAccess::Private);
-    paired.received_list(Vec::new(), true, None, None, None);
+    paired.received_list(Vec::new(), None, true, None, None, None);
     assert_eq!(access(&paired, Instant::now()), UsageAccess::Unknown);
     assert_eq!(
         access(&paired, Instant::now() + EXPIRY),
@@ -214,7 +257,7 @@ fn fresh_foreground_read_wins_over_a_slower_background_request() {
     let entry = paired.catalog.entries.get_mut("one").unwrap();
     entry.requested = Some(before);
     entry.ticket = Some((17, before));
-    paired.received_list(vec![row("new")], true, Some(true), None, None);
+    paired.received_list(vec![row("new")], None, true, Some(true), None, None);
     let entry = paired.catalog.entries.get_mut("one").unwrap();
     entry.receive(
         Some(Reply::DeviceSessions(vec![row("old")])),
@@ -247,6 +290,7 @@ fn new_sessions_and_dev_reload_require_current_reports_on_the_same_host() {
     entry.receive(
         Some(Reply::PairedSessions {
             sessions: vec![],
+            history: None,
             can_setup: false,
             can_usage: Some(false),
             services: None,

@@ -224,7 +224,7 @@ fn label(folder: &str, provider: Provider) -> Option<String> {
 }
 
 /// The agent of an account that the original app made.
-fn original(id: &str) -> Option<Provider> {
+pub(super) fn original(id: &str) -> Option<Provider> {
     let (key, rest) = id.split_once("-p-")?;
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     if rest.len() != 20 || !rest.bytes().all(hex) {

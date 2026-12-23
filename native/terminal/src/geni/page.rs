@@ -37,6 +37,7 @@ impl Geni {
             OpenPage::Models => self.models.shown(),
             OpenPage::Checks => self.checks.shown(),
             OpenPage::Goals => self.goals.shown(),
+            OpenPage::Work => self.work.shown(),
             OpenPage::Setup => self.service_setup.shown(),
         }
     }
@@ -54,6 +55,7 @@ impl Geni {
             OpenPage::Models if self.models.writing() => Some("Wait for the chat model to save"),
             OpenPage::Checks if self.checks.dirty() => Some("Save the To-do checks or go back"),
             OpenPage::Goals => self.goals.reload_reason(),
+            OpenPage::Work => self.work.reload_reason(),
             OpenPage::Setup if self.enrollment.pending() => Some("Wait for VPS setup to finish"),
             OpenPage::Setup if self.enrollment.edited() => {
                 Some("Finish the VPS sign-in or clear the code")
@@ -75,6 +77,7 @@ impl Geni {
             OpenPage::Models => self.models.interrupt(),
             OpenPage::Checks => self.checks.interrupt(),
             OpenPage::Goals => self.goals.close(),
+            OpenPage::Work => self.work.close(),
             OpenPage::Setup => {
                 self.service_setup.close();
                 self.enrollment.clear();
@@ -133,6 +136,7 @@ impl Geni {
     /// Someone chose another place. A page without edits closes. One with
     /// edits waits until its tab is chosen again.
     pub fn leave_page(&mut self) {
+        self.work.leave_foreground();
         for page in OpenPage::ALL {
             if self.page_shown(page) && self.page_edit(page).is_none() {
                 self.close_page(page);
@@ -159,6 +163,14 @@ impl Geni {
         Some(match self.pages.open.top()? {
             OpenPage::Checks => Tab::Tasks,
             OpenPage::Goals => Tab::Agents,
+            OpenPage::Work => match self.work.place() {
+                Some(
+                    togle_session::geni_work::Place::Todo | togle_session::geni_work::Place::Calls,
+                ) => Tab::Tasks,
+                Some(togle_session::geni_work::Place::Meetings) => Tab::Meetings,
+                Some(_) => Tab::Settings,
+                None => Tab::Agents,
+            },
             OpenPage::Setup if self.service_setup.service() == Some(Service::Calendar) => {
                 Tab::Meetings
             }
@@ -173,8 +185,15 @@ impl Geni {
 
     /// The tab that has to come forward, because a page opened there.
     pub fn take_tab(&mut self, ctx: &Context) -> Option<Tab> {
+        let leaving_work = !self.pages.parked
+            && self.pages.open.top() == Some(OpenPage::Work)
+            && !self.work.shown();
         self.settle();
         let tab = self.page_tab();
+        if leaving_work && tab.is_none() && ctx.content_rect().width() < BESIDE_PANEL {
+            self.open = true;
+            ctx.request_repaint();
+        }
         let moved = tab != std::mem::replace(&mut self.pages.tab, tab);
         let forward = std::mem::take(&mut self.pages.forward);
         let tab = tab.filter(|_| moved || forward)?;
@@ -221,6 +240,7 @@ impl Geni {
             }
             OpenPage::Settings => self.show_assistant(ui, client, host),
             OpenPage::Checks => self.show_checks(ui, client, around.folder, host),
+            OpenPage::Work => self.show_work(ui, client, host),
             OpenPage::Models => {
                 self.models.show(ui, Density::Desktop, host);
                 self.model_request(client);
@@ -298,5 +318,40 @@ impl Geni {
             }
             SettingsLink::Calendars => Some(Destination::Service(Service::Calendar)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Pos2, RawInput, Rect, vec2};
+    use togle_session::geni_work::Place;
+
+    #[test]
+    fn narrow_review_returns_to_chat_only_when_the_user_stays_here() {
+        let ctx = Context::default();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(650., 630.))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            for away in [true, false] {
+                let mut geni = Geni {
+                    open: true,
+                    ..Default::default()
+                };
+                geni.work.configure(true);
+                assert!(geni.work.open(Place::Decisions));
+                assert_eq!(geni.take_tab(ctx), Some(Tab::Agents));
+                assert!(!geni.open);
+                if away {
+                    geni.leave_page();
+                } else {
+                    geni.work.back();
+                }
+                assert_eq!(geni.take_tab(ctx), None);
+                assert_eq!(geni.open, !away);
+            }
+        });
     }
 }

@@ -255,27 +255,29 @@ impl Counter {
 }
 
 fn codex_limits(limits: &serde_json::Value) -> Option<Vec<LimitWindow>> {
+    let windows: Vec<_> = ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|key| codex_window(limits, key))
+        .collect();
+    (!windows.is_empty()).then_some(windows)
+}
+
+pub(crate) fn codex_window(limits: &serde_json::Value, key: &str) -> Option<LimitWindow> {
     if !limits["limit_id"].is_null() && limits["limit_id"] != "codex" {
         return None;
     }
-    let windows: Vec<_> = ["primary", "secondary"]
-        .into_iter()
-        .filter_map(|key| {
-            let window = &limits[key];
-            let used = window["used_percent"].as_f64()?;
-            if !(0.0..=1000.0).contains(&used) {
-                return None;
-            }
-            Some(LimitWindow {
-                used_percent: used.round() as u16,
-                duration_mins: window["window_minutes"]
-                    .as_u64()
-                    .and_then(|n| n.try_into().ok()),
-                resets_at: Some(window["resets_at"].as_u64()?),
-            })
-        })
-        .collect();
-    (!windows.is_empty()).then_some(windows)
+    let window = &limits[key];
+    let used = window["used_percent"].as_f64()?;
+    if !(0.0..=1000.0).contains(&used) {
+        return None;
+    }
+    Some(LimitWindow {
+        used_percent: used.round() as u16,
+        duration_mins: window["window_minutes"]
+            .as_u64()
+            .and_then(|n| n.try_into().ok()),
+        resets_at: Some(window["resets_at"].as_u64()?),
+    })
 }
 
 fn is_uuid(name: &str) -> bool {

@@ -235,6 +235,14 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
     };
     let can_send = note["canSend"] == true;
     let asks = note["state"] == "waiting" && pending.is_empty();
+    let progress = note["progress"].as_str().filter(|s| {
+        display(s, 600) && s.encode_utf16().count() <= 600 && !s.chars().any(char::is_control)
+    });
+    let working = togle_session::agent_work::reported_working(
+        note["working"].as_bool(),
+        note["state"].as_str(),
+        progress,
+    );
     Ok(PairedChat {
         can_stop: can_send && note["canStop"] == true,
         stopping: note["native_stopping"] == true,
@@ -252,17 +260,8 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
         continuation,
         background,
         takeover,
-        working: note["working"]
-            .as_bool()
-            .unwrap_or_else(|| note["progress"].is_string()),
-        progress: note["progress"]
-            .as_str()
-            .filter(|s| {
-                display(s, 600)
-                    && s.encode_utf16().count() <= 600
-                    && !s.chars().any(char::is_control)
-            })
-            .map(str::to_owned),
+        working,
+        progress: progress.filter(|_| working).map(str::to_owned),
         messages,
         earlier: cursor(&note["earlier"]),
         shares_history: note["history_allowed"] == true,
@@ -378,6 +377,25 @@ fn safe(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_paired_refresh_clears_an_old_progress_line() {
+        let mut note =
+            json!({"kind":"session","task":"17","activity":[],"progress":"Reading files"});
+        let latest = |note: &Value| view(note, "17").unwrap();
+        assert_eq!(latest(&note).progress.as_deref(), Some("Reading files"));
+        note["progress"] = json!("Reading\nprivate");
+        assert!(!latest(&note).working && latest(&note).progress.is_none());
+        note["progress"] = json!("Editing files");
+        for state in ["idle", "waiting", "stopped"] {
+            note["state"] = json!(state);
+            assert!(!latest(&note).working && latest(&note).progress.is_none());
+        }
+        note["state"] = json!("working");
+        assert_eq!(latest(&note).progress.as_deref(), Some("Editing files"));
+        note["working"] = json!(false);
+        assert!(!latest(&note).working && latest(&note).progress.is_none());
+    }
+
     #[test]
     fn continue_is_bound_to_the_reviewed_stopped_chat() {
         let tag = "a".repeat(64);

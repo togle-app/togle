@@ -30,6 +30,20 @@ pub(in crate::ui) struct Place {
 }
 
 impl Place {
+    /// Rows above this point were remeasured offscreen. Their new dimensions
+    /// will be used on the next frame, together with this new offset.
+    #[cfg(feature = "window")]
+    pub(super) fn adjust_above(&mut self, ui: &Ui, output: &ScrollAreaOutput<()>, by: f32) {
+        if by.abs() < 0.5 {
+            return;
+        }
+        let mut state = egui::scroll_area::State::load(ui.ctx(), output.id).unwrap_or(output.state);
+        self.top += by;
+        state.offset.y = (state.offset.y + by).max(0.);
+        self.offset = state.offset.y;
+        state.store(ui.ctx(), output.id);
+    }
+
     /// The place in this frame. `parts` stand in their order, each with its
     /// distance from the start of the conversation.
     pub fn of(output: &ScrollAreaOutput<()>, parts: &[(Id, f32)]) -> Option<Self> {
@@ -60,17 +74,31 @@ impl Place {
         parts: &[(Id, f32)],
         shows: bool,
     ) -> Option<Self> {
+        self.follow_layout(ui, output, parts, shows, false)
+    }
+
+    pub(super) fn follow_layout(
+        self,
+        ui: &Ui,
+        output: &ScrollAreaOutput<()>,
+        parts: &[(Id, f32)],
+        shows: bool,
+        reflow: bool,
+    ) -> Option<Self> {
         let index = parts.iter().position(|(id, _)| *id == self.part)?;
         let follows = self.at_end && self.scrolls && !shows;
-        if index == self.index || follows {
+        let top = parts[index].1;
+        let resized = reflow && self.scrolls && index == self.index && (top - self.top).abs() > 0.5;
+        if index == self.index && !resized || follows {
             return None;
         }
-        let top = parts[index].1;
         let mut state = output.state;
         // A short conversation shows the earlier turns from the first one.
         state.offset.y = match (self.scrolls, shows) {
             (false, _) => 0.,
             (true, true) => self.offset,
+            // Keep scroll input from this frame while rows above it reflow.
+            (true, false) if resized => (state.offset.y + top - self.top).max(0.),
             (true, false) => (self.offset + top - self.top).max(0.),
         };
         state.store(ui.ctx(), output.id);

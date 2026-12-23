@@ -1,0 +1,139 @@
+//! A Windows Dev window can be newer than the host that owns active
+//! terminals. Use its bundled readers only for local, external transcripts
+//! until the host switches. No additional server or second agent is needed.
+use crate::{
+    cli::{self, found},
+    dev_home, local, server,
+};
+use anyhow::{Context, Result};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use togle_session::{Action, Reply};
+
+fn waiting(endpoint: &Path, running: &str, requested: &str) -> bool {
+    let Some((name, target)) = requested.split_once('/') else {
+        return false;
+    };
+    !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && endpoint == Path::new(name)
+        && !target.is_empty()
+        && running != target
+}
+
+pub(super) fn root(endpoint: &Path, info: &Reply) -> Option<PathBuf> {
+    let Reply::HostInfo {
+        revision,
+        staged: false,
+        ..
+    } = info
+    else {
+        return None;
+    };
+    let requested = std::env::var("TOGLE_NATIVE_PENDING_DESKTOP").ok()?;
+    if !local::accounts::enabled() || !waiting(endpoint, revision, &requested) {
+        return None;
+    }
+    dev_home().ok()
+}
+
+pub(super) fn display(root: &Path, mut reply: Reply) -> Reply {
+    match &mut reply {
+        Reply::Sessions(rows) => found::refresh_external(root, rows),
+        Reply::LocalSetup(setup) => {
+            // Start the first scan while the window is being built.
+            found::first_look(root, Duration::ZERO);
+            for profile in &mut setup.profiles {
+                if let Ok(local) = local::profile_in(root, profile.provider, &profile.id) {
+                    profile.name = local.name;
+                }
+            }
+        }
+        _ => {}
+    }
+    reply
+}
+
+/// Writes, agent controls, native sessions and all requests from paired
+/// devices continue to go to their owner. Only these four local reads use
+/// the finder. A console helper is a new process with its own first scan.
+pub(super) fn read(root: &Path, action: &Action) -> Option<Result<Reply>> {
+    let id = match action {
+        Action::CodexChat { session }
+        | Action::EarlierChat { session, .. }
+        | Action::ChatPicture { session, .. }
+        | Action::LocalConsole { session } => *session,
+        _ => return None,
+    };
+    if !found::outside(root, id) {
+        return None;
+    }
+    found::first_look(root, Duration::from_millis(1500));
+    match action {
+        Action::LocalConsole { .. } => Some(
+            found::console_owner(root, id)
+                .map(|(pid, created)| Reply::LocalConsole { pid, created })
+                .context("No single live terminal could be verified for this session."),
+        ),
+        Action::ChatPicture {
+            message,
+            image,
+            large,
+            ..
+        } => Some(server::external_picture(root, id, message, *image, *large)),
+        Action::CodexChat { .. } => {
+            found::settle(root, id, Duration::from_millis(250));
+            Some(cli::saved_chat(root, id).map(Reply::Chat))
+        }
+        Action::EarlierChat { before, .. } => {
+            found::settle(root, id, Duration::from_secs(20));
+            if let Some(part) = cli::older_saved(root, id, before) {
+                part.load();
+            }
+            Some(cli::earlier_saved_chat(root, id, before).map(Reply::EarlierChat))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_to_the_one_waiting_desktop_until_the_new_host_is_live() {
+        let pc = Path::new("togle-dev-user");
+        let pending = "togle-dev-user/next";
+        assert!(waiting(pc, "previous", pending));
+        assert!(!waiting(pc, "next", pending));
+        assert!(!waiting(Path::new("another-user"), "previous", pending));
+        assert!(!waiting(pc, "previous", "togle-dev-user/"));
+        assert!(!waiting(pc, "previous", ""));
+    }
+
+    #[test]
+    fn leaves_task_mutations_and_host_terminals_with_the_running_host() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for action in [
+            Action::CodexChat { session: 1 },
+            Action::LocalConsole { session: 1 },
+            Action::Tasks,
+            Action::LinkTaskSession {
+                task: 1,
+                version: 1,
+                links_version: None,
+                session: found::BASE + 1,
+                linked: true,
+            },
+            Action::ResumeCodex {
+                session: found::BASE + 1,
+            },
+            Action::Shutdown,
+        ] {
+            assert!(read(root, &action).is_none());
+        }
+    }
+}

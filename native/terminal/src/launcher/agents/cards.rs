@@ -37,7 +37,16 @@ impl List<'_, '_> {
             subtitle: "",
             label: "This computer",
             folded: *folded,
-            counts: Counts::default(),
+            counts: if *folded {
+                self.directory
+                    .cards
+                    .iter()
+                    .flat_map(|card| &card.recent)
+                    .map(|row| SessionStatus::from_local(row))
+                    .collect()
+            } else {
+                Counts::default()
+            },
             add: Some("New session"),
         }
         .show(ui);
@@ -54,7 +63,7 @@ impl List<'_, '_> {
         let key = (card.key.clone(), earlier);
         let rows = if earlier { &card.earlier } else { &card.recent };
         let active = rows.iter().any(|s| self.active == Some(s.id));
-        ui.add_space(8.);
+        ui.add_space(9.);
         ui.push_id(&key, |ui| {
             let preview = self.drag.preview(ui.id());
             let folded = self.folded.contains(&key) && !preview;

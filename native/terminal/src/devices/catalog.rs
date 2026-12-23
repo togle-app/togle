@@ -30,7 +30,10 @@ pub(super) struct Catalog {
 
 pub(super) struct Entry {
     pub host: PairedHost,
+    page: u16,
     pub folded: bool,
+    pub folds_restored: bool,
+    pub revealed: Option<String>,
     pub folded_groups: BTreeSet<String>,
     pub failed: bool,
     pub update: bool,
@@ -41,6 +44,7 @@ pub(super) struct Entry {
 
 pub(super) struct Snapshot {
     pub at: Instant,
+    pub history: Option<togle_session::SessionPage>,
     pub rows: Vec<SharedSession>,
     pub can_setup: bool,
     pub can_usage: Option<bool>,
@@ -52,7 +56,10 @@ impl Entry {
     fn new(host: PairedHost) -> Self {
         Self {
             host,
+            page: 0,
             folded: false,
+            folds_restored: false,
+            revealed: None,
             folded_groups: BTreeSet::new(),
             failed: false,
             update: false,
@@ -66,6 +73,46 @@ impl Entry {
         if self.ticket.is_none() {
             self.requested = None;
             self.failed = false;
+        }
+    }
+
+    pub fn history(&self, now: Instant) -> Option<togle_session::SessionPage> {
+        self.current(now)?
+            .history
+            .filter(|page| page.page == self.page && page.browsable())
+    }
+
+    pub fn show_page(&mut self, now: Instant, page: u16) {
+        if self
+            .history(now)
+            .is_some_and(|current| current.can_show(page))
+        {
+            self.page = page;
+            // Finish a pending poll, but don't let it put the old page back.
+            self.requested = None;
+        }
+    }
+
+    pub fn request(&self, focus: Option<u64>) -> Action {
+        let device = self.host.device.clone();
+        // A running older local host must stay usable until its sessions
+        // finish. Keep using the original IPC action for its reports.
+        let legacy = self.snapshot.as_ref().is_some_and(|s| s.history.is_none());
+        if !legacy && (self.page != 0 || focus.is_some()) {
+            Action::StartDeviceHistory {
+                device,
+                window: togle_session::SessionWindow {
+                    page: self.page,
+                    focus,
+                },
+            }
+        } else {
+            Action::StartDeviceRead {
+                device,
+                task: None,
+                include_setup: true,
+                rich_chat: true,
+            }
         }
     }
 
@@ -110,28 +157,42 @@ impl Entry {
         let value = match reply {
             Some(Reply::PairedSessions {
                 sessions,
+                history,
                 can_setup,
                 can_usage,
                 services,
                 group_access,
-            }) => Some((sessions, can_setup, can_usage, group_access, services)),
-            Some(Reply::DeviceSessions(sessions)) => Some((sessions, false, None, None, None)),
+            }) => Some((
+                sessions,
+                history,
+                can_setup,
+                can_usage,
+                group_access,
+                services,
+            )),
+            Some(Reply::DeviceSessions(sessions)) => {
+                Some((sessions, None, false, None, None, None))
+            }
             error => {
                 self.update = matches!(error, Some(Reply::Error(message)) if message == togle_session::UPDATE_REQUIRED);
                 None
             }
         };
-        self.snapshot = value.and_then(|(rows, can_setup, can_usage, group_access, services)| {
-            let at = self.requested?;
-            (now.saturating_duration_since(at) < EXPIRY).then_some(Snapshot {
-                at,
-                rows,
-                can_setup,
-                can_usage,
-                services,
-                group_access,
-            })
-        });
+        self.snapshot = value.and_then(
+            |(rows, history, can_setup, can_usage, group_access, services)| {
+                let at = self.requested?;
+                self.page = history.map_or(0, |window| window.page);
+                (now.saturating_duration_since(at) < EXPIRY).then_some(Snapshot {
+                    at,
+                    history,
+                    rows,
+                    can_setup,
+                    can_usage,
+                    services,
+                    group_access,
+                })
+            },
+        );
         self.retain_groups();
         self.failed = self.snapshot.is_none();
         if !self.failed {
@@ -177,7 +238,13 @@ impl Catalog {
         retired
     }
 
-    fn refresh(&mut self, ctx: &egui::Context, client: &mut Client, now: Instant) {
+    fn refresh(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut Client,
+        now: Instant,
+        focused: Option<(String, u64)>,
+    ) {
         for source in self.entries.values_mut() {
             if let Some((ticket, at)) = source.ticket
                 && now.saturating_duration_since(at) >= POLL
@@ -210,12 +277,11 @@ impl Catalog {
                 break;
             };
             source.requested = Some(now);
-            match client.call(Action::StartDeviceRead {
-                device: id.clone(),
-                task: None,
-                include_setup: true,
-                rich_chat: true,
-            }) {
+            let focus = focused
+                .as_ref()
+                .filter(|(device, _)| device == id)
+                .map(|(_, key)| *key);
+            match client.call(source.request(focus)) {
                 Ok(Reply::DeviceReadTicket(ticket)) => source.ticket = Some((ticket, now)),
                 error => source.receive(error.ok(), now),
             }
@@ -239,6 +305,7 @@ impl PairedSessions {
     pub(super) fn received_list(
         &mut self,
         sessions: Vec<SharedSession>,
+        history: Option<togle_session::SessionPage>,
         can_setup: bool,
         can_usage: Option<bool>,
         group_access: Option<togle_session::GroupAccess>,
@@ -252,9 +319,12 @@ impl PairedSessions {
             .device
             .as_ref()
             .and_then(|id| self.catalog.entries.get_mut(id))
+            && history.is_none_or(|window| window.page == source.page)
         {
+            source.page = history.map_or(0, |window| window.page);
             source.snapshot = Some(Snapshot {
                 at: now,
+                history,
                 rows: self.sessions.clone(),
                 can_setup,
                 can_usage,
@@ -414,7 +484,13 @@ impl PairedSessions {
             };
             self.replace_hosts(hosts);
         }
-        self.catalog.refresh(ctx, client, now);
+        let focused = self
+            .device
+            .as_ref()
+            .zip(self.selected.as_ref())
+            .and_then(|(device, (key, _))| Some((device.clone(), key.parse().ok()?)))
+            .or_else(|| self.restore_focus());
+        self.catalog.refresh(ctx, client, now, focused);
         self.prune_layouts(now);
         self.sync_selection(now);
         self.resume_selection(client);

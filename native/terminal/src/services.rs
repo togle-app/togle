@@ -16,8 +16,9 @@ mod discussion;
 mod group;
 mod review;
 mod shared_inbox;
-pub use calendar::CalendarSelection;
-pub(crate) use calendar::SharedEvent;
+#[cfg(test)]
+pub(crate) use calendar::{AgentCalendar, CalendarVisibility, SharedRow};
+pub(crate) use calendar::{Calendars, SharedEvent};
 
 pub enum ServiceDestination {
     AskGeni(Suggestion),

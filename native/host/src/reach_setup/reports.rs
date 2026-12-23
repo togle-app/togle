@@ -48,6 +48,8 @@ enum Query {
         badges: bool,
         #[serde(default, rename = "nativeGroups")]
         groups: bool,
+        #[serde(default, rename = "nativeSessionWindow")]
+        window: Option<togle_session::SessionWindow>,
     },
     PhoneRead {
         n: String,
@@ -279,6 +281,7 @@ pub fn response(
             usage,
             badges,
             groups,
+            window,
             ..
         } => {
             let badges = badges && peer.pass.role == DeviceKind::Phone;
@@ -298,7 +301,12 @@ pub fn response(
             )?;
             let geni_queries = cfg!(feature = "geni-api") && peer.pass.role == DeviceKind::Phone;
             let mut tasks = Vec::new();
-            scope_sessions(&mut shared.sessions, shared.folder, shared.terminals);
+            let page = scope::page(
+                &mut shared.sessions,
+                shared.folder,
+                shared.terminals,
+                window,
+            );
             // The phone only needs to know that a task exists. Its title
             // and current membership are fetched on demand under the Tasks
             // grant. An out-of-project link excludes the entire task.
@@ -310,7 +318,7 @@ pub fn response(
             } else {
                 Default::default()
             };
-            let visible = &shared.sessions[..shared.sessions.len().min(60)];
+            let visible = &shared.sessions[..page.recent];
             let sections = if groups && peer.pass.role == DeviceKind::Computer {
                 shared
                     .groups
@@ -319,7 +327,8 @@ pub fn response(
             } else {
                 Default::default()
             };
-            for session in visible {
+            let extra = page.extra.iter().map(|&index| &shared.sessions[index]);
+            for session in visible.iter().chain(extra) {
                 let changed = if session.terminal_history() {
                     codex::dev_home()
                         .ok()
@@ -384,6 +393,9 @@ pub fn response(
                 "nativeProjectCalendar": calendar, "nativeAgentSetup": agent_setup,
                 "nativeGeniQueries": geni_queries,
                 "nativeDesktopTerminal": desktop_terminal, "tasks": tasks});
+            if let Some(history) = page.history {
+                reply["nativeSessionPage"] = json!(history);
+            }
             if can_act && shared.terminals.is_some() {
                 reply["fileActions"] = json!(true);
             }
@@ -668,7 +680,9 @@ fn service_source(job: &togle_session::ScheduledJob) -> String {
     redacted(&format!("{service} · {profile}"), 120)
 }
 
-fn event_key(job: u64, remote: &str) -> String {
+/// The desktop can compare its local event with a shared occurrence without
+/// transmitting an invitation or a provider identifier to another device.
+pub fn event_key(job: u64, remote: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(b"togle:shared-calendar-event:v1");
@@ -1320,6 +1334,41 @@ mod tests {
                 .iter()
                 .all(|row| row["text"].as_str().unwrap().len() <= 2400)
         );
+    }
+
+    #[test]
+    fn paired_progress_replaces_in_place_without_changing_message_cursors() {
+        let mut chat: Chat = serde_json::from_value(json!({
+            "ready":false, "working":true, "disconnected":false,
+            "pending":[], "queued":[], "draft":{"text":"","version":0},
+            "messages":[{"id":"question","user":true,"text":"Review","images":[]}]
+        }))
+        .unwrap();
+        let read = |chat: &Chat| {
+            conversation(
+                "17",
+                chat,
+                "codex",
+                Shown {
+                    cursors: true,
+                    long: true,
+                    work: true,
+                },
+                |_| vec![],
+            )
+        };
+        chat.progress = Some("Reading files".into());
+        let first = read(&chat);
+        assert_eq!(first["progress"], "Reading files");
+        assert_eq!(first["activity"].as_array().unwrap().len(), 1);
+        chat.progress = Some("Checking the results".into());
+        let next = read(&chat);
+        assert_eq!(next["progress"], "Checking the results");
+        assert_eq!(first["activity"], next["activity"]);
+        chat.working = false;
+        let done = read(&chat);
+        assert!(done.get("progress").is_none());
+        assert_eq!(next["activity"], done["activity"]);
     }
 
     #[test]

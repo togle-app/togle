@@ -128,6 +128,7 @@ fn device<'a>(id: &'a str, link: DeviceLink, rows: Vec<RosterRow<'a>>) -> Roster
         link,
         rows,
         starts: false,
+        history: None,
         usage: UsageReading::Private,
     }
 }
@@ -277,6 +278,54 @@ fn several_folders_fold_apart_and_a_waiting_agent_comes_first() {
     assert!(shown.has("Expand ~/one on Studio VPS"));
     let start = page.press(&devices, "New session on this device");
     assert_eq!(start.press.as_deref(), Some("Start(\"vps\")"));
+}
+
+#[test]
+fn session_pages_are_reachable_after_an_empty_search_and_on_small_screens() {
+    use togle_session::SessionPage;
+    for width in [320., 412., 842.] {
+        let mut devices = [device(
+            "pc",
+            DeviceLink::Online,
+            vec![row("1", "Today", "Work", SessionStatus::Idle)],
+        )];
+        let mut page = Page::new(width);
+        page.roster.query = "winter".into();
+        assert!(!page.draw(&devices).has("Show older sessions"));
+        devices[0].history = Some(SessionPage {
+            page: 0,
+            more: true,
+        });
+        let drawn = page.draw(&devices);
+        assert!(drawn.has("No matching sessions"));
+        assert_eq!(
+            page.press(&devices, "Show older sessions").press.as_deref(),
+            Some("History(\"pc\", 1)")
+        );
+        devices[0]
+            .rows
+            .push(row("7", "Winter coat", "Work", SessionStatus::Idle));
+        devices[0].history = Some(SessionPage {
+            page: 2,
+            more: true,
+        });
+        let drawn = page.draw(&devices);
+        assert!(drawn.has("Winter coat on Laptop · Idle"));
+        assert_eq!(
+            page.press(&devices, "Older").press.as_deref(),
+            Some("History(\"pc\", 3)")
+        );
+        assert_eq!(
+            page.press(&devices, "Newer").press.as_deref(),
+            Some("History(\"pc\", 1)")
+        );
+        assert_eq!(
+            page.press(&devices, "Recent only").press.as_deref(),
+            Some("History(\"pc\", 0)")
+        );
+        devices[0].link = DeviceLink::Offline;
+        assert!(!page.draw(&devices).has("Recent only"));
+    }
 }
 
 #[test]

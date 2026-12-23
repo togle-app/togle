@@ -1,7 +1,12 @@
 //! Codex keeps one file per conversation, by the day it began. Its first line
 //! says who started it. Names that people or Codex gave are in one index.
 use super::{Head, Heads, Record, Row, heads, millis, number, open, stamp, title};
+#[cfg(windows)]
+mod console;
+mod status;
 use crate::cli::{legacy_claude, transcript::codex_request};
+#[cfg(windows)]
+pub(super) use console::console_children;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -77,12 +82,12 @@ pub(super) fn rows(
 ) -> Vec<Row> {
     let mut names = names(home);
     let held = open::codex(home);
+    let now = millis(std::time::SystemTime::now());
     heads(records(home), before, kept, |record| head(record, persons))
         .into_iter()
         .map(|(record, head)| {
-            let open = held
-                .contains(&record.thread)
-                .then(|| open::codex_state(&record.path, record.stamp.size, head.window));
+            let writer = held.contains(&record.thread);
+            let (open, updated) = status::read(&record, head.window, writer, now);
             Row {
                 id: number(Provider::Codex, &profile.id, &record.thread),
                 profile: profile.clone(),
@@ -94,7 +99,7 @@ pub(super) fn rows(
                 thread: record.thread,
                 folder: head.folder,
                 created: head.created,
-                updated: millis(record.stamp.changed),
+                updated,
                 continues: head.continues,
                 open,
             }
@@ -131,10 +136,23 @@ fn head(record: &Record, persons: bool) -> Option<Head> {
             // Nobody asked anything yet.
             return None;
         }
-        if let Ok(row) = serde_json::from_slice(&line)
-            && let Some(words) = codex_request(&row)
-        {
-            break words;
+        if let Ok(row) = serde_json::from_slice::<Value>(&line) {
+            if row["type"] == "event_msg"
+                && let Some(user) = super::pictures::user(
+                    &row["payload"],
+                    &record.thread,
+                    meta["history_mode"] == "paginated",
+                )
+            {
+                break if user.words.trim().is_empty() {
+                    "Image".into()
+                } else {
+                    user.words
+                };
+            }
+            if let Some(words) = codex_request(&row) {
+                break words;
+            }
         }
     };
     Some(Head {

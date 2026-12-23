@@ -57,13 +57,29 @@ pub(crate) fn read_shared(source: &Path) -> Result<SharedImage> {
 
 #[cfg(feature = "reach-setup")]
 fn read_shared_in(folder: &Path, source: &Path) -> Result<SharedImage> {
+    let bytes = read_in(folder, source, "image-")?;
+    let content_type = validated_type(&bytes)?;
+    Ok(SharedImage {
+        content_type,
+        bytes,
+    })
+}
+
+/// A local preview is never an offer to send an attachment to another device.
+pub(crate) fn read_pasted_in(folder: &Path, source: &Path) -> Result<Vec<u8>> {
+    let bytes = read_in(folder, source, "paste-")?;
+    validated_type(&bytes)?;
+    Ok(bytes)
+}
+
+fn read_in(folder: &Path, source: &Path, prefix: &str) -> Result<Vec<u8>> {
     let name = source
         .file_name()
         .and_then(|name| name.to_str())
         .context("Invalid image asset")?;
     ensure!(
         source.parent() == Some(folder)
-            && name.starts_with("image-")
+            && name.starts_with(prefix)
             && name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
@@ -128,14 +144,9 @@ fn read_shared_in(folder: &Path, source: &Path) -> Result<SharedImage> {
     );
     let extension = suffix(&bytes)?;
     ensure!(name.ends_with(extension), "This image format changed");
-    let content_type = validated_type(&bytes)?;
-    Ok(SharedImage {
-        content_type,
-        bytes,
-    })
+    Ok(bytes)
 }
 
-#[cfg(feature = "reach-setup")]
 pub(crate) fn validated_type(bytes: &[u8]) -> Result<&'static str> {
     ensure!(bytes.len() as u64 <= MAX_BYTES, "This picture is too large");
     let extension = suffix(bytes)?;

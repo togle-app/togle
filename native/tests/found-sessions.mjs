@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile, realpath } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { directLine } from './paired-continuation.mjs'
@@ -29,8 +29,8 @@ const shared = home => newest(home).filter(row => row.this_week)
 
 function conversations(client, home) {
   const list = async () => (await client.call('list')).data
-  const row = async key => {
-    const rows = (await list()).filter(row => row.label === made(home, key).title)
+  const row = async (key, snapshot) => {
+    const rows = (snapshot ?? await list()).filter(row => row.label === made(home, key).title)
     assert.equal(rows.length, 1, made(home, key).title + ' is listed once')
     return rows[0]
   }
@@ -87,6 +87,50 @@ export async function checkFound({client, home, until}) {
   console.log('The host found three programs, five accounts and eight conversations by itself.')
 }
 
+// Exercise the same review and copy requests as desktop Settings. The source
+// is a disposable Electron-format checklist alongside the made-up profiles.
+export async function checkPreviousTasks({client, home}) {
+  const config = process.platform === 'darwin'
+    ? path.join(home.env.HOME, 'Library/Application Support') : home.env.APPDATA
+  const previous = path.join(config, 'togle-dev')
+  assert(previous.startsWith(home.root + path.sep))
+  await mkdir(previous, {recursive: true})
+  const file = path.join(previous, 'to-do.md')
+  const original = [
+    '# To do',
+    '- [ ] Fence <!-- togle:task=codex:' + made(home, 'codex').thread + ' --> <!-- togle:id=0123456789abcdef0123456789abcdef -->',
+    '- [x] Garden <!-- togle:task=claude:' + made(home, 'garden').thread + ' -->',
+    '- [ ] Review <!-- togle:task=codex-p-1234567890abcdefabcd:' + made(home, 'codex').thread + ' -->',
+    ''
+  ].join('\r\n')
+  await writeFile(file, original, {flag: 'wx'})
+  const check = async review => {
+    const answer = await client.call('previous_tasks', {review})
+    assert.equal(answer.result, 'previous_tasks', JSON.stringify(answer))
+    return answer.data
+  }
+  const preview = await check()
+  assert.deepEqual([preview.new, preview.existing, preview.linked, preview.missing, preview.applied], [3, 0, 2, 1, false])
+  assert.equal((await client.call('tasks')).data.length, 0)
+  await writeFile(file, original.replace('Fence', 'A revised task'))
+  assert.equal((await client.call('previous_tasks', {review: preview.review})).result, 'error')
+  assert.equal((await client.call('tasks')).data.length, 0)
+  await writeFile(file, original)
+  const copy = await check((await check()).review)
+  assert.equal(copy.applied, true)
+  assert.equal(await readFile(file, 'utf8'), original)
+  const tasks = (await client.call('tasks')).data
+  const {row} = conversations(client, home)
+  for (const [key, title, done] of [['codex', 'Fence', false], ['garden', 'Garden', true]]) {
+    const task = tasks.find(task => task.title === title)
+    assert.equal(task.done, done)
+    assert.deepEqual(task.sessions, [(await row(key)).id])
+  }
+  assert.equal(tasks.find(task => task.title === 'Review').sessions?.length ?? 0, 0)
+  assert.equal((await check()).new, 0)
+  console.log('Desktop task migration copied three tasks once, preserved completed work and matched only the original provider and account.')
+}
+
 // The manager of the group reads another computer of the same person, and
 // continues a conversation there.
 export async function checkFoundOnComputer({owner, peer, peerId, hostId, home, until, stopFixture}) {
@@ -104,6 +148,24 @@ export async function checkFoundOnComputer({owner, peer, peerId, hostId, home, u
   await grant(peer, hostId)
   const rows = await read()
   assert.deepEqual(rows.map(row => [row.title, row.profile_label, row.state, row.elsewhere === true]), shared(home))
+  const older = made(home, 'old')
+  assert(!rows.some(row => row.title === older.title))
+  const history = async page => {
+    const query = await owner.call('start_device_history', {device: peerId, window: {page}})
+    assert.equal(query.result, 'device_read_ticket', JSON.stringify(query))
+    const list = await result(query.data)
+    assert.equal(list.result, 'paired_sessions', JSON.stringify(list))
+    return list.data
+  }
+  const first = await history(0)
+  assert.deepEqual(first.history, {page: 0, more: true})
+  const page = await history(1)
+  assert.deepEqual(page.history, {page: 1, more: false})
+  const old = page.sessions.find(row => row.title === older.title)
+  assert(old, 'the requested older conversation is in its own device list')
+  assert.deepEqual((await read(old.key)).messages.map(row => row.text), older.texts)
+  assert(!(await read()).some(row => row.title === older.title), 'the recent list stays recent')
+  console.log('The managing computer opened a conversation older than one week on demand and returned to the recent list.')
   const task = key => rows.find(row => row.title === made(home, key).title).key
   for (const key of ['editor', 'gone']) assert(!(await read(task(key))).continuation, key)
   const saved = await read(task('hermes'))
@@ -134,7 +196,11 @@ export async function checkFoundOnPhone({client, phone, guest, device, home, unt
     await phone.wantTasks(guest, {})
     const {tasks} = await until(() => line.tasks()?.tasks && line.tasks(), 'the conversations on the paired phone')
     assert.deepEqual(tasks.map(row => [row.title, row.nativeProfileLabel, row.state, row.nativeElsewhere === true]), shared(home))
-    const keys = Object.fromEntries(await Promise.all(home.sessions.map(async ({key}) => [key, (await row(key)).id])))
+    // A local IPC connection has one in-flight request. Resolve every title
+    // against the same response so a refresh cannot change the mapping.
+    const snapshot = await list()
+    const keys = {}
+    for (const {key} of home.sessions) keys[key] = (await row(key, snapshot)).id
     const read = async (key, query = {}) => (await line.request({kind: 'phone-read', query: {kind: 'session',
       task: String(keys[key]), view: 'chat', native_history: true, native_drafts: true, native_continue: true, ...query}})).report
     const said = report => report.activity.map(row => row.text)
@@ -219,6 +285,11 @@ export async function checkFoundOnAndroid({app, client, device, host, home, unti
   capture('android-found-list.png')
   await search('winter')
   await until(() => seeLabel('No matching sessions'), 'an answer for an older conversation', 15)
+  await tapLabel('Show older sessions')
+  await until(() => listed().join() === 'old', 'the requested older session in this device', 25)
+  capture('android-older-session.png')
+  await tapLabel('Recent only')
+  await until(() => seeLabel('No matching sessions'), 'only the recent conversations again', 15)
   await tapLabel('Clear search')
   await show('studio', 'rye')
   await until(() => seeLabel('Saved conversation') && seeSummary(made(home, 'studio').texts.at(-1)), 'a saved conversation', 25)

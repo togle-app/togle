@@ -20,7 +20,6 @@ use egui::{
     Align, Color32, FontId, Frame, Id, Layout, Margin, Mesh, Rangef, Rect, Sense, Shape,
     TextFormat, Ui, UiBuilder, pos2, text::LayoutJob, vec2,
 };
-use togle_session::quote::split_quote;
 
 #[derive(Clone, Copy)]
 pub struct YouCard<'a> {
@@ -127,7 +126,8 @@ impl YouCard<'_> {
     /// Returns whether the words need more than four lines.
     fn words(&self, ui: &mut Ui, colors: &Palette, whole: bool) -> bool {
         let prose = self.page.map_or(Prose::Chat, TaskPage::prose);
-        let short = prose.line() * 4.;
+        let prompt = super::Prompt::new(ui, self.text, self.pictures);
+        let short = prose.line() * 4. * prompt.parts().take(3).count() as f32;
         let place = ui.available_rect_before_wrap();
         let builder = UiBuilder::new().max_rect(place).id_salt("words");
         let mut words = ui.new_child(builder);
@@ -135,14 +135,15 @@ impl YouCard<'_> {
             let shown = Rect::from_min_size(place.min, vec2(place.width(), short));
             words.shrink_clip_rect(shown.expand2(vec2(3., 0.)));
         }
-        let text = match split_quote(self.text) {
-            Some((quote, reply)) => {
-                quoted(&mut words, colors, quote, whole);
-                reply
+        for (index, (quote, text)) in prompt.parts().enumerate() {
+            if index > 0 {
+                words.add_space(8.);
             }
-            None => self.text,
-        };
-        markdown::message(&mut words, prose, text);
+            if let Some(quote) = quote {
+                quoted(&mut words, colors, quote, whole);
+            }
+            markdown::message(&mut words, prose, text);
+        }
         let size = words.min_rect().size();
         let long = size.y > short + 2.;
         let shown = if whole { size.y } else { size.y.min(short) };

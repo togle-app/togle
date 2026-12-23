@@ -1,16 +1,26 @@
 //! The desktop panel: the header, then the conversation. Waiting agents,
 //! the last notice and the composer stay below it.
-use super::{Client, Density, Destination, Geni, assistant, screen_name, theme};
+use super::{Client, Density, Destination, Geni, assistant, screen_name};
 use crate::devices::PairedSessions;
 use assistant::{AvailableCommands, Header, Menu, Notice, Shortcut};
-use eframe::egui::{
-    Area, Context, Frame, Id, Key, Margin, Modifiers, Order, SidePanel, Stroke, TopBottomPanel, Ui,
-    pos2,
-};
+use eframe::egui::{Context, Frame, Id, Key, Margin, Modifiers, TopBottomPanel, Ui};
 use togle_native_terminal::ui::{MessageAction, MessageComposer, SessionNames};
 use togle_session::{Action, AttentionId, GeniConnection, GeniScreen, Reply};
 
-const WIDTH: f32 = 388.;
+fn desktop_name(paired: &str) -> &str {
+    #[cfg(windows)]
+    if matches!(paired, "this computer" | "Togle Dev Desktop") {
+        static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        if let Some(name) = NAME.get_or_init(|| {
+            std::env::var("COMPUTERNAME")
+                .ok()
+                .filter(|name| !name.trim().is_empty() && !name.chars().any(char::is_control))
+        }) {
+            return name;
+        }
+    }
+    paired
+}
 
 /// What the window knows about the agents and computers around Geni.
 pub struct Surroundings<'a> {
@@ -27,41 +37,12 @@ impl Geni {
         client: &mut Client,
         around: &Surroundings<'_>,
     ) -> Option<Destination> {
-        let colors = theme::palette(&ctx.style().visuals);
-        let line = Stroke::new(1_f32, colors.line);
-        let frame = Frame::NONE.fill(colors.surface);
-        if Self::overlays_content(ctx) {
-            let content = ctx.content_rect();
-            let available = ctx.available_rect();
-            let width = if content.width() <= 520. {
-                content.width()
-            } else {
-                WIDTH
-            };
-            return Area::new(Id::new("native-geni-overlay"))
-                .order(Order::Foreground)
-                .fixed_pos(pos2(content.right() - width, available.top()))
-                .show(ctx, |ui| {
-                    let output = frame.show(ui, |ui| {
-                        ui.set_width(width);
-                        ui.set_height(available.height().max(1.));
-                        self.contents(ui, client, around)
-                    });
-                    let place = output.response.rect;
-                    ui.painter().vline(place.left(), place.y_range(), line);
-                    output.inner
-                })
-                .inner;
-        }
-        let panel = SidePanel::right("native-geni")
-            .exact_width(WIDTH)
-            .show_separator_line(false)
-            .frame(frame)
-            .show(ctx, |ui| self.contents(ui, client, around));
-        let place = panel.response.rect;
-        ctx.layer_painter(panel.response.layer_id)
-            .vline(place.left(), place.y_range(), line);
-        panel.inner
+        let mut dock = std::mem::take(&mut self.dock);
+        let opened = dock.show(ctx, Self::overlays_content(ctx), |ui| {
+            self.contents(ui, client, around)
+        });
+        self.dock = dock;
+        opened
     }
 
     fn contents(
@@ -70,15 +51,18 @@ impl Geni {
         client: &mut Client,
         around: &Surroundings<'_>,
     ) -> Option<Destination> {
+        let model = self
+            .connection
+            .as_ref()
+            .filter(|_| self.connected())
+            .and_then(GeniConnection::display_model);
+        #[cfg(windows)]
+        let model = self.earlier.heading(model);
         let header = Header {
             mark: self.mark(),
             name: self.assistant.name(),
-            host: around.paired.computer(),
-            model: self
-                .connection
-                .as_ref()
-                .filter(|_| self.connected())
-                .and_then(GeniConnection::display_model),
+            host: desktop_name(around.paired.computer()),
+            model,
         };
         let spacing = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.;
@@ -99,11 +83,17 @@ impl Geni {
             });
             return None;
         }
+        #[cfg(windows)]
+        if let Some(pick) = self.earlier.show(ui, self.pending.is_none()) {
+            return pick;
+        }
         self.chat(ui, client, around)
     }
 
     pub(super) fn close(&mut self) {
         self.open = false;
+        #[cfg(windows)]
+        self.earlier.close();
         self.shortcuts = false;
         self.messages.suspend();
         self.suppress_navigation();
@@ -119,7 +109,7 @@ impl Geni {
         let mut opened = self.compose(ui, client, around);
         self.notice_line(ui, editor.with("notice"));
         let review = self.waiting_agents(ui, client, around, editor.with("waiting"));
-        opened = opened.or(review.map(Destination::Review));
+        opened = opened.or(review);
         if let Some(id) = Frame::NONE
             .inner_margin(Margin::symmetric(18, 0))
             .show(ui, |ui| {
@@ -144,6 +134,7 @@ impl Geni {
                 self.offered_screen = None;
                 Some(screen.into())
             }
+            Some(Picked::Work(pick)) => self.pick_work(client, pick),
             None => opened,
         }
     }
@@ -266,6 +257,11 @@ impl Geni {
     }
 
     fn notice_line(&mut self, ui: &mut Ui, id: Id) {
+        if let Some(text) = &self.completed
+            && assistant::flash(ui, Density::Desktop, id.with("completed"), text, false)
+        {
+            self.completed = None;
+        }
         let Some(text) = self.prompt_error.as_ref().or(self.error.as_ref()) else {
             return;
         };
@@ -281,26 +277,10 @@ impl Geni {
         client: &mut Client,
         around: &Surroundings<'_>,
         id: Id,
-    ) -> Option<AttentionId> {
-        let host = around.paired.computer();
-        let rows: Vec<_> = self
-            .attention
-            .iter()
-            .map(|alert| {
-                let agent = alert.provider.map_or("An agent", |program| program.label());
-                let session = alert.id.session.to_string();
-                let title = around.names.display(&session, &alert.label);
-                let notice = Notice::waiting(agent, format!("{title} · {host}"), alert.question);
-                (alert.id, notice)
-            })
-            .collect();
+    ) -> Option<Destination> {
+        let rows = self.alerts(around.names, around.paired.computer());
         let (chosen, seen) = assistant::notice_list(ui, Density::Desktop, id, true, &rows);
-        let read: Vec<_> = self
-            .attention
-            .iter()
-            .filter(|alert| alert.unread && seen.contains(&alert.id))
-            .map(|alert| alert.id)
-            .collect();
+        let read = self.read_alerts(seen);
         if !read.is_empty()
             && matches!(
                 client.call(Action::ReadAttention { ids: read.clone() }),
@@ -311,7 +291,10 @@ impl Geni {
                 alert.unread &= !read.contains(&alert.id);
             }
         }
-        chosen
+        match chosen? {
+            Alert::Agent(id) => Some(Destination::Review(id)),
+            Alert::Work(id) => self.open_insight(client, &id),
+        }
     }
 
     fn conversation(&mut self, ui: &mut Ui, host: &str) -> Option<Picked> {
@@ -335,7 +318,13 @@ impl Geni {
             } else if self.messages.is_empty() && self.pending.is_none() {
                 assistant::greeting(ui, Density::Desktop, self.attention.len(), None);
             }
-            self.messages.show(ui, Density::Desktop, name, asked);
+            let ready = connected && quiet && self.work.available() && !self.work.writing();
+            if let Some(pick) =
+                self.messages
+                    .show_with_offers(ui, Density::Desktop, name, asked, host, ready)
+            {
+                picked = Some(Picked::Work(pick));
+            }
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.;
                 let reply = self
@@ -353,11 +342,16 @@ impl Geni {
                         picked = Some(Picked::Screen(screen));
                     }
                 }
+                if self.pending.is_none()
+                    && let Some(pick) = self.work.links(ui, Density::Desktop, !self.work.writing())
+                {
+                    picked = Some(Picked::Work(pick));
+                }
             });
             if let Some(pending) = &self.pending {
                 let text = assistant::display_input(&pending.message);
                 asked.push((assistant::question(ui, Density::Desktop, text), text));
-                assistant::working(ui, Density::Desktop);
+                assistant::work::answering(ui, Density::Desktop, pending.progress.as_ref());
             }
             picked
         });
@@ -369,7 +363,11 @@ impl Geni {
     }
 }
 
+mod alerts;
+use alerts::Alert;
+
 enum Picked {
+    Work(assistant::work::Pick),
     /// An answer to the schedule review.
     Reply(String),
     Screen(GeniScreen),

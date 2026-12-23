@@ -12,17 +12,20 @@ pub enum OpenPage {
     Checks,
     /// The goal, its sessions and their updates.
     Goals,
+    /// Decisions, activity and reviews, shared by both native clients.
+    Work,
     /// Connects a service or a server.
     Setup,
 }
 
 impl OpenPage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Settings,
         Self::Skills,
         Self::Models,
         Self::Checks,
         Self::Goals,
+        Self::Work,
         Self::Setup,
     ];
 

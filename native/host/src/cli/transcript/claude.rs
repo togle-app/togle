@@ -1,7 +1,7 @@
 //! What a Claude Code record says. Claude Code adds reminders, notices and
 //! tags of its own to a person's words, and it records what waits in its own
 //! queue. The rules follow the original's claude-sessions.ts.
-use super::{ResumeRecord, merge::Message, turn::Phase, work};
+use super::{ResumeRecord, activity, merge::Message, turn::Phase};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::path::Path;
@@ -28,6 +28,12 @@ pub(super) fn record(row: &Value, source: &ResumeRecord) -> Result<Option<Messag
     }
     let queue = row["sessionId"] == source.thread.as_str();
     match row["type"].as_str() {
+        Some("call-started") if queue && row["isMeta"] != true => {
+            if !row["cwd"].is_null() {
+                owned(row, source)?;
+            }
+            Ok(activity::claude_start(row))
+        }
         Some("queue-operation") if queue => Ok(waits(row)),
         Some("attachment") if queue => Ok(taken(&row["attachment"])),
         Some("user") => {
@@ -117,7 +123,7 @@ fn answered(message: &Value) -> Option<Message> {
     Message::new(false, text, 0)
         .map(|message| message.phase(phase))
         .or_else(|| (phase != Phase::Pending).then(|| Message::marker(phase)))
-        .map(|message| message.with_steps(work::claude(content)))
+        .map(|message| activity::claude(message, content))
 }
 
 /// Words that someone typed while Claude Code worked, or took back into the

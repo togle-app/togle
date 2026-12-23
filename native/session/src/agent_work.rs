@@ -14,6 +14,7 @@ pub enum StepKind {
     Search,
     Web,
     Helper,
+    Plan,
     Thought,
     Tool,
 }
@@ -28,6 +29,52 @@ pub enum StepState {
     Failed,
     Refused,
     Stopped,
+}
+
+/// The only information a tool can contribute to the live line. The host
+/// uses the same plain text for new and older clients, with no command,
+/// filename, argument, output, provider term or private note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveStep {
+    pub kind: StepKind,
+    pub state: StepState,
+}
+
+impl LiveStep {
+    pub fn label(self) -> &'static str {
+        if self.state != StepState::Running {
+            return "Checking the results";
+        }
+        match self.kind {
+            StepKind::Command => "Running a command",
+            StepKind::Code => "Running code",
+            StepKind::Change => "Editing files",
+            StepKind::Read => "Reading files",
+            StepKind::Search => "Searching the project",
+            StepKind::Web => "Searching the web",
+            StepKind::Helper => "Working with another agent",
+            StepKind::Plan => "Updating the plan",
+            StepKind::Tool => "Using a tool",
+            StepKind::Thought => "Working",
+        }
+    }
+}
+
+/// One typing indicator for desktop and phone. A slow working flag should
+/// not revive a generic indicator under a finished answer.
+pub fn progress(working: bool, words: Option<&str>, answered: bool) -> Option<&str> {
+    let words = words.filter(|words| !words.trim().is_empty());
+    (working && (words.is_some() || !answered)).then(|| words.unwrap_or("Working"))
+}
+
+/// Older hosts may supply only a state or a line. Both readers should
+/// discard that line as soon as the agent stops or asks for an answer.
+pub fn reported_working(working: Option<bool>, state: Option<&str>, words: Option<&str>) -> bool {
+    working.unwrap_or_else(|| match state {
+        Some("working") => true,
+        None | Some("") => words.is_some_and(|s| !s.trim().is_empty()),
+        _ => false,
+    })
 }
 
 /// One thing that an agent did.
@@ -163,9 +210,7 @@ fn capital(word: &str) -> String {
 /// "gpt-6.2-sol" is "GPT 6.2 Sol". Any other name stays as it is.
 fn model_words(id: &str) -> String {
     let raw = id.trim();
-    let bracket = raw
-        .strip_suffix(']')
-        .and_then(|rest| rest.rsplit_once('['));
+    let bracket = raw.strip_suffix(']').and_then(|rest| rest.rsplit_once('['));
     let (base, window) = bracket.unwrap_or((raw, ""));
     let size = window.strip_suffix(['k', 'K', 'm', 'M']).unwrap_or("");
     let window = if !size.is_empty() && size.bytes().all(|digit| digit.is_ascii_digit()) {
@@ -255,6 +300,26 @@ pub struct ChatFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_and_phone_clear_the_status_when_an_answer_arrives() {
+        let read = LiveStep {
+            kind: StepKind::Read,
+            state: StepState::Running,
+        };
+        assert_eq!(progress(true, None, false), Some("Working"));
+        assert_eq!(
+            progress(true, Some(read.label()), false),
+            Some("Reading files")
+        );
+        assert_eq!(
+            progress(true, Some("I checked the layout."), true),
+            Some("I checked the layout.")
+        );
+        assert_eq!(progress(true, Some("  "), true), None);
+        assert_eq!(progress(false, Some(read.label()), false), None);
+        assert_eq!(progress(true, None, true), None);
+    }
 
     #[test]
     fn a_model_reads_as_a_person_says_it() {

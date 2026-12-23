@@ -50,13 +50,28 @@ impl Form {
         self.review.place
     }
 
+    /// A reply can change this window only to the theme shown in the review.
+    pub fn approved(&self, setting: &super::Setting) -> bool {
+        self.applying
+            && setting.field == "theme"
+            && matches!(setting.value.as_str(), "light" | "dark" | "system")
+            && matches!(self.review.facts.as_slice(), [fact]
+                if fact.label == "Theme" && fact.value.eq_ignore_ascii_case(&setting.value))
+    }
+
     /// Someone changed it and would lose that.
     pub fn dirty(&self) -> bool {
         let words = self.review.words.as_ref();
         !self.gone
             && (words.is_some_and(|words| words.value.trim() != self.words.trim())
                 || self.skip.contains(&true)
-                || self.picks != self.review.picks.iter().map(|p| p.picked).collect::<Vec<_>>())
+                || self.picks
+                    != self
+                        .review
+                        .picks
+                        .iter()
+                        .map(|p| p.picked)
+                        .collect::<Vec<_>>())
     }
 
     /// The ticket of a review that nobody can open again.
@@ -64,10 +79,13 @@ impl Form {
         (self.own && !self.gone).then(|| self.review.ticket.clone())
     }
 
-    pub fn apply(&mut self) -> String {
+    pub fn apply(&mut self, decision: &Decision) -> Option<String> {
+        if !self.ready() || *decision != self.decision() {
+            return None;
+        }
         self.applying = true;
         self.problem = None;
-        self.review.ticket.clone()
+        Some(self.review.ticket.clone())
     }
 
     pub fn refuse(&mut self, problem: String, kept: bool) {
@@ -85,7 +103,18 @@ impl Form {
             let text = self.words.trim();
             !text.is_empty() && text.chars().count() <= words.limit
         });
-        words && !self.applying && !self.gone && (!self.review.choose || self.chosen() > 0)
+        words
+            && !self.applying
+            && !self.gone
+            && (!self.review.choose || self.chosen() > 0)
+            && super::valid_ticket(&self.review.ticket)
+            && !self.review.confirm.trim().is_empty()
+            && self
+                .review
+                .picks
+                .iter()
+                .zip(&self.picks)
+                .all(|(pick, index)| *index < pick.options.len())
     }
 
     fn decision(&self) -> Decision {
@@ -128,6 +157,7 @@ impl Form {
             }
         }
         let editable = !self.applying && !self.gone;
+        let command = self.command();
         let card = Card::Plain.show(ui, density, |ui| {
             let compared = self.review.keep.is_some();
             if compared {
@@ -148,7 +178,7 @@ impl Form {
                 line(ui, density, fact);
             }
             if let Some(quote) = &self.review.quote {
-                exact(ui, density, quote, self.command());
+                exact(ui, density, quote, command);
             }
             if let Some(caution) = &self.review.caution {
                 warn(ui, density, caution);
@@ -182,7 +212,10 @@ impl Form {
             let computer = self.review.computer(&self.picks);
             Words::Note.show(ui, density, format!("Waiting for {computer}…"));
         }
-        press.or_else(|| self.buttons(ui, density))
+        press.or_else(|| {
+            ui.push_id(&self.review.ticket, |ui| self.buttons(ui, density))
+                .inner
+        })
     }
 
     /// Exact words of a command need their spaces.
@@ -210,8 +243,8 @@ impl Form {
         let (mut back, mut apply) = (false, false);
         match density {
             Density::Desktop => actions(ui, density, |ui| {
-                back = button(ui, density, cancel, ButtonStyle::Secondary, !self.applying)
-                    .clicked();
+                back =
+                    button(ui, density, cancel, ButtonStyle::Secondary, !self.applying).clicked();
                 apply = button(ui, density, &confirm, style, self.ready()).clicked();
             }),
             Density::Touch => {

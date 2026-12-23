@@ -1,5 +1,6 @@
 mod attach;
 mod dev_server;
+mod previous_geni;
 use anyhow::{Context, Result};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -11,6 +12,14 @@ fn main() -> Result<()> {
     let endpoint = args.next().map(PathBuf::from).context(
         "Usage: togle-native-host <endpoint> <serve|list|start|shell|read|screen|attach|input|finish|stop|codex-start|codex-login|chat|update-work|shutdown>",
     )?;
+    #[cfg(windows)]
+    if endpoint.as_os_str() == "--dev-geni-archive" {
+        anyhow::ensure!(
+            args.next().is_none(),
+            "The archive takes only private input."
+        );
+        return togle_native_host::archive_from_stdin();
+    }
     let action = args.next().context("Missing action")?;
     if action == "serve" {
         return Ok(serve(&endpoint)?);
@@ -175,6 +184,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut client = Client::connect(&endpoint)?;
+    if action == "dev-geni-history" {
+        anyhow::ensure!(args.next().is_none(), "Use the private Dev history request");
+        return previous_geni::handle(&mut client);
+    }
     if action == "dev-vps-setup" {
         anyhow::ensure!(
             args.next().is_none(),

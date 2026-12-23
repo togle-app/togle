@@ -15,24 +15,33 @@ fn may_continue(peer: &Peer<'_>, provider: Provider) -> bool {
     eligible(
         peer.pass.role,
         peer.pass.keys.device == peer.book.owner().device,
-        std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some(),
         provider,
     )
 }
 
-fn eligible(role: DeviceKind, manager: bool, server: bool, provider: Provider) -> bool {
+// A verified CLI journal has the same launch checks on desktops and servers.
+// Imported records and old archives without a verified binding are excluded
+// by ReviewedCli. A new provider must opt in after its resume path is checked.
+fn eligible(role: DeviceKind, manager: bool, provider: Provider) -> bool {
     let controller = role == DeviceKind::Phone || (role == DeviceKind::Computer && manager);
     controller
-        && match provider {
-            Provider::Claude => true,
-            Provider::Codex => server,
-            Provider::Hermes => false,
-        }
+        && matches!(
+            provider,
+            Provider::Claude | Provider::Codex | Provider::Hermes
+        )
 }
 
 /// Only the computer that manages a server can end a program over there.
 fn may_take_over(peer: &Peer<'_>) -> bool {
-    peer.pass.role == DeviceKind::Computer && may_continue(peer, Provider::Codex)
+    takeover_eligible(
+        peer.pass.role,
+        peer.pass.keys.device == peer.book.owner().device,
+        std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some(),
+    )
+}
+
+fn takeover_eligible(role: DeviceKind, manager: bool, server: bool) -> bool {
+    role == DeviceKind::Computer && manager && server
 }
 
 /// The program that ends for an offer.
@@ -254,22 +263,23 @@ impl Control {
 mod tests {
     use super::*;
     #[test]
-    fn only_supported_saved_handoffs_are_eligible() {
+    fn phones_and_managers_can_continue_each_verified_cli() {
+        for provider in [Provider::Codex, Provider::Claude, Provider::Hermes] {
+            assert!(eligible(DeviceKind::Phone, false, provider));
+            assert!(eligible(DeviceKind::Computer, true, provider));
+            assert!(!eligible(DeviceKind::Computer, false, provider));
+            assert!(!eligible(DeviceKind::Server, true, provider));
+        }
+    }
+
+    #[test]
+    fn continuation_never_grants_takeover_of_a_running_desktop_session() {
+        assert!(takeover_eligible(DeviceKind::Computer, true, true));
+        assert!(!takeover_eligible(DeviceKind::Computer, true, false));
         for server in [false, true] {
-            for provider in [Provider::Codex, Provider::Claude, Provider::Hermes] {
-                let allowed =
-                    provider == Provider::Claude || (server && provider == Provider::Codex);
-                assert_eq!(
-                    eligible(DeviceKind::Phone, false, server, provider),
-                    allowed
-                );
-                assert_eq!(
-                    eligible(DeviceKind::Computer, true, server, provider),
-                    allowed
-                );
-                assert!(!eligible(DeviceKind::Computer, false, server, provider));
-                assert!(!eligible(DeviceKind::Server, true, server, provider));
-            }
+            assert!(!takeover_eligible(DeviceKind::Computer, false, server));
+            assert!(!takeover_eligible(DeviceKind::Phone, true, server));
+            assert!(!takeover_eligible(DeviceKind::Server, true, server));
         }
     }
 }

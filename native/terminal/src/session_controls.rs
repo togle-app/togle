@@ -90,8 +90,11 @@ impl Workspace {
                 .is_some_and(|live| live.client.supports_hand_back() && live.host_screen)
             && self.master.agent_item()
             && self.master.cli.is_some();
+        #[cfg(windows)]
+        let can_return = can_return || self.codex.as_ref().is_some_and(|chat| chat.console.ready());
         self.open_task = None;
         self.archive_session = None;
+        self.heading.model = self.codex.as_ref().and_then(|chat| chat.model());
         let master = &self.master;
         let permission = self
             .codex
@@ -122,6 +125,14 @@ impl Workspace {
                 });
             }
             Some(Intent::HandBack) => {
+                #[cfg(windows)]
+                if let Some(chat) = &mut self.codex
+                    && chat.console.ready()
+                {
+                    chat.console.released = true;
+                    ui.ctx().request_repaint();
+                    return;
+                }
                 let Some(live) = live else { return };
                 match live.hand_back(&self.endpoint, self.master.pid) {
                     Ok(line) => {

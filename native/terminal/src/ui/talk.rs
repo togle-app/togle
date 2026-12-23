@@ -226,14 +226,14 @@ impl<'a> Talk<'a> {
         let mut action = None;
         if answered {
             self.space(ui, false);
-            action = AgentAnswer {
+            let answer = AgentAnswer {
                 text: said.text,
                 at: said.meta.at,
                 can_quote: self.can_quote,
                 page: self.page,
                 activity: hides.then_some(open),
-            }
-            .show(ui);
+            };
+            action = self.rail.answer(ui, answer);
         }
         if said.pictures {
             self.part(ui, more);

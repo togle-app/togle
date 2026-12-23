@@ -17,12 +17,15 @@ use togle_session::{
 };
 
 mod answer;
+mod links;
+mod location;
 mod pages;
 mod review;
 #[cfg(test)]
 mod tests;
 pub(super) use answer::Below;
 pub use answer::{Pick, answering};
+pub use links::destination;
 use review::Form;
 
 /// An open page is read again after this long.
@@ -39,8 +42,6 @@ pub enum Go {
     /// The agent itself, on the computer that runs it.
     Session(GoalTarget),
     Show(Show),
-    /// The window changes its own setting.
-    Set(Setting),
 }
 
 enum Page {
@@ -98,10 +99,13 @@ pub struct Work {
     loading: Option<(u64, Request)>,
     /// Another computer carries the request out. It is asked with this ticket.
     checking: Option<String>,
+    in_flight_check: Option<String>,
     asked: Option<Instant>,
     told: Option<String>,
     settled: Vec<String>,
     set: Option<Setting>,
+    opening: Option<location::Opening>,
+    location: Option<super::SessionLocation>,
 }
 
 /// What the pages read. All of it comes from the host.
@@ -154,6 +158,9 @@ impl Work {
 
     /// Asks the host to prepare a review.
     pub fn wish(&mut self, wish: Wish) {
+        if !self.available || self.writing() {
+            return;
+        }
         self.start(Page::Wish(wish.clone()));
         self.queued
             .push_back((self.opened, Request::Prepare { wish }));
@@ -184,13 +191,18 @@ impl Work {
     }
 
     fn start(&mut self, page: Page) {
+        if !self.available || self.writing() {
+            return;
+        }
         self.close();
         self.push(page);
     }
 
     fn push(&mut self, page: Page) -> u64 {
+        self.cancel_opening();
         if self.pages.len() >= PAGES {
-            self.pages.remove(0);
+            let expired = self.pages.remove(0);
+            self.leave(expired);
         }
         self.opened += 1;
         self.pages.push(Open {
@@ -224,20 +236,43 @@ impl Work {
         if self.writing() {
             return;
         }
-        if let Some(open) = self.pages.pop()
-            && let Page::Review(form) = open.page
-            && let Some(ticket) = form.leftover()
-        {
-            self.queued.push_back((0, Request::Discard { ticket }));
+        self.cancel_opening();
+        if let Some(open) = self.pages.pop() {
+            self.leave(open);
         }
         if let Some(open) = self.pages.last_mut() {
             open.read = None;
         }
     }
 
+    fn leave(&mut self, open: Open) {
+        // Work prepared for a page that was closed before the request
+        // left the client must not start on a later visit.
+        self.queued.retain(|(id, _)| *id != open.id);
+        if let Page::Review(form) = open.page
+            && let Some(ticket) = form.leftover()
+        {
+            self.queued.push_back((0, Request::Discard { ticket }));
+        }
+    }
+
     pub fn close(&mut self) {
         while self.shown() && !self.writing() {
             self.back();
+        }
+    }
+
+    /// A confirmation can be queued behind a read. Leaving the page must
+    /// cancel that tap, while a change already sent still needs its receipt.
+    pub fn leave_foreground(&mut self) {
+        self.cancel_opening();
+        if let Some(index) = self
+            .queued
+            .iter()
+            .position(|(_, request)| matches!(request, Request::Apply { .. }))
+            && let Some((page, _)) = self.queued.remove(index)
+        {
+            self.refuse(page, "Change not sent. Review it again.".into(), true);
         }
     }
 
@@ -295,13 +330,36 @@ impl Work {
                 return None;
             }
             let ticket = self.checking.take()?;
+            self.in_flight_check = Some(ticket.clone());
             self.asked = Some(Instant::now());
             return Some(Request::Check { ticket });
         }
         let (page, request) = self.queued.pop_front().or_else(|| self.due(age))?;
         self.asked = Some(Instant::now());
+        self.in_flight_check = None;
         self.loading = Some((page, request.clone()));
         Some(request)
+    }
+
+    /// Continue polling a submitted write, but don't start any new reads
+    /// or apply an old tap when a page is hidden.
+    pub fn pending(&self) -> bool {
+        self.loading.is_some() || !self.queued.is_empty()
+    }
+
+    pub fn ready_to_send(&self) -> bool {
+        self.loading.is_none() && !self.queued.is_empty()
+    }
+
+    /// A paired reply is useful only to the request that sent it.
+    pub fn expects(&self, request: &Request) -> bool {
+        self.loading.as_ref().is_some_and(|(_, active)| {
+            self.checking.is_none()
+                && match request {
+                    Request::Check { ticket } => self.in_flight_check.as_ref() == Some(ticket),
+                    _ => self.in_flight_check.is_none() && request == active,
+                }
+        })
     }
 
     /// Something that was read too long ago.
@@ -309,6 +367,7 @@ impl Work {
         if let Some(open) = self.pages.last() {
             let wait = if self.partial { SOON } else { PAGE };
             match &open.page {
+                Page::Review(_) | Page::Wish(_) => return None,
                 Page::Sessions { .. } if old(self.sessions_at, wait) => {
                     return Some((open.id, Request::Sessions));
                 }
@@ -329,6 +388,11 @@ impl Work {
             return;
         };
         if let Response::Checking { ticket } = response {
+            if !valid_ticket(&ticket) {
+                self.loading = Some((page, request));
+                self.failed(UNKNOWN.into());
+                return;
+            }
             self.checking = Some(ticket);
             self.loading = Some((page, request));
             return;
@@ -337,13 +401,13 @@ impl Work {
         let now = Some(Instant::now());
         match (request, response) {
             (Request::Read { .. } | Request::Discard { .. }, _) => {}
-            (_, Response::Overview { overview }) => {
+            (Request::Overview | Request::Dismiss { .. }, Response::Overview { overview }) => {
                 self.overview = Some(overview);
                 self.overview_at = now;
                 self.problem = None;
             }
             (
-                _,
+                Request::Sessions,
                 Response::Sessions {
                     rows,
                     checking,
@@ -358,7 +422,9 @@ impl Work {
                     open.problem = None;
                 }
             }
-            (_, Response::Session { detail }) => {
+            (Request::Session { target }, Response::Session { detail })
+                if target.same(&detail.session.target) =>
+            {
                 if let Some(open) = self.page(page) {
                     open.read = now;
                     open.problem = None;
@@ -378,19 +444,29 @@ impl Work {
             }
             (Request::Apply { ticket, .. }, Response::Done { text, setting, .. }) => {
                 self.settled.push(ticket);
+                if let Some(setting) = &setting
+                    && !self.page(page).is_some_and(
+                        |open| matches!(&open.page, Page::Review(form) if form.approved(setting)),
+                    )
+                {
+                    self.refuse(page, UNKNOWN.into(), false);
+                    return;
+                }
                 self.told = Some(text).filter(|text| !text.is_empty());
                 self.set = setting;
                 self.overview_at = None;
+                self.sessions_at = None;
                 self.pages.clear();
             }
-            (Request::Apply { .. }, Response::Changed { text, kept }) => {
+            (Request::Apply { ticket, .. }, Response::Changed { text, kept }) => {
+                if !kept {
+                    self.settled.push(ticket);
+                }
                 self.refuse(page, text, kept);
             }
-            (_, Response::Changed { text, .. }) => {
-                if let Some(open) = self.page(page) {
-                    open.read = now;
-                    open.problem = Some(text);
-                }
+            (request, Response::Changed { text, .. }) => {
+                self.loading = Some((page, request));
+                self.failed(text);
             }
             (request, _) => {
                 self.loading = Some((page, request));
@@ -407,36 +483,54 @@ impl Work {
         self.checking = None;
         let now = Some(Instant::now());
         match request {
-            Request::Apply { .. } => return self.refuse(page, problem, false),
+            Request::Apply { ticket, .. } => {
+                self.settled.push(ticket);
+                return self.refuse(page, problem, false);
+            }
             Request::Read { .. } | Request::Discard { .. } => return,
             Request::Overview | Request::Dismiss { .. } => {
+                self.overview = None;
                 self.overview_at = now;
                 self.problem = Some(problem.clone());
             }
-            Request::Sessions => self.sessions_at = now,
+            Request::Sessions => {
+                self.sessions = None;
+                self.missing.clear();
+                self.partial = false;
+                self.sessions_at = now;
+            }
             _ => {}
         }
         if let Some(open) = self.page(page) {
             open.read = now;
+            if let Page::Session { detail, .. } = &mut open.page {
+                *detail = None;
+            }
             open.problem = Some(problem);
         }
     }
 
     /// The host started again, or the connection to it broke.
     pub fn interrupt(&mut self) {
+        self.cancel_opening();
         if matches!(self.loading, Some((_, Request::Apply { .. }))) {
             self.failed(INTERRUPTED.into());
         }
         self.loading = None;
         self.checking = None;
         self.queued.clear();
+        self.overview = None;
+        self.sessions = None;
+        self.set = None;
         self.overview_at = None;
         self.sessions_at = None;
         for open in &mut self.pages {
             open.read = None;
-            if let Page::Wish(wish) = &open.page {
-                let wish = wish.clone();
-                self.queued.push_back((open.id, Request::Prepare { wish }));
+            match &mut open.page {
+                Page::Review(form) => form.refuse(INTERRUPTED.into(), false),
+                Page::Wish(_) => open.problem = Some(INTERRUPTED.into()),
+                Page::Session { detail, .. } => *detail = None,
+                _ => {}
             }
         }
     }
@@ -486,6 +580,9 @@ impl Work {
     }
 
     fn press(&mut self, press: Press) -> Option<Go> {
+        if self.writing() {
+            return None;
+        }
         match press {
             Press::Go(go) => return Some(go),
             Press::Open(page) => {
@@ -506,7 +603,7 @@ impl Work {
                 let Page::Review(form) = &mut open.page else {
                     return None;
                 };
-                let ticket = form.apply();
+                let ticket = form.apply(&decision)?;
                 self.queued
                     .push_back((open.id, Request::Apply { ticket, decision }));
             }
@@ -549,15 +646,29 @@ impl Work {
             id: ui.id().with(("geni-work", open.id)),
             back: if first { "Back to Ask Geni" } else { "Back" },
             locked,
-            busy: locked || open.reading(&data),
+            busy: locked || self.opening.is_some() || open.reading(&data),
         };
-        let (back, press) = frame.show(ui, |ui| open.show(ui, density, &data, !locked));
+        let mut seen = Vec::new();
+        let (back, press) = frame.show(ui, |ui| {
+            ui.push_id(open.id, |ui| {
+                open.show(ui, density, &data, !locked, &mut seen)
+            })
+            .inner
+        });
         if back {
             self.back();
             return None;
         }
-        self.press(press?)
+        let go = press.and_then(|press| self.press(press));
+        if !seen.is_empty() {
+            self.read(seen);
+        }
+        go
     }
+}
+
+fn valid_ticket(ticket: &str) -> bool {
+    ticket.len() == 32 && ticket.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 fn old(at: Option<Instant>, age: Duration) -> bool {

@@ -42,6 +42,7 @@ fn load(
             }
             Action::DeviceRead { ticket: 1 } => Reply::PairedSessions {
                 sessions: vec![session.clone()],
+                history: None,
                 can_setup: true,
                 can_usage: None,
                 services: None,

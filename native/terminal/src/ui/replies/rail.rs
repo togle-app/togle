@@ -1,14 +1,18 @@
 //! Desktop conversation navigation. The question of the answer on the screen
 //! stays above it, and a mark beside the conversation leads to every other
 //! one. Jumps use the message identity within this exact conversation.
-use super::{Place, YouCard, latest, pinned, you};
-use crate::{theme::palette, ui::Density};
+use super::{AgentAnswer, Place, ReplyAction, YouCard, latest, pinned, you};
+use crate::{
+    theme::palette,
+    ui::{Density, Ticks},
+};
 use egui::{
     Align, Color32, Id, Key, Mesh, Modifiers, Rangef, Rect, ScrollArea, Sense, Stroke, StrokeKind,
-    Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
 };
 use std::hash::Hash;
 
+mod measure;
 mod window;
 
 const STEP: f32 = 12.;
@@ -38,10 +42,6 @@ struct Turn<'a> {
     card: YouCard<'a>,
 }
 
-/// The width of the conversation and the size of a question when it was last
-/// drawn in its place.
-type Seen = (f32, Vec2);
-
 pub struct ThreadRail<'a> {
     scope: Id,
     show: bool,
@@ -51,6 +51,7 @@ pub struct ThreadRail<'a> {
     column: Rangef,
     /// Where the conversation starts, above the view once it scrolled.
     start: f32,
+    layout: measure::Layout,
 }
 
 impl<'a> ThreadRail<'a> {
@@ -66,6 +67,7 @@ impl<'a> ThreadRail<'a> {
             turns: Vec::new(),
             column: Rangef::NOTHING,
             start: 0.,
+            layout: measure::Layout::new(ui, scope),
         }
     }
 
@@ -115,18 +117,29 @@ impl<'a> ThreadRail<'a> {
         self.column = Rangef::new(ui.max_rect().left(), ui.max_rect().right());
         let width = self.column.span();
         let above = top < ui.clip_rect().top();
-        let seen = ui.data(|data| data.get_temp::<Seen>(id.with("size")));
-        let rect = match seen.filter(|(before, _)| *before == width) {
-            // It shows at the top of the conversation instead. Pictures stay
-            // here and scroll away under it.
-            Some((_, size)) if above && self.selected.pinned == Some(id) && !card.pictures => {
+        let pinned = above && self.selected.pinned == Some(id);
+        let version = id.with((card.text, card.at, card.ticks as u8, YouCard::open(ui, id)));
+        let reuse = !card.pictures
+            && (pinned || card.ticks == Ticks::Taken)
+            && self.selected.jump != Some(id);
+        let seen = if reuse {
+            self.layout
+                .reuse(ui, version, width, card.page, pinned, |child| {
+                    card.show(child, id, |_| {}).size()
+                })
+        } else {
+            None
+        };
+        let rect = match seen {
+            Some(size) => {
                 let row = ui.allocate_space(vec2(width, size.y)).1;
                 Rect::from_min_size(pos2(row.right() - size.x, row.top()), size)
             }
             _ => {
                 let rect = ui.push_id(id, |ui| card.show(ui, id, more)).inner;
-                let seen: Seen = (width, rect.size());
-                ui.data_mut(|data| data.insert_temp(id.with("size"), seen));
+                if !card.pictures {
+                    measure::Layout::remember(ui, version, width, card.page, rect.size());
+                }
                 rect
             }
         };
@@ -140,6 +153,35 @@ impl<'a> ThreadRail<'a> {
             end,
             card,
         });
+    }
+
+    /// Offscreen answers need only their measured height. Menus, focus and
+    /// the activity, attachment and confirmation controls remain live.
+    pub fn answer(&mut self, ui: &mut Ui, answer: AgentAnswer<'a>) -> Option<ReplyAction<'a>> {
+        let key = answer.id(ui);
+        let width = ui.available_width();
+        if !egui::Popup::is_id_open(ui.ctx(), key)
+            && !ui.memory(|memory| memory.has_focus(key.with("options")))
+            && let Some(size) = self
+                .layout
+                .reuse(ui, key, width, answer.page, false, |child| {
+                    let top = child.cursor().top();
+                    answer.show(child);
+                    vec2(
+                        width,
+                        child.cursor().top() - top - child.spacing().item_spacing.y,
+                    )
+                })
+        {
+            ui.allocate_space(size);
+            return None;
+        }
+        let top = ui.cursor().top();
+        let page = answer.page;
+        let action = answer.show(ui);
+        let height = ui.cursor().top() - top - ui.spacing().item_spacing.y;
+        measure::Layout::remember(ui, key, width, page, vec2(width, height));
+        action
     }
 
     /// Keeps the question above its answer until the next one arrives. One
@@ -157,8 +199,9 @@ impl<'a> ThreadRail<'a> {
         let top = viewport.top().min(turn.end - size.y);
         let clip = viewport.expand2(vec2(ui.visuals().clip_rect_margin, 0.));
         let clip = clip.intersect(ui.clip_rect());
-        // A link or a button under the card must not take the press.
-        let shown = Rect::from_min_size(pos2(turn.rect.left(), top), size);
+        // A pinned task bubble is narrower than an agent answer. Mask the
+        // entire row so neither text nor controls can show through beside it.
+        let shown = Rect::from_x_y_ranges(self.column, top..=top + size.y);
         ui.interact(
             shown.intersect(viewport),
             ui.id().with("pinned-prompt"),
@@ -170,19 +213,21 @@ impl<'a> ThreadRail<'a> {
         // The place for what stands behind the card, once its height is known.
         let back = ui.painter().add(egui::Shape::Noop);
         let rect = turn.card.show(&mut ui, turn.id, |_| ());
-        // A bubble leaves the rest of its row to the answer.
-        if turn.card.page.is_none() {
-            let paper = palette(ui.visuals()).bg;
-            let behind = Rect::from_min_max(clip.left_top(), pos2(clip.right(), rect.bottom()));
-            let mut mesh = Mesh::default();
-            mesh.add_colored_rect(behind, paper);
-            let below = [
-                (rect.bottom(), paper),
-                (rect.bottom() + 14., Color32::TRANSPARENT),
-            ];
-            you::shade(&mut mesh, clip.x_range(), below);
-            ui.painter().set(back, mesh);
-        }
+        let colors = palette(ui.visuals());
+        let paper = if turn.card.page.is_some() {
+            colors.surface
+        } else {
+            colors.bg
+        };
+        let behind = Rect::from_min_max(clip.left_top(), pos2(clip.right(), rect.bottom()));
+        let mut mesh = Mesh::default();
+        mesh.add_colored_rect(behind, paper);
+        let below = [
+            (rect.bottom(), paper),
+            (rect.bottom() + 14., Color32::TRANSPARENT),
+        ];
+        you::shade(&mut mesh, clip.x_range(), below);
+        ui.painter().set(back, mesh);
         Some(turn.id)
     }
 
@@ -194,13 +239,28 @@ impl<'a> ThreadRail<'a> {
             .map(|turn| (turn.id, turn.rect.top() - self.start))
             .collect();
         let before = self.selected.place.filter(|_| self.selected.jump.is_none());
-        let moved = before.and_then(|place| place.follow(ui, output, &turns, false));
+        // ScrollArea sticks to the end after it lays out all rows. If that
+        // moved the end during a resize, paint again at the corrected offset
+        // before presenting the frame, preserving the last answer in view.
+        if self.layout.reflow
+            && before.is_some_and(|place| place.at_end)
+            && ui.ctx().current_pass_index() == 0
+            && (output.inner_rect.top() - self.start - output.state.offset.y).abs() > 0.5
+        {
+            ui.ctx()
+                .request_discard("keep the latest answer in view during resize");
+        }
+        let moved = before
+            .and_then(|place| place.follow_layout(ui, output, &turns, false, self.layout.reflow));
         self.selected.place = moved.or_else(|| {
             let mut place = Place::of(output, &turns)?;
             // Someone chose what they read.
             place.at_end &= self.selected.picked.is_none();
             Some(place)
         });
+        if let Some(place) = &mut self.selected.place {
+            place.adjust_above(ui, output, self.layout.above);
+        }
     }
 
     /// Return true only for the explicit "Show earlier turns" action.

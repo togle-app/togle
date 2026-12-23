@@ -1,7 +1,11 @@
 //! What the page lists: saved meetings, events of connected calendars, events that an agent read, and events that paired
 //! computers share. One meeting never comes twice, and an event without a saved meeting is shown as it is.
 use crate::services::{Calendars, SharedEvent};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
+
+mod browser;
+pub(super) use browser::Browser;
 use togle_native_terminal::ui::meetings::{AgendaGroup, AgendaRow, Tint};
 use togle_session::{
     Meeting, MeetingCalendar,
@@ -25,8 +29,29 @@ pub(super) enum Key {
     Shared(SharedEvent),
 }
 
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Saved(id) => id.hash(state),
+            Self::Direct(link) => (link.keeper, &link.event).hash(state),
+            Self::Event(link) => (link.job, &link.event).hash(state),
+            Self::Shared(event) => event.hash(state),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Owner {
+    key: Key,
+    label: String,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Entry {
+    /// Display grouping only. Opening always uses the chosen owner's own key.
+    occurrence: Option<String>,
+    owners: Vec<Owner>,
     pub key: Key,
     pub title: String,
     /// The calendar with its account.
@@ -118,20 +143,48 @@ pub(super) fn entries(
     recording: Option<u64>,
     found: Option<(&str, &[u64])>,
 ) -> Vec<Entry> {
+    let direct: BTreeMap<_, _> = meetings
+        .iter()
+        .filter_map(|meeting| {
+            let link = meeting.direct.as_ref()?;
+            Some(((link.keeper, link.event.as_str()), meeting))
+        })
+        .collect();
+    let agents: BTreeMap<_, _> = meetings
+        .iter()
+        .filter_map(|meeting| {
+            let link = meeting.calendar.as_ref()?;
+            Some(((link.job, link.event.as_str()), meeting))
+        })
+        .collect();
     let mut used = BTreeSet::new();
+    let mut seen_direct = BTreeSet::new();
+    let mut seen_agent = BTreeSet::new();
+    let mut seen_shared = BTreeSet::new();
+    let local_occurrence = |job, event: &str| {
+        (!calendars.shared.is_empty())
+            .then(|| togle_native_host::shared_calendar_event_key(job, event))
+    };
     let mut entries = Vec::new();
-    let add = |entry: Draft<'_>, entries: &mut Vec<Entry>| {
-        entries.push(entry.finish(calls, recording, found));
+    let mut add = |entry: Draft<'_>, occurrence: Option<String>| {
+        let mut entry = entry.finish(calls, recording, found);
+        entry.occurrence = occurrence;
+        entries.push(entry);
     };
     for event in calendars.events {
+        if !seen_direct.insert((event.keeper, &event.id)) {
+            continue;
+        }
         let link = DirectLink {
             keeper: event.keeper,
             event: event.id.clone(),
         };
-        let meeting = meetings
-            .iter()
-            .find(|meeting| meeting.direct.as_ref() == Some(&link));
-        used.extend(meeting.map(|meeting| meeting.id));
+        let meeting = direct.get(&(event.keeper, event.id.as_str())).copied();
+        if let Some(meeting) = meeting
+            && !used.insert(meeting.id)
+        {
+            continue;
+        }
         let draft = Draft {
             meeting,
             key: Key::Direct(link),
@@ -146,18 +199,23 @@ pub(super) fn entries(
             elsewhere: event.read_only.then_some("Managed by the organizer"),
             ready: false,
         };
-        add(draft, &mut entries);
+        add(draft, None);
     }
     for calendar in &calendars.agents {
         for event in calendar.events {
+            if !seen_agent.insert((calendar.job, &event.remote)) {
+                continue;
+            }
             let link = MeetingCalendar {
                 job: calendar.job,
                 event: event.remote.clone(),
             };
-            let meeting = meetings
-                .iter()
-                .find(|meeting| meeting.calendar.as_ref() == Some(&link));
-            used.extend(meeting.map(|meeting| meeting.id));
+            let meeting = agents.get(&(calendar.job, event.remote.as_str())).copied();
+            if let Some(meeting) = meeting
+                && !used.insert(meeting.id)
+            {
+                continue;
+            }
             let minutes = event.end.saturating_sub(event.start).div_euclid(60).max(1);
             let draft = Draft {
                 meeting,
@@ -173,10 +231,13 @@ pub(super) fn entries(
                 elsewhere: Some("Read only · Edit in your calendar"),
                 ready: false,
             };
-            add(draft, &mut entries);
+            add(draft, local_occurrence(calendar.job, &event.remote));
         }
     }
-    for meeting in meetings.iter().filter(|row| !used.contains(&row.id)) {
+    for meeting in meetings {
+        if !used.insert(meeting.id) {
+            continue;
+        }
         let (calendar, name, tint, hidden) = match (&meeting.direct, &meeting.calendar) {
             (Some(link), _) => (
                 keeper_label(link.keeper, calendars.direct),
@@ -187,7 +248,7 @@ pub(super) fn entries(
             (None, Some(link)) => {
                 let agent = calendars.agents.iter().find(|row| row.job == link.job);
                 let label = agent.map_or("Calendar event", |row| &row.label);
-                let hidden = agent.is_some_and(|row| row.hidden);
+                let hidden = calendars.hides.hides_agent(link.job);
                 (label.to_owned(), label.to_owned(), Tint::Agent, hidden)
             }
             (None, None) => (
@@ -214,9 +275,16 @@ pub(super) fn entries(
                 .map(|_| "Read only · Edit in your calendar"),
             ready: false,
         };
-        add(draft, &mut entries);
+        let occurrence = meeting
+            .calendar
+            .as_ref()
+            .and_then(|link| local_occurrence(link.job, &link.event));
+        add(draft, occurrence);
     }
     for row in &calendars.shared {
+        if !seen_shared.insert(&row.event) {
+            continue;
+        }
         let draft = Draft {
             meeting: None,
             key: Key::Shared(row.event.clone()),
@@ -234,9 +302,33 @@ pub(super) fn entries(
             elsewhere: Some("Shared by a paired computer"),
             ready: row.ready,
         };
-        add(draft, &mut entries);
+        add(draft, row.occurrence.clone());
     }
     entries
+}
+
+/// A calendar can be reported by two paired computers. The shared occurrence
+/// identifies a single row, never the destination of a click. Older hosts
+/// lacking this ID remain separate, even when titles and times coincide.
+fn visible(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut occurrences: BTreeMap<(String, i64), usize> = BTreeMap::new();
+    let mut shown: Vec<Entry> = Vec::new();
+    for mut entry in entries.into_iter().filter(|entry| !entry.hidden) {
+        if let (Some(id), Some(start)) = (entry.occurrence.take(), entry.row.start) {
+            let index = *occurrences.entry((id, start)).or_insert(shown.len());
+            if let Some(other) = shown.get_mut(index) {
+                if other.owners.len() == 1 && !matches!(other.key, Key::Shared(_)) {
+                    other.owners[0].label.push_str(" · This device");
+                }
+                other.row.text.push(' ');
+                other.row.text.push_str(&entry.row.text);
+                other.owners.append(&mut entry.owners);
+                continue;
+            }
+        }
+        shown.push(entry);
+    }
+    shown
 }
 
 /// One row before what is saved about it is known.
@@ -271,6 +363,10 @@ impl Draft<'_> {
             .meeting
             .map_or(self.title, |meeting| meeting.title.as_str());
         let mut text = format!("{title} {} {}", self.calendar, self.guests.join(" "));
+        if self.title != title {
+            text.push(' ');
+            text.push_str(self.title);
+        }
         // The host found the words in the brief, the recap or the chat, which this list does not have.
         if let Some((query, ids)) = found
             && id.is_some_and(|id| ids.contains(&id))
@@ -278,8 +374,10 @@ impl Draft<'_> {
             text = format!("{text} {query}");
         }
         let row = Row {
-            start: self.start,
-            minutes: self.minutes,
+            start: self
+                .start
+                .filter(|at| chrono::DateTime::from_timestamp(*at, 0).is_some()),
+            minutes: self.minutes.max(1),
             cancelled: self.meeting.is_some_and(|meeting| meeting.cancelled),
             live,
             over: over || holds.recap && !live,
@@ -289,10 +387,20 @@ impl Draft<'_> {
         let brief = if holds.brief {
             Some(self.meeting.is_some_and(|meeting| meeting.brief_outdated))
         } else {
-            self.ready.then_some(false)
+            (self.ready
+                || self
+                    .meeting
+                    .is_some_and(|meeting| meeting.preparation_current))
+            .then_some(false)
         };
+        let key = id.map_or(self.key, Key::Saved);
         Entry {
-            key: id.map_or(self.key, Key::Saved),
+            occurrence: None,
+            owners: vec![Owner {
+                key: key.clone(),
+                label: self.calendar.clone(),
+            }],
+            key,
             title: title.to_owned(),
             calendar: self.calendar,
             name: self.name,
@@ -332,7 +440,11 @@ pub(super) fn groups(
                     AgendaRow {
                         key: entry.key.clone(),
                         title: entry.title.clone(),
-                        detail: format!("{} · {}", entry.calendar, entry.status),
+                        detail: if entry.owners.len() > 1 {
+                            format!("{} calendars · {}", entry.owners.len(), entry.status)
+                        } else {
+                            format!("{} · {}", entry.calendar, entry.status)
+                        },
                         time: time(entry),
                         tint: entry.tint,
                     }
@@ -382,7 +494,6 @@ mod tests {
         CalendarEvent, MeetingRecap,
         planner::{
             Holds,
-            agenda::Checked,
             direct::{DirectEvent, DirectState},
         },
     };
@@ -446,7 +557,6 @@ mod tests {
                     label: "Work · Codex".into(),
                     hidden: self.hides.hides_agent(5),
                     events: &self.read,
-                    checked: Checked::default(),
                 }],
                 direct: &self.direct,
                 events: &self.events,
@@ -455,6 +565,246 @@ mod tests {
             };
             entries(&self.meetings, &calendars, &self.calls, None, found)
         }
+    }
+
+    fn shared(host: &str, scope: &str, key: Option<&str>, start: i64) -> SharedRow {
+        let event: togle_session::group_reports::ProjectEvent = serde_json::from_value(serde_json::json!({
+            "key": key, "title": "Weekly plan", "source": "Work", "when": "Tuesday", "calendar": 5,
+            "start": start, "minutes": 60
+        })).unwrap();
+        SharedRow {
+            event: SharedEvent::sample(host, scope, &event),
+            occurrence: event.key,
+            title: event.title,
+            label: format!("Work · {host}"),
+            calendar: Some((5, 5)),
+            start: Some(start),
+            minutes: Some(60),
+            ready: false,
+        }
+    }
+
+    fn paired_rows(shared: Vec<SharedRow>, hidden: &CalendarVisibility) -> Vec<Entry> {
+        let calendars = Calendars {
+            clock: clock(),
+            agents: Vec::new(),
+            direct: &[],
+            events: &[],
+            shared,
+            hides: hidden,
+        };
+        visible(entries(&[], &calendars, &[], None, None))
+    }
+
+    #[test]
+    fn paired_occurrences_group_once_with_each_device_and_grant_preserved() {
+        let now = clock().now;
+        let reports = || {
+            vec![
+                shared("Studio", "first", Some("same"), now),
+                shared("Studio", "first", Some("same"), now),
+                shared("Laptop", "second", Some("same"), now),
+                shared("Office", "third", Some("different"), now),
+                shared("Laptop", "second", Some("same"), now + HOUR),
+                shared("Old host", "fourth", None, now),
+                shared("Legacy", "fifth", None, now),
+            ]
+        };
+        let mut hidden = CalendarVisibility::default();
+        let list = paired_rows(reports(), &hidden);
+        assert_eq!(list.len(), 5);
+        assert_eq!(list[0].owners.len(), 2);
+        assert_eq!(
+            list[0].owners[0].key,
+            Key::Shared(reports().remove(0).event)
+        );
+        assert_eq!(
+            list[0].owners[1].key,
+            Key::Shared(reports().remove(2).event)
+        );
+        assert!(list[0].row.text.contains("Laptop"));
+        hidden.hide_shared("first", 5);
+        let list = paired_rows(reports(), &hidden);
+        assert_eq!(list[0].owners.len(), 1);
+        assert_eq!(list[0].key, Key::Shared(reports().remove(2).event));
+        let rotated = paired_rows(vec![shared("Studio", "fresh", Some("same"), now)], &hidden);
+        assert_eq!(rotated.len(), 1);
+        assert_ne!(rotated[0].key, Key::Shared(reports().remove(0).event));
+    }
+
+    #[test]
+    fn a_saved_local_copy_and_its_paired_occurrence_share_one_row_with_separate_owners() {
+        let now = clock().now;
+        let event = CalendarEvent {
+            remote: "opaque-calendar-event".into(),
+            title: "Weekly plan".into(),
+            start: now,
+            end: now + HOUR,
+        };
+        let opaque = togle_native_host::shared_calendar_event_key(5, &event.remote);
+        let mut saved = Meeting::new(7, "Private preparation".into(), Some(now));
+        saved.calendar = Some(MeetingCalendar {
+            job: 5,
+            event: event.remote.clone(),
+        });
+        let hidden = CalendarVisibility::default();
+        let paired = shared("Laptop", "paired", Some(&opaque), now);
+        let remote_key = Key::Shared(paired.event.clone());
+        let events = [event];
+        let calendars = Calendars {
+            clock: clock(),
+            agents: vec![AgentCalendar {
+                job: 5,
+                label: "Work".into(),
+                hidden: false,
+                events: &events,
+            }],
+            direct: &[],
+            events: &[],
+            shared: vec![paired],
+            hides: &hidden,
+        };
+        let shown = visible(entries(&[saved], &calendars, &[], None, None));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].owners[0].key, Key::Saved(7));
+        assert!(shown[0].owners[0].label.contains("This device"));
+        assert_eq!(shown[0].owners[1].key, remote_key);
+        assert_eq!(Browser::default().initial(&shown, clock()), None);
+    }
+
+    #[test]
+    fn repeated_reports_do_not_duplicate_a_linked_meeting_or_merge_independent_calendars() {
+        let mut world = World::new();
+        let start = clock().now;
+        world.events = vec![event("a", "Planning", start), event("a", "Planning", start)];
+        let mut saved = Meeting::new(1, "Preparation".into(), Some(start));
+        saved.direct = Some(DirectLink {
+            keeper: Keeper::Google,
+            event: "a".into(),
+        });
+        world.meetings.push(saved);
+        world.read = (0..2)
+            .map(|_| CalendarEvent {
+                remote: "a".into(),
+                title: "Planning".into(),
+                start,
+                end: start + HOUR,
+            })
+            .collect();
+        let rows = world.entries(None);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].saved(), Some(1));
+        assert!(matches!(&rows[1].key, Key::Event(link) if link.job == 5));
+    }
+
+    #[test]
+    fn agenda_groups_and_filters_meetings_in_host_time() {
+        let mut world = World::new();
+        let local = clock();
+        let evening = chrono::DateTime::parse_from_rfc3339("2026-12-22T00:15:00Z")
+            .unwrap()
+            .timestamp();
+        world.meetings = vec![
+            Meeting::new(2, "Evening review".into(), Some(evening)),
+            Meeting::new(3, "Review tomorrow".into(), Some(evening + 24 * HOUR)),
+            Meeting::new(6, "Unscheduled review".into(), None),
+        ];
+        let list = world.entries(None);
+        let all = list.iter().collect::<Vec<_>>();
+        let shown = groups(&all, local.today(), "", &local);
+        let titles = shown
+            .iter()
+            .map(|group| group.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, ["Today", "Tomorrow", "Unscheduled"]);
+        assert_eq!(shown[0].rows[0].title, "Evening review");
+        let found = groups(&all, local.today(), "REVIEW", &local);
+        assert_eq!(found[0].rows.len(), 3);
+        assert_eq!(Browser::default().initial(&list, local), Some(2));
+    }
+
+    #[test]
+    fn choosing_a_paired_calendar_opens_its_own_record_or_nothing_after_revocation() {
+        use eframe::egui::{self, Event, PointerButton, Pos2, RawInput, Rect};
+        use togle_native_terminal::ui::meetings::AgendaEvent;
+
+        let ctx = egui::Context::default();
+        togle_native_terminal::theme::register_fonts(&ctx);
+        ctx.enable_accesskit();
+        let hidden = CalendarVisibility::default();
+        let mut calendars = Calendars {
+            clock: clock(),
+            agents: Vec::new(),
+            direct: &[],
+            events: &[],
+            shared: vec![
+                shared("Studio", "a", Some("same"), clock().now),
+                shared("Laptop", "b", Some("same"), clock().now),
+            ],
+            hides: &hidden,
+        };
+        let mut browser = Browser::default();
+        let draw = |browser: &mut Browser, calendars: &Calendars<'_>, events| {
+            let mut action = None;
+            let input = RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(336., 645.))),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let rows = browser.prepare(&[], calendars, None);
+                    action = browser.show(ui, &rows, calendars, None).or(action.take());
+                });
+            });
+            (out.platform_output.accesskit_update.unwrap().nodes, action)
+        };
+        let tap = |browser: &mut Browser, calendars: &Calendars<'_>, label: &str| {
+            draw(browser, calendars, Vec::new());
+            let (nodes, _) = draw(browser, calendars, Vec::new());
+            let node = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label) && !n.is_disabled())
+                .expect(label);
+            let rect = node.1.bounds().unwrap();
+            let at = egui::pos2(
+                (rect.x0 + rect.x1) as f32 / 2.,
+                (rect.y0 + rect.y1) as f32 / 2.,
+            );
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+                pressed,
+            };
+            assert!(
+                draw(
+                    browser,
+                    calendars,
+                    vec![Event::PointerMoved(at), press(true)]
+                )
+                .1
+                .is_none()
+            );
+            draw(browser, calendars, vec![press(false)]).1
+        };
+        assert!(tap(&mut browser, &calendars, "Weekly plan").is_none());
+        let chosen = tap(&mut browser, &calendars, "Work · Laptop");
+        assert_eq!(
+            chosen,
+            Some(AgendaEvent::Open(Key::Shared(
+                calendars.shared[1].event.clone()
+            )))
+        );
+        assert!(tap(&mut browser, &calendars, "Weekly plan").is_none());
+        calendars.shared.pop();
+        let (nodes, chosen) = draw(&mut browser, &calendars, Vec::new());
+        assert!(chosen.is_none());
+        assert!(
+            nodes
+                .iter()
+                .all(|(_, n)| n.label() != Some("Work · Laptop"))
+        );
     }
 
     #[test]

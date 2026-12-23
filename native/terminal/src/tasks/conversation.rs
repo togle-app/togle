@@ -2,12 +2,12 @@
 //! with it after the last answer.
 use super::{
     Command, Density, PageView, Task, TaskPanel, TaskStatus, ToolbarIcon, confirm_removal, egui,
-    linked_agent, task_age, toggle_completion,
+    linked_agent, task_time, toggle_completion, wall_millis,
 };
 use togle_native_terminal::ui::{
     MenuItem, ReviewAction, TaskIntro, TaskPage, menu, menu_divider, menu_heading,
     page::{SmallStyle, small_button},
-    review_actions,
+    review_actions, task_age,
 };
 
 pub(crate) struct ReviewPane<'a> {
@@ -100,8 +100,8 @@ impl ReviewPane<'_> {
         let task = self.task;
         let linked = !task.sessions.is_empty();
         let stamp = self.panel.status_stamps.get(&task.id);
-        let age = task_age(task.updated_at.max(stamp.and_then(|stamp| stamp.at)));
-        let (brief, shown) = heading_brief(&task.notes, brief);
+        let age = task_age(task_time(task, stamp), wall_millis());
+        let (brief, shown) = heading_brief(super::visible_notes(task), brief);
         let intro = TaskIntro {
             title: &task.title,
             brief,

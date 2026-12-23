@@ -159,6 +159,30 @@ fn agent(key: &'static str, text: &'static str) -> Line<'static> {
     })
 }
 
+#[test]
+fn codex_answers_show_their_own_questions_on_the_phone_and_when_pinned() {
+    let text = r#"<send_user_message_question_reply>
+        [{"answer":"Use both","question":"Which devices?","questionItemId":"a"}]
+        </send_user_message_question_reply>"#;
+    let mut screen = Screen::new(420.);
+    screen.size.x = 320.;
+    screen.pins = false;
+    let task = screen.settle(&[you("1", text)]);
+    assert!(task.at("Which devices?").bottom() <= task.at("Use both").top());
+    screen.pins = true;
+    let pinned = screen.settle(&[you("1", text), agent("2", ANSWER), agent("3", ANSWER)]);
+    assert_eq!(pinned.count("Which devices?"), 1);
+    assert_eq!(pinned.count("Use both"), 1);
+    assert!(pinned.at("Which devices?").top() > 0.);
+    assert!(pinned.at("Use both").bottom() < 125.);
+    assert!(!pinned.nodes().iter().any(|(_, node)| {
+        [node.label(), node.value()]
+            .into_iter()
+            .flatten()
+            .any(|t| t.contains("questionItemId") || t.contains("send_user_message"))
+    }));
+}
+
 fn talk() -> Vec<Line<'static>> {
     vec![
         you("1", "First question"),
