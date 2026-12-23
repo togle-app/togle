@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{Frame, Terminal};
-use togle_session::{Action, Reply, ScreenView, Session};
+use togle_session::{Action, Provider, Reply, ScreenView, Session, Wheel};
 
 /// The furthest that a pane looks back.
 const HISTORY: u32 = 50_000;
@@ -20,6 +20,8 @@ pub(crate) struct Live {
     endpoint: PathBuf,
     pub(crate) session: u64,
     pub(crate) agent_pid: Option<u32>,
+    /// The agent whose own terminal this is.
+    agent: Option<Provider>,
     pub(super) output: u64,
     pub(super) revision: Option<u64>,
     pub(crate) host_screen: bool,
@@ -51,6 +53,7 @@ impl Live {
             endpoint: endpoint.to_owned(),
             session: session.id,
             agent_pid: (session.agent_item() && session.cli.is_some()).then_some(session.pid),
+            agent: session.cli.as_ref().map(|cli| cli.provider),
             output: 0,
             revision: None,
             host_screen: true,
@@ -135,7 +138,12 @@ impl Live {
             self.shown = Some((columns as u16, frame.rows.len() as u16));
         }
         let before = self.view.as_ref().map(|view| view.scrolled);
-        if let Some(view) = screen.view {
+        if let Some(mut view) = screen.view {
+            if let Some(agent) = self.agent {
+                // A host that counts these lines also knows the wheel.
+                let said = self.kept.map(|_| view.wheel);
+                view.wheel = Wheel::of_agent(agent, said, view.scrolled);
+            }
             // New lines push the ones a person reads further back.
             let more = before.map_or(0, |before| view.scrolled.saturating_sub(before));
             self.view = Some(view);

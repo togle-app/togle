@@ -38,7 +38,7 @@ A task created on the phone from **Session details → Make task** points to tha
 
 On desktop, the terminal icon in a pane’s header lets you take or release input. Click a pane to focus it. On a phone, tap the screen to type and use **Stop typing** to return to the tabs. Scroll the shortcut row for more keys. A held Ctrl or Alt applies to one key and clears when you leave that terminal.
 
-On a phone, swipe to read earlier output and tap **Jump to latest** to return to the end. The host keeps the last 5,000 lines of each terminal. In a full-screen program such as an editor, a swipe moves the text of that program. Pinch to change the text size, or open **Session details → Terminal colors and text** to choose the colors and the size. The phone remembers both. When you switch to another agent or tab, you see its last screen until the live one arrives.
+On a phone, swipe to read earlier output and tap **Jump to latest** to return to the end. The host keeps the last 5,000 lines of each terminal. In a program that fills the screen, such as Claude Code, Codex or an editor, a swipe moves the text of that program. Pinch to change the text size, or open **Session details → Terminal colors and text** to choose the colors and the size. The phone remembers both. When you switch to another agent or tab, you see its last screen until the live one arrives.
 
 On the computer running the agent, choose **Hand back → Copy command** from the master terminal. Run the command in PowerShell on Windows or a shell on Linux or macOS. You can type into the same running CLI while the other panes stay open. Press **Ctrl+]** to detach, then click the master in Togle to take input again.
 

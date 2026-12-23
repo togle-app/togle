@@ -91,6 +91,8 @@ pub struct Scrollback {
     pinch: Option<Pinch>,
     /// What the edge of the page left of a swipe, down above zero.
     left: f32,
+    /// When a program got a part of a swipe last.
+    sent: f64,
     moved: Option<f64>,
 }
 
@@ -259,11 +261,19 @@ impl Scrollback {
             }
         }
         if program {
-            let step = cell.y * takes.rows() * self.page.rows_per_line();
-            self.left = self.left.clamp(-WAITS * step, WAITS * step);
-            let steps = (self.left / step).trunc();
-            if steps != 0. && viewer.free {
-                self.left -= steps * step;
+            let row = cell.y * self.page.rows_per_line();
+            let most = WAITS * takes.rows() * row;
+            self.left = self.left.clamp(-most, most);
+            let (steps, turned) = takes.swiped((self.left / row) as i32);
+            if steps != 0 && viewer.free {
+                let now = ui.input(|input| input.time);
+                let rests = self.sent + takes.rests() - now;
+                if rests > 0. {
+                    ui.ctx().request_repaint_after_secs(rests as f32);
+                    return;
+                }
+                self.sent = now;
+                self.left -= turned as f32 * row;
                 let hover = ui.input(|input| input.pointer.hover_pos());
                 let place = if wheel == 0. {
                     self.motion.place
@@ -271,8 +281,8 @@ impl Scrollback {
                     hover
                 };
                 let place = place.unwrap_or(area.center()) - area.min;
-                viewed.keys = takes.keys(steps as i32, self.page.cell_at(place, cell.x));
-            } else if steps == 0. && self.motion.is_still() {
+                viewed.keys = takes.keys(steps, self.page.cell_at(place, cell.x));
+            } else if steps == 0 && self.motion.is_still() {
                 self.left = 0.;
             }
             return;

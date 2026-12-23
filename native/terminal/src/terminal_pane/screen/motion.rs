@@ -261,12 +261,13 @@ mod tests {
     }
 
     #[test]
-    fn a_program_gets_one_step_of_the_mouse_for_three_rows() {
+    fn most_programs_get_one_step_of_the_mouse_for_three_rows() {
         let mut turning = Turning::default();
         assert_eq!(turning.rows(Wheel::Mouse, 3.), 1);
         assert_eq!(turning.rows(Wheel::Mouse, 1.5), 0);
         assert_eq!(turning.rows(Wheel::Mouse, 1.5), 1);
         assert_eq!(turning.rows(Wheel::Mouse, 2.), 0);
+        assert_eq!(turning.rows(Wheel::Codex, 3.), 3);
         // What is left is not for the next one who takes the wheel.
         assert_eq!(turning.rows(Wheel::Arrows, 0.5), 0);
         assert_eq!(turning.rows(Wheel::Arrows, -3.), -3);

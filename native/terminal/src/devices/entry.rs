@@ -237,6 +237,7 @@ impl PairedSessions {
         self.show_terminal = terminal && !(can_read && self.entry.reads);
         if terminal && let Some(device) = &self.device {
             let shows = self.show_terminal;
+            self.terminals.agent = provider_for(&name);
             self.terminals
                 .update(ui.ctx(), client, ghostty, device, &task, shows);
         }

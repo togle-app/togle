@@ -7,8 +7,9 @@ use super::{
 };
 use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 use serde_json::{Value, json};
+use togle_native_reach::TerminalPlace;
 use togle_native_terminal::{Cell, Frame, Rgb, canvas::ScreenPlace};
-use togle_session::{PaneOffer, SharedTerminalPane, Wheel};
+use togle_session::{PaneOffer, Provider, SharedTerminalPane, Wheel};
 
 const COLUMNS: usize = 40;
 const ROWS: usize = 50;
@@ -500,6 +501,46 @@ fn earlier_lines_come_while_the_terminal_stays_free() {
     page.swipe(300.);
     assert!(page.shows("line 985"));
     assert!(page.shows("Jump to latest"));
+}
+
+#[test]
+fn an_agent_of_an_older_host_takes_the_swipes() {
+    let old = |agent, above| worker::place(None, above, agent);
+    let (claude, codex) = (Some(Provider::Claude), Some(Provider::Codex));
+    assert_eq!(old(codex, Some(0)).unwrap().wheel, Wheel::Codex);
+    // Its lines are above the screen, it is a shell, or the host is too old
+    // to count them.
+    assert_eq!(old(claude, Some(380)), None);
+    assert_eq!(old(None, Some(0)), None);
+    assert_eq!(old(claude, None), None);
+    // A newer host says who takes them.
+    let new = |agent, wheel| {
+        let at = TerminalPlace {
+            scrolled: 900,
+            kept: 400,
+            back: 30,
+            wheel,
+        };
+        let at = worker::place(Some(at), None, agent).unwrap();
+        (at.scrolled, at.kept, at.back, at.wheel)
+    };
+    assert_eq!(new(claude, Wheel::Mouse), (900, 400, 30, Wheel::Claude));
+    assert_eq!(new(codex, Wheel::Mouse).3, Wheel::Codex);
+    assert_eq!(new(codex, Wheel::History).3, Wheel::History);
+    assert_eq!(new(None, Wheel::Arrows).3, Wheel::Arrows);
+
+    let mut page = Page::connected(&KeptScreens::default());
+    page.live(1_000, old(claude, Some(0)));
+    page.swipe(385.);
+    page.swipe(300.);
+    let commands = page.commands();
+    assert!(!commands.is_empty());
+    for command in commands {
+        let Message::Keys { pane: None, bytes } = command else {
+            panic!("only keys for the agent");
+        };
+        assert!(bytes.starts_with("\x1b[<64;"), "{bytes:?}");
+    }
 }
 
 #[test]

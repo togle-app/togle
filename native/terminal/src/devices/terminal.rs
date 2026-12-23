@@ -8,7 +8,8 @@ use std::{
 use togle_native_host::Client;
 use togle_native_terminal::{Frame, Terminal, ahead::Ahead, canvas};
 use togle_session::{
-    Action, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Reply, ScreenView,
+    Action, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Provider, Reply,
+    ScreenView, Wheel,
 };
 
 mod live;
@@ -61,6 +62,8 @@ struct Session<'a> {
 
 #[derive(Default)]
 pub(super) struct Terminals {
+    /// The agent whose terminals these are.
+    pub(super) agent: Option<Provider>,
     layout: panes::Layout,
     restore: Option<PaneLayout>,
     panes: BTreeMap<Option<String>, Pane>,
@@ -68,6 +71,8 @@ pub(super) struct Terminals {
 
 #[derive(Default)]
 struct Pane {
+    /// The agent whose own terminal this is.
+    agent: Option<Provider>,
     number: Option<u64>,
     token: Option<String>,
     read_only: bool,
@@ -216,6 +221,7 @@ impl Terminals {
             title: "Terminal".into(),
             ..Pane::default()
         });
+        primary.agent = self.agent;
         let discovered = primary.update(ctx, client, &session, None);
         let added = primary.added.take();
         if primary.fault.is_some() && primary.handle.is_none() {
@@ -543,10 +549,13 @@ impl Pane {
         // The host owns the authoritative screen and answers terminal queries.
         let mut decoder = unsafe { Terminal::load(ghostty, screen.cols, screen.rows)? };
         decoder.write(screen.ansi.as_bytes());
+        // Hosts that count these lines also know the wheel.
+        let said = screen.kept.map(|_| screen.wheel);
+        let wheel = |agent| Wheel::of_agent(agent, said, screen.scrolled);
         let view = ScreenView {
             pastes: decoder.pastes()?,
             scrolled: screen.scrolled,
-            wheel: screen.wheel,
+            wheel: self.agent.map_or(screen.wheel, wheel),
             marks: screen.marks.clone(),
             ..ScreenView::default()
         };
@@ -747,6 +756,7 @@ mod tests {
             pane
         };
         let mut group = Terminals {
+            agent: None,
             layout: Default::default(),
             restore: None,
             panes: BTreeMap::from([
@@ -963,6 +973,48 @@ mod tests {
         assert_eq!(asks(true, false), Some((220, 64)));
         assert_eq!(asks(false, false), None);
         assert_eq!(asks(true, true), None, "a stopped program keeps its size");
+    }
+
+    #[test]
+    fn an_agent_gets_the_wheel_from_an_older_device_too() {
+        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return;
+        };
+        let wheel = |agent, scrolled, kept: Option<u64>, wheel| {
+            let mut pane = Pane {
+                agent,
+                ..open_pane()
+            };
+            let screen = PairedTerminalScreen {
+                cols: 20,
+                rows: 4,
+                history: 0,
+                scrolled,
+                kept,
+                wheel,
+                ansi: "one".into(),
+                marks: Default::default(),
+            };
+            let view = PairedTerminalView {
+                handle: 5,
+                screen: Some(screen),
+                ..Default::default()
+            };
+            pane.install(Path::new(&library), view, false).unwrap();
+            pane.screen.view.wheel
+        };
+        let (claude, codex) = (Some(Provider::Claude), Some(Provider::Codex));
+        // An older device says nothing about the wheel.
+        let old = |agent, scrolled| wheel(agent, scrolled, None, Wheel::History);
+        assert_eq!(old(claude, 0), Wheel::Claude);
+        assert_eq!(old(codex, 0), Wheel::Codex);
+        assert_eq!(old(claude, 90), Wheel::History);
+        assert_eq!(old(None, 0), Wheel::History, "a shell of the project");
+        // A newer one does.
+        let new = |agent, says| wheel(agent, 0, Some(0), says);
+        assert_eq!(new(claude, Wheel::History), Wheel::History);
+        assert_eq!(new(codex, Wheel::Mouse), Wheel::Codex);
+        assert_eq!(new(None, Wheel::Arrows), Wheel::Arrows);
     }
 
     #[test]

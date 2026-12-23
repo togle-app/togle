@@ -34,7 +34,7 @@ use togle_native_terminal::{
     Terminal,
     canvas::{Frozen, KeptScreens, OpenScreen, Selection, TerminalKey, Turn, Viewer},
     terminal_look::TerminalLook,
-    ui::{Density, page::Words},
+    ui::{Density, page::Words, provider_for},
 };
 
 enum Message {
@@ -223,6 +223,7 @@ impl LiveTerminal {
             root,
             host: self.host.clone(),
             task: self.task.key.clone(),
+            agent: provider_for(&self.task.agent),
             pane: self.selected_pane(),
             connection,
             before,

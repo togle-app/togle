@@ -681,6 +681,46 @@ fn a_swipe_on_a_full_screen_program_goes_to_the_program() {
 }
 
 #[test]
+fn every_program_keeps_up_with_the_finger() {
+    let mut host = Host::new(12);
+    // How far the text goes for one swipe, by what each program does with a
+    // group of reports, and the shortest pause between two groups.
+    let mut swiped = |wheel, moves: fn(usize) -> usize| {
+        (host.wheel, host.rows) = (wheel, 20);
+        let mut phone = Phone::with(&host);
+        let mut at = MIDDLE - vec2(0., 100.);
+        phone.press(at);
+        let (mut rows, mut sent, mut pause) = (0, None, f64::MAX);
+        for tick in 0..240 {
+            match tick {
+                0..16 => {
+                    at.y += 12.5;
+                    phone.frame(vec![Event::PointerMoved(at)]);
+                }
+                16 => phone.lift(at),
+                _ => phone.frame(Vec::new()),
+            }
+            if let Some(keys) = phone.seen().keys {
+                rows += moves(keys.matches("[<64").count());
+                pause = sent.map_or(pause, |before| pause.min(phone.time - before));
+                sent = Some(phone.time);
+            }
+        }
+        (rows, pause)
+    };
+    let (codex, _) = swiped(Wheel::Codex, |reports| reports);
+    let (others, _) = swiped(Wheel::Mouse, |reports| 3 * reports);
+    let (claude, pause) = swiped(Wheel::Claude, |reports| reports + 2);
+    // The finger alone goes over ten rows. The page glides on after it.
+    assert!(codex >= 10, "{codex}");
+    for rows in [others, claude] {
+        assert!((codex - 2..=codex).contains(&rows), "{rows} of {codex}");
+    }
+    // It speeds up when reports follow each other within a tenth of a second.
+    assert!(pause > 0.1, "{pause}");
+}
+
+#[test]
 fn a_program_that_is_higher_than_the_view_moves_first() {
     let mut host = Host::new(12);
     host.wheel = Wheel::Arrows;

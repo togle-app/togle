@@ -23,6 +23,7 @@ use togle_native_reach::{
     ClosedPane, NoTerminalAccess, TerminalInUse, TerminalPlace, TerminalStream, TerminalUpdate,
 };
 use togle_native_terminal::{Terminal, canvas::ScreenPlace};
+use togle_session::{Provider, Wheel};
 
 /// The size of a terminal until its host says how large it is.
 const COLUMNS: u16 = 52;
@@ -110,6 +111,7 @@ pub(super) struct Worker {
     pub root: PathBuf,
     pub host: String,
     pub task: String,
+    pub agent: Option<Provider>,
     /// The selected split. None is the terminal of the agent.
     pub pane: Option<String>,
     pub connection: Option<Box<Connection>>,
@@ -293,6 +295,11 @@ impl Worker {
         !reading.stream.typing()
     }
 
+    /// The agent whose own terminal is selected.
+    fn agent(&self) -> Option<Provider> {
+        self.agent.filter(|_| self.pane.is_none())
+    }
+
     fn publish(&self, reading: &mut Reading, updates: Vec<TerminalUpdate>) -> Result<()> {
         let newest = updates.iter().rposition(|update| update.reset);
         for (index, update) in updates.into_iter().enumerate() {
@@ -301,7 +308,7 @@ impl Worker {
             // the place of all before it.
             let shows = update.reset || !update.bytes.is_empty();
             if shows && newest.is_none_or(|newest| index >= newest) {
-                reading.place = apply(&mut reading.renderer, update)?;
+                reading.place = apply(&mut reading.renderer, update, self.agent())?;
             }
         }
         let result = Rendered {
@@ -402,7 +409,7 @@ impl Worker {
             Message::Lines { pane, rows } => {
                 if pane == self.pane && reading.history == 0 {
                     let (update, _) = reading.stream.history(rows)?;
-                    let page = drawn(update)?;
+                    let page = drawn(update, self.agent())?;
                     self.shared.mailbox().lines = Some(Lines { pane, page });
                     self.shared.wake();
                 }
@@ -443,18 +450,37 @@ impl Reading {
     }
 }
 
-fn place(at: TerminalPlace) -> ScreenPlace {
-    ScreenPlace {
+/// Where a screen stands among the lines of its terminal, when its host says
+/// so. An older one only counts the lines `above`.
+pub(super) fn place(
+    at: Option<TerminalPlace>,
+    above: Option<u64>,
+    agent: Option<Provider>,
+) -> Option<ScreenPlace> {
+    let Some(at) = at else {
+        let wheel = Wheel::of_agent(agent?, None, above?);
+        // The agent fills the screen, so there are no lines to number.
+        return (!wheel.is_history()).then(|| ScreenPlace {
+            wheel,
+            ..ScreenPlace::default()
+        });
+    };
+    let wheel = |agent| Wheel::of_agent(agent, Some(at.wheel), at.scrolled);
+    Some(ScreenPlace {
         scrolled: at.scrolled,
         kept: at.kept,
         back: at.back,
-        wheel: at.wheel,
-    }
+        wheel: agent.map_or(at.wheel, wheel),
+    })
 }
 
-/// Returns where the screen stands among the lines of its terminal, when the
-/// host says so.
-fn apply(renderer: &mut Terminal, update: TerminalUpdate) -> Result<Option<ScreenPlace>> {
+/// Returns where the screen stands among the lines of its terminal, when that
+/// is known.
+fn apply(
+    renderer: &mut Terminal,
+    update: TerminalUpdate,
+    agent: Option<Provider>,
+) -> Result<Option<ScreenPlace>> {
     if let Some((cols, rows)) = update.size {
         if update.reset {
             *renderer = new_renderer(cols, rows)?;
@@ -463,12 +489,15 @@ fn apply(renderer: &mut Terminal, update: TerminalUpdate) -> Result<Option<Scree
         }
     }
     renderer.write(&update.bytes);
-    Ok(update.place.map(place))
+    Ok(place(update.place, update.above, agent))
 }
 
 /// Earlier lines, apart from the live screen.
-fn drawn(update: TerminalUpdate) -> Result<Option<(togle_native_terminal::Frame, ScreenPlace)>> {
+fn drawn(
+    update: TerminalUpdate,
+    agent: Option<Provider>,
+) -> Result<Option<(togle_native_terminal::Frame, ScreenPlace)>> {
     let mut renderer = new_renderer(COLUMNS, ROWS)?;
-    let stands = apply(&mut renderer, update)?;
+    let stands = apply(&mut renderer, update, agent)?;
     stands.map(|at| Ok((renderer.frame()?, at))).transpose()
 }
