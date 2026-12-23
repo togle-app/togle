@@ -5,6 +5,7 @@ import {TimeSuggestions} from './inbox'
 import {briefFor} from './meetings'
 import {Connection,RoutinePlan} from './setup'
 
+import {AgentSummary,AgentTag} from './agents'
 import {routeText} from './intents'
 import {conflict,times,range} from './model'
 
@@ -34,7 +35,7 @@ export function Geni(){
   setThread(topic?.thread||[]);setDraft(topic?.draft||'')
  },[key])
  const useLocal=!!local&&!global
- const fresh=!Object.values(s.access).some(a=>a.cal||a.mail)
+ const fresh=!Object.values(s.bindings).some(a=>a.cal||a.mail)
  function append(text,opts={}){
   if(!text.trim())return
   const typed=routeText(text,useLocal?v.page:'global')
@@ -54,7 +55,7 @@ export function Geni(){
  useEffect(()=>{if(request){append(request.text,request);setRequest(null)}},[request?.id])
  useEffect(()=>{if(geni&&scroll.current){const elem=scroll.current;const current=elem.querySelector('.current-turn');elem.scrollTop=current?current.offsetTop-12:0}},[geni,last?.id])
  useEffect(()=>{if(geni&&!narrow)textRef.current?.focus({preventScroll:true})},[geni])
- const suggestions=fresh?[['Connect inbox & calendar','plug','connect'],['Show me active tasks','tasks','work'],['Open a terminal','terminal','terminal']]:
+ const suggestions=fresh?[['Find inbox & calendar agents','plug','connect'],['Show me active tasks','tasks','work'],['Open a terminal','terminal','terminal']]:
   !useLocal?[['What needs my attention?','inbox','summary'],['Show today’s agenda','calendar2','agenda'],['Check my agents','terminal','work']]:
   v.page==='inbox'?[['Summarize this email','mail','thread'],['Draft a reply','reply','reply'],['Find a meeting time','calendar2','schedule']]:
   v.page==='meetings'?[['Prepare me for this meeting','geniSpark','brief'],['Find a new time','clock','move'],['What’s on today?','calendar2','agenda']]:
@@ -63,21 +64,21 @@ export function Geni(){
  const reset=()=>{setThread([]);setDraft('');textRef.current?.focus()}
  function send(){if(!draft.trim())return;append(draft.trim());setDraft('')}
  return <aside className="geni" aria-label="Ask Geni">
-  <header className="row"><Orb s={30}/><h2 className="grow">Ask Geni</h2><Btn icon="plus" label="New Geni conversation" onClick={reset}/><Btn icon="settings" label="Connections" onClick={()=>show('settings')}/><Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)} size={19}/></header>
+  <header className="row"><Orb s={30}/><h2 className="grow">Ask Geni</h2><Btn icon="plus" label="New Geni conversation" onClick={reset}/><Btn icon="settings" label="Inbox and calendar agents" onClick={()=>show('settings')}/><Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)} size={19}/></header>
   <div className="geni-context row"><I n={useLocal?'link':'globe'} s={14}/><span className="ellipsis">{useLocal?local:'My workspace'}</span><span className="grow"/>{!!local&&<button className="context-toggle" onClick={()=>{setGlobal(!global)}}>{global?'Use current view':'Clear'}</button>}</div>
   <div className="grow scroller g-chat" ref={scroll}>
    {!thread.length?<div className="g-welcome">
     <Orb s={50}/><h2>{fresh?'What can I set up?':useLocal?'How can I help here?':'What do you need?'}</h2>
-    <p>{fresh?'Connect a mailbox, a calendar, or both. No agent setup needed.':'Ask in your own words or start with one of these.'}</p>
+    <p>{fresh?'I can find which agents already have inbox or calendar tools on your computers.':'Ask in your own words or start with one of these.'}</p>
     {suggestions.map(([title,icon,intent])=><button key={title} className="g-option" onClick={()=>append(title,{intent})}><I n={icon} s={17}/>{title}<span className="grow"/><I n="arrowNE" s={14}/></button>)}
-    {!fresh&&<div className="extra-prompts"><button onClick={()=>append('Set up a morning briefing',{intent:'routine'})}><I n="sun" s={16}/>Set up a morning briefing</button><button onClick={()=>append('Connect inbox & calendar',{intent:'connect',feature:'both'})}><I n="plug" s={16}/>Connect an account</button></div>}
+    {!fresh&&<div className="extra-prompts"><button onClick={()=>append('Set up a morning briefing',{intent:'routine'})}><I n="sun" s={16}/>Set up a morning briefing</button><button onClick={()=>append('Which agents handle my inbox and calendar?',{intent:'routes'})}><I n="plug" s={16}/>Inbox & calendar agents</button></div>}
    </div>:<>{thread.map((entry,index)=><div key={entry.id} className={'g-turn '+(index===thread.length-1?'current-turn':'')}>
     <div className="ask-bubble">{entry.text}</div>
     {index===thread.length-1?<div className="answer" aria-live="polite"><div className="row bygeni"><Orb s={20}/>Geni</div><Answer entry={entry} append={append}/></div>:
     <button className="revisit" onClick={()=>append(entry.text,{...entry,id:uid()})}><I n="history" s={14}/>Show current result</button>}
    </div>)}</>}
   </div>
-  <div className="g-compose"><div className="g-input"><textarea ref={textRef} rows={2} aria-label="Message Geni" value={draft} placeholder="Ask Geni anything…" onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/><div className="row"><Btn icon="plug" kind="quiet" label="Connect accounts" onClick={()=>append('Connect an account',{intent:'connect',feature:'both'})}>Accounts</Btn><span className="grow"/><Btn label="Send to Geni" icon="arrowUp" kind="send" disabled={!draft.trim()} onClick={send}/></div></div><small>Preview · Sample responses and actions</small></div>
+  <div className="g-compose"><div className="g-input"><textarea ref={textRef} rows={2} aria-label="Message Geni" value={draft} placeholder="Ask Geni anything…" onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/><div className="row"><Btn icon="plug" kind="quiet" label="Inbox and calendar tools" onClick={()=>append('Which agents handle my inbox and calendar?',{intent:'routes'})}>Agents</Btn><span className="grow"/><Btn label="Send to Geni" icon="arrowUp" kind="send" disabled={!draft.trim()} onClick={send}/></div></div><small>Preview · Sample responses and actions</small></div>
  </aside>
 }
 function Answer({entry:q,append}){
@@ -93,6 +94,12 @@ function Answer({entry:q,append}){
  const task=s.tasks.find(t=>t.id===q.taskId&&visible(s,device,t.host))
  const session=s.sessions.find(x=>(x.id===(q.agentId||task?.agent))&&visible(s,device,x.host))
  const choose=(feature,resume=intent,a=account)=><Connection entry={{...q,feature,resume,account:a}} append={append}/>
+ if(intent==='routes')return <>
+  <h3>Inbox & calendar agents</h3>
+  <p>Each agent uses its own MCP tools. Select a row to check the profile or change agents.</p>
+  <AgentSummary account={account}/>
+  <Btn kind="soft" icon="plug" onClick={()=>append('Find agents for my inbox and calendar',{intent:'connect',account,feature:'both'})}>Find agents</Btn>
+  <Btn kind="text" onClick={()=>show('settings')}>Manage</Btn></>
  if(intent==='connect')return <Connection entry={{...q,feature:q.feature||'both',resume:q.resume||'summary'}} append={append}/>
  if(intent==='routine')return <RoutinePlan entry={q} append={append}/>
  if(intent==='summary'||intent==='agenda'){
@@ -104,20 +111,22 @@ function Answer({entry:q,append}){
   if(intent==='summary'&&q.wantsMail&&!hasMail)return choose('mail')
   if(intent==='summary'&&!hasMail&&!hasCal)return choose('both')
   return <>
-   {q.connected&&<div className="success-text"><I n="checkCircle" s={15}/>{accounts[account]?.name} connected</div>}
+   {q.connected&&<div className="success-text"><I n="checkCircle" s={15}/>{accounts[account]?.name} agents ready</div>}
    <h3>{account?accounts[account].name+' · ':''}{niceDate(day,true)}</h3>
    {intent==='summary'&&hasMail&&<><p>{priority.length?(priority.length===1?'One email needs a reply.':priority.length+' emails need a reply.'):'You’re caught up on priority mail.'}</p>
    {priority.map(msg=><button className="g-result" key={msg.id} onClick={()=>go('inbox',msg.id)}><Avatar who={msg.who} size={29}/><div className="grow"><b>{msg.subject}</b><small>{people[msg.who].name} · {accounts[msg.account].name}</small></div><I n="right" s={14}/></button>)}</>}
    {hasCal&&<><p>{agenda.length?'On your calendar':'No events on your connected calendars for this day.'}</p>
     {(intent==='agenda'?agenda:agenda.slice(0,2)).map(e=><button className="g-result" key={e.id} onClick={()=>go('meetings',e.id)}><span className="g-time">{time(e.at)}</span><span className="grow">{e.title}<small>{accounts[e.account].name}</small></span><I n="right" s={14}/></button>)}</>}
    {intent==='summary'&&m&&<Btn kind="soft" onClick={()=>go('inbox',(priority[0]||m).id)}>Open inbox<I n="arrowRight" s={14}/></Btn>}
-   {(!hasMail||!hasCal)&&<Btn kind="text" onClick={()=>append('Connect my '+(!hasMail?'inbox':'calendar'),{account,intent:'connect',feature:!hasMail?'mail':'cal',resume:'summary'})}>Connect {hasMail?'calendar':'inbox'}</Btn>}
+   <AgentSummary account={account} kind={intent==='agenda'?'cal':undefined}/>
+   {(!hasMail||!hasCal)&&<Btn kind="text" onClick={()=>append('Find my '+(!hasMail?'inbox':'calendar')+' agent',{account,intent:'connect',feature:!hasMail?'mail':'cal',resume:'summary'})}>Find {hasMail?'calendar':'inbox'} agent</Btn>}
    {hasMail&&hasCal&&<button className="subaction" onClick={()=>append('Send me a weekday brief',{intent:'routine',account})}>Make this a morning brief <I n="arrowRight" s={14}/></button>}
   </>
  }
  if(['schedule','move','free'].includes(intent)){
   const source=q.mailId?m:undefined
-  const target=account||source?.account||event?.account||Object.keys(s.access).find(id=>s.access[id].cal)
+  const target=account||source?.account||(q.eventId&&event?.account)||Object.keys(s.access).find(id=>s.access[id].cal)
+  if(!q.mailId&&!account&&!q.eventId&&intent==='schedule'&&Object.keys(s.bindings).some(id=>s.bindings[id].cal&&!s.access[id].cal))return choose('cal')
   if(!target||!s.access[target].cal)return choose('cal',intent,target)
   const duration=hint.duration||30
   const on=hint.day??(intent==='free'?0:1)
@@ -127,8 +136,9 @@ function Answer({entry:q,append}){
   const reason=conflict(s,on,at,duration,null,guests)
   const draft={...scheduleDefaults(source),account:target,title:hint.title||source?.subject||'New meeting',guests,day:on,at,duration}
   if(intent==='free')return <>
-   <h3>{niceDate(on,true)} · Berlin</h3>
-   {hint.at!=null&&<p>{range(at,duration)} · {reason||'Free on connected calendars'}</p>}
+   <h3>{niceDate(on,true)} · Berlin</h3><AgentTag account={target} kind="cal"/>
+   {hint.at!=null&&<p>{range(at,duration)} · {reason||'Free on available calendars'}</p>}
+   {Object.keys(s.bindings).filter(id=>s.bindings[id].cal&&!s.access[id].cal).map(id=><p key={id} className="warning">{accounts[id].name} availability is missing. Check its calendar agent.</p>)}
    <p>{options.length?'Available for '+duration+' minutes':'No open slots during meeting hours.'}</p>
    {options.filter(t=>hint.at==null||t.at>=at).concat(options.filter(t=>hint.at!=null&&t.at<at)).slice(0,3).map(t=><button className="g-result" key={t.at} onClick={()=>show('invite',{event:{...draft,at:t.at}})}><I n="calendar2"/><span className="grow">{range(t.at,duration)}</span>Schedule here</button>)}
   </>
@@ -136,13 +146,13 @@ function Answer({entry:q,append}){
    if(!event||!q.eventId)return <><p>Pick the meeting to move.</p>{cal.slice(0,6).map(e=><button className="g-result" key={e.id} onClick={()=>show('invite',{event:e,more:true})}><I n="calendar2"/><span className="grow">{e.title}<small>{niceDate(e.day)} · {time(e.at)}</small></span><I n="right"/></button>)}</>
    return <><p>Choose another time for <b>{event.title}</b>. I’ll check your calendars before you update guests.</p><Btn kind="soft" onClick={()=>show('invite',{event:{...event,at:hint.at??event.at,day:hint.day??event.day},more:true})}>Change time</Btn></>
   }
-  if(m?.id==='launch'&&(q.mailId==='launch'||/maya|launch/i.test(q.text))&&hint.at==null&&on===1&&duration===30&&!hint.title)return <><p>Maya asked for 30 minutes with you and Leo. I’ve checked everyone’s availability.</p><TimeSuggestions m={m} compact/></>
-  return <><h3>{draft.title}</h3><p>{niceDate(on,true)} · {range(at,duration)} · Berlin</p><p>{accounts[target].name} calendar{guests.length?' · '+guests.map(k=>people[k].name).join(', '):''}</p>{!!reason&&<p className="warning">{reason}. Pick another time before confirming.</p>}<Btn kind="soft" icon="calendar2" onClick={()=>show('invite',{event:draft,more:!!reason})}>{reason?'View available times':'Review meeting'}</Btn></>
+  if(m?.id==='launch'&&(q.mailId==='launch'||/maya|launch/i.test(q.text))&&hint.at==null&&on===1&&duration===30&&!hint.title)return <><AgentTag account={m.account} kind="cal"/><p>Maya asked for 30 minutes with you and Leo. Here are times from your available calendar agents.</p><TimeSuggestions m={m} compact/></>
+  return <><h3>{draft.title}</h3><AgentTag account={target} kind="cal"/><p>{niceDate(on,true)} · {range(at,duration)} · Berlin</p><p>{accounts[target].name} calendar{guests.length?' · '+guests.map(k=>people[k].name).join(', '):''}</p>{!!reason&&<p className="warning">{reason}. Pick another time before confirming.</p>}<Btn kind="soft" icon="calendar2" onClick={()=>show('invite',{event:draft,more:!!reason})}>{reason?'View available times':'Review meeting'}</Btn></>
  }
  if(intent==='brief'){
   if(!event)return choose('cal')
   const brief=briefFor(s,event,device)
-  return <><h3>{event.title}</h3><p>{niceDate(event.day)} · {time(event.at)}</p><p>{brief.text}</p><b>Ask the team</b><p>{brief.ask}</p>
+  return <><h3>{event.title}</h3><AgentTag account={event.account} kind="cal"/><p>{niceDate(event.day)} · {time(event.at)}</p><p>{brief.text}</p><b>Ask the team</b><p>{brief.ask}</p>
    <Btn kind="outline" icon="calendar2" onClick={()=>{change(d=>{d.briefs[event.id]=true});go('meetings',event.id)}}>Open brief</Btn><Btn kind="text" icon="sliders" onClick={()=>show('sources',{event})}>Sources</Btn>{brief.mail&&<Btn kind="text" icon="link" onClick={()=>go('inbox',brief.mail.id)}>Source email</Btn>}</>
  }
  if(['thread','reply','revise','newTask'].includes(intent)){
@@ -150,7 +160,7 @@ function Answer({entry:q,append}){
   if(!m)return choose('mail')
   const modified=intent==='revise'
   const draft=modified?'Hi '+people[m.who].name.split(' ')[0]+',\n\n'+(s.drafts[m.id]||m.draft).replace(/^Hi [^,]+,\s*/,'').replace(/\n+Alex[.!]?$/,'').trim()+'\n\nThanks,\nAlex':m.draft
-  return <><Badge id={m.account}/><p>{m.summary}</p>
+  return <><Badge id={m.account}/><AgentTag account={m.account} kind="mail"/><p>{m.summary}</p>
    {intent==='thread'?<Btn kind="soft" icon="reply" onClick={()=>append('Draft a reply',{intent:'reply',mailId:m.id,account:m.account})}>Draft a reply</Btn>:<>
    <div className="g-quote">{draft}</div>
    <Btn kind="soft" onClick={()=>{const prev=s.drafts[m.id];change(d=>{d.drafts[m.id]=draft});go('inbox',m.id);notify('Draft added',()=>change(d=>{d.drafts[m.id]=prev}))}}>{s.drafts[m.id]?'Replace my draft':'Use draft'}</Btn></>}
@@ -172,5 +182,5 @@ function Answer({entry:q,append}){
    <Btn kind="soft" icon="terminal" onClick={()=>go('agents',session.id)}>Open terminal</Btn>
    {session.taskId&&<Btn kind="text" icon="tasks" onClick={()=>go('tasks',session.taskId)}>Open task</Btn>}</>
  }
- return <><p>This preview understands a few requests. Try one of these.</p>{['Connect inbox and calendar','What needs my attention?','Find time with Maya','Show agent status'].map(t=><button className="subaction" key={t} onClick={()=>append(t)}>{t}<I n="arrowRight" s={14}/></button>)}</>
+ return <><p>This preview understands a few requests. Try one of these.</p>{['Which agents handle my inbox and calendar?','What needs my attention?','Find time with Maya','Show agent status'].map(t=><button className="subaction" key={t} onClick={()=>append(t)}>{t}<I n="arrowRight" s={14}/></button>)}</>
 }

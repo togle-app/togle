@@ -1,5 +1,7 @@
 import React,{useState,useLayoutEffect,useRef} from 'react'
 import {useDesk,Top,Empty,Host,Orb,Btn,Choice,Seg,Field,Modal,Badge,ToolMark,Status,I} from './ui'
+import {briefReady} from './mcp'
+import {AgentSummary} from './agents'
 import {hosts,accounts,uid,visible,newSession,startTask,updateTask} from './model'
 
 export function Devices({onSelect}){
@@ -69,13 +71,13 @@ function Dismiss({id}){
 }
 function Routine({card}){
  const {change,s,ask,notify}=useDesk()
- const missing=card.host?!s.live[card.host]:!s.access[card.account].mail||!s.access[card.account].cal
+ const missing=card.host?!s.live[card.host]:!briefReady(s,card.account,card.versions)
  return <>
  <div className="row"><Status value={missing?'waiting':card.active?'working':'idle'} iconOnly/><b>{missing?'Needs attention':card.active?'Active':'Paused'}</b>{card.host?<Host id={card.host}/>:<Badge id={card.account}/>}</div>
- <p>{card.when} at {card.at} · Berlin</p>
+ <p>{card.when} at {card.at} · Berlin</p>{!card.host&&<AgentSummary account={card.account}/>}
  <p className="bodytext">{card.host?'The release agent checks project changes on TSOL. Its summary appears here for review.':'One brief brings together priority email and today’s agenda. It follows this account across your devices. Geni won’t send replies or change your calendar.'}</p>
- <div className="row wrap">{missing&&!card.host?<Btn kind="soft" onClick={()=>ask('Reconnect my morning briefing',{intent:'connect',feature:'both',resume:'routine',account:card.account})}>Review access</Btn>:<Btn kind="outline" onClick={()=>{change(d=>{d.routines.find(r=>r.id===card.id).active=!card.active});notify(card.active?'Schedule paused':'Schedule resumed')}}>{card.active?'Pause':'Resume'}</Btn>}
- {!card.host&&<><Btn kind="soft" onClick={()=>ask('Update morning brief',{intent:'routine',account:card.account})}>Edit time</Btn><Btn onClick={()=>ask('Show my brief',{intent:'summary',account:card.account})}>Preview brief</Btn></>}</div>
+ <div className="row wrap">{missing&&!card.host?<Btn kind="soft" onClick={()=>ask('Reconnect my morning briefing',{intent:'connect',feature:'both',resume:'routine',account:card.account})}>Review agents</Btn>:<Btn kind="outline" onClick={()=>{change(d=>{d.routines.find(r=>r.id===card.id).active=!card.active});notify(card.active?'Schedule paused':'Schedule resumed')}}>{card.active?'Pause':'Resume'}</Btn>}
+ {!card.host&&<><Btn kind="soft" onClick={()=>ask('Update morning brief',{intent:'routine',account:card.account})}>Edit time</Btn><Btn disabled={missing} onClick={()=>ask('Show my brief',{intent:'summary',account:card.account})}>Preview brief</Btn></>}</div>
  </>
 }
 function Task({t,rows}){

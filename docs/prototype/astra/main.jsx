@@ -1,5 +1,6 @@
 import React,{useEffect,useState,useRef,useCallback} from 'react'
 import {createRoot} from 'react-dom/client'
+import {agentView} from './mcp'
 import {seed,pages,hosts,availableMail,isNew,uid,updateTask} from './model'
 import {Desk,art,Btn,Seg,Choice,Orb,Avatar,I,Dot,keyName,useWidth} from './ui'
 import {Inbox} from './inbox'
@@ -10,7 +11,7 @@ import {Geni} from './geni'
 import {Dialogs} from './dialogs'
 import {Guide} from './guide'
 
-const scenarios=[['daily','Daily workspace'],['setup','First setup'],['expired','Calendar expired'],['offline','TSOL offline']]
+const scenarios=[['daily','Daily workspace'],['setup','First setup'],['expired','Agent access expired'],['missing','Missing MCP tool'],['offline','TSOL offline']]
 const query=new URLSearchParams(location.search)
 const initial=location.hash.slice(1).split('/')[0].toLowerCase()
 const entry=initial==='terminal'||initial==='offline'?'agents':['calendar','meeting-prep'].includes(initial)?'meetings':initial==='scheduled'?'tasks':pages.some(([key])=>key===initial)?initial:'inbox'
@@ -134,7 +135,8 @@ function Preview(){
  const [mode,setMode]=useState(modeStart), [key,setKey]=useState(0)
  const [layout,setLayout]=useState(initial==='two-devices'?'both':['both','phone'].includes(initial)?initial:['both','phone'].includes(query.get('view'))?query.get('view'):'desk')
  const [active,setActive]=useState(layout==='phone'?'phone':'desk')
- const [s,setS]=useState(()=>seed(modeStart))
+ const [sample,setS]=useState(()=>seed(modeStart))
+ const s=React.useMemo(()=>agentView(sample),[sample])
  const [theme,setTheme]=useState(query.get('theme')==='light'?'light':'dark')
  const [guide,setGuide]=useState(initial==='research'||initial==='guide')
  const [full,setFull]=useState(query.get('view')==='full')
@@ -173,7 +175,7 @@ function Preview(){
  function jump(where,view){
   setGuide(false)
   if(view){setLayout(view);setActive(view==='phone'?'phone':'desk')}
-  reset(where==='setup'?'setup':where==='offline'?'offline':'daily',pages.some(([p])=>p===where)?where:where==='offline'?'agents':'inbox')
+  reset(scenarios.some(([k])=>k===where)?where:'daily',pages.some(([p])=>p===where)?where:where==='offline'?'agents':'inbox')
  }
  return <div className={'preview '+layout+'-view '+(full?'fullscreen':'')}>
  <header className="previewbar" inert={guide?true:undefined}>

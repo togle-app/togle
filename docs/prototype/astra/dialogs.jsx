@@ -4,7 +4,8 @@ import {hosts,pages,people,accounts,availableMail,appointments,visible,time,uid,
 import {Sources} from './sources'
 import {Invite} from './meetings'
 import {Settings,Usage} from './settings'
-import {Consent} from './setup'
+import {AgentRoute,RepairAgent,RouteLine} from './agents'
+import {canAct,execute,inspect} from './mcp'
 import {NewWork} from './new-work'
 
 function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=''}){
@@ -15,26 +16,27 @@ function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=
  const [subject,setSubject]=useState(m?'Re: '+m.subject:header)
  const [text,setText]=useState(body)
  const [review,setReview]=useState(name==='send')
- const valid=!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&s.access[id].mail
+ const r=inspect(s,id,'mail')
+ const [pin,setPin]=useState(r.version)
+ const canSend=canAct(s,id,'mail','send',review?pin:r.version)
+ const valid=!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&canSend
  function next(){
   if(!valid)return
-  if(!review){setReview(true);return}
-  change(d=>{
-   d.sent.unshift({id:uid(),account:id,subject,to,text})
-   if(m){d.replies[m.id]=[...(d.replies[m.id]||[]),text];delete d.drafts[m.id];d.seen[m.id]=true}
-  })
-  close();notify('Email sent in preview',()=>show('sent'),'View')
+  if(!review){setPin(r.version);setReview(true);return}
+  const item={id:uid(),account:id,subject,to,text}
+  change(d=>{execute(d,{account:id,kind:'mail',action:'send',version:pin,item,mailId})})
+  close();notify('Sent via '+r.name+' · Preview',()=>show('sent'),'View')
  }
  return <Modal title={review?'Review email':m?'Edit reply':'New email'} close={close} footer={<>
  <Btn onClick={()=>review?setReview(false):close()}>{review?'Back to edit':'Cancel'}</Btn><Btn kind="primary" disabled={!valid} onClick={next}>{review?'Send email':'Review email'}<I n={review?'send':'arrowRight'} s={14}/></Btn></>}>
  <div className="rows">
  {review?<><div className="reviewbox"><small>Sending from {accounts[id].name}</small><b>{accounts[id].address}</b></div>
- <div><small>To {to}</small><h3>{subject}</h3></div><div className="multiline">{text}</div><p className="note"><I n="shield"/>This confirms one message. No real email will be sent.</p></>:<>
+ <RouteLine account={id} kind="mail" write={canSend}/><div><small>To {to}</small><h3>{subject}</h3></div><div className="multiline">{text}</div><p className="note"><I n="shield"/>This confirms one message. No real email will be sent.</p></>:<>
  <Field title="From"><select value={id} disabled={!!m} onChange={e=>setId(e.target.value)}>{Object.keys(accounts).filter(k=>s.access[k].mail).map(k=><option key={k} value={k}>{accounts[k].address}</option>)}</select></Field>
  <Field title="To"><input data-start type="email" value={to} readOnly={!!m} placeholder="maya@northstar.example" onChange={e=>setTo(e.target.value)}/></Field>
  <Field title="Subject"><input value={subject} onChange={e=>setSubject(e.target.value)} readOnly={!!m}/></Field>
  <Field title="Message"><textarea rows={6} value={text} onChange={e=>setText(e.target.value)} placeholder="Write a message…"/></Field></>}
- {!s.access[id].mail&&<p className="warning">This mailbox is disconnected.</p>}
+ {!canSend&&<p className="warning">{!r.ready?'Your email agent is unavailable.':review&&r.version!==pin?'The agent changed. Go back and review again.':'This agent has read-only mail access. Choose a sending agent in Settings.'}</p>}
  </div></Modal>
 }
 function Palette(){
@@ -46,7 +48,7 @@ function Palette(){
   ['terminal','New terminal','Shell',()=>show('newSession',{plain:true})],
   ['bot','Start agent','Agents',()=>show('newSession')],
   ['calendar2','Find a meeting time','Meetings',()=>ask('Find an available time',{intent:'schedule',account:'work'})],
-  ['plug','Connect email and calendar','Connections',()=>ask('Connect my inbox and calendar',{intent:'connect',feature:'both'})],
+  ['plug','Choose inbox and calendar agents','MCP',()=>ask('Connect my inbox and calendar',{intent:'connect',feature:'both'})],
   ['usage','Agent usage','All devices',()=>show('usage')],
   ['settings','Settings and devices','Settings',()=>show('settings',{tab:'devices'})],
   ['mail','Sent messages','Inbox',()=>show('sent')],
@@ -73,7 +75,8 @@ export function Dialogs(){
  const {name}=d
  if(name==='settings')return <Settings {...d}/>
  if(name==='usage')return <Usage/>
- if(name==='consent')return <Consent {...d}/>
+ if(name==='agentRoute')return <AgentRoute {...d}/>
+ if(name==='repairAgent')return <RepairAgent {...d}/>
  if(name==='palette')return <Palette/>
  if(name==='sources')return <Sources {...d}/>
  if(name==='invite')return <Invite {...d}/>

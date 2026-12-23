@@ -1,25 +1,10 @@
 import React,{useState} from 'react'
 import {accounts,hosts,stopSession,visible} from './model'
-import {Provider} from './setup'
+import {AgentSettings} from './agents'
 import {useDesk,Modal,I,Btn,Dot,Toggle,Seg,Avatar,ToolMark,Badge} from './ui'
 export function Settings({tab='accounts',host}){
  const {s,device,close,change,show,go,ask,notify,theme,setTheme}=useDesk()
  const [part,set]=useState(tab),[selected,setSelected]=useState(host||'pc')
- const [confirm,setConfirm]=useState(null)
- function drop(){
-  const {id,feature}=confirm
-  change(d=>{
-   d.access[id][feature]=false
-   if(feature==='cal'){
-    if(id==='work')d.expired=false
-    if(d.call&&d.events.some(e=>e.id===d.call.id&&e.account===id))d.call=null
-   }
-   d.routines.forEach(r=>{if(!r.host&&r.account===id)r.active=false})
-  });notify(accounts[id].name+' '+(feature==='mail'?'email':'calendar')+' disconnected')
-  setConfirm(null)
- }
- if(confirm)return <Modal title="Disconnect this source?" close={()=>setConfirm(null)} footer={<><Btn onClick={()=>setConfirm(null)}>Cancel</Btn><Btn kind="danger" onClick={drop}>Disconnect</Btn></>}>
- <p>This hides {accounts[confirm.id].name} {confirm.feature==='mail'?'messages':'events'} and pauses this account’s briefing on both devices. Existing tasks stay in place.</p><p>Your original account and agent sign-ins won’t change.</p></Modal>
  const h=hosts[selected]
  const grants=s.grants[selected]
  const changePermission=(key,on)=>change(d=>{
@@ -28,19 +13,8 @@ export function Settings({tab='accounts',host}){
   if(!on)stopSession(d,selected)
  })
  return <Modal title="Settings" close={close} className="settings-dialog">
- <Seg options={[['accounts','Connections'],['devices','Devices'],['general','General']]} label="Settings page" value={part} set={set} className="fill"/>
- {part==='accounts'?<div className="settings-rows">
- <div><h3>Inbox & calendar</h3><p>These accounts follow you across paired devices. Each has its own permissions and sending address.</p></div>
- {Object.keys(accounts).map(id=><div className="block" key={id}><div className="row identity"><Provider id={id}/><div className="grow"><b>{accounts[id].name} · {accounts[id].provider}</b><small>{accounts[id].address}</small></div></div>
- {['mail','cal'].map(kind=>{
-  const active=s.access[id][kind],expired=s.expired&&id==='work'&&kind==='cal'
-  const label=kind==='mail'?'Inbox':'Calendar'
-  return <div className="setting-row" key={kind}><I n={kind==='mail'?'mail':'calendar2'}/><div className="grow"><b>{label}</b><small>{active?'Read access':expired?'Sign-in expired':'Not connected'}</small></div>
-  <Btn kind={active?'quiet':'soft'} label={(active?'Disconnect ':expired?'Reconnect ':'Connect ')+accounts[id].name+' '+label} onClick={()=>active?setConfirm({id,feature:kind}):show('consent',{account:id,requested:[kind]})}>{active?'Disconnect':expired?'Reconnect':'Connect'}</Btn></div>
- })}</div>)}
- <Btn kind="soft" icon="geniSpark" onClick={()=>ask('Connect my inbox and calendar',{intent:'connect',feature:'both'})}>Set up with Geni</Btn>
- <p className="note"><I n="lock"/>Mail access is separate from the coding agent you use on each computer.</p>
- </div>:part==='devices'?<div className="settings-rows">
+ <Seg options={[['accounts','Agents'],['devices','Devices'],['general','General']]} label="Settings page" value={part} set={set} className="fill"/>
+ {part==='accounts'?<AgentSettings/>:part==='devices'?<div className="settings-rows">
  <div><h3>Paired devices</h3><p>Tasks and terminals run on the computer you choose. A phone can follow work from either computer.</p></div>
  <div className="device-select">{Object.entries(hosts).map(([id,h])=><button className={id===selected?'chosen':''} key={id} onClick={()=>setSelected(id)}><I n={h.icon} s={20}/><b>{h.name}</b><small><Dot color={s.live[id]?'teal':'grey'}/>{s.live[id]?'Online':'Offline'}</small></button>)}</div>
  <div className="block"><div className="row identity"><I n={h.icon} s={20}/><div className="grow"><h3>{h.name}</h3><small>{h.os}</small></div>

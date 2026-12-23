@@ -239,3 +239,26 @@
  .geni-context{display:none}
 }
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+.geni:has(.setup) .g-input textarea{height:30px;min-height:30px}
+.geni:has(.setup) .g-chat{padding-block:12px}
+.geni:has(.setup) .g-turn{gap:8px;margin-bottom:2px}
+.geni:has(.setup) .setup{padding:12px 14px}
+.geni:has(.setup) .setup .permission{padding:3px 0;margin:0 0 6px}
+.geni:has(.setup) .agent-slot{padding:6px 0 9px}
+.geni:has(.setup) .setup .note{margin-block:8px;font-size:12px!important}
+.geni:has(.setup) .setup .wide-btn{min-height:37px}
+.geni:has(.setup) .bygeni{margin-bottom:4px}
+@media(max-height:790px){
+ .geni:has(.setup) .current-turn .ask-bubble{padding-block:6px}
+ .geni:has(.setup) .current-turn .bygeni{display:none}
+}
+.narrow .subject{row-gap:3px;margin-bottom:13px}
+.narrow .lettertext{margin-block:15px 18px}
+.narrow .lettertext p{margin-bottom:10px}
+.narrow .lettertext .signature-line{margin-top:-10px}
+.narrow .agent-via{min-height:29px}
+.narrow .letter .suggestion-header{margin-bottom:6px}
+.narrow .letter .pick-times{margin-block:11px 13px}
+.narrow .starter-account{padding:12px 14px}
+.narrow .welcome h2{text-wrap:balance}

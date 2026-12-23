@@ -14,7 +14,7 @@ export function Agents(){
  return <>
  <section className="listcol agentcol">
  <header className="listhead">
- <div className="row"><h1 className="grow">Agents</h1><Btn label="Agent usage" icon="usage" onClick={()=>show('usage')}/><Btn label="Manage devices" icon="settings" onClick={()=>show('settings',{tab:'devices'})}/></div>
+ <div className="row"><h1 className="grow">Agents</h1><Btn label="Inbox and calendar agents" icon="plug" onClick={()=>show('settings')}/><Btn label="Agent usage" icon="usage" onClick={()=>show('usage')}/><Btn label="Manage devices" icon="settings" onClick={()=>show('settings',{tab:'devices'})}/></div>
  <div className="row"><Devices/><span className="grow"/><Btn kind="quiet" icon="shell" label="New plain terminal" onClick={()=>launch(true)}>Shell</Btn></div>
  <button className="add-task" onClick={()=>launch(false)}><I n="plus"/>New session</button>
  <label className="inline-search"><I n="search"/><input value={v.agentQuery} aria-label="Search sessions" placeholder="Search projects or sessions" onChange={e=>navigate({agentQuery:e.target.value})}/>{v.agentQuery&&<button aria-label="Clear search" onClick={()=>navigate({agentQuery:''})}><I n="smallX"/></button>}</label>

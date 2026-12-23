@@ -1,6 +1,8 @@
 import React,{useState,useRef} from 'react'
 import {useDesk,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
-import {Provider} from './setup'
+import {Suggestions} from './setup'
+import {AgentTag,problem} from './agents'
+import {inspect} from './mcp'
 import {accounts,people,time,niceDate,range,availableMail,isNew,scheduleDefaults,times,visible} from './model'
 
 export function AccountChoice({kind,onSelect}){
@@ -9,11 +11,12 @@ export function AccountChoice({kind,onSelect}){
 }
 export function Connect({kind,account,title}){
  const {ask,show,s}=useDesk()
- const expired=s.expired&&account!=='personal'&&kind==='cal'
  const only=kind==='cal'?'calendar':'inbox'
- return <Empty icon="orb" title={title||(expired?'Reconnect your work calendar':'Bring your '+only+' into Togle')} text={expired?'Your saved meetings and mail are still here. Restore access to see the current calendar.':'Geni can set this up with one account. You decide what it can read.'}>
- <Btn kind="primary" onClick={()=>ask(expired?'Reconnect my work calendar':'Set up my '+only,{intent:'connect',account:account==='all'?null:account,feature:kind,resume:kind==='cal'?'agenda':'summary'})}>{expired?'Reconnect with Geni':'Set up with Geni'} <I n="arrowRight"/></Btn>
- <Btn kind="text" onClick={()=>show('settings')}>Manage connections</Btn></Empty>
+ const id=account==='all'?null:account
+ const r=id&&inspect(s,id,kind)
+ return <Empty icon="orb" title={title||'Choose your '+only+' agent'} text={r?.id?problem(r):'Geni can find an agent on your computers with the right MCP tools.'}>
+ <Btn kind="primary" onClick={()=>ask('Find my '+only+' agent',{intent:'connect',account:id,feature:kind,resume:kind==='cal'?'agenda':'summary'})}>Find with Geni <I n="arrowRight"/></Btn>
+ <Btn kind="text" onClick={()=>show('settings')}>Manage agents</Btn></Empty>
 }
 function ThreadRow({m,selected}){
  const {s,select,device}=useDesk()
@@ -37,21 +40,21 @@ export function Inbox(){
  const rows=sets[v.mailbox].flatMap(g=>g[1])
  const m=rows.find(m=>m.id===v.mailId)||rows[0]
  React.useEffect(()=>{if(m?.id!==v.mailId)navigate({mailId:m?.id})},[m?.id,v.mailId])
- if(!Object.values(s.access).some(a=>a.mail||a.cal))return <section className="starter grow">
+ if(!Object.values(s.bindings).some(a=>a.mail||a.cal))return <section className="starter grow">
   <div className="row"><h1 className="grow">Inbox</h1><Btn icon="settings" label="Manage connections" onClick={()=>show('settings')}/></div>
   <section className="welcome">
    <div className="welcome-orb"><I n="mail" s={19}/><Orb s={78}/><I n="calendar2" s={19}/></div>
-   <h2>Start your day with Geni</h2>
-   <p>See what needs a reply and find time to meet. Pick an account, then choose what Geni can read.</p>
-   {Object.keys(accounts).map(id=><button key={id} className="starter-account row" onClick={()=>ask('Connect my '+accounts[id].name+' inbox and calendar',{feature:'both',intent:'connect',account:id,resume:'summary'})}>
-    <Provider id={id} size={24}/><span className="grow"><b>{accounts[id].name} · {accounts[id].provider}</b><small>{accounts[id].address}</small></span><I n="right"/></button>)}
+   <h2>Use the agents you already have</h2>
+   <p>Geni found inbox and calendar tools on your computers. Choose where to start.</p>
+   <Suggestions select={id=>ask('Use my '+accounts[id].name+' agents for email and calendar',{feature:'both',intent:'connect',account:id,resume:'summary'})}/>
    <Btn kind="text" icon="geniSpark" onClick={()=>ask()}>Ask Geni in your own words</Btn>
    <div className="welcome-skip"><Btn kind="quiet" icon="terminal" onClick={()=>show('newSession',{plain:true})}>Skip setup and open a terminal</Btn></div>
   </section>
  </section>
  const connected=Object.keys(s.access).some(id=>(v.scope==='all'||v.scope===id)&&s.access[id].mail)
+ const trouble=Object.keys(accounts).map(id=>inspect(s,id,'mail')).filter(r=>r.id&&r.issue&&(v.scope==='all'||v.scope===r.account))
  const changeScope=scope=>navigate({scope,mailQuery:'',mailId:null,detail:!narrow})
- const openSetup=()=>ask('Set up my inbox and calendar',{intent:'connect',feature:'both',resume:'summary'})
+ const openSetup=()=>ask('Find my inbox agent',{intent:'connect',account:v.scope==='all'?null:v.scope,feature:'mail',resume:'summary'})
  return <>
  <section className="listcol">
   <header className="listhead">
@@ -60,7 +63,8 @@ export function Inbox(){
    <div className="tabs">{[['focus','Priority'],['all','All'],['later','Later'],['handled','Handled']].map(([id,text])=><button key={id} className={v.mailbox===id?'active':''} onClick={()=>navigate({mailbox:id,mailId:null})}>{text}</button>)}</div>
   </header>
   <div className="scroller grow">
-   {!connected?(narrow?<Connect kind="mail" account={v.scope}/>:<div className="empty-list"><I n="mail" s={21}/><b>No inbox connected</b><span>Add one account to get started.</span><Btn kind="soft" onClick={openSetup}>Connect account</Btn></div>):rows.length===0?<Empty title={v.mailQuery?'No messages found':v.mailbox==='later'?'Nothing snoozed':v.mailbox==='handled'?'Nothing handled yet':'You’re caught up'} text={v.mailQuery?'Try a different word or account.':'Other conversations are still in All.'}><Btn kind="soft" onClick={()=>navigate({mailbox:'all',mailQuery:''})}>See all mail</Btn></Empty>:sets[v.mailbox].map(([title,group])=>group.length>0&&<section key={title} className="mailgroup">
+   {trouble.map(r=><button className="warning box-link" key={r.account} onClick={()=>ask('Check my '+accounts[r.account].name+' inbox agent',{intent:'connect',feature:'mail',account:r.account,resume:'summary'})}><I n="alert" s={16}/><span>{accounts[r.account].name} · {problem(r)}</span><I n="right" s={14}/></button>)}
+   {!connected?(narrow?<Connect kind="mail" account={v.scope}/>:<div className="empty-list"><I n="mail" s={21}/><b>{trouble.length?'Inbox agent unavailable':'No inbox agent'}</b><span>Find an agent with email access.</span><Btn kind="soft" onClick={openSetup}>Find an agent</Btn></div>):rows.length===0?<Empty title={v.mailQuery?'No messages found':v.mailbox==='later'?'Nothing snoozed':v.mailbox==='handled'?'Nothing handled yet':'You’re caught up'} text={v.mailQuery?'Try a different word or account.':'Other conversations are still in All.'}><Btn kind="soft" onClick={()=>navigate({mailbox:'all',mailQuery:''})}>See all mail</Btn></Empty>:sets[v.mailbox].map(([title,group])=>group.length>0&&<section key={title} className="mailgroup">
    <div className="sectionCap">{title} <span>{group.length}</span></div>{group.map(item=><ThreadRow key={item.id} m={item} selected={(!narrow||v.detail)&&item.id===m?.id}/>)}</section>)}
   </div>
   {connected&&<div className="listfoot"><button className="row" onClick={()=>ask('What needs my attention?',{intent:'summary'})}><Orb s={20}/>Summarize inbox<span className="grow"/><I n="arrowNE" s={14}/></button></div>}
@@ -74,6 +78,7 @@ export function TimeSuggestions({m,compact=false}){
  const {s,change,show,go,ask}=useDesk()
  const existing=s.events.find(e=>e.source===m.id&&e.invited)
  const cal=s.access[m.account].cal
+ const route=inspect(s,m.account,'cal')
  const draft=scheduleDefaults(m)
  const options=times(s,1,30,null,draft.guests).filter(t=>!t.reason&&t.at>=840&&t.at%60===0).slice(0,2)
  const slot=options.find(t=>t.at===s.slots[m.id])?.at??options[0]?.at
@@ -81,10 +86,11 @@ export function TimeSuggestions({m,compact=false}){
  const connect=()=>ask('Find a time with Maya and Leo',{intent:'connect',feature:'cal',account:m.account,resume:'schedule',mailId:m.id})
  if(existing&&cal)return <div className="confirmed row"><span className="success-icon"><I n="checkCircle" s={20}/></span><div className="grow"><b>Invite sent in preview</b><p>{niceDate(existing.day)} · {range(existing.at,existing.duration)}</p></div><Btn kind="soft" onClick={()=>go('meetings',existing.id)}>Open meeting</Btn></div>
  return <section className={'suggestion '+(compact?'mini':'')}>
- {!compact&&<div className="suggestion-header"><Orb s={24}/>Geni<span className="suggestion-line"/> <span className="hint">Suggested from this email</span></div>}
- {!cal?<><h3>{s.expired?'Your work calendar needs a quick sign-in.':'Find a time for all three of you'}</h3><p>I’ll keep Maya’s request here while you connect your work calendar.</p><Btn kind="primary" onClick={connect}>{s.expired?'Reconnect calendar':'Connect calendar'}</Btn></>:<>
- <h3>{options.length?'Everyone’s free tomorrow afternoon':'Let’s check another time'}</h3>
+ {!compact&&<div className="suggestion-header"><Orb s={24}/>Geni<span className="suggestion-line"/> <span className="hint">{cal?'Calendar':'From this email'}</span>{cal&&<AgentTag account={m.account} kind="cal"/>}</div>}
+ {!cal?<><h3>{route.id?problem(route):'Find a time for all three of you'}</h3><p>{route.id?'Your Work calendar uses '+route.name+'. I’ll keep Maya’s request here.':'Geni can ask an agent with access to your Work calendar.'}</p><Btn kind="primary" onClick={connect}>{route.id?'Check calendar agent':'Find calendar agent'}</Btn></>:<>
+  <h3>{options.length?'Available tomorrow afternoon':'Let’s check another time'}</h3>
  <p>Wednesday, Sep 16 <span>·</span> 30 min <span>·</span> Berlin time</p>
+ {Object.keys(s.bindings).filter(id=>s.bindings[id].cal&&!s.access[id].cal).map(id=><p className="problem" key={id}>{accounts[id].name} availability is missing.</p>)}
  <div className="pick-times" role="group" aria-label="Suggested meeting times">
  {options.map(({at})=><button key={at} className={slot===at?'picked':''} aria-pressed={slot===at} onClick={()=>change(d=>{d.slots[m.id]=at})}><span className="slotradio"/>{range(at,30)}</button>)}
  </div>
@@ -117,7 +123,7 @@ function Message({m,rows}){
   <span className="muted counter">{i+1} of {rows.length}</span><Btn icon="left" label="Previous message" disabled={!i} onClick={()=>select('mailId',rows[i-1].id)}/><Btn icon="right" label="Next message" disabled={!rows[i+1]} onClick={()=>select('mailId',rows[i+1].id)}/>
  </Top>
  <div className="scroller reading grow"><article className="letter">
- <header><div className="row wrap subject"><h1>{m.subject}</h1><Badge id={m.account} short/></div>
+ <header><div className="row wrap subject"><h1>{m.subject}</h1><Badge id={m.account} short/><AgentTag account={m.account} kind="mail"/></div>
  <div className="row from"><Avatar who={m.who} size={42}/><div className="grow"><b>{contact.name}</b><button className="meta" onClick={()=>setInfo(x=>!x)} aria-expanded={showInfo}>to {accounts[m.account].address}<I n="chevron" s={13}/></button></div>
  <time>{m.time}</time><Btn icon="reply" label="Reply" onClick={openReply}/></div>
  {showInfo&&<div className="sender-details"><b>From</b> {contact.email}<br/><b>To</b> {accounts[m.account].address}<br/><b>Mailbox</b> {accounts[m.account].provider}</div>}</header>

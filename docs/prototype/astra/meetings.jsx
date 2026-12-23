@@ -1,4 +1,6 @@
 import React,{useState} from 'react'
+import {AgentTag,RouteLine,problem} from './agents'
+import {canAct,inspect,execute} from './mcp'
 import {selectedSources,SourceLinks} from './sources'
 import {accounts,people,visible,relative,niceDate,offsetDate,appointments,conflict,range,time,times,scheduleDefaults,uid} from './model'
 import {AccountChoice,Connect} from './inbox'
@@ -14,12 +16,12 @@ export function Meetings(){
  React.useEffect(()=>{if(e?.id!==v.eventId)navigate({eventId:e?.id})},[e?.id,v.eventId])
  const changeDay=day=>navigate({day,eventId:null,detail:!narrow})
  function add(){
-  if(!cal.length)return ask('Connect my calendar',{intent:'connect',feature:'cal',account:v.scope==='all'?null:v.scope,resume:'schedule'})
+  if(!cal.length)return ask('Find an agent for my calendar',{intent:'connect',feature:'cal',account:v.scope==='all'?null:v.scope,resume:'schedule'})
   const draft={...scheduleDefaults(),title:'',guests:[],account:cal[0],day:Math.max(0,v.day)}
   draft.at=times(s,draft.day,30,null,[]).find(x=>!x.reason&&x.at>=600)?.at||840
   show('invite',{event:draft,more:true})
  }
- const issue=s.expired&&v.scope!=='personal'
+ const trouble=Object.keys(accounts).map(id=>inspect(s,id,'cal')).filter(r=>r.id&&r.issue&&(v.scope==='all'||v.scope===r.account))
  return <>
  <section className="listcol agenda">
  <header className="listhead">
@@ -29,8 +31,8 @@ export function Meetings(){
  <div className="scroller grow">
  <div className="week"><div className="row"><b>{offsetDate(v.day).toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'})}</b><span className="grow"/><Btn kind="quiet" onClick={()=>changeDay(0)}>Today</Btn><Btn label="Previous week" icon="left" disabled={v.day<=-13} onClick={()=>changeDay(v.day-7)}/><Btn label="Next week" icon="right" disabled={v.day>20} onClick={()=>changeDay(v.day+7)}/></div>
  <div className="days">{days.map(day=><button title={niceDate(day)} key={day} onClick={()=>changeDay(day)} aria-pressed={day===v.day} className={day===v.day?'today':''}><small>{['Mo','Tu','We','Th','Fr','Sa','Su'][((day+8)%7+7)%7]}</small><b>{offsetDate(day).getUTCDate()}</b><i className={list.some(e=>e.day===day)?'has-day':''}/></button>)}</div></div>
- {issue&&<button className="warning box-link" onClick={()=>ask('Reconnect my work calendar',{intent:'connect',feature:'cal',account:'work',resume:'agenda'})}><I n="alert" s={16}/>Work calendar paused <b>Reconnect</b><I n="right" s={14}/></button>}
- {cal.length===0?(narrow?<Connect kind="cal" account={v.scope}/>:<div className="empty-list">No calendar connected</div>):<>
+ {trouble.map(r=><button className="warning box-link" key={r.account} onClick={()=>ask('Check my '+accounts[r.account].name+' calendar agent',{intent:'connect',feature:'cal',account:r.account,resume:'agenda'})}><I n="alert" s={16}/><span>{accounts[r.account].name} · {problem(r)}</span><I n="right" s={14}/></button>)}
+ {cal.length===0?(narrow?<Connect kind="cal" account={v.scope}/>:<div className="empty-list">Choose a calendar agent</div>):<>
  <div className="sectionCap">{relative(v.day)} <span>{rows.length}</span></div>
  {rows.map(row=><button key={row.id} className={'eventrow '+(e?.id===row.id&&(!narrow||v.detail)?'selected':'')} onClick={()=>select('eventId',row.id)}>
  <time>{time(row.at).split(' ')[0]} <small>{time(row.at).split(' ')[1]}</small></time>
@@ -65,7 +67,7 @@ function Meeting({event:e}){
  <div className="scroller grow"><article className="content meeting">
  <div className="row eventtitle"><div className="date-stamp"><small>{offsetDate(e.day).toLocaleDateString('en-US',{month:'short',timeZone:'UTC'})}</small><b>{offsetDate(e.day).getUTCDate()}</b></div>
  <div className="grow"><h1>{e.title}</h1><p className="muted">{niceDate(e.day,true)}</p></div></div>
- <div className="facts"><div><I n="clock"/>{range(e.at,e.duration)} · Berlin</div><div><I n="calendar2"/>{accounts[e.account].address}</div>
+ <div className="facts"><div><I n="clock"/>{range(e.at,e.duration)} · Berlin</div><div><I n="calendar2"/>{accounts[e.account].address}</div><div><I n="agents"/><AgentTag account={e.account} kind="cal"/></div>
  <div><I n="agents"/><People ids={['alex',...e.guests]} small/><span>{['You',...e.guests.map(w=>people[w].name.split(' ')[0])].join(', ')}</span></div></div>
  {e.invited&&<p className="green inline"><I n="checkCircle" s={16}/>Invite sent in preview</p>}
  <p className="bodytext">{e.note||'No agenda added.'}</p>
@@ -89,33 +91,40 @@ export function Invite({event,more}){
  const [e,set]=useState(event),[moreTimes,setMore]=useState(!!more),[review,setReview]=useState(false)
  const patch=fields=>set(o=>({...o,...fields}))
  const err=conflict(s,e.day,e.at,e.duration,e.id,e.guests)
- const blocked=!s.access[e.account].cal||err||!e.title.trim()||e.at<510||e.at+e.duration>1080
+ const [pin,setPin]=useState(null)
+ const r=inspect(s,e.account,'cal')
+ const op=e.id?'update':'create'
+ const writable=canAct(s,e.account,'cal',op,review?pin:r.version)
+ const blocked=!writable||err||!e.title.trim()||e.at<510||e.at+e.duration>1080
  const options=times(s,e.day,e.duration,e.id,e.guests)
  const existing=e.source&&s.events.find(i=>i.id!==e.id&&i.source===e.source&&i.invited)
  const peopleList=Object.keys(people).filter(id=>id!=='alex'&&(e.account==='personal'?id==='avery':id!=='avery'))
  function confirm(){
   if(existing){go('meetings',existing.id);return}
   if(blocked)return
-  if(!review){setReview(true);return}
+  if(!review){setPin(r.version);setReview(true);return}
   const copy={...e,id:e.id||uid(),tag:e.account==='personal'?'peach':'indigo',invited:!!e.guests.length}
-  change(d=>{d.events=[...d.events.filter(x=>x.id!==copy.id),copy];if(e.source)d.seen[e.source]=true})
+  change(d=>{execute(d,{kind:'cal',account:e.account,action:op,version:pin,item:copy})})
   go('meetings',copy.id,{day:copy.day})
-  notify(e.guests.length?(e.id?'Update sent in preview':'Invite sent in preview'):'Added to calendar')
+  notify('Calendar updated via '+r.name+' · Preview')
  }
  const action=e.guests.length?(e.id?'Send update':'Send invite'):'Save event'
  return <Modal title={review?'Confirm calendar change':e.id?'Edit meeting':e.source?'Review invite':'New meeting'} close={close} className="invite" footer={<>
   <Btn onClick={()=>review?setReview(false):close()}>{review?'Back to edit':'Cancel'}</Btn>
   <Btn kind="primary" disabled={!!blocked&&!existing} onClick={confirm}>{existing?'Open existing meeting':review?action:e.guests.length?'Review recipients':'Review event'}<I n={review?'check':'arrowRight'} s={15}/></Btn>
  </>}>
- {!s.access[e.account].cal?<div className="warning">Calendar disconnected. Reconnect before saving.</div>:review?<div className="rows">
+ {!s.access[e.account].cal?<div className="warning">Calendar agent unavailable. Check the agent before saving.</div>:review?<div className="rows">
  <div className="reviewbox"><small>From {accounts[e.account].name}</small><b>{accounts[e.account].address}</b></div>
+ <RouteLine account={e.account} kind="cal" write={writable}/>
+ {!writable&&<p className="warning">The calendar agent changed. Go back to review again.</p>}
  <div><h2>{e.title}</h2><p>{niceDate(e.day,true)} · {range(e.at,e.duration)} · Berlin</p><p className="multiline">{e.note}</p></div>
  <b>{e.guests.length?'Recipients':'Only on your calendar'}</b>
  {e.guests.map(w=><div key={w} className="row"><Avatar who={w}/><div>{people[w].name}<small>{people[w].email}</small></div></div>)}
  {err&&<p className="warning">{err}. Go back and choose another time.</p>}
  <p className="note"><I n="shield"/>This approval covers one calendar change. This prototype won’t send anything.</p>
  </div>:<div className="rows">
- {!e.id&&!e.source&&s.access.work.cal&&s.access.personal.cal?<Field title="Calendar"><select value={e.account} onChange={x=>patch({account:x.target.value,guests:[]})}>{Object.values(accounts).map(a=><option value={a.id} key={a.id}>{a.name} · {a.address}</option>)}</select>{!!e.guests.length&&<small>Switching calendars clears the guest list.</small>}</Field>:<div className="row wrap"><Badge id={e.account}/><span className="grow"/><span className="meta">{accounts[e.account].provider}</span></div>}
+ {!e.id&&!e.source&&s.access.work.cal&&s.access.personal.cal?<Field title="Calendar"><select value={e.account} onChange={x=>patch({account:x.target.value,guests:[]})}>{Object.values(accounts).map(a=><option value={a.id} key={a.id}>{a.name} · {a.address}</option>)}</select>{!!e.guests.length&&<small>Switching calendars clears the guest list.</small>}</Field>:<div className="row wrap"><Badge id={e.account}/><span className="grow"/><span className="meta">{r.name}</span></div>}
+ {!writable&&<p className="warning">This calendar agent can only read events.</p>}
  <Field title="Meeting title"><input data-start value={e.title} onChange={x=>patch({title:x.target.value})} placeholder="What’s the meeting about?"/></Field>
  <div><div className="field-title">Guests</div><div className="row wrap">
  {peopleList.map(k=><button className={'guest '+(e.guests.includes(k)?'added':'')} key={k} aria-pressed={e.guests.includes(k)} onClick={()=>patch({guests:e.guests.includes(k)?e.guests.filter(w=>w!==k):[...e.guests,k]})}><Avatar who={k} size={21}/>{people[k].name.split(' ')[0]}<I n={e.guests.includes(k)?'check':'plus'} s={12}/></button>)}</div></div>
@@ -123,7 +132,7 @@ export function Invite({event,more}){
  <Field title="Duration"><select value={e.duration} onChange={x=>patch({duration:+x.target.value})}>{[15,30,45,60].map(m=><option key={m} value={m}>{m} min</option>)}</select></Field></div>
  <div><div className="row"><I n="clock" s={16}/><b>{range(e.at,e.duration)}</b><span className="meta">Berlin</span><span className="grow"/><Btn kind="text" onClick={()=>setMore(!moreTimes)}>{moreTimes?'Hide times':'Change time'}</Btn></div>
  {err||e.at<510||e.at+e.duration>1080?<div className="warning">{err||'Outside meeting hours'}. Choose a different time.</div>:<div className="green inline meta"><I n="check" s={14}/>Free on {s.access.work.cal&&s.access.personal.cal?'both calendars':'the connected calendar'}{e.guests.length?' and for guests':''}</div>}
- {s.expired&&<div className="warning">Work availability isn’t included while disconnected.</div>}
+ {Object.keys(s.bindings).filter(id=>s.bindings[id].cal&&!s.access[id].cal).map(id=><div key={id} className="warning">{accounts[id].name} availability is missing while its agent is unavailable.</div>)}
  {(moreTimes||!!err||e.at<510||e.at+e.duration>1080)&&<div className="timegrid">{options.map(o=><button className={o.at===e.at?'chosen':''} aria-pressed={o.at===e.at} key={o.at} disabled={!!o.reason} title={o.reason||time(o.at)} onClick={()=>patch({at:o.at})}>{time(o.at)}{o.reason&&<small>{o.reason}</small>}</button>)}</div>}</div>
  <Field title="Agenda"><textarea rows={2} placeholder="What should everyone prepare?" value={e.note} onChange={x=>patch({note:x.target.value})}/></Field>
  </div>}

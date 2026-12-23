@@ -41,7 +41,7 @@ export function Sources({event}){
   </div>
  })}
  <p className="note"><I n="shield"/>Your paired devices see the same selections where access is allowed. Guests receive nothing. Private notes stay on this device.</p>
- </div>:<p className="warning">This calendar is disconnected.</p>}
+ </div>:<p className="warning">The calendar agent is unavailable.</p>}
  </Modal>
 }
 

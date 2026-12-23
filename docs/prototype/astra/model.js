@@ -1,3 +1,4 @@
+import {sampleAgents,readFeed} from './mcp.js'
 export const pages=[['tasks','Tasks','tasks'],['agents','Agents','terminal'],['inbox','Inbox','inbox'],['meetings','Meetings','calendar']]
 export const accounts={
  work:{id:'work',name:'Work',owner:'Alex Morgan',address:'alex@northstar.example',provider:'Microsoft 365',color:'indigo'},
@@ -55,12 +56,11 @@ export function seed(mode='daily'){
   newSession('api','Staging API','vps','Codex','work','api-server','api'),
   newSession('shell','Local shell','pc','PowerShell','personal','experiments')
  ]
- const first=mode==='setup'
  const state={
-  access:{work:{mail:!first,cal:!first&&mode!=='expired'},personal:{mail:!first,cal:!first}},
-  expired:mode==='expired',live:{pc:true,vps:mode!=='offline',phone:true},
+  ...sampleAgents(mode,mail,defaultEvents),
+  live:{pc:true,vps:mode!=='offline',phone:true},
   grants:{pc:{tasks:true,terminal:true},vps:{tasks:true,terminal:true}},
-  mail,tasks:defaultTasks,events:defaultEvents,sessions,
+  tasks:defaultTasks,sessions,
   routines:[{id:'weekly',account:'work',host:'vps',title:'Summarize release changes',at:'16:30',when:'Fridays',active:true}],
   suggestions:[{id:'welcome',title:'Follow up with Sofia on the new copy',detail:'From Sofia’s email',account:'work',source:'copy'},{id:'numbers',title:'Review mobile checkout numbers',detail:'From the metrics check-in',account:'work',source:'metrics'}],
   replies:{},drafts:{},recaps:{},briefs:{},sources:{},localNotes:{},sent:[],snoozed:{},handled:{},seen:{},applied:{},slots:{},call:null
@@ -76,9 +76,9 @@ export const uid=()=>Math.random().toString(36).slice(2,11)
 export const states={todo:'To do',working:'Working',waiting:'Needs input',ready:'Ready for review',done:'Done',idle:'Idle'}
 export const isAI=name=>['Claude Code','Codex','Antigravity'].includes(name)
 export const visible=(s,device,h)=> device!=='phone'||s.grants[h]?.tasks
-export const availableMail=s=>s.mail.filter(m=>s.access[m.account].mail)
+export const availableMail=s=>s.mail??readFeed(s,'mail')
 export const isNew=(s,m)=>m.unread&&!s.seen[m.id]&&!s.handled[m.id]&&!s.snoozed[m.id]
-export function appointments(s){return s.events.filter(e=>s.access[e.account].cal).sort((a,b)=>a.day-b.day||a.at-b.at)}
+export function appointments(s){return [...(s.events??readFeed(s,'cal'))].sort((a,b)=>a.day-b.day||a.at-b.at)}
 export function conflict(s,d,time,duration,except,guests=[]){
  if(d<0||d===0&&time<555)return 'In the past'
  const event=appointments(s).find(e=>e.id!==except&&e.day===d&&time<e.at+e.duration&&time+duration>e.at)

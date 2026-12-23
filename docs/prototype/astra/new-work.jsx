@@ -58,7 +58,7 @@ export function NewWork({name,task,text,mailId,suggestion,host,plain}){
  {withAgent&&<><Field title={agentOnly?'Terminal or agent':'Agent'}><select value={tool} onChange={e=>setTool(e.target.value)}>{['Codex','Claude Code','Antigravity',...(agentOnly?['shell']:[])].map(name=><option key={name} value={name}>{name==='shell'?hosts[target].shell+' · Plain terminal':name}</option>)}</select></Field>
  <Field title="Project folder" help={hosts[target].path+folder}><input value={folder} onChange={e=>setFolder(e.target.value)}/></Field>
  {!agentOnly&&<p className="note"><I n="lock"/>Only your task instructions go to this agent. Linked messages stay in their account.</p>}</>}
- {match?<p className="warning">Already linked to a task on a computer that isn’t shared here.</p>:origin&&!message?<p className="warning">Email access changed. Reconnect to use this message.</p>:!canStart&&<p className="warning">This device is offline or access is off. <button onClick={()=>show('settings',{tab:'devices',host:target})}>Check devices</button></p>}
+ {match?<p className="warning">Already linked to a task on a computer that isn’t shared here.</p>:origin&&!message?<p className="warning">The email agent is unavailable. Check its connection to use this message.</p>:!canStart&&<p className="warning">This device is offline or access is off. <button onClick={()=>show('settings',{tab:'devices',host:target})}>Check devices</button></p>}
  </div>}
  </Modal>
 }
