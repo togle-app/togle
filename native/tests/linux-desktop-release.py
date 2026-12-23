@@ -155,7 +155,10 @@ def main():
                         extra_env={"TOGLE_INSTALL_RELEASES": f"{origin}/release.json", "TOGLE_INSTALL_DRY_RUN": "0",
                                    "XDG_DATA_HOME": str(data_home)})
                     shortcut = data_home / "applications/app.togle.native.dev.desktop"
-                    assert f'Exec="{base / "togle-native-dev"}"' in shortcut.read_text(encoding="utf-8").splitlines()
+                    entry = shortcut.read_text(encoding="utf-8").splitlines()
+                    assert f'Exec="{base / "togle-native-dev"}"' in entry
+                    icon = base / "togle.svg"
+                    assert f"Icon={icon}" in entry and icon.read_text(encoding="utf-8").startswith("<svg ")
                 finally:
                     server.shutdown()
                     worker.join()

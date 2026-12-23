@@ -101,26 +101,7 @@ impl Counter {
             else {
                 return;
             };
-            let usage = &message["usage"];
-            let (Some(input), Some(output)) = (
-                usage["input_tokens"].as_u64(),
-                usage["output_tokens"].as_u64(),
-            ) else {
-                return;
-            };
-            let count = [
-                input,
-                output,
-                usage["cache_creation_input_tokens"]
-                    .as_u64()
-                    .unwrap_or_default(),
-                usage["cache_read_input_tokens"]
-                    .as_u64()
-                    .unwrap_or_default(),
-            ]
-            .into_iter()
-            .try_fold(0u64, u64::checked_add);
-            if let Some(tokens) = count {
+            if let Some(tokens) = claude_tokens(&message["usage"]) {
                 include(&mut self.charges, key.into(), Charge { at, tokens });
             }
             return;
@@ -252,6 +233,19 @@ impl Counter {
         self.modified = modified;
         Ok(())
     }
+}
+
+/// What one message read and wrote.
+pub(crate) fn claude_tokens(usage: &serde_json::Value) -> Option<u64> {
+    let cached = |key: &str| usage[key].as_u64().unwrap_or_default();
+    [
+        usage["input_tokens"].as_u64()?,
+        usage["output_tokens"].as_u64()?,
+        cached("cache_creation_input_tokens"),
+        cached("cache_read_input_tokens"),
+    ]
+    .into_iter()
+    .try_fold(0, u64::checked_add)
 }
 
 fn codex_limits(limits: &serde_json::Value) -> Option<Vec<LimitWindow>> {

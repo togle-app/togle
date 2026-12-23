@@ -10,12 +10,12 @@ mod tests;
 mod thread;
 mod usage;
 
-use crate::{pane_sync::Opening, tasks::ReviewPane};
+use crate::{launcher::steady::Working, pane_sync::Opening, tasks::ReviewPane};
 use eframe::egui::{self, Ui};
-pub(crate) use outside::Place;
-use outside::{Banner, Go};
+use outside::Banner;
+pub(crate) use outside::{Go, Vacancy, opening};
 use requests::{Asked, Requests, Reveal};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 use thread::Thread;
 use togle_native_host::Client;
 use togle_native_terminal::ui::{self as shared, Density, Earlier, ReplyDock, page::Words};
@@ -51,6 +51,7 @@ pub struct ChatPanel {
     #[cfg(windows)]
     pub(crate) console: crate::local_console::LocalConsole,
     view: Option<Chat>,
+    figures: usage::Figures,
     /// Turns from before the ones that the host sends all the time.
     history: Option<ChatPage>,
     /// The last request for them brought nothing.
@@ -61,11 +62,15 @@ pub struct ChatPanel {
     review_after_read: Option<u64>,
     yolo: shared::YoloControl<(u64, u32, u64)>,
     reads: refresh::Reader,
+    /// Smooths what an older host says about the agent.
+    steady: Option<Working>,
     error: Option<String>,
     terminal_history: bool,
     resumed_cli: Option<Box<Session>>,
     /// The conversation opens here at this moment.
     opening: Option<Opening>,
+    /// Why it did not open here the last time.
+    refused: Option<String>,
     /// Someone wants it here from its terminal, and reads what that does.
     takes_over: bool,
     open_terminal: bool,
@@ -75,6 +80,8 @@ pub struct ChatPanel {
     focus_reply: bool,
     screenshot: crate::screenshot::Screenshot,
     pictures: images::Pictures,
+    /// A picture on its way from the clipboard into the reply.
+    pasting: crate::clipboard::Pasting,
 }
 
 /// What the host gets after a frame. The draft is saved first.
@@ -141,6 +148,8 @@ impl ChatPanel {
     }
 
     pub fn attached_cli(&mut self) {
+        self.takes_over = false;
+        self.refused = None;
         if !self.terminal_history {
             self.terminal_history = true;
             self.history = None;
@@ -239,15 +248,14 @@ impl ChatPanel {
         }
     }
 
+    /// The line with what the conversation used. It always has the same
+    /// height.
     pub fn show_usage(&self, ui: &mut Ui) {
-        if let Some(view) = &self.view {
-            usage::show(ui, &view.usage);
-        }
+        self.figures.show(ui);
     }
 
     pub fn model(&self) -> Option<String> {
-        let label = self.view.as_ref()?.usage.model.as_ref()?.line();
-        (!label.is_empty()).then_some(label)
+        self.figures.model()
     }
 
     /// The approvals that the agent shows on its own screen, over its
@@ -303,14 +311,20 @@ impl ChatPanel {
                 self.pictures = images::Pictures::default();
             }
         }
+        self.steady =
+            (!client.knows_agent_states()).then(|| self.steady.take().unwrap_or_default());
         if let Some(snapshot) = self.reads.poll(ctx, self.draft.version) {
             self.snapshot(snapshot);
         }
+        self.figures.follow(session, self.view.as_ref());
     }
 
     fn snapshot(&mut self, snapshot: Result<Chat, ()>) {
         match snapshot {
-            Ok(view) => {
+            Ok(mut view) => {
+                if let Some(steady) = &mut self.steady {
+                    steady.settle(&mut view, Instant::now());
+                }
                 if self.error.as_deref() == Some(refresh::FAILED) {
                     self.error = None;
                 }
@@ -416,12 +430,12 @@ impl ChatPanel {
         let resolved = review.as_ref().is_some_and(|pane| pane.resolved());
         let writes = self.writes(view, resolved);
         if !task {
-            self.outside(ui, client, original, view.can_resume, Place::Chat);
+            self.outside(ui, client, original, view.can_resume);
             let known = view.can_resume || view.notice.is_some() || original.outside.is_some();
             if view.disconnected && !known {
                 ui.weak("Disconnected");
             }
-            usage::show(ui, &view.usage);
+            self.figures.show(ui);
             shared::chat_band(ui);
         }
         // The next frame knows the height.
@@ -468,14 +482,7 @@ impl ChatPanel {
     }
 
     /// The line about a conversation that Togle does not run.
-    fn outside(
-        &mut self,
-        ui: &mut Ui,
-        client: &Client,
-        original: &Session,
-        continues: bool,
-        place: Place,
-    ) {
+    fn outside(&mut self, ui: &mut Ui, client: &Client, original: &Session, continues: bool) {
         #[cfg(windows)]
         if original.elsewhere() {
             self.console.retry(ui);
@@ -489,22 +496,36 @@ impl ChatPanel {
             return;
         }
         let banner = Banner {
+            problem: self.error.as_deref(),
+            ..self.banner(client, original, continues)
+        };
+        if let Some(go) = banner.show(ui) {
+            self.go(ui.ctx(), client, original, go);
+        }
+    }
+
+    fn banner<'a>(&'a self, client: &Client, original: &'a Session, continues: bool) -> Banner<'a> {
+        Banner {
             session: original,
-            place,
             continues,
             moves: client.supports_take_over() && original.can_move_here(),
             asked: self.takes_over,
             opening: self.opening.is_some(),
-            problem: self.error.as_deref(),
-        };
-        match banner.show(ui) {
-            Some(Go::Here) => self.resume(ui.ctx(), client, original),
-            Some(Go::TakeOver) => self.open_here(ui.ctx(), client, original, true),
-            Some(Go::Ask(shown)) => {
+            problem: self.refused.as_deref(),
+        }
+    }
+
+    /// Does what someone pressed about it.
+    pub fn go(&mut self, ctx: &egui::Context, client: &Client, original: &Session, go: Go) {
+        match go {
+            Go::Here => self.resume(ctx, client, original),
+            Go::TakeOver => self.open_here(ctx, client, original, true),
+            Go::Ask(shown) => {
                 self.takes_over = shown;
                 self.error = None;
+                self.refused = None;
             }
-            None => {}
+            Go::Read => {}
         }
     }
 
@@ -513,17 +534,20 @@ impl ChatPanel {
         self.takes_over = true;
     }
 
-    /// What stands in place of the terminal of a conversation that Togle does
-    /// not run.
-    pub fn show_without_terminal(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) {
-        self.poll_opening();
+    /// What stands in the pane of its terminal while Togle does not run it.
+    pub fn vacancy(&self, client: &Client, original: &Session) -> Vacancy {
+        self.banner(client, original, self.continues(original))
+            .vacancy()
+    }
+
+    /// Whether the agent can go on with this conversation.
+    pub fn continues(&self, original: &Session) -> bool {
         let view = self.view.as_ref();
-        let continues = view.map_or(original.can_resume, |view| view.can_resume);
-        self.outside(ui, client, original, continues, Place::Terminal);
+        view.map_or(original.can_resume, |view| view.can_resume)
     }
 
     /// Opens the agent of a saved conversation again.
-    fn resume(&mut self, ctx: &egui::Context, client: &Client, original: &Session) {
+    pub fn resume(&mut self, ctx: &egui::Context, client: &Client, original: &Session) {
         self.open_here(ctx, client, original, false);
     }
 
@@ -532,13 +556,19 @@ impl ChatPanel {
             return;
         }
         self.error = None;
+        self.refused = None;
         match Opening::start(ctx, client, original, take) {
             Ok(opening) => self.opening = Some(opening),
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => self.not_opened(error.to_string()),
         }
     }
 
-    fn poll_opening(&mut self) {
+    fn not_opened(&mut self, error: String) {
+        self.error = Some(error.clone());
+        self.refused = Some(error);
+    }
+
+    pub fn poll_opening(&mut self) {
         let Some(answer) = self.opening.as_ref().and_then(Opening::poll) else {
             return;
         };
@@ -547,7 +577,7 @@ impl ChatPanel {
         self.takes_over = false;
         match answer {
             Ok(started) => self.resumed_cli = Some(Box::new(started)),
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => self.not_opened(error.to_string()),
         }
     }
 
@@ -744,7 +774,7 @@ impl ChatPanel {
 }
 
 /// The agent of this conversation.
-fn provider(session: &Session) -> Provider {
+pub(crate) fn provider(session: &Session) -> Provider {
     let cli = session.cli.as_ref().map(|cli| cli.provider);
     let copy = session.imported.as_ref().map(|source| source.provider);
     cli.or(copy).unwrap_or(Provider::Codex)

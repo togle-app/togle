@@ -8,13 +8,11 @@ use togle_native_host::Client;
 use togle_native_terminal::ui::inbox_rows::{
     Sections, UpdateRow, access_id, inbox_rule, section_label, source_row,
 };
-use togle_native_terminal::{
-    theme,
-    ui::{
-        Density, InboxHeader,
-        group::{InboxList, InboxPane, Row},
-        inbox_page, inbox_summary,
-    },
+use togle_native_terminal::ui::{
+    Density, InboxHeader, ToolbarIcon,
+    group::{InboxList, InboxPane, Row},
+    inbox_page, inbox_summary,
+    task_list::{list_note, list_rows, list_title},
 };
 use togle_session::{
     InboxRole, InboxTurn,
@@ -194,159 +192,153 @@ impl InboxView {
             && shared.checks.is_empty();
         let remote = self.selected_shared(group);
         let chat = group.chat.selected();
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Inbox").font(theme::display(17.0)));
-            if !empty {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let button = ui.add(egui::Button::new("+").frame(false));
-                    button.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add connection")
-                    });
-                    if button.on_hover_text("Add connection").clicked() {
-                        navigation = Some(InboxNavigation::AddConnection);
-                    }
-                });
-            }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let header = egui::Margin {
+            left: 7,
+            right: 7,
+            top: 0,
+            bottom: 14,
+        };
+        let header = egui::Frame::NONE.inner_margin(header).show(ui, |ui| {
+            list_title(ui, "Inbox", |ui| {
+                ToolbarIcon::Plus.show(ui, Density::Desktop, false, "Add connection")
+            })
         });
-        if let Some(prompt) = shared.checks.show(ui, Density::Desktop, true) {
-            navigation = Some(InboxNavigation::AskGeni(prompt));
+        if header.inner.clicked() {
+            navigation = Some(InboxNavigation::AddConnection);
         }
-        if !shared.checks.is_empty()
-            && jobs.is_empty()
-            && shared.agents.is_empty()
-            && shared.items.is_empty()
-        {
-            ui.weak("No shared Inbox items.");
-        }
-        ui.add_space(if shared.checks.is_empty() { 15.0 } else { 6.0 });
-        egui::ScrollArea::vertical()
-            .id_salt("inbox-feed")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if let Some(host) = group.feed.unavailable(now).next() {
-                    ui.weak(format!("Couldn’t refresh {host}. Checking again…"));
-                }
-                if empty {
-                    if loading || group.feed.checking() {
-                        ui.weak("Checking agents…");
-                    } else {
-                        ui.weak(
-                            "Set up an email, Slack, Jira or GitHub agent to see updates here.",
-                        );
-                        if togle_native_terminal::ui::assistant::setup::suggest(
-                            ui,
-                            Density::Desktop,
-                            togle_session::group_reports::Page::Inbox,
-                        ) {
-                            navigation = Some(InboxNavigation::AskGeni(
-                                togle_session::group_reports::Page::Inbox.into(),
-                            ));
-                        }
-                        if ui.link("Add connection").clicked() {
-                            navigation = Some(InboxNavigation::AddConnection);
-                        }
-                    }
+        // All of this scrolls, so nothing that comes or goes moves the name.
+        list_rows(ui, "inbox", |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(prompt) = super::check_status(ui, &shared.checks) {
+                navigation = Some(InboxNavigation::AskGeni(prompt));
+            }
+            if let Some(host) = group.feed.unavailable(now).next() {
+                list_note(ui, &format!("Couldn’t refresh {host}. Checking again…"));
+                ui.add_space(8.0);
+            }
+            if empty {
+                if loading || group.feed.checking() {
+                    list_note(ui, "Checking agents…");
                     return;
                 }
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if !jobs.is_empty() || !shared.agents.is_empty() {
-                    section_label(ui, Density::Desktop, "Background agents");
-                    for job in jobs {
-                        let selected =
-                            !remote && source == Some(job.id) && self.selected_update.is_none();
-                        let count = self.report(job.id).map_or(0, |(_, items)| {
-                            items.iter().filter(|item| !item.handled).count()
-                        });
-                        if ui
-                            .push_id(job.id, |ui| {
-                                source_row(
-                                    ui,
-                                    Density::Desktop,
-                                    &job.schedule.title,
-                                    job.schedule.service,
-                                    count,
-                                    selected,
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            navigation = Some(InboxNavigation::Source(job.id));
-                        }
-                    }
-                    for agent in &shared.agents {
-                        let data = agent.data;
-                        let device = agent.host.id;
-                        let label = format!("{} · {}", data.source, agent.host.name);
-                        let count = shared.pending_for(agent);
-                        let id = access_id(device, &data.access);
-                        if ui
-                            .push_id(id, |ui| {
-                                source_row(
-                                    ui,
-                                    Density::Desktop,
-                                    &label,
-                                    agent.service(),
-                                    count,
-                                    chat == Some((device, &data.access)),
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            navigation = Some(InboxNavigation::Chat(
-                                device.to_string(),
-                                data.access.clone(),
-                            ));
-                        }
-                    }
+                let text = "Set up an email, Slack, Jira or GitHub agent to see updates here.";
+                list_note(ui, text);
+                ui.add_space(12.0);
+                let asks = ui.horizontal(|ui| {
+                    ui.add_space(11.0);
+                    let page = togle_session::group_reports::Page::Inbox;
+                    togle_native_terminal::ui::assistant::setup::suggest(ui, Density::Desktop, page)
+                });
+                if asks.inner {
+                    navigation = Some(InboxNavigation::AskGeni(
+                        togle_session::group_reports::Page::Inbox.into(),
+                    ));
                 }
-                let items = self.merged(jobs, &shared);
-                if !items.is_empty() {
-                    ui.add_space(13.0);
-                    inbox_rule(ui);
-                    ui.add_space(10.0);
-                }
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let mut sections = Sections::default();
-                for (index, row) in items.into_iter().enumerate() {
-                    let (handled, regular, Reverse(timestamp)) = row.key();
-                    let time = sections.show(ui, handled, !regular, timestamp, Some(zone));
-                    let nav = row.nav();
-                    let (selected, id) = match &nav {
-                        InboxNavigation::Update(update) => (
-                            !remote && self.selected_update == Some(*update),
-                            egui::Id::new(update),
-                        ),
-                        InboxNavigation::Chat(device, access) => (
-                            chat == Some((device.as_str(), access)),
-                            access_id(device, access),
-                        ),
-                        InboxNavigation::Summary(summary) => (
-                            self.summary.as_ref() == Some(summary),
-                            egui::Id::new((index, summary)),
-                        ),
-                        _ => unreachable!(),
-                    };
+                return;
+            }
+            if jobs.is_empty() && shared.agents.is_empty() && shared.items.is_empty() {
+                list_note(ui, "No shared Inbox items.");
+            }
+            if !jobs.is_empty() || !shared.agents.is_empty() {
+                section_label(ui, Density::Desktop, "Background agents");
+                for job in jobs {
+                    let selected = !self.adding
+                        && !remote
+                        && source == Some(job.id)
+                        && self.selected_update.is_none();
+                    let count = self.report(job.id).map_or(0, |(_, items)| {
+                        items.iter().filter(|item| !item.handled).count()
+                    });
                     if ui
-                        .push_id(id, |ui| {
-                            UpdateRow {
-                                source: &row.source(),
-                                title: row.title(),
-                                handled,
-                                urgent: !regular,
-                                time: time.as_deref(),
-                            }
-                            .desktop(ui, selected)
+                        .push_id(job.id, |ui| {
+                            source_row(
+                                ui,
+                                Density::Desktop,
+                                &job.schedule.title,
+                                job.schedule.service,
+                                count,
+                                selected,
+                            )
                         })
                         .inner
                         .clicked()
                     {
-                        navigation = Some(nav);
+                        navigation = Some(InboxNavigation::Source(job.id));
                     }
                 }
-            });
+                for agent in &shared.agents {
+                    let data = agent.data;
+                    let device = agent.host.id;
+                    let label = format!("{} · {}", data.source, agent.host.name);
+                    let count = shared.pending_for(agent);
+                    let id = access_id(device, &data.access);
+                    if ui
+                        .push_id(id, |ui| {
+                            source_row(
+                                ui,
+                                Density::Desktop,
+                                &label,
+                                agent.service(),
+                                count,
+                                !self.adding && chat == Some((device, &data.access)),
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        navigation = Some(InboxNavigation::Chat(
+                            device.to_string(),
+                            data.access.clone(),
+                        ));
+                    }
+                }
+            }
+            let items = self.merged(jobs, &shared);
+            if !items.is_empty() {
+                ui.add_space(13.0);
+                inbox_rule(ui);
+                ui.add_space(10.0);
+            }
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut sections = Sections::default();
+            for (index, row) in items.into_iter().enumerate() {
+                let (handled, regular, Reverse(timestamp)) = row.key();
+                let time = sections.show(ui, handled, !regular, timestamp, Some(zone));
+                let nav = row.nav();
+                let (selected, id) = match &nav {
+                    InboxNavigation::Update(update) => (
+                        !remote && self.selected_update == Some(*update),
+                        egui::Id::new(update),
+                    ),
+                    InboxNavigation::Chat(device, access) => (
+                        chat == Some((device.as_str(), access)),
+                        access_id(device, access),
+                    ),
+                    InboxNavigation::Summary(summary) => (
+                        self.summary.as_ref() == Some(summary),
+                        egui::Id::new((index, summary)),
+                    ),
+                    _ => unreachable!(),
+                };
+                if ui
+                    .push_id(id, |ui| {
+                        UpdateRow {
+                            source: &row.source(),
+                            title: row.title(),
+                            handled,
+                            urgent: !regular,
+                            time: time.as_deref(),
+                        }
+                        .desktop(ui, selected && !self.adding)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    navigation = Some(nav);
+                }
+            }
+        });
         navigation
     }
 }

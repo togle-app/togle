@@ -8,6 +8,7 @@ use crate::{
         lines::paragraph,
         message::{Mark, chip, copy_answer, prompt_card, quiet_button, tool},
         page::{ButtonStyle, button},
+        task_page::{PageBar, underline},
     },
 };
 use chrono_tz::Tz;
@@ -393,18 +394,28 @@ pub struct InboxHeader<'a> {
 
 impl InboxHeader<'_> {
     pub fn show(&self, ui: &mut Ui, density: Density) -> Option<InboxHeaderAction> {
+        self.show_with(ui, density, |_| ()).0
+    }
+
+    /// `more` draws at the right end, such as a menu.
+    pub fn show_with<R>(
+        &self,
+        ui: &mut Ui,
+        density: Density,
+        more: impl FnOnce(&mut Ui) -> R,
+    ) -> (Option<InboxHeaderAction>, R) {
         let colors = palette(ui.visuals());
         let touch = density == Density::Touch;
         let mut action = None;
-        let frame = if touch {
-            Frame::NONE
-        } else if self.back {
-            Frame::NONE.inner_margin(8)
-        } else {
-            Frame::NONE.inner_margin(Margin::symmetric(20, 12))
+        let (side, height) = match (touch, self.back) {
+            (true, _) => (0, 44.),
+            (false, back) => {
+                let height = PageBar::height(ui.available_width());
+                (if back { 8 } else { 20 }, height)
+            }
         };
-        let height = if touch || self.back { 44. } else { 36. };
-        frame.show(ui, |ui| {
+        let frame = Frame::NONE.inner_margin(Margin::symmetric(side, 0));
+        let shown = frame.show(ui, |ui| {
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), height),
                 Layout::left_to_right(Align::Center),
@@ -424,7 +435,8 @@ impl InboxHeader<'_> {
                         let (mark, _) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
                         service_mark(ui, mark, service, self.title);
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let end = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let inner = more(ui);
                         if let Some(paused) = self.paused
                             && self.schedule(ui, density, paused)
                         {
@@ -448,14 +460,16 @@ impl InboxHeader<'_> {
                             let _ = name;
                             self.status(ui, touch, colors.muted);
                         });
+                        inner
                     });
+                    end.inner
                 },
-            );
+            )
         });
         if !touch {
-            super::rows::inbox_rule(ui);
+            underline(ui, shown.response.rect);
         }
-        action
+        (action, shown.inner.inner)
     }
 
     fn status(&self, ui: &mut Ui, touch: bool, ink: Color32) {

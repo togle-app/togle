@@ -1,20 +1,71 @@
-//! Different agents can have the same name, project and provider.
-//! Retain only the layout geometry, scoped to a pairing and a session key.
+//! The terminals of the paired agents that are not in front. Each keeps its
+//! last screen, so that going back to one shows it at once. Different agents
+//! can have the same name, project and provider. A pairing and a session key
+//! tell them apart.
 use super::{
-    Client, PairedSessions,
-    terminal::{PaneLayout, TerminalClient, Terminals},
+    PairedSessions,
+    terminal::{TerminalClient, Terminals},
 };
 use eframe::egui;
-use std::{collections::BTreeMap, path::Path, time::Instant};
+use std::{collections::BTreeSet, path::Path, time::Instant};
 
 type Key = (String, String, String);
-pub(super) type Layouts = BTreeMap<Key, PaneLayout>;
+
+/// How many stay.
+const BEHIND: usize = 5;
+
+/// The last one was in front last.
+#[derive(Default)]
+pub(super) struct Kept(Vec<(Key, Terminals)>);
 
 /// Input never follows a selection. Keep its original handles until the host
 /// acknowledges the last chunk, or discard them if that grant goes away.
 pub(super) struct Departing {
     key: Key,
     terminals: Terminals,
+}
+
+impl Kept {
+    fn put(&mut self, key: Key, terminals: Terminals) {
+        self.0.retain(|(kept, _)| *kept != key);
+        self.0.push((key, terminals));
+    }
+
+    fn take(&mut self, key: &Key) -> Option<Terminals> {
+        let place = self.0.iter().position(|(kept, _)| kept == key)?;
+        Some(self.0.remove(place).1)
+    }
+
+    /// Gives back what the ones that just left still hold.
+    fn rest(&mut self, client: &mut impl TerminalClient) {
+        for (_, terminals) in &mut self.0 {
+            terminals.rest(client);
+        }
+        let surplus = self.0.len().saturating_sub(BEHIND);
+        self.0.drain(..surplus);
+    }
+
+    /// Nothing of a device that is no longer paired may stay.
+    pub fn forget(&mut self, devices: &BTreeSet<String>) {
+        self.0.retain(|((device, ..), _)| !devices.contains(device));
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn focus_master(&mut self, device: &str, task: &str) {
+        for ((kept, _, key), terminals) in &mut self.0 {
+            if kept == device && key == task {
+                terminals.focus_master();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn keys(&self) -> Vec<&Key> {
+        self.0.iter().map(|(key, _)| key).collect()
+    }
 }
 
 impl super::catalog::Catalog {
@@ -32,32 +83,7 @@ impl super::catalog::Catalog {
 }
 
 impl PairedSessions {
-    pub(crate) fn open_task_agent(
-        &mut self,
-        client: &mut Client,
-        selection: super::PairedSelection,
-    ) {
-        let super::PairedSelection::Open(device, task) = selection else {
-            return;
-        };
-        self.choose(
-            client,
-            super::PairedSelection::Open(device.clone(), task.clone()),
-        );
-        if !self.matches_selection(&device, &task) || !self.show_terminal {
-            return;
-        }
-        let Some(key) = self.layout_key() else { return };
-        if self.reset_terminal {
-            if let Some(layout) = self.layouts.get_mut(&key) {
-                layout.focus_master();
-            }
-        } else {
-            self.terminals.focus_master();
-        }
-    }
-
-    fn layout_key(&self) -> Option<Key> {
+    fn terminal_key(&self) -> Option<Key> {
         let device = self.device.as_ref()?;
         let (key, _) = self.selected.as_ref()?;
         let host = self.catalog.entries.get(device)?;
@@ -72,20 +98,12 @@ impl PairedSessions {
         if self.reset_terminal {
             return;
         }
-        if let Some(key) = self.layout_key() {
-            match self.terminals.layout_view() {
-                Some(view) => {
-                    self.layouts.insert(key.clone(), view);
-                }
-                None => {
-                    self.layouts.remove(&key);
-                }
-            }
-            if self.terminals.needs_drain() && self.departing.is_none() {
-                self.departing = Some(Departing {
-                    key,
-                    terminals: std::mem::take(&mut self.terminals),
-                });
+        if let Some(key) = self.terminal_key() {
+            let terminals = std::mem::take(&mut self.terminals);
+            if terminals.needs_drain() {
+                self.departing.push(Departing { key, terminals });
+            } else {
+                self.kept.put(key, terminals);
             }
         }
     }
@@ -96,35 +114,50 @@ impl PairedSessions {
         client: &mut impl TerminalClient,
         ghostty: &Path,
     ) {
-        let Some(mut old) = self.departing.take() else {
-            return;
-        };
-        if self.catalog.generation != client.generation() {
-            return;
-        }
-        if self.catalog.still_shared(&old.key, Instant::now()) {
-            old.terminals
-                .drain(ctx, client, ghostty, &old.key.0, &old.key.2);
-            if old.terminals.needs_drain() {
-                self.departing = Some(old);
-                return;
+        for mut old in std::mem::take(&mut self.departing) {
+            if self.catalog.generation != client.generation() {
+                continue;
             }
+            if self.catalog.still_shared(&old.key, Instant::now()) {
+                old.terminals
+                    .drain(ctx, client, ghostty, &old.key.0, &old.key.2);
+                if old.terminals.needs_drain() {
+                    self.departing.push(old);
+                    continue;
+                }
+                old.terminals.rest(client);
+                self.kept.put(old.key, old.terminals);
+            } else {
+                old.terminals.close(client);
+            }
+            ctx.request_repaint();
         }
-        old.terminals.close(client);
-        ctx.request_repaint();
     }
 
-    pub(super) fn prune_layouts(&mut self, now: Instant) {
-        self.layouts
-            .retain(|key, _| self.catalog.still_shared(key, now));
+    /// Only a device that shares a terminal now can have its screen here.
+    pub(super) fn prune_terminals(&mut self, now: Instant) {
+        let catalog = &self.catalog;
+        self.kept.0.retain(|(key, terminals)| {
+            // The host still has to hear that this window let go of it.
+            terminals.connected() || catalog.still_shared(key, now)
+        });
     }
 
-    pub(super) fn switch_terminal_view(&mut self, client: &mut Client) {
+    pub(super) fn switch_terminal_view(&mut self, client: &mut impl TerminalClient) {
         if !std::mem::take(&mut self.reset_terminal) {
             return;
         }
         self.terminals.close(client);
-        let layout = self.layout_key().and_then(|key| self.layouts.remove(&key));
-        self.terminals.restore_layout(layout);
+        self.kept.rest(client);
+        let Some(key) = self.terminal_key() else {
+            return;
+        };
+        // Keys can still be on their way there from a moment ago.
+        let leaving = self.departing.iter().position(|old| old.key == key);
+        let terminals = match leaving {
+            Some(place) => Some(self.departing.remove(place).terminals),
+            None => self.kept.take(&key),
+        };
+        self.terminals = terminals.unwrap_or_default();
     }
 }

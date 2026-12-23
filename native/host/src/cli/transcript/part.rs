@@ -1,7 +1,9 @@
 //! A real conversation can take more than a gigabyte. Chat opens its newest
 //! part and reads an older one when somebody asks for it. The agent's own
 //! record stays the only copy of what is not on screen.
-use super::{Archive, Cursor, Message, Provider, Read, ResumeRecord, hermes, jsonl, turn::Phase};
+use super::{
+    Archive, Cursor, Message, Provider, Read, ResumeRecord, count, hermes, jsonl, turn::Phase,
+};
 use anyhow::{Context, Result};
 use std::{
     collections::VecDeque,
@@ -124,11 +126,13 @@ impl Part {
 
 impl Archive {
     /// Fill an empty record with the newest part of its conversation, or add
-    /// what its agent wrote since the last look.
+    /// what its agent wrote since the last look. The other looks also count
+    /// what the agent used before that part.
     pub(in crate::cli) fn follow_found(&mut self, line: &mut Option<String>) -> Result<()> {
         let source = self.resume.clone().context("No saved conversation")?;
         if self.progress.empty() {
-            let part = Part::before(&source, None)?;
+            let mut part = Part::before(&source, None)?;
+            count::size(&source, &mut part.cursor);
             self.merge(part.messages).apply(line);
             self.progress.cursor = part.cursor;
             self.progress.from = part.from;
@@ -143,6 +147,9 @@ impl Archive {
         };
         let messages = input.all()?;
         self.merge(messages).apply(line);
+        // The conversation goes on without these figures.
+        let _ = count::earlier(&input.source, &mut input.cursor);
+        count::size(&input.source, &mut input.cursor);
         self.progress.cursor = input.cursor;
         Ok(())
     }

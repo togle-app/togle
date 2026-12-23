@@ -107,6 +107,28 @@ pub(super) fn rows(
         .collect()
 }
 
+/// What a conversation that was open does now, and when it was written to.
+/// The last look can be a few seconds old.
+pub(super) fn again(row: &Row, open: &open::Open) -> (Option<open::Open>, u64) {
+    let path = row.file.as_ref().map(|file| row.home.join(file));
+    let Some((path, stamp)) = path.and_then(|path| stamp(&path).map(|stamp| (path, stamp))) else {
+        return (Some(open.clone()), row.updated);
+    };
+    let record = Record {
+        path,
+        thread: row.thread.clone(),
+        stamp,
+    };
+    let writer = open::codex_writes(&row.home, &row.thread);
+    let window = open.how == togle_session::Outside::Window;
+    status::read(
+        &record,
+        window,
+        writer,
+        millis(std::time::SystemTime::now()),
+    )
+}
+
 /// Helpers and side chats belong to another conversation. In an account that
 /// Togle made, runs without a person are its own scheduled work.
 fn main_thread(meta: &Value, persons: bool) -> bool {

@@ -50,14 +50,6 @@ fn a_geni_review_does_not_select_a_different_pending_request() {
     assert_eq!(requests.reveal(&pending), Reveal::Nothing);
 }
 
-#[test]
-fn provider_costs_do_not_round_a_small_amount_to_zero() {
-    assert_eq!(usage::amount(0.0), "0.00");
-    assert_eq!(usage::amount(0.00004), "<0.0001");
-    assert_eq!(usage::amount(0.0034), "0.0034");
-    assert_eq!(usage::amount(1.239), "1.24");
-}
-
 /// A session of Claude Code here.
 pub(super) fn session() -> Session {
     serde_json::from_value(serde_json::json!({

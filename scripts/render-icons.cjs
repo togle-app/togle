@@ -2,15 +2,24 @@
 const { app, BrowserWindow } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
+const { androidIcon } = require('./android-icon.cjs')
 
 const root = path.resolve(__dirname, '..')
 const build = path.join(root, 'build')
+const android = path.join(root, 'native/android-replay/android/src/main/res')
 const svg = fs.readFileSync(path.join(build, 'icon.svg'), 'utf8')
 const data = path.join(root, 'test', '.work', 'icons-' + process.pid)
 fs.mkdirSync(data, { recursive: true })
 app.setPath('userData', data)
 app.on('window-all-closed', () => {})
 const timeout = setTimeout(() => { console.error('Icon rendering timed out'); app.exit(1) }, 20000)
+
+// A part of an .icns file: its name, its length with this header, and the data.
+function icnsBlock(name, data) {
+  const header = Buffer.alloc(8, name)
+  header.writeUInt32BE(header.length + data.length, 4)
+  return Buffer.concat([header, data])
+}
 
 app.whenReady().then(async () => {
   const window = new BrowserWindow({
@@ -48,7 +57,15 @@ app.whenReady().then(async () => {
     offset += png.length
   }
   fs.writeFileSync(path.join(build, 'icon.ico'), Buffer.concat([header, ...entries.map(size => images.get(size))]))
-  console.log('Created icon.png, icon-32.png and icon.ico from build/icon.svg.')
+  // 1024 pixels would more than double the file, for the largest preview in Finder alone.
+  const mac = { ic11: 32, ic12: 64, ic07: 128, ic08: 256, ic09: 512 }
+  fs.writeFileSync(path.join(build, 'icon.icns'),
+    icnsBlock('icns', Buffer.concat(Object.entries(mac).map(([name, size]) => icnsBlock(name, images.get(size))))))
+  for (const [name, drawing] of Object.entries(androidIcon(svg))) {
+    fs.mkdirSync(path.dirname(path.join(android, name)), { recursive: true })
+    fs.writeFileSync(path.join(android, name), drawing)
+  }
+  console.log('Created icon.png, icon-32.png, icon.ico, icon.icns and the Android drawings from build/icon.svg.')
   window.destroy()
   clearTimeout(timeout)
   app.quit()

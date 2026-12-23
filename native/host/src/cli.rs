@@ -18,6 +18,7 @@ mod batch;
 pub(crate) use batch::Batch;
 #[cfg(feature = "reach-setup")]
 mod continuation;
+mod evidence;
 #[cfg(feature = "reach-setup")]
 pub(crate) use continuation::ReviewedCli;
 pub(crate) mod found;
@@ -67,6 +68,13 @@ pub(crate) use transcript::Older;
 
 const DIRECTORY: &str = "terminal-sessions";
 const LEGACY_DIRECTORY: &str = "acp-conversations";
+/// Claude Code asks Togle for a permission a moment after it says that it waits.
+/// A chat goes on until then, or it would point to the terminal and take that
+/// back.
+const CARD: std::time::Duration = std::time::Duration::from_millis(700);
+/// How long a chat waits before it sends a person to the terminal, because it
+/// can't tell what the agent does.
+const UNCLEAR: std::time::Duration = std::time::Duration::from_secs(1);
 const HERMES_ARCHIVE_NOTICE: &str = "Hermes Chat archive. Continuing the original thread requires a verified account. Start a new Hermes task in this project and review any unsent messages here.";
 
 /// Loading older archives still requires their original project and profile.
@@ -273,8 +281,9 @@ pub(crate) struct Journal {
     since: u64,
     port: AgentPort,
     state: Mutex<State>,
+    requests: Arc<requests::Requests>,
     /// Where Claude Code asks for permission.
-    _address: Option<requests::Address>,
+    address: Option<requests::Address>,
 }
 
 #[derive(Clone)]
@@ -287,11 +296,19 @@ struct State {
     archive: Archive,
     path: PathBuf,
     observed: Option<u64>,
+    /// What the agent does now.
     status: prompt::Prompt,
-    /// The CLI works and its input box is empty, so it takes words meanwhile.
+    evidence: evidence::Evidence,
+    /// What its screen shows, whether that counts or not.
+    screen: prompt::Prompt,
+    shown: Option<requests::Shown>,
+    /// Its input box is empty, so it also takes words while it works.
     open: bool,
-    /// What the CLI asks for while it waits.
+    /// What the CLI asks for while it waits, and since when.
     need: togle_session::TerminalNeed,
+    asked: Option<std::time::Instant>,
+    /// Since when nothing tells what it does.
+    unclear: Option<std::time::Instant>,
     turns: turns::Turns,
     /// Since when it waits at its prompt.
     idle: Option<std::time::Instant>,
@@ -316,8 +333,13 @@ impl State {
             launch: None,
             follow: Default::default(),
             status: prompt::Prompt::Unknown,
+            evidence: evidence::Evidence::starting(),
+            screen: prompt::Prompt::Unknown,
+            shown: None,
             open: false,
             need: Default::default(),
+            asked: None,
+            unclear: None,
             turns: turns::Turns::default(),
             idle: None,
         }
@@ -335,7 +357,8 @@ impl State {
         let presses = port.interrupts().wrapping_add(self.hold.stops);
         let working = self.status == prompt::Prompt::Working;
         self.stopped.watch(working, presses, asked);
-        self.status == prompt::Prompt::Ready && self.stopped.left(agent)
+        let said = self.evidence.commands_since().is_some();
+        self.status.rests() && (said || self.stopped.left(agent))
     }
 
     fn can_resume(&self) -> bool {
@@ -349,46 +372,70 @@ impl State {
         Ok(())
     }
 
+    /// What the agent does now, and which screen Togle looked at.
     fn status(&mut self, port: &AgentPort) -> (u64, prompt::Prompt) {
         let (revision, _) = port.activity();
         self.follow(port, revision);
         if self.last_sent == Some(revision) {
             return (revision, prompt::Prompt::Working);
         }
-        if self.observed != Some(revision) {
-            let Some((frame, editing)) = port.frame(revision) else {
-                // A busy renderer can recover without another byte of output.
-                return (revision, prompt::Prompt::Unknown);
-            };
-            let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
-            let shown = provider.and_then(|provider| requests::shown(&frame, provider));
-            let status = match provider {
-                _ if shown.is_some() => prompt::Prompt::Waiting,
-                Some(provider) => prompt::inspect(&frame, provider, editing),
-                None => prompt::Prompt::Unknown,
-            };
-            self.open = status == prompt::Prompt::Working
-                && !editing
-                && provider.is_some_and(|provider| prompt::open(&frame, provider));
-            if shown.is_some() {
-                self.need = togle_session::TerminalNeed::Approval;
-            } else if status == prompt::Prompt::Waiting {
-                self.need = prompt::need(&frame);
-            }
-            self.archive.next_review = self.requests.look(status, shown);
-            self.turns.observe(status);
+        let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
+        let fresh = self.observed != Some(revision);
+        // A busy renderer can recover without another byte of output.
+        let screen = if !fresh || self.read_screen(port, revision, provider) {
+            self.screen
+        } else {
+            prompt::Prompt::Unknown
+        };
+        self.evidence.look(&self.archive);
+        let now = std::time::Instant::now();
+        let sees = self.shown.is_some();
+        let status = self.evidence.settle(provider, screen, sees, now);
+        // A request keeps its number while its screen is drawn again.
+        let redraws =
+            status == prompt::Prompt::Waiting && self.status == status && self.screen != status;
+        if (fresh && !redraws) || status != self.status {
             self.status = status;
-            self.observed = Some(revision);
+            let shown = self.shown.clone();
+            self.archive.next_review = self.requests.look(status, shown);
         }
+        let since = |state, before: Option<_>| (status == state).then(|| before.unwrap_or(now));
+        self.asked = since(prompt::Prompt::Waiting, self.asked);
+        self.unclear = since(prompt::Prompt::Unknown, self.unclear);
+        self.turns.observe(status, self.evidence.rests());
         self.answer_for_person(port, revision);
-        if self.status == prompt::Prompt::Ready {
+        if self.status.rests() {
             self.follow.line = None;
             self.hold.turn_ended();
-            self.idle.get_or_insert_with(std::time::Instant::now);
+            if self.idle.is_none() {
+                self.idle = Some(now);
+                self.follow.now();
+            }
         } else {
             self.idle = None;
         }
         (revision, self.requests.status(self.status))
+    }
+
+    /// Returns false when that screen is not drawn yet.
+    fn read_screen(&mut self, port: &AgentPort, revision: u64, provider: Option<Provider>) -> bool {
+        let Some((frame, editing)) = port.frame(revision) else {
+            return false;
+        };
+        self.shown = provider.and_then(|provider| requests::shown(&frame, provider));
+        self.screen = match provider {
+            _ if self.shown.is_some() => prompt::Prompt::Waiting,
+            Some(provider) => prompt::inspect(&frame, provider, editing),
+            None => prompt::Prompt::Unknown,
+        };
+        self.open = !editing && provider.is_some_and(|provider| prompt::open(&frame, provider));
+        self.need = if self.shown.is_some() {
+            togle_session::TerminalNeed::Approval
+        } else {
+            prompt::need(&frame)
+        };
+        self.observed = Some(revision);
+        true
     }
 }
 
@@ -567,8 +614,9 @@ impl Journal {
             session: process.session.clone(),
             since: transcript::now(),
             port,
-            state: Mutex::new(State::new(path, archive, hearing.requests)),
-            _address: hearing.address,
+            state: Mutex::new(State::new(path, archive, hearing.requests.clone())),
+            requests: hearing.requests,
+            address: hearing.address,
         };
         Ok((process, journal))
     }
@@ -600,10 +648,12 @@ impl Journal {
         session
     }
 
-    /// Ends what a stopped turn left running, and says how many commands.
+    /// Ends what an earlier turn left running, and says how many commands.
     pub fn end_commands(&self) -> Result<usize> {
         anyhow::ensure!(!self.port.ended(), "This session ended.");
-        Ok(self.state.lock().unwrap().stopped.end(self.session.pid))
+        let mut state = self.state.lock().unwrap();
+        let since = state.evidence.commands_since();
+        Ok(state.stopped.end(self.session.pid, since))
     }
 
     /// The request that a notice leads to, and whether it is a question. One
@@ -643,8 +693,15 @@ impl Journal {
             state.finish(&self.port);
         }
         let mut status = state.status(&self.port).1;
+        let pending = state.requests.pending(&self.session.folder);
         if ended {
             status = prompt::Prompt::Unknown;
+        } else if status == prompt::Prompt::Waiting
+            && pending.is_empty()
+            && self.address.is_some()
+            && state.asked.is_some_and(|since| since.elapsed() < CARD)
+        {
+            status = prompt::Prompt::Working;
         }
         let working = status == prompt::Prompt::Working;
         let mut chat = state.archive.turn_snapshot(status);
@@ -655,16 +712,22 @@ impl Journal {
         chat.working = working;
         chat.disconnected = ended;
         chat.can_resume = ended && state.can_resume();
-        chat.pending = state.requests.pending(&self.session.folder);
+        chat.pending = pending;
         chat.yolo = state.requests.yolo();
         let asks = status == prompt::Prompt::Waiting && chat.pending.is_empty();
         chat.asks = asks.then_some(state.need);
         state.show_queue(&mut chat);
-        chat.notice = if ended {
-            (!chat.can_resume).then_some("This terminal session ended.")
-        } else {
-            (status == prompt::Prompt::Unknown)
-                .then_some("Open Terminal to finish setup, answer a prompt or continue typing.")
+        chat.notice = match status {
+            _ if ended => (!chat.can_resume).then_some("This terminal session ended."),
+            // Between two states nothing is clear for a moment.
+            prompt::Prompt::Unknown => state
+                .unclear
+                .is_some_and(|since| since.elapsed() >= UNCLEAR)
+                .then_some("Open Terminal to finish setup, answer a prompt or continue typing."),
+            prompt::Prompt::Typed => Some(
+                "The agent’s terminal has unsent words. Your reply waits until they are sent or cleared.",
+            ),
+            _ => None,
         }
         .map(str::to_owned);
         chat

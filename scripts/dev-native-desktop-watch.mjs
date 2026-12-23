@@ -47,7 +47,7 @@ const sources = [
   ['native', false, /^(?:Cargo\.toml|Cargo\.lock)$/],
   ['native/.cargo', false, /^config(?:\.toml)?$/],
   ...crates.flatMap(crate => [
-    ['native/' + crate, false, /^Cargo\.toml$/],
+    ['native/' + crate, false, /^(?:Cargo\.toml|build\.rs)$/],
     ['native/' + crate + '/src', true, /^(?!bin[/\\]).*\.(?:rs|md|json|toml|ya?ml|h|wgsl)$/]
   ]),
   ['native/android-replay/vendor/eframe', false, /^Cargo\.toml$/],

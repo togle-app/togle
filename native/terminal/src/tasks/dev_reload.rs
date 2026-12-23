@@ -50,12 +50,15 @@ impl TaskPanel {
             PendingEdit::New => {
                 self.tab = TaskTab::All;
                 self.review_on_narrow = false;
-                self.searching = false;
+                self.search.close();
                 self.focus_title = true;
             }
             PendingEdit::Task(id) => self.open_task(id),
             PendingEdit::Shared(host, id) => self.open_shared_task(host, id),
-            PendingEdit::Schedule => self.open_scheduled(),
+            PendingEdit::Schedule => {
+                self.open_scheduled();
+                self.jobs.reveal_edit();
+            }
             PendingEdit::Assignment(id) => {
                 self.open_task(id);
                 self.open_assignment = Some(id);

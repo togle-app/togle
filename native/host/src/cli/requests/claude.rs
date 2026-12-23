@@ -19,6 +19,8 @@ pub(super) struct Request {
     pub prompt: Option<Prompt>,
     /// YOLO may say yes to it.
     pub eligible: bool,
+    /// A helper of the agent asks. The agent itself goes on meanwhile.
+    pub helper: bool,
     tool: String,
     input: Value,
     /// The rule that "always" keeps.
@@ -78,6 +80,7 @@ impl Request {
         let mut request = Self {
             prompt: None,
             eligible: false,
+            helper: event["agent_id"].as_str().is_some_and(|id| !id.is_empty()),
             tool: tool.to_owned(),
             input: input.clone(),
             rule: None,

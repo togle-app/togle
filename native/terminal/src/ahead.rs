@@ -1,0 +1,638 @@
+//! What the terminal of another computer is about to show. A typed letter
+//! appears at the cursor at once, and stays when the real screen brings it.
+//!
+//! Only what is sure to come is shown. The input box of an agent program shows
+//! what someone types. Every other program has to show one letter first, and
+//! again after each key that can change what typing means. So a password
+//! stays hidden.
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+use togle_session::{Cell, Frame};
+
+mod keys;
+mod pace;
+mod picture;
+#[cfg(test)]
+mod replay;
+mod spot;
+#[cfg(test)]
+mod tests;
+mod words;
+use keys::Key;
+use pace::Pace;
+use picture::Picture;
+use spot::Spot;
+use words::{Effect, Words};
+
+/// A busy program has had a key for a while before it shows it.
+const BUSY: Duration = Duration::from_millis(400);
+/// A program draws its screen in steps, often without a cursor. Another
+/// computer can send a screen from the middle of that.
+const DRAWS: Duration = Duration::from_millis(300);
+/// The most keys to follow at once.
+const MOST: usize = 256;
+
+/// What someone typed, on the screen before the other computer shows it.
+#[derive(Default)]
+pub struct Ahead {
+    /// Keys that no real screen has shown yet, the oldest first.
+    open: VecDeque<Open>,
+    /// How many bytes were typed so far, and how many of them the program
+    /// has surely read.
+    sent: u64,
+    taken: Option<u64>,
+    /// Goes up with every key that can change what typing means.
+    run: u32,
+    /// The place of the cursor on the newest real screen that has one.
+    base: Option<Spot>,
+    /// Since when the newest screens are half drawn. `base` is older.
+    torn: Option<Instant>,
+    /// Which of the open keys that screen can have. There is more than one
+    /// answer as long as it isn't clear.
+    ways: Vec<Way>,
+    /// The program has shown a letter that was typed in this run.
+    proven: Option<u32>,
+    /// A guess was wrong. Not even the box of an agent is trusted now.
+    doubt: bool,
+    /// This box has the keys of vim.
+    vim: bool,
+    /// The end of a key that the program has read and not shown, and since
+    /// when this is known.
+    late: Option<(u64, Instant)>,
+    /// Since when the program hides its cursor.
+    hidden: Option<Instant>,
+    pace: Pace,
+    /// When the newest screen came.
+    came: Option<Instant>,
+    picture: Option<Picture>,
+    /// The picture has more in it than the cursor of an earlier screen.
+    guess: bool,
+    /// When the picture is no longer true without a real screen that says so.
+    until: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Open {
+    key: Key,
+    /// The bytes of all keys up to the end of this one.
+    end: u64,
+    at: Instant,
+    run: u32,
+    /// An input box was there when it was typed.
+    boxed: bool,
+}
+
+impl Open {
+    /// What this key is at that place. The answer to a question brings the
+    /// box back, and doesn't go into it.
+    fn key(&self, spot: &Spot) -> Key {
+        match spot.place() {
+            Some(_) if !self.boxed => Key::Other,
+            _ => self.key,
+        }
+    }
+}
+
+/// The real screen shows this many of the open keys, and so these words.
+#[derive(Clone, Debug)]
+struct Way {
+    keys: usize,
+    words: Words,
+}
+
+/// How far the open keys explain a real screen.
+#[derive(Default)]
+struct Steps {
+    way: Option<Way>,
+    /// After this many keys nothing is sure any more, only these words
+    /// before it.
+    unsure: Option<Way>,
+}
+
+impl Ahead {
+    /// Someone typed this into the program that shows `frame`, the newest real
+    /// screen. It is on its way.
+    /// `keys` is exactly what goes to the program: text, "\x7f", "\r", escape
+    /// sequences, pasted words.
+    pub fn typed(&mut self, frame: &Frame, keys: &str, now: Instant) {
+        self.look(frame, now);
+        let boxed = self
+            .base
+            .as_ref()
+            .is_some_and(|base| base.place().is_some());
+        for (key, bytes) in keys::read(keys) {
+            self.sent += bytes as u64;
+            if self.open.len() == MOST {
+                self.forget();
+            }
+            self.open.push_back(Open {
+                key,
+                end: self.sent,
+                at: now,
+                run: self.run,
+                boxed,
+            });
+            let words = matches!(key, Key::Letter(_) | Key::Wide(_) | Key::Back | Key::Left);
+            let same = words || matches!(key, Key::Right | Key::Still);
+            self.run += u32::from(!same);
+        }
+        self.draw(now);
+    }
+
+    /// A real screen arrived. `taken` is how many bytes of all `keys` so far
+    /// the program has had for at least 80 ms when this screen was read. An
+    /// older computer says nothing: None.
+    pub fn came(&mut self, frame: &Frame, taken: Option<u64>, now: Instant) {
+        self.taken = taken.map(|taken| taken.max(self.taken.unwrap_or(0)));
+        self.came = Some(now);
+        self.look(frame, now);
+        self.draw(now);
+    }
+
+    /// The screen to draw: `frame` with what was typed. None when there is
+    /// nothing to add.
+    pub fn screen(&self, frame: &Frame, now: Instant) -> Option<Frame> {
+        let line = self.line(frame, now)?;
+        let rows = frame.rows.iter().enumerate();
+        let row = |(y, row): (usize, &Vec<Cell>)| match y == line.row {
+            true => line.cells.to_vec(),
+            false => row.clone(),
+        };
+        Some(Frame {
+            rows: rows.map(row).collect(),
+            background: frame.background,
+            cursor: line.cursor,
+        })
+    }
+
+    /// The same without a copy of the screen: the only row that differs.
+    pub fn line(&self, frame: &Frame, now: Instant) -> Option<Line<'_>> {
+        let picture = self.picture.as_ref()?;
+        let base = self.base.as_ref()?;
+        let same = |(a, b): (&Cell, &Cell)| a.text == b.text;
+        let row = frame.rows.get(picture.row)?;
+        let real = row.len() == base.cells.len() && row.iter().zip(&base.cells).all(same);
+        if !real || self.until.is_some_and(|until| now >= until) {
+            return None;
+        }
+        Some(Line {
+            row: picture.row,
+            cells: &picture.cells,
+            cursor: match base.drawn {
+                true => frame.cursor,
+                false => Some((picture.col as u16, picture.row as u16)),
+            },
+        })
+    }
+
+    /// When the picture changes without a new screen, for example because a
+    /// guess is given up.
+    pub fn changes_in(&self, now: Instant) -> Option<Duration> {
+        let until = self.until.filter(|_| self.picture.is_some())?;
+        (until > now).then(|| until - now)
+    }
+
+    /// Another program, another size, or someone looks back at earlier lines.
+    /// The bytes count on, so a new connection needs a new `Ahead`.
+    pub fn clear(&mut self) {
+        let on_the_way = self.open.back().copied();
+        *self = Self {
+            sent: self.sent,
+            taken: self.taken,
+            run: self.run + 1,
+            pace: self.pace,
+            ..Self::default()
+        };
+        // What these keys do is not known any more, only that they come first.
+        if let Some(last) = on_the_way {
+            self.open.push_back(Open {
+                key: Key::Other,
+                ..last
+            });
+        }
+    }
+}
+
+/// A row of the screen with what was typed.
+#[derive(Clone, Copy, Debug)]
+pub struct Line<'a> {
+    pub row: usize,
+    pub cells: &'a [Cell],
+    /// The cursor of the whole screen.
+    pub cursor: Option<(u16, u16)>,
+}
+
+impl Ahead {
+    /// Too many keys at once. The next real screens settle where they went.
+    fn forget(&mut self) {
+        let last = self.open.back().copied();
+        self.open.clear();
+        self.open.extend(last.map(|last| Open {
+            key: Key::Other,
+            ..last
+        }));
+        self.ways.clear();
+        self.late = None;
+    }
+
+    /// How many of the open keys the newest screen must have.
+    fn read(&self, now: Instant) -> usize {
+        self.open.partition_point(|open| match self.taken {
+            Some(taken) => open.end <= taken,
+            None => now >= self.limit(open),
+        })
+    }
+
+    /// When a key has to be on the screen of a computer that doesn't say what
+    /// its program has read.
+    fn limit(&self, open: &Open) -> Instant {
+        // No screen since then could have it, so none speaks against it.
+        let silent = self
+            .came
+            .is_none_or(|came| came < open.at + self.pace.usual());
+        open.at
+            + if silent {
+                pace::MOST
+            } else {
+                self.pace.limit()
+            }
+    }
+
+    /// Whether the keys surely go into this box, and show up in it.
+    fn trusts(&self, spot: &Spot) -> bool {
+        let sure = |place: &spot::Place| place.sure && place.inserts.unwrap_or(!self.vim);
+        !self.doubt && spot.place().is_some_and(sure)
+    }
+
+    /// Finds out how many of the open keys the newest real screen has.
+    fn look(&mut self, frame: &Frame, now: Instant) {
+        let mut next = Spot::read(frame).or_else(|| self.again(frame));
+        let base = self.base.take();
+        let read = self.read(now);
+        let size = |spot: &Spot| {
+            let cols = frame.rows.first().map_or(0, Vec::len);
+            spot.size == (cols, frame.rows.len())
+        };
+        let known = base
+            .as_ref()
+            .filter(|base| size(base) && !self.ways.is_empty())
+            .cloned();
+        let mut settled = match (&known, &next) {
+            (Some(base), Some(next)) => self.settle(base, next, read, now),
+            _ => false,
+        };
+        if !settled && self.waits(known.is_some(), next.as_ref(), now) {
+            // The cursor is often the last thing that gets to its place.
+            let loose = next.filter(|next| next.col.is_some() && !next.words.marked());
+            let loose = loose.map(|next| next.loose());
+            next = loose.filter(|loose| {
+                known
+                    .as_ref()
+                    .is_some_and(|base| self.settle(base, loose, read, now))
+            });
+            if next.is_none() {
+                self.base = base;
+                return;
+            }
+            settled = true;
+        } else {
+            self.torn = None;
+        }
+        let Some(mut next) = next else {
+            self.ways.clear();
+            return;
+        };
+        if !settled {
+            self.lost(known.as_ref(), &next, read);
+        }
+        if let Some(place) = next.place() {
+            self.vim |= place.inserts.is_some();
+        }
+        self.hidden = match next.col {
+            Some(_) => None,
+            None => self.hidden.or(Some(now)),
+        };
+        if next.col.is_none()
+            && let Some(way) = self.ways.first()
+        {
+            next.drawn = base.is_some_and(|base| base.drawn);
+            next.point(&frame.rows, &way.words);
+        }
+        self.base = Some(next);
+        // The oldest keys are settled when no way leaves them open.
+        let known = self.ways.iter().map(|way| way.keys).min().unwrap_or(0);
+        self.open.drain(..known);
+        for way in &mut self.ways {
+            way.keys -= known;
+        }
+    }
+
+    /// Whether to wait for the next screen before this one counts. It fits
+    /// nothing that was typed, so it can be half drawn.
+    fn waits(&mut self, known: bool, next: Option<&Spot>, now: Instant) -> bool {
+        // An empty box is whole. It is there again after a question.
+        let whole = next.is_some_and(|next| self.trusts(next) && next.words.is_empty());
+        let holds = known && (self.guess || self.proven == Some(self.run));
+        holds && !whole && now < *self.torn.get_or_insert(now) + DRAWS
+    }
+
+    /// The row of the cursor on a screen of a program that hides it to draw.
+    fn again(&self, frame: &Frame) -> Option<Spot> {
+        let base = self.base.as_ref().filter(|base| base.place().is_none())?;
+        let mut rows: Vec<usize> = (0..frame.rows.len()).collect();
+        rows.sort_by_key(|row| row.abs_diff(base.row));
+        rows.truncate(if self.ways.len() == 1 { rows.len() } else { 1 });
+        rows.into_iter().find_map(|row| {
+            let spot = Spot::row(&frame.rows, row, None)?;
+            let empty = spot
+                .words
+                .before
+                .iter()
+                .all(|letter| letter.is_whitespace());
+            let mut ways = self.ways.iter().filter(|_| !empty || row == base.row);
+            let fits = |way: &Way| self.follow(base, way, &spot, 0).way.is_some();
+            ways.any(fits).then_some(spot)
+        })
+    }
+
+    /// Presses the open keys one by one until the words are the ones on the
+    /// real screen. It must have the first `read` keys.
+    fn follow(&self, base: &Spot, way: &Way, next: &Spot, read: usize) -> Steps {
+        let mut steps = Steps::default();
+        let boxed = base.place().is_some() == next.place().is_some();
+        let cut = [base, next]
+            .iter()
+            .any(|spot| spot.place().is_some_and(|place| place.cut));
+        let mut words = way.words.clone();
+        for keys in way.keys.. {
+            let seen = next.shows(&words, cut);
+            if let Some(words) = seen.filter(|_| boxed) {
+                steps.way = Some(Way { keys, words });
+                if keys >= read {
+                    break;
+                }
+            }
+            let Some(open) = self.open.get(keys) else {
+                break;
+            };
+            let effect = words.press(open.key(base), &base.area);
+            // Each program breaks a full row in its own way.
+            let full = base.place().is_none() && words.before.len() + 1 >= base.size.0;
+            if (effect != Effect::Known || full) && steps.unsure.is_none() {
+                let words = words.clone();
+                steps.unsure = Some(Way { keys, words });
+            }
+            if effect == Effect::Unknown {
+                break;
+            }
+        }
+        steps
+    }
+
+    /// Whether the last of these keys are letters that the program shows. It
+    /// can show a star for one that it hides, and `less` has a prompt of its
+    /// own that looks like one of its commands.
+    fn proves(&self, base: &Spot, from: usize, to: usize) -> bool {
+        let typed = self.open.range(from..to).rev();
+        let mut letters = typed.map_while(|open| match open.key {
+            Key::Letter(letter) => Some(letter),
+            Key::Still => Some(' '),
+            _ => None,
+        });
+        letters.any(char::is_alphabetic) && !base.secret()
+    }
+
+    /// False when the real screen shows something that these keys don't
+    /// explain.
+    fn settle(&mut self, base: &Spot, next: &Spot, read: usize, now: Instant) -> bool {
+        // Where each way started and leads to, and the ways to a screen that
+        // lacks a key that the program has read.
+        let mut whole: Vec<(usize, Way)> = Vec::new();
+        let mut short: Vec<Way> = Vec::new();
+        let mut unsure: Option<usize> = None;
+        for way in &self.ways {
+            let steps = self.follow(base, way, next, read);
+            match steps.way {
+                Some(next) if next.keys >= read => whole.push((way.keys, next)),
+                other => {
+                    short.extend(other);
+                    let keys = steps.unsure.map(|way| way.keys);
+                    unsure = unsure.into_iter().chain(keys).min();
+                }
+            }
+        }
+        if let Some((from, way)) = whole.first() {
+            if let Some(open) = self.open.range(*from..way.keys).next() {
+                self.pace.took(now.saturating_duration_since(open.at));
+            }
+            let start = self.ways[0].clone();
+            let proof = |(from, way): &&(usize, Way)| self.proves(base, *from, way.keys);
+            let proof = whole.iter().find(proof).map(|(_, way)| way.keys);
+            self.ways = whole.into_iter().map(|(_, way)| way).collect();
+            if let Some(keys) = proof {
+                let run = self.open.get(keys - 1).map(|open| open.run);
+                if self.proven != run && !self.trusts(base) {
+                    self.ways.extend(self.commands(base, &start, next, read));
+                }
+                self.proven = run;
+                self.doubt = false;
+            } else if let Some(keys) = unsure {
+                // A key whose effect is not known can lead here as well.
+                self.ways.extend(self.any(next, read.max(keys + 1)));
+            }
+            self.ways.sort_by_key(|way| way.keys);
+            self.ways.dedup_by_key(|way| way.keys);
+            self.late = None;
+            return true;
+        }
+        // The program has read a key and shows nothing of it so far.
+        let Some(open) = short
+            .iter()
+            .map(|way| way.keys)
+            .min()
+            .map(|keys| self.open[keys])
+        else {
+            return false;
+        };
+        let since = self.late.filter(|(end, _)| *end == open.end);
+        let since = since.map_or(now, |(_, since)| since);
+        self.late = Some((open.end, since));
+        let patient = self.taken.is_some() || next.col.is_none();
+        if patient && now < self.due(&open, since) {
+            self.ways = short;
+            return true;
+        }
+        self.late = None;
+        // Nothing comes of it. A message that stays in its box after Enter
+        // can still leave it later.
+        self.doubt |= open.key(next) != Key::Other || !next.words.is_empty();
+        self.proven = None;
+        self.ways = self.any(next, read);
+        true
+    }
+
+    /// When a key that the program has read since then is given up. Without
+    /// word from the other computer, only a half-drawn screen gets more time.
+    fn due(&self, open: &Open, since: Instant) -> Instant {
+        match self.taken {
+            Some(_) => (since + BUSY).max(open.at + self.pace.limit()),
+            None => since + DRAWS,
+        }
+    }
+
+    /// The ways to this screen when the program takes some keys as commands
+    /// before it shows letters, as editors do.
+    fn commands(&self, base: &Spot, start: &Way, next: &Spot, read: usize) -> Vec<Way> {
+        let ways = (start.keys..self.open.len()).filter_map(|from| {
+            let start = Way {
+                keys: from,
+                ..start.clone()
+            };
+            let way = self.follow(base, &start, next, read).way?;
+            (way.keys >= read && self.proves(base, from, way.keys)).then_some(way)
+        });
+        ways.collect()
+    }
+
+    /// The real screen shows something that the open keys don't explain.
+    fn lost(&mut self, base: Option<&Spot>, next: &Spot, read: usize) {
+        self.late = None;
+        let count = self.open.len();
+        let (Some(base), Some(way)) = (base, self.ways.first()) else {
+            self.ways = self.any(next, read);
+            return;
+        };
+        let first = Way {
+            keys: 0,
+            ..way.clone()
+        };
+        let unsure = self
+            .ways
+            .iter()
+            .find_map(|way| self.follow(base, way, next, read).unsure);
+        let starts = [Some(first), unsure.clone()].into_iter().flatten();
+        let found = starts.flat_map(|start| self.commands(base, &start, next, read));
+        let mut found: Vec<Way> = found.collect();
+        found.sort_by_key(|way| way.keys);
+        found.dedup_by_key(|way| way.keys);
+        if let Some(way) = found.first() {
+            self.proven = self.open.get(way.keys - 1).map(|open| open.run);
+            self.doubt = false;
+            self.ways = found;
+            return;
+        }
+        let from = match unsure {
+            Some(way) => {
+                self.doubt |= match self.open[way.keys].key(base) {
+                    // A message that is not gone after Enter can still go
+                    // later. Behind a backslash it only starts a new row.
+                    Key::Enter => way.words.is_empty() && !next.words.is_empty(),
+                    key => key == Key::Chord,
+                };
+                way.keys + 1
+            }
+            None => {
+                self.doubt |= count > 0;
+                self.proven = None;
+                0
+            }
+        };
+        self.ways = self.any(next, read.max(from).min(count));
+    }
+
+    /// Any number of the open keys can be on this screen, but not less than
+    /// `from`.
+    fn any(&self, next: &Spot, from: usize) -> Vec<Way> {
+        // Without a cursor nobody knows where the next letter goes.
+        if next.col.is_none() && !next.words.is_empty() {
+            return Vec::new();
+        }
+        let trusted = self.trusts(next);
+        let ways = (from..=self.open.len()).filter(|&keys| {
+            // This box shows every letter. So the last ones have to be there.
+            let typed = self.open.range(from..keys).rev();
+            let mut letters: Vec<char> = typed
+                .map_while(|open| match open.key(next) {
+                    // The program can take them for something else.
+                    Key::Letter('!' | '?') => None,
+                    Key::Letter(letter) | Key::Wide(letter) => Some(letter),
+                    _ => None,
+                })
+                .collect();
+            letters.reverse();
+            !trusted || next.words.ends_with(&letters)
+        });
+        let words = |keys| Way {
+            keys,
+            words: next.words.clone(),
+        };
+        ways.map(words).collect()
+    }
+
+    /// Whether all ways lead to the same words.
+    fn agree(&self, base: &Spot) -> bool {
+        let mut ends = self.ways.iter().map(|way| {
+            let mut words = way.words.clone();
+            let press = |open: &Open| words.press(open.key(base), &base.area);
+            let mut effects = self.open.range(way.keys..).map(press);
+            let end = effects.position(|effect| effect != Effect::Known);
+            (end.map(|end| way.keys + end), words)
+        });
+        let first = ends.next();
+        first.is_some_and(|(end, words)| {
+            ends.all(|(other, more)| other == end && words.equal(&more))
+        })
+    }
+
+    /// Prepares the picture with everything that can be shown now.
+    fn draw(&mut self, now: Instant) {
+        self.picture = None;
+        self.guess = false;
+        self.until = None;
+        let Some(base) = &self.base else {
+            return;
+        };
+        let Some(way) = self.ways.first().filter(|_| self.agree(base)) else {
+            return;
+        };
+        let Some(mut picture) = Picture::new(base, &way.words) else {
+            return;
+        };
+        let trusted = self.trusts(base);
+        let mut words = way.words.clone();
+        let mut first = None;
+        for open in self.open.range(way.keys..) {
+            if !trusted && self.proven != Some(open.run)
+                || words.press(open.key(base), &base.area) != Effect::Known
+                || !picture.press(open.key)
+            {
+                break;
+            }
+            if words.equal(&way.words) {
+                // These keys took back what they did.
+                first = None;
+            } else if first.is_none() {
+                first = Some(*open);
+            }
+        }
+        self.guess = first.is_some();
+        let hint = base.place().is_some_and(|place| place.hint);
+        let until = match (first, self.hidden) {
+            (Some(open), _) => match (self.taken, self.late) {
+                (_, Some((end, since))) if end == open.end => Some(self.due(&open, since)),
+                (None, _) => Some(self.limit(&open)),
+                _ => None,
+            },
+            // The cursor would go away for a moment at every letter.
+            (None, Some(since)) if !hint && !base.drawn && now < since + DRAWS => {
+                Some(since + DRAWS)
+            }
+            _ => return,
+        };
+        let torn = self.torn.map(|since| since + DRAWS);
+        self.until = until.into_iter().chain(torn).min();
+        self.picture = Some(picture.finish());
+    }
+}

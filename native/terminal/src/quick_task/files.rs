@@ -1,7 +1,7 @@
 //! Files that go with a task. An agent on this computer looks at pictures
 //! and gets every other file as its path. The dialogs that choose them have
 //! their own thread, so the box and the main window go on.
-use crate::clipboard::{self, Clip};
+use crate::clipboard::Pasting;
 use anyhow::{Result, ensure};
 use eframe::egui::Context;
 use std::io::Read;
@@ -146,7 +146,7 @@ pub(super) enum Choice {
 #[derive(Default)]
 pub(super) struct Picking {
     dialog: Option<Receiver<Choice>>,
-    paste: Option<clipboard::Reading>,
+    paste: Pasting,
 }
 
 impl Picking {
@@ -156,7 +156,7 @@ impl Picking {
     }
 
     pub fn busy(&self) -> bool {
-        self.dialog.is_some() || self.paste.is_some()
+        self.dialog.is_some() || self.paste.busy()
     }
 
     pub fn choose_files(&mut self) {
@@ -201,11 +201,7 @@ impl Picking {
     }
 
     pub fn paste(&mut self) -> Result<()> {
-        if self.paste.is_none() {
-            let folder = togle_native_host::dev_home()?.join("pasted");
-            self.paste = Some(clipboard::read(folder)?);
-        }
-        Ok(())
+        self.paste.start()
     }
 
     /// What came back since the last look.
@@ -222,16 +218,7 @@ impl Picking {
                 }
             }
         }
-        let answer = match self.paste.as_ref()?.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Ok(Choice::Nothing),
-            Ok(Ok(Clip::Files(files))) => Ok(Choice::Files(files)),
-            // The field already has pasted words.
-            Ok(Ok(Clip::Words(_) | Clip::Empty)) => Ok(Choice::Nothing),
-            Ok(Err(error)) => Err(error),
-        };
-        self.paste = None;
-        Some(answer)
+        self.paste.poll(ctx).map(|files| files.map(Choice::Files))
     }
 }
 

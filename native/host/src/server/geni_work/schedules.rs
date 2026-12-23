@@ -470,7 +470,7 @@ fn set_enabled(host: &mut Host, question: &mut Question, args: &Args<'_>) -> Res
 fn remove(host: &mut Host, question: &mut Question, args: &Args<'_>) -> Result<Draft> {
     let job = host.job_to_change(question, args)?;
     if job.schedule.service.is_some() {
-        return Err(told("Disconnect a service in Settings → Agent accounts."));
+        return Err(told("Remove a background agent in Tasks → Scheduled."));
     }
     let mut review = base("Remove schedule", "Remove schedule", &job);
     review.notes = vec!["Its finished runs stay readable.".into()];

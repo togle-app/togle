@@ -1,0 +1,674 @@
+//! What someone sees who types into a program on another computer.
+use super::*;
+use togle_session::{CellStyle, Rgb};
+
+const COLS: usize = 40;
+const ROWS: usize = 9;
+/// The row of a message that has only one.
+const MESSAGE: usize = ROWS - 3;
+
+/// Rows of a screen. `|` is the cursor, and faint words are in `{` and `}`.
+fn screen(rows: &[&str], drawn: bool) -> Frame {
+    let cell = |text: &str, flags: u16| Cell {
+        style: CellStyle {
+            flags,
+            ..Default::default()
+        },
+        text: text.into(),
+        foreground: Rgb(255, 255, 255),
+        background: Rgb(0, 0, 0),
+        selected: false,
+    };
+    let mut cursor = None;
+    let mut read = |(y, row): (usize, &&str)| {
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut flags = 0;
+        for letter in row.chars() {
+            match letter {
+                '|' => cursor = Some((cells.len(), y)),
+                '{' => flags = CellStyle::FAINT,
+                '}' => flags = 0,
+                '中' => cells.extend([cell("中", flags), cell("", flags)]),
+                _ => cells.push(cell(&letter.to_string(), flags)),
+            }
+        }
+        cells.resize(COLS, cell("", 0));
+        cells
+    };
+    let mut rows: Vec<_> = rows.iter().enumerate().map(&mut read).collect();
+    if let Some((x, y)) = cursor.filter(|_| drawn) {
+        rows[y][x].style.flags = CellStyle::INVERSE;
+        cursor = None;
+    }
+    Frame {
+        rows,
+        background: Rgb(0, 0, 0),
+        cursor: cursor.map(|(x, y)| (x as u16, y as u16)),
+    }
+}
+
+/// Claude Code with this message in its box. It draws its cursor itself.
+fn claude(message: &str) -> Frame {
+    claude_with(message, "⏵⏵ accept edits on (shift+tab to cycle)")
+}
+
+fn claude_with(message: &str, footer: &str) -> Frame {
+    boxed(&format!("❯ {message}"), footer, true)
+}
+
+fn codex(message: &str) -> Frame {
+    boxed(&format!("› {message}"), "? for shortcuts", false)
+}
+
+fn boxed(message: &str, footer: &str, drawn: bool) -> Frame {
+    let rule = "─".repeat(COLS);
+    let footer = format!("  {footer}");
+    let mut rows = vec![rule.as_str()];
+    rows.extend(message.split('\n'));
+    rows.extend([rule.as_str(), &footer]);
+    let mut above = vec![""; ROWS - rows.len()];
+    above[0] = "● Done.";
+    screen(&[above, rows].concat(), drawn)
+}
+
+fn shell(row: &str) -> Frame {
+    screen(&["total 0", row, ""], false)
+}
+
+/// A person who types, and the newest real screen.
+struct Desk {
+    ahead: Ahead,
+    real: Frame,
+    now: Instant,
+    sent: usize,
+}
+
+impl Desk {
+    fn new(real: Frame) -> Self {
+        let mut desk = Self {
+            ahead: Ahead::default(),
+            real,
+            now: Instant::now(),
+            sent: 0,
+        };
+        desk.ahead.came(&desk.real, Some(0), desk.now);
+        desk
+    }
+
+    /// Returns the row of the cursor right after these keys.
+    fn types(&mut self, keys: &str) -> String {
+        self.sent += keys.len();
+        self.ahead.typed(&self.real, keys, self.now);
+        self.sees()
+    }
+
+    /// A screen comes that was read when the program had all keys.
+    fn gets(&mut self, real: Frame) -> String {
+        self.gets_with(real, Some(self.sent))
+    }
+
+    fn gets_with(&mut self, real: Frame, taken: Option<usize>) -> String {
+        self.real = real;
+        let taken = taken.map(|taken| taken as u64);
+        self.ahead.came(&self.real, taken, self.now);
+        self.sees()
+    }
+
+    fn waits(&mut self, ms: u64) -> &mut Self {
+        self.now += Duration::from_millis(ms);
+        self
+    }
+
+    fn sees(&self) -> String {
+        let guess = self.ahead.screen(&self.real, self.now);
+        let frame = guess.as_ref().unwrap_or(&self.real);
+        let drawn = |cell: &Cell| cell.style.has(CellStyle::INVERSE);
+        let mut rows = frame.rows.iter().enumerate();
+        let drawn = rows.find_map(|(y, row)| Some((row.iter().position(drawn)?, y)));
+        let cursor = frame.cursor.map(|(x, y)| (x.into(), y.into()));
+        let Some((x, y)) = cursor.or(drawn) else {
+            return "no cursor".into();
+        };
+        let words = |cells: &[Cell]| {
+            let words = cells.iter().map(|cell| match cell.text.as_str() {
+                "" => " ",
+                text => text,
+            });
+            words.collect::<String>()
+        };
+        let row = &frame.rows[y];
+        format!("{}|{}", words(&row[..x]), words(&row[x..]))
+            .trim_end()
+            .into()
+    }
+
+    fn guesses(&self) -> bool {
+        self.ahead.screen(&self.real, self.now).is_some()
+    }
+}
+
+#[test]
+fn a_letter_shows_at_once_in_the_empty_box_of_an_agent() {
+    let hermes = |words: &str| screen(&[" ─ ready │ gpt-5.4 │ 18s", &format!(" ❯ {words}")], false);
+    for (empty, row) in [
+        (claude("|"), "❯ "),
+        (claude("|{Try \"fix the tests\"}"), "❯ "),
+        (codex("|"), "› "),
+        (codex("|{Ask Codex to do anything}"), "› "),
+        (hermes("|"), " ❯ "),
+    ] {
+        let mut desk = Desk::new(empty);
+        assert_eq!(desk.types("h"), format!("{row}h|"));
+        assert_eq!(desk.types("ow"), format!("{row}how|"));
+        assert_eq!(desk.types("\x7f"), format!("{row}ho|"));
+    }
+}
+
+#[test]
+fn the_real_letters_take_the_place_of_the_guessed_ones() {
+    for program in [claude, codex] {
+        let mut desk = Desk::new(program("|"));
+        let row = desk.types("hi");
+        // This screen left before the first letter got there.
+        assert_eq!(desk.waits(60).gets_with(program("|"), Some(0)), row);
+        assert_eq!(desk.waits(20).gets_with(program("h|"), Some(0)), row);
+        assert!(desk.guesses());
+        assert_eq!(desk.waits(80).gets(program("hi|")), row);
+        assert!(!desk.guesses());
+    }
+}
+
+#[test]
+fn a_guess_looks_like_typed_text_and_carries_the_drawn_cursor() {
+    let mut desk = Desk::new(claude("|{Try \"fix the tests\"}"));
+    desk.types("h");
+    let seen = desk.ahead.screen(&desk.real, desk.now).unwrap();
+    let flags = |x: usize| seen.rows[MESSAGE][x].style.flags;
+    assert_eq!((flags(2), flags(3), flags(4)), (0, CellStyle::INVERSE, 0));
+    assert_eq!(seen.cursor, None);
+
+    let mut desk = Desk::new(codex("|"));
+    desk.types("h");
+    let seen = desk.ahead.screen(&desk.real, desk.now).unwrap();
+    assert_eq!(seen.cursor, Some((3, MESSAGE as u16)));
+}
+
+#[test]
+fn an_agent_that_works_takes_no_letter_back() {
+    let mut desk = Desk::new(claude("|"));
+    desk.types("wait");
+    for (up, spinner) in ["✻ Cooking…", "✶ Cooking…", "* Cooking…"]
+        .iter()
+        .enumerate()
+    {
+        let mut working = claude("|");
+        working.rows[0] = screen(&[spinner], false).rows.remove(0);
+        // The box can move while the answer changes.
+        working.rows[1..].rotate_left(up);
+        let seen = desk.waits(100).gets_with(working, Some(0));
+        assert_eq!(seen, "❯ wait|", "{spinner}");
+    }
+}
+
+#[test]
+fn a_password_never_shows() {
+    for prompt in [
+        "Password: |",
+        "Enter passphrase for key: |",
+        "|",
+        "[sudo] password for me: |",
+    ] {
+        let mut desk = Desk::new(shell(prompt));
+        for letter in ["o", "p", "e", "n", " ", "1", "\x7f"] {
+            assert_eq!(desk.waits(100).types(letter), prompt);
+            assert_eq!(desk.waits(100).gets(shell(prompt)), prompt);
+        }
+    }
+    // This one shows a star for each letter.
+    let mut desk = Desk::new(shell("Secret: |"));
+    desk.types("*");
+    desk.gets(shell("Secret: *|"));
+    assert_eq!(desk.types("ab"), "Secret: *|");
+}
+
+#[test]
+fn a_password_typed_before_its_prompt_is_there_stays_hidden() {
+    let mut desk = Desk::new(shell("$ |"));
+    desk.types("sudo ls");
+    desk.waits(50).gets(shell("$ sudo ls|"));
+    assert_eq!(desk.types("\ropen1"), "$ sudo ls|");
+    // The letters also reach the terminal before the program hides them.
+    let prompt = "Password: |";
+    assert_eq!(desk.waits(50).gets_with(shell("|"), Some(8)), "|");
+    assert_eq!(desk.waits(50).gets_with(shell(prompt), Some(8)), prompt);
+    assert_eq!(desk.waits(50).types("x"), prompt);
+    assert_eq!(desk.waits(900).gets(shell(prompt)), prompt);
+}
+
+#[test]
+fn a_shell_has_to_show_one_letter_first() {
+    let mut desk = Desk::new(shell("$ |"));
+    assert_eq!(desk.types("l"), "$ |");
+    assert_eq!(desk.waits(50).gets(shell("$ l|")), "$ l|");
+    assert_eq!(desk.types("s -"), "$ ls -|");
+    // The next command starts over.
+    desk.waits(50).gets(shell("$ ls -|"));
+    assert_eq!(desk.types("\rx"), "$ ls -|");
+}
+
+#[test]
+fn a_question_shows_no_letter() {
+    let rule = "─".repeat(COLS);
+    let menu = |cursor: &str| {
+        let first = format!("❯ {cursor}1. Yes");
+        let rows = [
+            &rule,
+            "Do you want to proceed?",
+            &first,
+            "  2. No",
+            "",
+            "  esc to cancel",
+        ];
+        screen(&rows, false)
+    };
+    for (question, key) in [
+        (menu("|"), "2"),
+        (menu(""), "2"),
+        (shell("Overwrite the file (y/n)? |"), "y"),
+        (screen(&["one line", "another", ":|"], false), "j"),
+    ] {
+        let mut desk = Desk::new(question);
+        let before = desk.sees();
+        assert_eq!(desk.types(key), before);
+        assert_eq!(desk.types(key), before);
+    }
+}
+
+#[test]
+fn an_editor_shows_letters_only_while_it_inserts_them() {
+    let mut desk = Desk::new(screen(&["|hello", "~", "~", "a.txt"], false));
+    // In normal mode x deletes a letter.
+    assert_eq!(desk.types("x"), "|hello");
+    desk.waits(50)
+        .gets(screen(&["|ello", "~", "~", "a.txt"], false));
+    assert_eq!(desk.types("i"), "|ello");
+    let insert = |row| screen(&[row, "~", "~", "-- INSERT --"], false);
+    desk.waits(50).gets(insert("|ello"));
+    assert_eq!(desk.types("j"), "|ello");
+    desk.waits(50).gets(insert("j|ello"));
+    assert_eq!(desk.types("o"), "jo|ello");
+}
+
+#[test]
+fn a_box_with_the_keys_of_vim_takes_letters_only_in_insert_mode() {
+    let mut desk = Desk::new(claude_with("|", "-- INSERT -- ⏵⏵ accept edits on"));
+    assert_eq!(desk.types("hi"), "❯ hi|");
+    desk.waits(50)
+        .gets(claude_with("hi|", "-- INSERT -- ⏵⏵ accept edits on"));
+    desk.types("\x1b");
+    // Normal mode has no word for it.
+    desk.waits(50).gets(claude("h|i"));
+    assert_eq!(desk.types("x"), "❯ h|i");
+}
+
+#[test]
+fn enter_hides_letters_until_the_empty_box_is_back() {
+    let mut desk = Desk::new(claude("|"));
+    desk.types("go");
+    desk.waits(50).gets(claude("go|"));
+    assert_eq!(desk.types("\ra"), "❯ go|");
+    assert_eq!(desk.waits(80).gets_with(claude("|"), Some(3)), "❯ a|");
+    assert_eq!(desk.types("nd"), "❯ and|");
+    assert_eq!(desk.waits(80).gets(claude("and|")), "❯ and|");
+}
+
+#[test]
+fn a_question_after_enter_gets_the_letters_and_shows_none() {
+    let mut desk = Desk::new(claude("go|"));
+    desk.types("\r");
+    desk.types("yes");
+    let rule = "─".repeat(COLS);
+    let rows = [
+        &rule,
+        "Which one?",
+        "❯ 1. Red",
+        "  2. Blue",
+        "",
+        "  enter to select · esc to cancel",
+    ];
+    assert_eq!(
+        desk.waits(80).gets_with(screen(&rows, false), Some(1)),
+        "no cursor"
+    );
+    assert_eq!(desk.waits(80).types("2"), "no cursor");
+    // The answer brings the box back, and doesn't go into it.
+    assert_eq!(desk.waits(80).gets_with(claude("|"), Some(4)), "❯ |");
+    assert_eq!(desk.types("a"), "❯ |");
+    assert_eq!(desk.waits(80).gets_with(claude("|"), Some(5)), "❯ a|");
+}
+
+#[test]
+fn a_new_row_of_a_message_waits_for_the_real_one() {
+    for keys in ["\x1b\r", "\\\r"] {
+        let mut desk = Desk::new(claude("one|"));
+        desk.types(keys);
+        let before = desk.sees();
+        assert_eq!(desk.types("t"), before);
+        let seen = desk
+            .waits(80)
+            .gets_with(claude("one\n  |"), Some(keys.len()));
+        assert_eq!(seen, "  t|", "{keys:?}");
+        assert_eq!(desk.types("wo"), "  two|");
+    }
+}
+
+#[test]
+fn a_letter_in_the_middle_pushes_the_rest_of_the_row() {
+    for (program, mark) in [(claude as fn(&str) -> Frame, '❯'), (codex, '›')] {
+        let mut desk = Desk::new(program("one three|"));
+        let left = "\x1b[D";
+        assert_eq!(desk.types(&left.repeat(5)), format!("{mark} one |three"));
+        assert_eq!(desk.types("two "), format!("{mark} one two |three"));
+        assert_eq!(desk.types("\x7f\x7f"), format!("{mark} one tw|three"));
+        assert_eq!(desk.types("\x1b[C"), format!("{mark} one twt|hree"));
+        assert_eq!(
+            desk.waits(80).gets(program("one twt|hree")),
+            format!("{mark} one twt|hree")
+        );
+        assert!(!desk.guesses());
+    }
+}
+
+#[test]
+fn the_left_arrow_in_an_empty_box_can_open_another_page() {
+    let mut desk = Desk::new(claude("|"));
+    assert_eq!(desk.types("\x1b[D"), "❯ |");
+    assert_eq!(desk.types("a"), "❯ |");
+}
+
+#[test]
+fn a_first_sign_can_open_a_shell_or_the_help() {
+    for sign in ["!", "?"] {
+        let mut desk = Desk::new(claude("|"));
+        assert_eq!(desk.types(sign), "❯ |");
+        assert_eq!(desk.types("ls"), "❯ |");
+        let mut desk = Desk::new(claude("so|"));
+        assert_eq!(desk.types(sign), format!("❯ so{sign}|"));
+    }
+    // The mark says that the shell is open.
+    let mut desk = Desk::new(claude("|"));
+    desk.types("!");
+    desk.waits(80).gets(boxed("! |", "! for shell mode", true));
+    assert_eq!(desk.types("ls"), "! ls|");
+}
+
+#[test]
+fn a_key_that_can_do_anything_hides_the_letters_after_it() {
+    for key in ["\t", "\x1b", "\x01", "\x18", "\x1b[A", "\x1b[<0;5;5M"] {
+        let mut desk = Desk::new(claude("so|"));
+        assert_eq!(desk.types(&format!("{key}a")), "❯ so|", "{key:?}");
+        // Here it did nothing.
+        let seen = desk.waits(80).gets(claude("soa|"));
+        assert_eq!(seen, "❯ soa|", "{key:?}");
+        assert_eq!(desk.types("b"), "❯ soab|", "{key:?}");
+    }
+    // The wheel and Shift+Tab leave the message alone.
+    let mut desk = Desk::new(claude("so|"));
+    assert_eq!(desk.types("\x1b[<64;5;5M\x1b[Za"), "❯ soa|");
+}
+
+#[test]
+fn nothing_is_guessed_at_the_end_of_a_row() {
+    for program in [claude, codex] {
+        let words = "x".repeat(COLS - 5);
+        let mut desk = Desk::new(program(&format!("{words}|")));
+        let full = desk.types("y");
+        assert!(full.ends_with("xy|"), "{full}");
+        assert_eq!(desk.types("z"), full);
+        // The program moves the word to a row of its own.
+        let seen = desk
+            .waits(80)
+            .gets_with(program(&format!("\n  {words}yz|")), Some(0));
+        assert!(seen.ends_with("xyz|"), "{seen}");
+    }
+}
+
+#[test]
+fn letters_go_on_in_the_row_that_a_word_moved_to() {
+    let mut desk = Desk::new(claude("a message that goes on and on to ro|"));
+    assert_eq!(desk.types("wer"), "❯ a message that goes on and on to row|");
+    let real = claude("a message that goes on and on to\n  rowe|");
+    assert_eq!(desk.waits(80).gets_with(real, Some(0)), "  rower|");
+    assert_eq!(desk.types("s"), "  rowers|");
+}
+
+#[test]
+fn wide_letters_and_long_pastes_wait_for_the_real_screen() {
+    let words = "long ".repeat(5);
+    let paste = format!("\x1b[200~{words}\x1b[201~");
+    for (keys, real, row) in [("中", "中", "中 "), (&paste, &words, &words)] {
+        let mut desk = Desk::new(claude("|"));
+        assert_eq!(desk.types(keys), "❯ |");
+        assert_eq!(desk.types("a"), "❯ |");
+        let seen = desk.waits(80).gets(claude(&format!("{real}a|")));
+        assert_eq!(seen, format!("❯ {row}a|"));
+        assert_eq!(desk.types("bc"), format!("❯ {row}abc|"));
+    }
+}
+
+#[test]
+fn a_wrong_guess_goes_away_and_the_next_ones_wait() {
+    let mut desk = Desk::new(claude("|"));
+    assert_eq!(desk.types("a"), "❯ a|");
+    // The program has read the letter, and does something else with it.
+    assert_eq!(desk.waits(90).gets(claude("|")), "❯ a|");
+    let left = desk.ahead.changes_in(desk.now).unwrap();
+    assert!(left <= Duration::from_secs(2));
+    desk.now += left;
+    assert_eq!(desk.sees(), "❯ |");
+    assert_eq!(desk.gets(claude("|")), "❯ |");
+    assert_eq!(desk.types("b"), "❯ |");
+    // From here on letters show up again.
+    desk.waits(50).gets(claude("b|"));
+    assert_eq!(desk.types("c"), "❯ bc|");
+}
+
+#[test]
+fn a_computer_that_does_not_count_gets_the_time_that_it_took_before() {
+    let mut desk = Desk::new(shell("$ |"));
+    let mut words = String::from("$ ");
+    let left = |desk: &Desk| desk.ahead.changes_in(desk.now).unwrap().as_millis();
+    for letter in "echo ".chars() {
+        desk.types(&letter.to_string());
+        words.push(letter);
+        desk.waits(60).gets_with(shell(&format!("{words}|")), None);
+    }
+    desk.types("a");
+    // Nothing says so far that the letter is lost.
+    assert_eq!(left(&desk), 2000);
+    assert_eq!(
+        desk.waits(150).gets_with(shell("$ echo |"), None),
+        "$ echo a|"
+    );
+    assert!((150..200).contains(&left(&desk)), "{}", left(&desk));
+    assert_eq!(desk.waits(200).sees(), "$ echo |");
+}
+
+#[test]
+fn a_half_drawn_screen_takes_nothing_back() {
+    let mut desk = Desk::new(codex("so|"));
+    assert_eq!(desk.types("on"), "› soon|");
+    // Codex hides the cursor to draw, and can stop in the middle.
+    for half in ["so", "soo"] {
+        assert_eq!(
+            desk.waits(10).gets_with(codex(half), Some(0)),
+            "› soon|",
+            "{half}"
+        );
+    }
+    assert_eq!(desk.waits(10).gets(codex("soon|")), "› soon|");
+    // Other words show as they are.
+    desk.types("er");
+    assert_eq!(desk.waits(10).gets(codex("something else")), "no cursor");
+}
+
+#[test]
+fn clear_forgets_what_was_typed_but_not_how_much() {
+    let mut desk = Desk::new(claude("|"));
+    desk.types("one");
+    desk.ahead.clear();
+    assert_eq!(desk.sees(), "❯ |");
+    assert_eq!(desk.ahead.changes_in(desk.now), None);
+    // The keys are still on their way, and come before the next ones.
+    desk.real = claude("|");
+    assert_eq!(desk.types("t"), "❯ |");
+    assert_eq!(desk.waits(80).gets_with(claude("one|"), Some(3)), "❯ onet|");
+}
+
+#[test]
+fn another_size_takes_the_guess_away_until_a_screen_has_that_size() {
+    let mut desk = Desk::new(claude("|"));
+    desk.types("one");
+    let mut wide = claude("|");
+    for row in &mut wide.rows {
+        let last = row[COLS - 1].clone();
+        row.resize(COLS + 5, last);
+    }
+    assert!(desk.ahead.screen(&wide, desk.now).is_none());
+    assert_eq!(desk.waits(50).gets_with(wide, Some(0)), "❯ one|");
+}
+
+#[test]
+fn many_keys_take_no_more_room_than_a_few() {
+    let mut desk = Desk::new(shell("$ |"));
+    for _ in 0..5000 {
+        desk.types("ab\x7f");
+    }
+    assert!(desk.ahead.open.len() <= MOST);
+    assert!(desk.ahead.ways.len() <= MOST + 1);
+    let seen = desk.waits(80).gets(shell("$ aaaa|"));
+    assert_eq!(seen, "$ aaaa|");
+    desk.types("b");
+    desk.waits(80).gets(shell("$ aaaab|"));
+    assert_eq!(desk.types("c"), "$ aaaabc|");
+}
+
+#[test]
+fn a_guess_costs_one_row_of_a_large_screen() {
+    let mut large = claude("|");
+    let rule = large.rows[MESSAGE - 1][0].clone();
+    for row in &mut large.rows {
+        let fill = if row[0].text == "─" {
+            rule.clone()
+        } else {
+            row[COLS - 1].clone()
+        };
+        row.resize(300, fill);
+    }
+    let words = vec![
+        Cell {
+            text: "x".into(),
+            ..large.rows[0][1].clone()
+        };
+        300
+    ];
+    large.rows.splice(0..0, vec![words; 100 - ROWS]);
+    let mut desk = Desk::new(large);
+    assert_eq!(desk.types("hello"), "❯ hello|");
+
+    let line = desk.ahead.line(&desk.real, desk.now).unwrap();
+    let again = desk.ahead.line(&desk.real, desk.now).unwrap();
+    assert_eq!(line.cells.len(), 300);
+    assert!(std::ptr::eq(line.cells, again.cells), "it was copied");
+    // Every other row of the whole screen is a copy of the real one.
+    let seen = desk.ahead.screen(&desk.real, desk.now).unwrap();
+    let text = |row: &Vec<Cell>| row.iter().map(|cell| cell.text.clone()).collect::<Vec<_>>();
+    let rows = seen.rows.iter().zip(&desk.real.rows);
+    let other: Vec<_> = rows
+        .enumerate()
+        .filter(|(_, (a, b))| text(a) != text(b))
+        .collect();
+    assert_eq!((seen.rows.len(), other.len()), (100, 1));
+    assert_eq!(other[0].0, line.row);
+}
+
+#[test]
+fn no_screen_and_no_key_stops_it() {
+    let rule = "─".repeat(COLS);
+    let rows = [
+        "",
+        &rule,
+        "❯ so",
+        "› {Ask}",
+        "! ls",
+        "  two",
+        "中中",
+        "-- INSERT --",
+        " ─ ready │ 1",
+        "  esc to cancel",
+        "           ❯",
+        "Password:",
+        "$ ls    -la",
+        "word{↑}",
+    ];
+    let keys = [
+        "a",
+        "é",
+        "中",
+        "e\u{301}",
+        " ",
+        "\x7f",
+        "\r",
+        "\\\r",
+        "\x1b\r",
+        "\x1b[D",
+        "\x1b[C",
+        "\x1b",
+        "!",
+        "?",
+        "\x18",
+        "\x1b[Z",
+        "\x1b[200~so\x1b[201~",
+        "so on",
+    ];
+    let mut seed = 7_u64;
+    let mut any = |most: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % most as u64) as usize
+    };
+    let mut ahead = Ahead::default();
+    let mut frame = screen(&[], false);
+    let mut now = Instant::now();
+    for _ in 0..40_000 {
+        now += Duration::from_millis(any(150) as u64);
+        match any(8) {
+            0..3 => {
+                let height = any(8);
+                let picked: Vec<&str> = (0..height).map(|_| rows[any(rows.len())]).collect();
+                frame = screen(&picked, false);
+                let width = [0, 1, 9, 12, COLS][any(5)];
+                for row in &mut frame.rows {
+                    row.truncate(width);
+                    let at = any(4 * COLS);
+                    if let Some(cell) = row.get_mut(at) {
+                        cell.style.flags = CellStyle::INVERSE;
+                    }
+                }
+                let cursor = (any(width + 2) as u16, any(height + 1) as u16);
+                frame.cursor = (any(3) > 0).then_some(cursor);
+                let read = ahead.sent.saturating_sub(any(9) as u64);
+                ahead.came(&frame, (any(4) > 0).then_some(read), now);
+            }
+            3..7 => ahead.typed(&frame, keys[any(keys.len())], now),
+            _ if any(20) == 0 => ahead.clear(),
+            _ => {}
+        }
+        ahead.changes_in(now);
+        if let Some(seen) = ahead.screen(&frame, now) {
+            let size = |frame: &Frame| frame.rows.iter().map(Vec::len).collect::<Vec<_>>();
+            assert_eq!(size(&seen), size(&frame));
+        }
+    }
+}

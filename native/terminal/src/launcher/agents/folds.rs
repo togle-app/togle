@@ -121,8 +121,10 @@ mod tests {
         let rows = &[session];
         let groups = AgentGroups::default();
         let names = SessionNames::local(rows, &groups);
-        let directory =
-            Directory::build(rows, &groups, &names, SessionFilter::All, "", 100_000_000);
+        let places = Default::default();
+        let now = 100_000_000;
+        let all = SessionFilter::All;
+        let directory = Directory::build(rows, &groups, &names, &places, all, "", now);
         let key = directory.cards[0].key.clone();
         let mut layout = Folds {
             local: true,

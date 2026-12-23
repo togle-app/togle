@@ -36,6 +36,16 @@ pub struct Status<'a> {
     pub local: Option<Local<'a>>,
 }
 
+impl Status<'_> {
+    fn density(&self) -> Density {
+        if self.local.is_some() {
+            Density::Desktop
+        } else {
+            Density::Touch
+        }
+    }
+}
+
 pub struct Local<'a> {
     pub name: &'a str,
     pub agents: Vec<String>,
@@ -89,16 +99,43 @@ pub struct Schedules {
     creator: editor::Creator,
 }
 
-struct Entry<'a> {
-    device: &'a str,
-    name: &'a str,
-    job: &'a ProjectSchedule,
+/// One schedule on a paired device. It acts on the exact revision it shows.
+pub struct Entry<'a> {
+    pub device: &'a str,
+    pub name: &'a str,
+    pub server: bool,
+    pub job: &'a ProjectSchedule,
+    /// It had its only run.
+    pub recent: bool,
     caption: String,
-    recent: bool,
     managed: Option<Managed>,
 }
 
 impl<'a> Entry<'a> {
+    /// Whether this computer may also edit or remove it.
+    pub fn managed(&self) -> bool {
+        self.managed.is_some()
+    }
+
+    pub fn allows(&self, action: Action) -> bool {
+        self.job.details.as_ref().is_some_and(|details| {
+            let available = details.availability(self.job.enabled, self.job.next);
+            available.allows(action)
+        })
+    }
+
+    pub fn change(&self, action: Action) -> Option<Event> {
+        let target = self.job.details.as_ref()?.target.clone();
+        let request = Request::Change(Change { target, action });
+        Some(Event::Change(self.device.into(), request))
+    }
+
+    pub fn manage(&self, action: Management) -> Option<Event> {
+        let job = self.managed.clone()?;
+        let request = Request::Manage(Box::new(Manage { job, action }));
+        Some(Event::Change(self.device.into(), request))
+    }
+
     fn new(report: &Report<'a>, job: &'a ProjectSchedule, now: i64) -> Self {
         let mut recent = false;
         let mut caption = schedule_caption(job.enabled, job.next, job.state.as_deref(), now);
@@ -128,6 +165,7 @@ impl<'a> Entry<'a> {
         Self {
             device: report.device,
             name: report.name,
+            server: report.server,
             managed,
             job,
             caption,
@@ -331,6 +369,34 @@ impl<'a> Entry<'a> {
     }
 }
 
+/// The schedules that match, with the next one first.
+pub fn entries<'a>(reports: &[Report<'a>], query: &str, enabled: Option<bool>) -> Vec<Entry<'a>> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs() as i64);
+    let mut entries = reports
+        .iter()
+        .flat_map(|report| {
+            let jobs = report.scheduled.iter();
+            jobs.map(move |job| Entry::new(report, job, now))
+        })
+        .filter(|entry| {
+            enabled.is_none_or(|on| !entry.recent && on == entry.job.enabled)
+                && (title_matches(&entry.job.title, query)
+                    || title_matches(&entry.caption, query)
+                    || title_matches(entry.name, query))
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|entry| {
+        (
+            entry.recent,
+            !entry.job.enabled,
+            entry.job.next.unwrap_or(i64::MAX),
+        )
+    });
+    entries
+}
+
 enum Choice {
     Apply(Action),
     Inspect,
@@ -377,6 +443,20 @@ impl Schedules {
         self.selection = None;
     }
 
+    /// The steps to a new schedule or to a changed one, over the page.
+    pub fn steps(
+        &mut self,
+        ctx: &egui::Context,
+        reports: &[Report<'_>],
+        feeds: &Status<'_>,
+    ) -> Option<Event> {
+        if self.selection.is_some() {
+            return None;
+        }
+        self.creator.show(ctx, reports, feeds)
+    }
+
+    /// The list of a phone, with a sheet for each schedule.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -386,37 +466,14 @@ impl Schedules {
         feeds: &Status<'_>,
     ) -> Option<Event> {
         let saving = feeds.saving;
-        if self.selection.is_none()
-            && let Some(action) = self.creator.show(ui, reports, feeds)
-        {
+        if self.selection.is_none() {
+            self.creator.button(ui, reports, saving);
+        }
+        if let Some(action) = self.steps(ui.ctx(), reports, feeds) {
             return Some(action);
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs() as i64);
-        let mut entries = reports
-            .iter()
-            .flat_map(|report| {
-                report
-                    .scheduled
-                    .iter()
-                    .map(move |job| Entry::new(report, job, now))
-            })
-            .filter(|entry| {
-                enabled.is_none_or(|on| !entry.recent && on == entry.job.enabled)
-                    && (title_matches(&entry.job.title, query)
-                        || title_matches(&entry.caption, query)
-                        || title_matches(entry.name, query))
-            })
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|entry| {
-            (
-                entry.recent,
-                !entry.job.enabled,
-                entry.job.next.unwrap_or(i64::MAX),
-            )
-        });
-        if entries.is_empty() && feeds.local.is_none() {
+        let entries = entries(reports, query, enabled);
+        if entries.is_empty() {
             ui.weak(if query.is_empty() && enabled.is_none() {
                 "No shared schedules on the selected devices."
             } else {

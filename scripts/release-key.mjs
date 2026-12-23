@@ -108,6 +108,9 @@ export function installers(pub, tag, { nativeLinux = false, nativeLinuxHost = fa
     .replace('__TOGLE_RELEASE_NATIVE_WORKER__', () => nativeWorker
       ? fs.readFileSync(path.join(here, '..', 'native', nativeWorker), 'utf8').replace(/\r\n/g, '\n').trimEnd()
       : '')
+    .replace('__TOGLE_RELEASE_NATIVE_ICON__', () => nativeLinux
+      ? fs.readFileSync(path.join(here, '..', 'build', 'icon.svg'), 'utf8').replace(/\r\n/g, '\n').trimEnd()
+      : '')
   return { ps1, sh }
 }
 

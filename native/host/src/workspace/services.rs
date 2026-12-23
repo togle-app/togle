@@ -1,4 +1,4 @@
-use super::Workspace;
+use super::{Records, Workspace};
 use crate::services::{Check, Checked, inbox_signature};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,17 @@ pub(crate) fn service_time(service: Service) -> (&'static str, Repeat) {
 pub(super) struct InboxMark {
     thread: String,
     signature: String,
+}
+
+/// Drops everything that a removed background agent kept: who set it up, its
+/// account, reports, runs and chat. Tasks made from its updates stay.
+pub(super) fn forget_agent(records: &mut Records, id: u64) {
+    records.phone_jobs.remove(&id);
+    records.reports.remove(&id);
+    records.bindings.remove(&id);
+    records.job_history.remove(&id);
+    records.inbox_marks.remove(&id);
+    records.inbox.remove(id);
 }
 
 impl Workspace {
@@ -196,11 +207,7 @@ impl Workspace {
                 .context("Meeting version overflow")?;
         }
         records.jobs.remove(position);
-        records.phone_jobs.remove(&id);
-        records.reports.remove(&id);
-        records.bindings.remove(&id);
-        records.job_history.remove(&id);
-        records.inbox_marks.remove(&id);
+        forget_agent(&mut records, id);
         self.replace(records)
     }
 

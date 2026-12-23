@@ -1,12 +1,12 @@
 use super::{
-    Connection,
+    Caller, Connection, Setup, Signal, View,
     manager::{Manager, Owner},
     now,
-    reads::{Read, ReadProgress},
+    reads::{Follows, Read, ReadProgress},
     vault::{Record, Vault},
 };
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,13 +14,39 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use togle_native_reach::{
-    Account, Courier, DeviceKind, Identity, JoinedDevice, PeerExchange, PeerMessage,
-    RelayAuthorization, RelayEndpoint, Roster, stamp_device_protocol,
+    Account, Courier, DeviceKind, DevicePresence, Identity, JoinedDevice, PeerExchange,
+    PeerMessage, RelayAuthorization, RelayEndpoint, Roster, stamp_device_protocol,
 };
+
+/// How often to ask who is online, and sooner after a device got lost.
+const REFRESH: Duration = Duration::from_secs(12);
+const SEARCH: Duration = Duration::from_secs(2);
+/// Nothing waits longer than this for a look at the rest.
+const IDLE: Duration = Duration::from_millis(500);
+/// The relay takes so many messages in a second. Screens leave this room for
+/// answers and keys, and keys leave some for answers.
+const FOR_OTHERS: usize = 8;
+const FOR_ANSWERS: usize = 3;
+/// A connection that held this long comes back at once.
+const STEADY: Duration = Duration::from_secs(30);
 
 pub struct Broker(Arc<AtomicBool>);
 
-type Respond = dyn Fn(&Path, &Roster, &str, &str, Value) -> Result<Vec<Value>> + Send + Sync;
+/// The host, as its paired devices use it.
+pub(crate) trait Service: Send + 'static {
+    fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Vec<Value>>;
+    /// What devices hear without asking.
+    fn news(&self, folder: &Path, book: &Roster, room: usize) -> Result<News>;
+    /// The secure channel of this view ended.
+    fn left(&self, view: &View);
+}
+
+#[derive(Default)]
+pub(crate) struct News {
+    pub notes: Vec<(View, Value)>,
+    /// When there is more to say.
+    pub next: Option<Instant>,
+}
 
 /// The folder in which paired devices start work here. Unless this computer
 /// shares every project, it also limits what they see.
@@ -54,40 +80,61 @@ pub(crate) fn shares(folder: &Path, place: &Path) -> bool {
             .is_ok_and(|place| place.starts_with(folder))
 }
 
+/// All that the connection works with, whatever relay it is on.
+struct Work {
+    root: PathBuf,
+    folder: Option<PathBuf>,
+    connection: Connection,
+    running: Arc<AtomicBool>,
+    service: Box<dyn Service>,
+    reads: Receiver<Read>,
+    follows: Follows,
+    signal: Signal,
+    manager: Arc<Mutex<Manager>>,
+}
+
 impl Broker {
-    pub fn start(
+    pub(crate) fn start(
         root: PathBuf,
-        reads: Receiver<Read>,
-        manager: Arc<Mutex<Manager>>,
-        respond: impl Fn(&Path, &Roster, &str, &str, Value) -> Result<Vec<Value>>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Option<Self> {
-        let folder = shared_folder();
-        let connection = Connection::configured()?;
+        setup: &mut Setup,
+        service: impl Service,
+    ) -> Result<Option<Self>> {
+        let taken = setup.reads.take();
+        let (reads, follows) = taken.context("Device connection already started")?;
+        let Some(connection) = Connection::configured() else {
+            return Ok(None);
+        };
         let running = Arc::new(AtomicBool::new(true));
-        let worker = running.clone();
-        std::thread::Builder::new()
-            .name("togle-device-connection".into())
-            .spawn(move || {
-                while worker.load(Ordering::Acquire) {
-                    if let Err(error) = connect(
-                        &root,
-                        folder.as_deref(),
-                        &connection,
-                        &worker,
-                        &respond,
-                        &reads,
-                        &manager,
-                    ) {
-                        trace(|| format!("Device relay disconnected: {error}"));
-                    }
-                    std::thread::sleep(Duration::from_secs(3));
-                }
-            })
-            .ok()?;
-        Some(Self(running))
+        let work = Work {
+            root,
+            folder: shared_folder(),
+            connection,
+            running: running.clone(),
+            service: Box::new(service),
+            reads,
+            follows,
+            signal: setup.signal.clone(),
+            manager: setup.manager.clone(),
+        };
+        let worker = std::thread::Builder::new().name("togle-device-connection".into());
+        let worker = worker.spawn(move || work.run());
+        Ok(worker.ok().map(|_| Self(running)))
+    }
+}
+
+impl Work {
+    fn run(&self) {
+        while self.running.load(Ordering::Acquire) {
+            let start = Instant::now();
+            let ended = self.connect();
+            self.signal.attach(None);
+            self.follows.lost(None);
+            if let Err(error) = ended {
+                trace(|| format!("Device relay disconnected: {error}"));
+            }
+            let steady = start.elapsed() > STEADY;
+            std::thread::sleep(if steady { IDLE } else { Duration::from_secs(3) });
+        }
     }
 }
 
@@ -103,260 +150,311 @@ impl Drop for Broker {
     }
 }
 
-struct Link {
+struct Link<'a> {
     relay: Courier,
     peers: BTreeMap<String, PeerExchange>,
     identity: Identity,
     joined: JoinedDevice,
+    /// When to ask next who is online.
     refresh: Instant,
     reads: Vec<Read>,
     headless: bool,
+    /// When a device hears something next without asking.
+    news: Option<Instant>,
+    work: &'a Work,
 }
 
-fn connect(
-    root: &Path,
-    folder: Option<&Path>,
-    connection: &Connection,
-    running: &AtomicBool,
-    respond: &Respond,
-    reads: &Receiver<Read>,
-    manager: &Arc<Mutex<Manager>>,
-) -> Result<()> {
-    let vault = Vault::new(root)?;
-    let scope = connection.scope();
-    let data = vault
-        .read(Record::Membership)?
-        .context("This host is waiting for a device invitation")?;
-    let at = now()?;
-    let headless = std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some();
-    let ((identity, mut joined), restored) = match JoinedDevice::restore(&data, &scope, at) {
-        Ok(opened) => (opened, false),
-        Err(_) if !headless => (JoinedDevice::restore_manager(&data, &scope, at)?, true),
-        Err(error) => return Err(error),
-    };
-    let renewed = !headless && joined.renew_manager(&identity, at)?;
-    trace(|| "Device membership restored".into());
-    let endpoint_relay = RelayEndpoint::parse(&connection.relay)?;
-    let relay = if headless {
-        let registration = vault.read(Record::ServerRegistration)?;
-        let relay = endpoint_relay.connect_member(
-            &identity,
-            &joined.relay_pass,
-            RelayAuthorization::Server {
-                registration: registration.as_deref().map(String::as_str),
-            },
-        )?;
-        if let Some(new) = relay.server_registration()
-            && registration.as_deref().is_none_or(|old| old != new)
-        {
-            vault.save(Record::ServerRegistration, new)?;
-        }
-        relay
-    } else {
-        let account = Account::new(&connection.account_origin, &connection.public_key)?;
+impl Work {
+    fn connect(&self) -> Result<()> {
+        let Self {
+            root,
+            folder,
+            connection,
+            running,
+            service,
+            reads,
+            follows,
+            signal,
+            manager,
+        } = self;
+        let folder = folder.as_deref();
+        let vault = Vault::new(root)?;
+        let scope = connection.scope();
         let data = vault
-            .read(Record::Account)?
-            .context("Sign in to the Togle account that paired this computer")?;
-        let mut signed_in = account.restore(&data)?;
+            .read(Record::Membership)?
+            .context("This host is waiting for a device invitation")?;
         let at = now()?;
-        if signed_in.access(at).is_none() {
-            signed_in = account
-                .refresh(&signed_in, at)?
-                .context("Sign in to the Togle account again")?;
-            vault.save(Record::Account, &signed_in.store_payload()?)?;
-        }
-        ensure!(
-            signed_in.user() == joined.relay_pass.account_id(),
-            "This pairing belongs to a different account"
-        );
-        let access = signed_in.access(at).context("The Togle sign-in expired")?;
-        endpoint_relay.connect_member(
-            &identity,
-            &joined.relay_pass,
-            RelayAuthorization::Account(access),
-        )?
-    };
-    if restored || renewed {
-        vault.save(
-            Record::Membership,
-            &joined.store_payload(&identity, &scope, at)?,
-        )?;
-    }
-    relay.set_idle_poll(Duration::from_millis(500))?;
-    trace(|| "Device relay connected".into());
-    let mut link = Link {
-        relay,
-        peers: BTreeMap::new(),
-        identity,
-        joined,
-        refresh: Instant::now(),
-        reads: Vec::new(),
-        headless,
-    };
-    let mut owner = (!headless && link.identity.public_keys() == *link.joined.roster.owner())
-        .then(|| Owner::connect(manager.clone()));
-    link.refresh_peers()?;
-    while running.load(Ordering::Acquire) {
-        if let Some(owner) = &mut owner
-            && let Some(previous) = owner.service(
-                &mut link.relay,
-                &link.identity,
-                &mut link.joined,
-                &vault,
-                &scope,
-            )?
-        {
-            link.share_roster(&previous);
-            link.peers.clear();
-            link.reads.retain_mut(Read::reset);
-            link.refresh_peers()?;
-        }
-        link.send_reads(reads)?;
-        if let Some(packet) = link.relay.next_packet()? {
-            let id = packet.from.clone();
-            let at = now()?;
-            if !link.peers.contains_key(&id)
-                && link
-                    .joined
-                    .roster
-                    .trusted(&id, at)
-                    .is_some_and(|pass| allowed_peer(link.headless, pass.role))
+        let headless = std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some();
+        let ((identity, mut joined), restored) = match JoinedDevice::restore(&data, &scope, at) {
+            Ok(opened) => (opened, false),
+            Err(_) if !headless => (JoinedDevice::restore_manager(&data, &scope, at)?, true),
+            Err(error) => return Err(error),
+        };
+        let renewed = !headless && joined.renew_manager(&identity, at)?;
+        trace(|| "Device membership restored".into());
+        let endpoint_relay = RelayEndpoint::parse(&connection.relay)?;
+        let relay = if headless {
+            let registration = vault.read(Record::ServerRegistration)?;
+            let relay = endpoint_relay.connect_member(
+                &identity,
+                &joined.relay_pass,
+                RelayAuthorization::Server {
+                    registration: registration.as_deref().map(String::as_str),
+                },
+            )?;
+            if let Some(new) = relay.server_registration()
+                && registration.as_deref().is_none_or(|old| old != new)
             {
-                let (peer, hello) =
-                    PeerExchange::begin(&link.identity, &link.joined.roster, &id, at)?;
-                if link.relay.send(hello).is_ok() {
+                vault.save(Record::ServerRegistration, new)?;
+            }
+            relay
+        } else {
+            let account = Account::new(&connection.account_origin, &connection.public_key)?;
+            let data = vault
+                .read(Record::Account)?
+                .context("Sign in to the Togle account that paired this computer")?;
+            let mut signed_in = account.restore(&data)?;
+            let at = now()?;
+            if signed_in.access(at).is_none() {
+                signed_in = account
+                    .refresh(&signed_in, at)?
+                    .context("Sign in to the Togle account again")?;
+                vault.save(Record::Account, &signed_in.store_payload()?)?;
+            }
+            ensure!(
+                signed_in.user() == joined.relay_pass.account_id(),
+                "This pairing belongs to a different account"
+            );
+            let access = signed_in.access(at).context("The Togle sign-in expired")?;
+            endpoint_relay.connect_member(
+                &identity,
+                &joined.relay_pass,
+                RelayAuthorization::Account(access),
+            )?
+        };
+        if restored || renewed {
+            vault.save(
+                Record::Membership,
+                &joined.store_payload(&identity, &scope, at)?,
+            )?;
+        }
+        signal.attach(Some(relay.waker()));
+        trace(|| "Device relay connected".into());
+        let mut link = Link {
+            relay,
+            peers: BTreeMap::new(),
+            identity,
+            joined,
+            refresh: Instant::now(),
+            reads: Vec::new(),
+            headless,
+            news: Some(Instant::now()),
+            work: self,
+        };
+        let mut owner = (!headless && link.identity.public_keys() == *link.joined.roster.owner())
+            .then(|| Owner::connect(manager.clone()));
+        link.refresh_peers()?;
+        while running.load(Ordering::Acquire) {
+            if let Some(owner) = &mut owner
+                && let Some(previous) = owner.service(
+                    &mut link.relay,
+                    &link.identity,
+                    &mut link.joined,
+                    &vault,
+                    &scope,
+                )?
+            {
+                link.share_roster(&previous);
+                link.start_over();
+                link.refresh_peers()?;
+            }
+            // A terminal closes before the same one opens again.
+            let follows_on = link.follow()?;
+            link.send_reads(reads)?;
+            let news = match folder {
+                Some(folder) => link.tell(folder, signal.take_changed())?,
+                None => None,
+            };
+            let next = follows_on.into_iter().chain(news).min();
+            let wait = next.map_or(IDLE, |at| {
+                at.saturating_duration_since(Instant::now()).min(IDLE)
+            });
+            let packet = link.relay.wait(wait)?;
+            while let Some(device) = link.relay.undelivered() {
+                trace(|| "A device did not get a message".into());
+                link.lose(&device);
+            }
+            if let Some(devices) = link.relay.devices() {
+                link.meet(devices)?;
+            }
+            if let Some(packet) = packet {
+                let id = packet.from.clone();
+                let at = now()?;
+                if !link.peers.contains_key(&id)
+                    && link
+                        .joined
+                        .roster
+                        .trusted(&id, at)
+                        .is_some_and(|pass| allowed_peer(link.headless, pass.role))
+                {
+                    let (peer, hello) =
+                        PeerExchange::begin(&link.identity, &link.joined.roster, &id, at)?;
+                    link.relay.post(hello)?;
                     link.peers.insert(id.clone(), peer);
                 }
-            }
-            let Some(peer) = link.peers.get_mut(&id) else {
-                continue;
-            };
-            let event = match peer.receive(&link.identity, &link.joined.roster, at, packet) {
-                Ok(event) => event,
-                Err(error) => {
-                    trace(|| format!("Device packet rejected: {error}"));
-                    link.peers.remove(&id);
-                    link.reads
-                        .retain_mut(|read| read.host != id || read.reset());
+                let Some(peer) = link.peers.get_mut(&id) else {
                     continue;
-                }
-            };
-            match event {
-                PeerMessage::Send(outbound) => {
-                    for packet in outbound {
-                        link.relay.send(packet)?;
+                };
+                let before = peer.connection_id().to_owned();
+                let event = match peer.receive(&link.identity, &link.joined.roster, at, packet) {
+                    Ok(event) => event,
+                    Err(error) => {
+                        trace(|| format!("Device packet rejected: {error}"));
+                        link.lose(&id);
+                        continue;
                     }
+                };
+                if peer.connection_id() != before {
+                    // It started again, so it knows nothing of what was open.
+                    follows.lost(Some(&id));
                 }
-                PeerMessage::Application(request) => {
-                    trace(|| match request["kind"].as_str() {
-                        Some("want") => "Device session list requested".into(),
-                        Some("tasks") => "Device session list received".into(),
-                        Some("phone-report") => "Device conversation report received".into(),
-                        _ => "Device application request received".into(),
-                    });
-                    if !running.load(Ordering::Acquire) {
-                        return Ok(());
+                match event {
+                    PeerMessage::Send(outbound) => {
+                        for packet in outbound {
+                            link.relay.post(packet)?;
+                        }
                     }
-                    if request["kind"] == "pair-approval" {
-                        let previous = link.joined.roster.clone();
-                        let answer = owner.as_mut().and_then(|owner| {
-                            let (relay, me) = (&mut link.relay, &link.identity);
-                            owner.admit(relay, me, &mut link.joined, &vault, &scope, &id, &request)
+                    PeerMessage::Application(request) => {
+                        trace(|| match request["kind"].as_str() {
+                            Some("want") => "Device session list requested".into(),
+                            Some("tasks") => "Device session list received".into(),
+                            Some("phone-report") => "Device conversation report received".into(),
+                            _ => "Device application request received".into(),
                         });
-                        if let Some((mut answer, added)) = answer {
-                            stamp_device_protocol(&mut answer);
-                            link.relay.send(peer.seal(&answer, &previous, now()?)?)?;
-                            if added {
-                                link.share_roster(&previous);
-                                link.peers.clear();
-                                link.reads.retain_mut(Read::reset);
-                                link.refresh_peers()?;
+                        if !running.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        if request["kind"] == "pair-approval" {
+                            let previous = link.joined.roster.clone();
+                            let answer = owner.as_mut().and_then(|owner| {
+                                let (relay, me) = (&mut link.relay, &link.identity);
+                                owner.admit(
+                                    relay,
+                                    me,
+                                    &mut link.joined,
+                                    &vault,
+                                    &scope,
+                                    &id,
+                                    &request,
+                                )
+                            });
+                            if let Some((mut answer, added)) = answer {
+                                stamp_device_protocol(&mut answer);
+                                link.relay.post(peer.seal(&answer, &previous, now()?)?)?;
+                                if added {
+                                    link.share_roster(&previous);
+                                    link.start_over();
+                                    link.refresh_peers()?;
+                                }
+                            }
+                            continue;
+                        }
+                        if follows.receive(&id, &request, Instant::now()) {
+                            continue;
+                        }
+                        let opened = link.reads.iter().filter(|read| read.host == id);
+                        if let Some((binding, lease, seen)) =
+                            { opened }.find_map(|read| read.follows(&request))
+                        {
+                            follows.add(binding, lease, seen, Instant::now());
+                        }
+                        if let Some((index, progress)) =
+                            link.reads.iter_mut().enumerate().find_map(|(index, read)| {
+                                (read.host == id && !read.expired())
+                                    .then(|| read.receive(&request))
+                                    .flatten()
+                                    .map(|progress| (index, progress))
+                            })
+                        {
+                            if matches!(progress, ReadProgress::Complete) {
+                                link.reads.remove(index);
+                            }
+                            continue;
+                        }
+                        if request["kind"] == "native-update-required" {
+                            // A late reply cannot start a new request to the peer.
+                            continue;
+                        }
+                        let Some(folder) = folder else { continue };
+                        ensure!(
+                            folder.canonicalize()? == folder,
+                            "The shared project folder moved"
+                        );
+                        if request["kind"] == "terminal-request" {
+                            // What it asked can be the start of more.
+                            link.news = Some(Instant::now());
+                        }
+                        let from = Caller {
+                            book: &link.joined.roster,
+                            device: &id,
+                            connection: peer.connection_id(),
+                        };
+                        if let Ok(responses) = service.respond(folder, &from, request) {
+                            for mut response in responses {
+                                stamp_device_protocol(&mut response);
+                                let packet = peer.seal(&response, &link.joined.roster, now()?)?;
+                                link.relay.post(packet)?;
                             }
                         }
-                        continue;
                     }
-                    if let Some((index, progress)) =
-                        link.reads.iter_mut().enumerate().find_map(|(index, read)| {
-                            (read.host == id && !read.expired())
-                                .then(|| read.receive(&request))
-                                .flatten()
-                                .map(|progress| (index, progress))
-                        })
-                    {
-                        if matches!(progress, ReadProgress::Complete) {
-                            link.reads.remove(index);
-                        }
-                        continue;
-                    }
-                    if request["kind"] == "native-update-required" {
-                        // A late reply cannot start a new request to the peer.
-                        continue;
-                    }
-                    let Some(folder) = folder else { continue };
-                    ensure!(
-                        folder.canonicalize()? == folder,
-                        "The shared project folder moved"
-                    );
-                    if let Ok(responses) = respond(
-                        folder,
-                        &link.joined.roster,
-                        &id,
-                        peer.connection_id(),
-                        request,
-                    ) {
-                        for mut response in responses {
-                            stamp_device_protocol(&mut response);
-                            let packet = peer.seal(&response, &link.joined.roster, now()?)?;
-                            link.relay.send(packet)?;
+                    PeerMessage::Roster(update) => {
+                        trace(|| "Device book received".into());
+                        let changed =
+                            match link.joined.update_roster(&link.identity, &id, *update, at) {
+                                Ok(changed) => changed,
+                                Err(error) => {
+                                    if link
+                                        .joined
+                                        .store_payload(&link.identity, &scope, at)
+                                        .is_err()
+                                    {
+                                        // Never reopen with the superseded authorization.
+                                        vault
+                                            .save(Record::Membership, "pairing-refresh-required")?;
+                                    }
+                                    return Err(error);
+                                }
+                            };
+                        if changed {
+                            let data = link.joined.store_payload(&link.identity, &scope, at)?;
+                            vault.save(Record::Membership, &data)?;
+                            link.start_over();
+                            link.reads.clear();
+                            link.refresh_peers()?;
                         }
                     }
-                }
-                PeerMessage::Roster(update) => {
-                    trace(|| "Device book received".into());
-                    let changed = match link.joined.update_roster(&link.identity, &id, *update, at)
-                    {
-                        Ok(changed) => changed,
-                        Err(error) => {
-                            if link
-                                .joined
-                                .store_payload(&link.identity, &scope, at)
-                                .is_err()
-                            {
-                                // Never reopen with the superseded authorization.
-                                vault.save(Record::Membership, "pairing-refresh-required")?;
-                            }
-                            return Err(error);
-                        }
-                    };
-                    if changed {
-                        let data = link.joined.store_payload(&link.identity, &scope, at)?;
-                        vault.save(Record::Membership, &data)?;
-                        link.peers.clear();
-                        link.reads.clear();
-                        link.refresh_peers()?;
-                    }
-                }
-                PeerMessage::Ignore => {}
-            }
-        }
-        if link.refresh.elapsed() >= Duration::from_secs(12) {
-            if owner.is_some() {
-                let at = now()?;
-                let previous = link.joined.roster.clone();
-                if link.joined.renew_manager(&link.identity, at)? {
-                    vault.save(
-                        Record::Membership,
-                        &link.joined.store_payload(&link.identity, &scope, at)?,
-                    )?;
-                    link.share_roster(&previous);
-                    link.peers.clear();
-                    link.reads.retain_mut(Read::reset);
+                    PeerMessage::Ignore => {}
                 }
             }
-            link.refresh_peers()?;
+            if link.refresh <= Instant::now() {
+                if owner.is_some() {
+                    let at = now()?;
+                    let previous = link.joined.roster.clone();
+                    if link.joined.renew_manager(&link.identity, at)? {
+                        vault.save(
+                            Record::Membership,
+                            &link.joined.store_payload(&link.identity, &scope, at)?,
+                        )?;
+                        link.share_roster(&previous);
+                        link.start_over();
+                    }
+                }
+                link.relay.ask_devices()?;
+                link.refresh = Instant::now() + REFRESH;
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 fn allowed_peer(headless: bool, kind: DeviceKind) -> bool {
@@ -364,7 +462,85 @@ fn allowed_peer(headless: bool, kind: DeviceKind) -> bool {
         || (!headless && kind == DeviceKind::Server)
 }
 
-impl Link {
+impl Link<'_> {
+    /// Every device needs a new secure channel.
+    fn start_over(&mut self) {
+        self.peers.clear();
+        self.reads.retain_mut(Read::reset);
+        self.work.follows.lost(None);
+    }
+
+    /// The secure channel to this device misses something. It gets a new one
+    /// as soon as the device is there.
+    fn lose(&mut self, device: &str) {
+        self.peers.remove(device);
+        self.reads
+            .retain_mut(|read| read.host != device || read.reset());
+        self.work.follows.lost(Some(device));
+        self.refresh = self.refresh.min(Instant::now() + SEARCH);
+    }
+
+    /// Says what the terminals need that a window here follows. Returns when
+    /// there is more to say.
+    fn follow(&mut self) -> Result<Option<Instant>> {
+        let follows = &self.work.follows;
+        let clock = Instant::now();
+        let room = self.relay.spare().saturating_sub(FOR_ANSWERS);
+        let at = now()?;
+        let roster = &self.joined.roster;
+        let me = self.identity.public_keys().device;
+        let account = self.joined.relay_pass.account_id();
+        let due = follows.due(clock, room, |binding| {
+            binding.matches(roster, &me, account, at)
+        })?;
+        for (device, id, request) in due {
+            let peer = self.peers.get_mut(&device).filter(|peer| peer.ready());
+            let Some(peer) = peer else {
+                follows.lost(Some(&device));
+                continue;
+            };
+            let mut note =
+                json!({"kind": "terminal-request", "id": id, "at": at, "request": request});
+            stamp_device_protocol(&mut note);
+            self.relay.post(peer.seal(&note, roster, at)?)?;
+        }
+        let room = self.relay.spare_in(FOR_ANSWERS + 1);
+        Ok(follows.wait(clock).map(|wait| clock + wait.max(room)))
+    }
+
+    /// Tells devices what they hear without asking. Returns when there is
+    /// more to say.
+    fn tell(&mut self, folder: &Path, changed: bool) -> Result<Option<Instant>> {
+        let clock = Instant::now();
+        if !changed && self.news.is_none_or(|at| at > clock) {
+            return Ok(self.news);
+        }
+        let room = self.relay.spare().saturating_sub(FOR_OTHERS);
+        if room == 0 {
+            self.news = Some(clock + self.relay.spare_in(FOR_OTHERS + 1));
+            return Ok(self.news);
+        }
+        let service = &self.work.service;
+        let roster = &self.joined.roster;
+        let Ok(news) = service.news(folder, roster, room) else {
+            self.news = None;
+            return Ok(None);
+        };
+        let at = now()?;
+        for (view, mut note) in news.notes {
+            let peer = self.peers.get_mut(&view.device);
+            let peer = peer.filter(|peer| peer.ready() && peer.connection_id() == view.connection);
+            let Some(peer) = peer else {
+                service.left(&view);
+                continue;
+            };
+            stamp_device_protocol(&mut note);
+            self.relay.post(peer.seal(&note, roster, at)?)?;
+        }
+        self.news = news.next;
+        Ok(self.news)
+    }
+
     fn share_roster(&mut self, previous: &Roster) {
         let Ok(at) = now() else { return };
         for (device, peer) in &mut self.peers {
@@ -372,7 +548,7 @@ impl Link {
                 && let Ok(note) = self.joined.roster_note(&self.identity, device, at)
                 && let Ok(packet) = peer.seal(&note, previous, at)
             {
-                let _ = self.relay.send(packet);
+                let _ = self.relay.post(packet);
             }
         }
     }
@@ -412,7 +588,7 @@ impl Link {
                 // A write can fail after the relay has received the packet.
                 // Mutating reads must keep that outcome uncertain on reconnect.
                 read.sent = true;
-                self.relay.send(packet)?;
+                self.relay.post(packet)?;
                 trace(|| "Paired workspace read sent".into());
             }
         }
@@ -421,6 +597,10 @@ impl Link {
 
     fn refresh_peers(&mut self) -> Result<()> {
         let devices = self.relay.roster()?;
+        self.meet(devices)
+    }
+
+    fn meet(&mut self, devices: Vec<DevicePresence>) -> Result<()> {
         let at = now()?;
         let roster: &Roster = &self.joined.roster;
         let me = self.identity.public_keys().device;
@@ -447,19 +627,25 @@ impl Link {
         self.reads.retain_mut(|read| {
             !self.peers.contains_key(&read.host) || online.contains(&read.host) || read.reset()
         });
-        self.peers.retain(|id, _| online.contains(id));
+        self.peers.retain(|id, _| {
+            let there = online.contains(id);
+            if !there {
+                self.work.follows.lost(Some(id));
+            }
+            there
+        });
         for id in online {
             if let Some(peer) = self.peers.get_mut(&id) {
                 if !peer.ready() {
-                    self.relay.send(peer.greet(roster, at)?)?;
+                    self.relay.post(peer.greet(roster, at)?)?;
                 }
             } else {
                 let (peer, hello) = PeerExchange::begin(&self.identity, roster, &id, at)?;
-                self.relay.send(hello)?;
+                self.relay.post(hello)?;
                 self.peers.insert(id, peer);
             }
         }
-        self.refresh = Instant::now();
+        self.refresh = Instant::now() + REFRESH;
         Ok(())
     }
 }

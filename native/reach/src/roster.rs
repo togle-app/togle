@@ -670,19 +670,23 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn fixture(owner: &Identity, peer: &Identity) -> Result<Roster> {
+        fixture_at(owner, peer, 100)
+    }
+
+    pub(crate) fn fixture_at(owner: &Identity, peer: &Identity, at: u64) -> Result<Roster> {
         let keys = owner.public_keys();
         let data = BookData {
             v: 1,
             owner: Some(keys.device.clone()),
             members: vec![
-                signed_pass(owner, keys.clone(), DeviceKind::Computer, None, 100)?,
-                signed_pass(owner, peer.public_keys(), DeviceKind::Phone, None, 100)?,
+                signed_pass(owner, keys.clone(), DeviceKind::Computer, None, at)?,
+                signed_pass(owner, peer.public_keys(), DeviceKind::Phone, None, at)?,
             ],
             removed: Vec::new(),
             recovery: None,
             recovered_from: None,
         };
-        Roster::open(keys, data, 100)
+        Roster::open(keys, data, at)
     }
 
     #[test]

@@ -116,6 +116,7 @@ impl KeySet {
     }
 
     /// Returns whether this is news: it is said once ever.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn offer_change(&mut self, keys: &Keys, editor: &str) -> bool {
         let debugger = keys.alone() && matches!(keys.key.as_str(), "F8" | "F9" | "F10");
         if !debugger || self.saved.offer.is_some() {
@@ -164,6 +165,7 @@ impl BarPlace {
 
 /// Code editors that use F8 to F10 for their debugger, by the name of their
 /// program.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn code_editor(program: &str) -> Option<&'static str> {
     let name = program.to_lowercase();
     Some(match name.as_str() {

@@ -3,14 +3,21 @@ use super::{
     InboxItem, InboxUpdate, InboxView, ServiceDestination, check_controls,
     discussion::{DiscussionPanel, Subject},
 };
+use crate::jobs::{
+    account_name,
+    menu::{Can, Choice},
+};
 use chrono_tz::Tz;
 use eframe::egui;
 use togle_native_host::Client;
 use togle_native_terminal::{
     theme,
-    ui::{Density, InboxHeader, InboxHeaderAction, InboxOverview, inbox_page},
+    ui::{
+        Density, InboxHeader, InboxHeaderAction, InboxOverview, ToolbarIcon, inbox_page, menu,
+        page::{SmallStyle, small_button},
+    },
 };
-use togle_session::{Action, AgentProfile, InboxUpdateRef, JobState, ScheduledJob};
+use togle_session::{Action, AgentProfile, InboxUpdateRef, JobState, ScheduledJob, ScheduledJobs};
 
 /// What the person asked for in this frame.
 #[derive(Default)]
@@ -19,10 +26,15 @@ pub(super) struct Review {
     pub destination: Option<ServiceDestination>,
     pub open: Option<InboxUpdate>,
     pub back: bool,
+    /// Someone wants to remove the agent.
+    pub remove: bool,
 }
 
 pub(super) struct Source<'a> {
     pub job: &'a ScheduledJob,
+    pub jobs: &'a ScheduledJobs,
+    /// False while the host does not answer.
+    pub online: bool,
     pub workers: &'a [&'a AgentProfile],
     pub zone: Tz,
     /// A narrow window shows the list and the conversation in turn.
@@ -39,6 +51,8 @@ impl InboxView {
     ) -> Review {
         let Source {
             job,
+            jobs,
+            online,
             workers,
             zone,
             back,
@@ -49,7 +63,7 @@ impl InboxView {
             .find(|worker| worker.schedule_key() == job.schedule.profile)
             .map_or_else(
                 || "Review profile access".into(),
-                |worker| format!("{} on this computer", worker.label()),
+                |worker| format!("{} on this computer", account_name(worker)),
             );
         let header = InboxHeader {
             service: job.schedule.service,
@@ -63,7 +77,29 @@ impl InboxView {
             ),
             back,
         };
-        match header.show(ui, Density::Desktop) {
+        // The button beside the menu leads to the schedule.
+        let can = Can {
+            edit: None,
+            ..Can::of(jobs, job, online)
+        };
+        let (pressed, choice) = header.show_with(ui, Density::Desktop, |ui| {
+            let more = ToolbarIcon::More.show(ui, Density::Desktop, false, "Agent options");
+            menu(&more, |ui| can.menu(ui)).flatten()
+        });
+        let (id, version) = (job.id, job.version);
+        match choice {
+            Some(Choice::Run) => review.action = Some(Action::RunScheduledJob { id, version }),
+            Some(Choice::Turn(enabled)) => {
+                review.action = Some(Action::SetScheduleEnabled {
+                    id,
+                    version,
+                    enabled,
+                });
+            }
+            Some(Choice::Remove) => review.remove = true,
+            Some(Choice::Edit) | None => {}
+        }
+        match pressed {
             Some(InboxHeaderAction::Back) => {
                 review.back = true;
                 return review;
@@ -114,7 +150,7 @@ impl InboxView {
                 zone,
             };
             let (action, destination) = discussion.show(ui, client, subject, overview);
-            review.action = action;
+            review.action = action.or(review.action.take());
             review.destination = destination.or(review.destination.take());
         } else {
             inbox_page(ui, Density::Desktop, |ui| {
@@ -129,10 +165,8 @@ impl InboxView {
                 } else {
                     "Mark handled"
                 };
-                if ui
-                    .add_enabled(client.supports_inbox_handling(), egui::Button::new(label))
-                    .clicked()
-                {
+                let able = client.supports_inbox_handling();
+                if small_button(ui, Density::Desktop, label, SmallStyle::Plain, able).clicked() {
                     review.action = Some(Action::SetInboxHandled {
                         update: InboxUpdateRef {
                             job: update.job,

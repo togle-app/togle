@@ -2,6 +2,7 @@
 //! Moving a session changes neither its working directory nor its identity.
 pub(crate) mod list;
 pub(crate) mod paired;
+pub(crate) mod places;
 use eframe::egui::{self, Align2, Color32, Rect, Stroke, StrokeKind, Ui, vec2};
 use std::path::{Path, PathBuf};
 use togle_native_terminal::theme::{palette, semibold};

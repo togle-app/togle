@@ -60,6 +60,7 @@ impl Live {
             Reply::AttachProgram(program) => {
                 self.input = None;
                 self.grid = None;
+                self.handed_back = true;
                 command(&program, endpoint, self.session, pid)
             }
             Reply::Error(error) => bail!("{error}"),

@@ -82,7 +82,13 @@ impl PairedSessions {
             return;
         };
         let chat = !view.terminal && row.can_read;
-        self.choose(client, PairedSelection::Open(view.device, view.key));
+        let selection = PairedSelection::Open(view.device, view.key);
+        // A task has its own agent here already. This one waits for Agents.
+        if self.home.is_some() {
+            self.home = Some(Some(selection));
+            return;
+        }
+        self.choose(client, selection);
         if self.show_terminal {
             self.terminals.close(client);
             self.reset_terminal = false;

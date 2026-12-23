@@ -92,10 +92,6 @@ fn started(client: &mut Client, original: &Session, request: Action) -> Result<S
     }
 }
 
-pub(crate) fn same_process(confirmed: &Session, current: &Session) -> bool {
-    confirmed.pid == current.pid && same_agent(confirmed, current)
-}
-
 fn same_agent(original: &Session, running: &Session) -> bool {
     let Some(profile) = &running.cli else {
         return false;
@@ -135,7 +131,7 @@ impl Workspace {
         let pane = Pane::attach(&self.ghostty, &self.endpoint, session)?;
         self.master = session.clone();
         // A saved conversation can be continued on another device. Reveal
-        // the new PTY without taking its keyboard or replacing the splits.
+        // the new PTY without replacing the splits.
         self.show_chat = false;
         self.controls = Default::default();
         self.terminal_history = true;
@@ -148,18 +144,14 @@ impl Workspace {
 
 impl Window {
     pub(crate) fn reveal_shell(&mut self, id: u64) -> Result<()> {
-        let live = self
-            .shells
-            .iter()
-            .filter_map(|pane| pane.live.as_ref())
-            .find(|live| live.session == id && !live.ended)
+        self.pane(PaneId::Shell(id))
+            .filter(|pane| !pane.ended())
             .ok_or_else(|| anyhow!("This project terminal is no longer available."))?;
         if let Some(workspace) = &mut self.workspace {
             workspace.show_chat = false;
         }
         self.active_pane = PaneId::Shell(id);
         self.maximized = None;
-        self.focus_pane = live.input.is_some().then_some(self.active_pane);
         Ok(())
     }
 
@@ -167,65 +159,6 @@ impl Window {
         self.workspace
             .as_ref()
             .map(|workspace| (workspace.master.pid, self.primary.ended()))
-    }
-
-    pub(crate) fn focus_resumed(&mut self, confirmed: &Session) -> Result<()> {
-        ensure!(
-            self.workspace
-                .as_ref()
-                .is_some_and(|w| same_process(confirmed, &w.master))
-                && self.primary.live.as_ref().is_some_and(|live| {
-                    live.session == confirmed.id
-                        && live.agent_pid == Some(confirmed.pid)
-                        && !live.ended
-                        && !self.primary.follow_failed
-                }),
-            "The agent terminal changed. Reopen it from Agents."
-        );
-        self.focus_cli();
-        Ok(())
-    }
-
-    /// A task refers to the agent item, including after its CLI exits.
-    /// Returning to it may reveal a retained shell, but never starts another CLI.
-    pub(super) fn open_linked_agent(&mut self) -> Result<()> {
-        let Some(workspace) = self.workspace.as_mut() else {
-            return Ok(());
-        };
-        if !workspace.master.opens_terminal()
-            || workspace.master.ended
-            || workspace.terminal_history && self.primary.ended()
-        {
-            let selected = self
-                .shells
-                .iter()
-                .filter_map(|pane| pane.live.as_ref())
-                .filter(|live| !live.ended)
-                .min_by_key(|live| PaneId::Shell(live.session) != self.active_pane);
-            workspace.show_chat = selected.is_none();
-            workspace.message = None;
-            self.maximized = None;
-            self.focus_pane = None;
-            if let Some(live) = selected {
-                self.active_pane = PaneId::Shell(live.session);
-                // Browsing a link must not take input from the phone or a
-                // second desktop that now owns the selected shell.
-                if live.input.is_some() {
-                    self.focus_pane = Some(self.active_pane);
-                }
-            }
-            return Ok(());
-        }
-        if workspace.codex.is_some() {
-            if self.primary.live.as_ref().is_none_or(|live| live.ended) {
-                self.primary = workspace.master_terminal()?;
-            }
-            workspace.show_chat = false;
-            workspace.message = None;
-        }
-        self.maximized = None;
-        self.focus_cli();
-        Ok(())
     }
 
     pub(crate) fn follow_shells(&mut self, sessions: &[Session]) {
@@ -264,6 +197,13 @@ impl Window {
         }
         if root.ended && root.pid == workspace.master.pid {
             workspace.master.ended = true;
+        }
+        // The last screen of an agent that goes on elsewhere is out of date.
+        if root.elsewhere()
+            && self.primary.ended()
+            && let Ok(vacant) = Pane::vacant(&workspace.ghostty)
+        {
+            self.primary = vacant;
         }
         workspace.master.program.clone_from(&root.program);
         // Someone can open a saved conversation in their own terminal.
@@ -341,24 +281,21 @@ mod tests {
     }
 
     #[test]
-    fn focus_only_the_confirmed_process_after_continue() {
-        let confirmed: Session = serde_json::from_value(serde_json::json!({
+    fn an_agent_that_opened_again_is_the_same_one_while_it_runs() {
+        let original: Session = serde_json::from_value(serde_json::json!({
             "id":15,"pid":901,"folder":"project","ended":false,
             "cli":{"provider":"claude","id":"work","name":"Work"}
         }))
         .unwrap();
-        let mut current = confirmed.clone();
+        let mut current = original.clone();
         current.cli.as_mut().unwrap().name = "Updated".into();
-        assert!(same_process(&confirmed, &current));
         current.pid += 1;
-        assert!(same_agent(&confirmed, &current));
-        assert!(!same_process(&confirmed, &current));
-        current.pid = confirmed.pid;
+        assert!(same_agent(&original, &current));
         current.parent = Some(14);
-        assert!(!same_process(&confirmed, &current));
+        assert!(!same_agent(&original, &current));
         current.parent = None;
         current.ended = true;
-        assert!(!same_process(&confirmed, &current));
+        assert!(!same_agent(&original, &current));
     }
 
     #[test]

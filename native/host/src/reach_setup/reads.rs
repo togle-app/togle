@@ -1,4 +1,4 @@
-use super::{drafts::PeerBinding, files};
+use super::{Signal, drafts::PeerBinding, files};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -13,12 +13,14 @@ use togle_session::{
 };
 
 mod chat;
+mod follow;
 #[cfg(feature = "geni-api")]
 pub(crate) mod goals;
 mod message;
 mod services;
 mod terminal;
 
+pub use follow::Follows;
 use togle_session::group_reports::Request as ServiceRequest;
 
 const PROJECT_TASK_READ_TIMEOUT: Duration = Duration::from_secs(12);
@@ -93,7 +95,7 @@ enum ReadReply {
     #[cfg(feature = "geni-api")]
     Goal(crate::geni::goals::peer::Report),
     Local(Box<Reply>),
-    Terminal(terminal::Response),
+    Terminal(Box<terminal::Response>),
 }
 
 struct Ticket {
@@ -115,10 +117,12 @@ pub struct Reads {
     tickets: BTreeMap<u64, Ticket>,
     next: u64,
     terminals: BTreeMap<u64, terminal::Lease>,
+    follows: Follows,
+    signal: Signal,
 }
 
-impl Default for Reads {
-    fn default() -> Self {
+impl Reads {
+    pub(super) fn new(signal: Signal) -> Self {
         let (send, receive) = sync_channel(16);
         Self {
             send,
@@ -126,13 +130,14 @@ impl Default for Reads {
             tickets: BTreeMap::new(),
             next: 0,
             terminals: BTreeMap::new(),
+            follows: Follows::default(),
+            signal,
         }
     }
-}
 
-impl Reads {
-    pub fn take(&mut self) -> Option<Receiver<Read>> {
-        self.receive.take()
+    /// What the device connection works on.
+    pub(super) fn take(&mut self) -> Option<(Receiver<Read>, Follows)> {
+        Some((self.receive.take()?, self.follows.clone()))
     }
 
     pub(super) fn start(
@@ -407,6 +412,7 @@ impl Reads {
                 protocol_checked: false,
             })
             .map_err(|_| anyhow::anyhow!("The Dev relay is unavailable or busy"))?;
+        self.signal.raise();
         self.tickets.insert(
             self.next,
             Ticket {
@@ -629,6 +635,15 @@ impl Read {
         true
     }
 
+    /// The terminal and its first screen, if this answer opens one that
+    /// sends its screens by itself.
+    pub(super) fn follows(&self, note: &Value) -> Option<(PeerBinding, String, u64)> {
+        match &self.query {
+            Query::Terminal(operation) if self.sent => operation.follows(note),
+            _ => None,
+        }
+    }
+
     pub fn receive(&mut self, note: &Value) -> Option<ReadProgress> {
         if !self.sent {
             return None;
@@ -688,7 +703,9 @@ impl Read {
         }
         if let Query::Terminal(operation) = &self.query {
             let response = operation.receive(note)?;
-            let _ = self.reply.try_send(response.map(ReadReply::Terminal));
+            let _ = self
+                .reply
+                .try_send(response.map(|frame| ReadReply::Terminal(Box::new(frame))));
             return Some(ReadProgress::Complete);
         }
         if self.checking_protocol() && note["kind"] == "tasks" {

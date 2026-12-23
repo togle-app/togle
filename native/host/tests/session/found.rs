@@ -152,9 +152,12 @@ fn row(client: &mut Client, made: &Value) -> Session {
 
 /// Every message of a conversation, read page by page from its end.
 fn texts(client: &mut Client, session: u64) -> Vec<String> {
+    // Without a renderer the host can't tell what a running agent does, and
+    // its notice about that stays.
+    let shows = std::env::var_os("TOGLE_GHOSTTY_VT").is_some();
     let mut chat = until(
         || match client.call(Action::CodexChat { session }).unwrap() {
-            Reply::Chat(chat) if chat.notice.is_none() => Some(chat),
+            Reply::Chat(chat) if chat.notice.is_none() || !shows => Some(chat),
             Reply::Chat(_) => None,
             reply => panic!("Expected the conversation, got {reply:?}"),
         },

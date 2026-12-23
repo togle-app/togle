@@ -2,14 +2,20 @@ mod colors;
 mod links;
 mod paint;
 mod reflow;
+mod scrollback;
 mod selection;
-use crate::Frame;
+mod shapes;
 #[cfg(test)]
 use crate::Rgb;
+use crate::{Frame, terminal_look::TerminalLook, ui::Density};
+pub(crate) use colors::readable;
 use egui::{FontId, Pos2, Vec2};
 pub use reflow::Reflow;
+pub use scrollback::{
+    Frozen, KeptScreens, OpenScreen, ScreenPlace, Scrollback, TerminalKey, Turn, Viewed, Viewer,
+};
 pub use selection::Selection;
-use togle_session::{LARGE_TERMINAL_CELLS, TERMINAL_SIDE, TerminalMarks};
+use togle_session::{CursorShape, LARGE_TERMINAL_CELLS, TERMINAL_SIDE, TerminalMarks};
 
 pub use crate::ui::draw_chat_header;
 
@@ -20,21 +26,28 @@ struct Letters {
     row: f32,
 }
 
-/// Small enough that a program gets about as much room as in other terminals.
-const DESKTOP: Letters = Letters {
-    size: 13.,
-    row: 15.,
-};
-const TOUCH: Letters = Letters {
-    size: 15.,
-    row: 19.,
-};
-
 impl Letters {
+    /// The size that someone chose for this device.
+    fn of(ui: &egui::Ui, density: Density) -> Self {
+        let size = TerminalLook::of(ui.ctx()).size(density);
+        let row = match density {
+            // Small enough that a program gets about as much room as in
+            // other terminals.
+            Density::Desktop => 15. / 13.,
+            Density::Touch => 19. / 15.,
+        };
+        Self {
+            size,
+            row: size * row,
+        }
+    }
+
+    /// Whole pixels, so that all letters and rows are equally far apart.
     fn cell(self, ui: &egui::Ui) -> Vec2 {
         let font = FontId::monospace(self.size);
         let width = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'M'));
-        Vec2::new(width, self.row)
+        let scale = ui.pixels_per_point();
+        (Vec2::new(width, self.row) * scale).round() / scale
     }
 
     /// The size of a cell when the whole screen fits the room, and how much
@@ -63,7 +76,7 @@ impl Letters {
 /// The columns and rows that fill the rest of a pane on a computer. A host
 /// from before large screens takes fewer.
 pub fn fit(ui: &egui::Ui, large: bool) -> (u16, u16) {
-    let cell = DESKTOP.cell(ui);
+    let cell = Letters::of(ui, Density::Desktop).cell(ui);
     let room = ui.available_size();
     let count = |room: f32, cell: f32| (room / cell).floor().max(0.) as u16;
     let most = if large { TERMINAL_SIDE } else { 150 };
@@ -76,6 +89,18 @@ pub fn fit(ui: &egui::Ui, large: bool) -> (u16, u16) {
     (cols, count(room.y, cell.y).clamp(8, most))
 }
 
+/// How far up a screen goes that is taller than its room, to keep the cursor
+/// in view. A program that hides its cursor keeps its last words in view.
+pub fn overflow(ui: &egui::Ui, frame: &Frame, room: f32) -> f32 {
+    let row = Letters::of(ui, Density::Desktop).cell(ui).y;
+    let used = |cells: &Vec<crate::Cell>| cells.iter().any(|cell| !cell.text.trim().is_empty());
+    let last = match frame.cursor {
+        Some((_, y)) => usize::from(y),
+        None => frame.rows.iter().rposition(used).unwrap_or_default(),
+    };
+    ((last + 1) as f32 * row - room).max(0.)
+}
+
 /// A program's screen in a pane of the desktop.
 pub struct Grid<'a> {
     pub frame: &'a Frame,
@@ -85,14 +110,25 @@ pub struct Grid<'a> {
     pub title: &'a str,
     /// Keys go to this program.
     pub typing: bool,
+    pub cursor: CursorShape,
+}
+
+impl Grid<'_> {
+    /// The size of a cell of this screen.
+    pub fn cell(&self, ui: &egui::Ui) -> Vec2 {
+        let letters = Letters::of(ui, Density::Desktop);
+        letters.fitted(ui, self.frame, self.room).0
+    }
 }
 
 struct Drawing<'a> {
     frame: &'a Frame,
-    letters: Letters,
+    density: Density,
     room: Option<Vec2>,
     title: &'a str,
     min_height: f32,
+    cursor: CursorShape,
+    typing: bool,
 }
 
 /// What a person can do with the screen besides reading it.
@@ -119,14 +155,8 @@ impl Hands<'_> {
 }
 
 pub fn draw_terminal(ui: &mut egui::Ui, frame: &Frame, fit_width: bool) -> egui::Response {
-    let drawing = Drawing {
-        frame,
-        letters: TOUCH,
-        room: fit_width.then(|| across(ui)),
-        title: "Terminal",
-        min_height: 0.,
-    };
-    drawing.show(ui, Hands::None)
+    let room = fit_width.then(|| across(ui));
+    Drawing::touch(frame, room, 0.).show(ui, Hands::None)
 }
 
 fn row_text(row: &[crate::Cell], include: impl Fn(usize) -> bool) -> String {
@@ -160,10 +190,12 @@ pub fn draw_selectable_terminal(
     let mut opened = None;
     let drawing = Drawing {
         frame: grid.frame,
-        letters: DESKTOP,
+        density: Density::Desktop,
         room: grid.room,
         title: grid.title,
         min_height: 0.,
+        cursor: grid.cursor,
+        typing: grid.typing,
     };
     let hands = Hands::Desk {
         selection,
@@ -173,15 +205,17 @@ pub fn draw_selectable_terminal(
     };
     let response = drawing.show(ui, hands);
     if grid.typing && response.has_focus() {
-        words_at_cursor(ui, grid.frame, response.rect, grid.room);
+        words_at_cursor(ui, grid, response.rect);
     }
     (response, opened)
 }
 
 /// Where the system shows the words that a person is still composing.
-fn words_at_cursor(ui: &egui::Ui, frame: &Frame, rect: egui::Rect, room: Option<Vec2>) {
-    let Some((x, y)) = frame.cursor else { return };
-    let (cell, _) = DESKTOP.fitted(ui, frame, room);
+fn words_at_cursor(ui: &egui::Ui, grid: &Grid<'_>, rect: egui::Rect) {
+    let Some((x, y)) = grid.frame.cursor else {
+        return;
+    };
+    let cell = grid.cell(ui);
     let place = rect.min + Vec2::new(f32::from(x), f32::from(y)) * cell;
     ui.ctx().output_mut(|output| {
         output.ime = Some(egui::output::IMEOutput {
@@ -206,23 +240,30 @@ pub fn draw_touch_terminal(
     selection: Option<&mut Selection>,
     height: f32,
 ) -> egui::Response {
-    let drawing = Drawing {
-        frame,
-        letters: TOUCH,
-        room: Some(across(ui)),
-        title: "Terminal",
-        min_height: height,
-    };
+    let drawing = Drawing::touch(frame, Some(across(ui)), height);
     drawing.show(ui, selection.map_or(Hands::None, Hands::Touch))
 }
 
-impl Drawing<'_> {
+impl<'a> Drawing<'a> {
+    fn touch(frame: &'a Frame, room: Option<Vec2>, min_height: f32) -> Self {
+        Self {
+            frame,
+            density: Density::Touch,
+            room,
+            title: "Terminal",
+            min_height,
+            cursor: CursorShape::Block,
+            typing: true,
+        }
+    }
+
     fn show(self, ui: &mut egui::Ui, mut hands: Hands<'_>) -> egui::Response {
         let frame = self.frame;
         let desk = matches!(hands, Hands::Desk { .. });
         let cols = frame.rows.first().map_or(0, Vec::len);
-        let (cell, scale) = self.letters.fitted(ui, frame, self.room);
-        let font = FontId::monospace(self.letters.size * scale);
+        let letters = Letters::of(ui, self.density);
+        let (cell, scale) = letters.fitted(ui, frame, self.room);
+        let font = FontId::monospace(letters.size * scale);
         let grid_width = cell.x * cols as f32;
         let width = if self.room.is_some() {
             ui.available_width().max(grid_width)
@@ -292,9 +333,18 @@ impl Drawing<'_> {
         let selected = |x, y, terminal_selected| {
             terminal_selected || selection.is_some_and(|marked| marked.selected(y * cols + x))
         };
-        paint::grid(ui, rect, frame, &font, cell, selected);
+        // On a computer, only the pane with the keyboard has a solid cursor.
+        let here = !desk || (response.has_focus() && ui.input(|input| input.focused));
+        let style = paint::Style {
+            palette: TerminalLook::of(ui.ctx()).palette(ui.visuals()),
+            font,
+            cell,
+            shape: self.cursor,
+            solid: self.typing && here,
+        };
+        paint::grid(ui, rect, frame, &style, selected);
         if let Some(link) = link {
-            paint::underline(ui, rect, cols, cell, link.cells);
+            paint::underline(ui, rect, cols, &style, link.cells);
         }
         response
     }
@@ -362,7 +412,10 @@ impl Hands<'_> {
             selection.end_at(index(point));
         }
         let (marks, menu, opened) = desk?;
-        crate::ui::show_menu(egui::Popup::context_menu(response), response, |ui| {
+        // The look of the terminals can change while the list stays open.
+        let popup = egui::Popup::context_menu(response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        crate::ui::show_menu(popup, response, |ui| {
             let copy = crate::ui::MenuItem::new("Copy selection");
             if copy.show(ui, !selection.is_empty()) {
                 let words = selection.text(frame, |row| wraps(marks, row));
@@ -421,7 +474,11 @@ fn describe_terminal(
         egui::Color32::TRANSPARENT,
         f32::INFINITY,
     );
-    layout.sections[0].format.line_height = Some(cell.y);
+    // As far apart as the letters that a person sees.
+    let advance = ctx.fonts_mut(|fonts| fonts.glyph_width(font, 'M'));
+    let format = &mut layout.sections[0].format;
+    format.extra_letter_spacing = cell.x - advance;
+    format.line_height = Some(cell.y);
     let galley = ctx.fonts_mut(|fonts| fonts.layout_job(layout));
     let origin =
         response.rect.min + egui::vec2(start_col as f32 * cell.x, start_row as f32 * cell.y);
@@ -476,6 +533,7 @@ mod tests {
                             room: Some(ui.available_size()),
                             title: "CLI",
                             typing: false,
+                            cursor: CursorShape::Block,
                         };
                         let selection = &mut Selection::default();
                         let (response, _) =
@@ -500,6 +558,7 @@ mod tests {
         selection: Selection,
         opened: Vec<String>,
         chosen: usize,
+        cell: Vec2,
     }
 
     impl Desk {
@@ -521,6 +580,7 @@ mod tests {
                 selection: Selection::default(),
                 opened: Vec::new(),
                 chosen: 0,
+                cell: Vec2::ZERO,
             }
         }
 
@@ -532,7 +592,7 @@ mod tests {
             };
             let (frame, marks) = (&self.frame, &self.marks);
             let (selection, opened) = (&mut self.selection, &mut self.opened);
-            let chosen = &mut self.chosen;
+            let (chosen, cell) = (&mut self.chosen, &mut self.cell);
             self.ctx.run(input, |ctx| {
                 let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
                 panel.show(ctx, |ui| {
@@ -542,7 +602,9 @@ mod tests {
                         room: Some(ui.available_size()),
                         title: "CLI",
                         typing: true,
+                        cursor: CursorShape::Block,
                     };
+                    *cell = grid.cell(ui);
                     let (_, link) = draw_selectable_terminal(ui, &grid, selection, |ui| {
                         if crate::ui::MenuItem::new("Paste").show(ui, true) {
                             *chosen += 1;
@@ -555,10 +617,7 @@ mod tests {
 
         /// The middle of a cell.
         fn at(&self, row: usize, col: usize) -> Pos2 {
-            let font = FontId::monospace(DESKTOP.size);
-            let width = self.ctx.fonts_mut(|f| f.glyph_width(&font, 'M'));
-            let place = Vec2::new((col as f32 + 0.5) * width, (row as f32 + 0.5) * DESKTOP.row);
-            place.to_pos2()
+            (self.cell * Vec2::new(col as f32 + 0.5, row as f32 + 0.5)).to_pos2()
         }
 
         fn button(at: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
@@ -698,7 +757,7 @@ mod tests {
             ctx.enable_accesskit();
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let cell = DESKTOP.cell(ui);
+                    let cell = Letters::of(ui, Density::Desktop).cell(ui);
                     ui.set_clip_rect(egui::Rect::from_min_size(
                         ui.cursor().min + egui::vec2(left * cell.x, 0.0),
                         egui::vec2((right - left) * cell.x, 2. * cell.y),
@@ -709,6 +768,7 @@ mod tests {
                         room: None,
                         title: "Project shell 1",
                         typing: false,
+                        cursor: CursorShape::Block,
                     };
                     draw_selectable_terminal(ui, &grid, &mut Selection::default(), |_| {});
                 });

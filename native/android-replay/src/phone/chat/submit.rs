@@ -182,6 +182,9 @@ impl Phone {
         if self.resume_view.is_some() {
             return;
         }
+        if let Some(press) = self.outbox.next() {
+            self.needs_connection(&press.host);
+        }
         while self.pending.is_none()
             && let Some(press) = self.outbox.next()
         {

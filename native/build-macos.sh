@@ -77,8 +77,9 @@ verify_distribution_identity() {
         --features togle-native-terminal/voice --target "$target" --target-dir "$cache" "$@"
 )
 bin="$cache/$target/$profile"
+icon="$native/../build/icon.icns"
 revision=$(
-    { shasum -a 256 "$bin/togle-native-host" "$bin/togle-native-terminal" "$library" "$0" "$native/macos-release.sh"
+    { shasum -a 256 "$bin/togle-native-host" "$bin/togle-native-terminal" "$library" "$icon" "$0" "$native/macos-release.sh"
       printf '%s\n' "$identity" "$distribution" "$channel" "$version" "$build" "$tag_entry"; } |
         shasum -a 256 | cut -d ' ' -f 1
 )
@@ -100,6 +101,7 @@ if [ ! -d "$app" ]; then
     cp "$bin/togle-native-terminal" "$contents/MacOS/togle-native-terminal"
     cp "$bin/togle-native-host" "$contents/Helpers/togle-native-host"
     cp "$library" "$contents/Frameworks/libghostty-vt.dylib"
+    cp "$icon" "$contents/Resources/Togle.icns"
     printf '%s\n' "$revision" >"$contents/Resources/native-revision"
     if [ "$channel" != dev ]; then printf '%s\n' "$channel" >"$contents/Resources/native-channel"; fi
     cat >"$contents/Info.plist" <<PLIST
@@ -109,6 +111,7 @@ if [ ! -d "$app" ]; then
 <dict>
     <key>CFBundleIdentifier</key><string>$mac_bundle_id</string>
     <key>CFBundleExecutable</key><string>togle-native-terminal</string>
+    <key>CFBundleIconFile</key><string>Togle.icns</string>
     <key>CFBundleName</key><string>$mac_app_name</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>$build</string>

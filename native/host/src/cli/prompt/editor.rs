@@ -6,19 +6,29 @@ use super::{Provider, hermes, rows};
 use std::ops::Range;
 use togle_session::{Cell, CellStyle, Frame};
 
+/// The rows of the box.
+fn place(frame: &Frame, lines: &[String], provider: Provider) -> Option<Range<usize>> {
+    match provider {
+        Provider::Claude => claude(lines),
+        Provider::Codex => {
+            let (col, row) = frame.cursor?;
+            codex(frame, lines, (usize::from(col), usize::from(row)))
+        }
+        Provider::Hermes => hermes::place(lines),
+    }
+}
+
 /// What is typed in the box, without white space. None if no box can be told
 /// from other text, for example while a question takes its place.
 pub(in crate::cli) fn draft(frame: &Frame, provider: Provider) -> Option<String> {
     let lines = rows(frame);
-    let (col, row) = frame
-        .cursor
-        .map(|(col, row)| (usize::from(col), usize::from(row)))?;
-    let place = match provider {
-        Provider::Claude => claude(&lines),
-        Provider::Codex => codex(frame, &lines, (col, row)),
-        Provider::Hermes => hermes::place(&lines),
+    let place = place(frame, &lines, provider)?;
+    // Claude Code can hide the cursor and draw one of its own.
+    match frame.cursor {
+        Some((_, row)) if place.contains(&usize::from(row)) => {}
+        None if provider == Provider::Claude => {}
+        _ => return None,
     }
-    .filter(|place| place.contains(&row))?;
     let first = frame.rows.get(place.start)?;
     let mark = first
         .iter()
@@ -69,26 +79,104 @@ fn divider(line: &str, least: usize) -> bool {
     line.chars().count() >= least && line.chars().all(|c| c == '─')
 }
 
+/// Whether the program says next to its box that a turn runs. "Esc to
+/// interrupt" leaves the foot of the screen while someone types, and long words
+/// or a list of helpers can push it away. The line over the box stays.
+pub(in crate::cli) fn works(frame: &Frame, provider: Provider) -> bool {
+    let lines = rows(frame);
+    let Some(place) = place(frame, &lines, provider) else {
+        return false;
+    };
+    // Between that line and the upper edge of the box are a tip, the plan and
+    // what waits.
+    let mut above = lines[..place.start.saturating_sub(1)]
+        .iter()
+        .rev()
+        .filter(|line| !blank(line) && !line.starts_with(' '));
+    // No conversation is under the box.
+    let under = lines.iter().skip(place.end + 1).take(FOOT);
+    let under = under
+        .map(|line| line.to_lowercase())
+        .any(|line| line.contains("esc to interrupt"));
+    match provider {
+        Provider::Claude => {
+            under
+                || above
+                    .find(|line| !line.starts_with(['❯', '>']))
+                    .is_some_and(|line| turns(line))
+        }
+        // • Working (1m 12s • esc to interrupt)
+        Provider::Codex => {
+            under
+                || above.take(3).any(|line| {
+                    line.starts_with(['•', '◦'])
+                        && line.to_lowercase().contains("esc to interrupt)")
+                })
+        }
+        Provider::Hermes => false,
+    }
+}
+
+/// ✢ Churning… (32m 48s · ↓ 64.3k tokens · thought for 4s)
+/// The line of a finished turn has the same mark: ✻ Churned for 32m 48s
+fn turns(line: &str) -> bool {
+    let mut letters = line.chars();
+    let (Some(mark), Some(' ')) = (letters.next(), letters.next()) else {
+        return false;
+    };
+    let Some((doing, rest)) = letters.as_str().split_once('…') else {
+        return false;
+    };
+    match mark {
+        '·' | '✢' | '✳' | '✶' | '✻' | '✽' | '*' => doing
+            .split_once(" for ")
+            .is_none_or(|(_, time)| !duration(time)),
+        // Without motion it is the mark that also starts every answer.
+        '●' | '⏺' => rest.strip_prefix(" (").is_some_and(duration),
+        _ => false,
+    }
+}
+
+/// 32m 48s
+fn duration(text: &str) -> bool {
+    let unit = text.trim_start_matches(|letter: char| letter.is_ascii_digit());
+    let mut letters = unit.chars();
+    unit.len() < text.len()
+        && matches!(letters.next(), Some('s' | 'm' | 'h' | 'd'))
+        && !letters.next().is_some_and(char::is_alphanumeric)
+}
+
+/// A status line of the person's own can add a row or two under the box.
+const FOOT: usize = 3;
+/// Claude Code lists its helper agents under that.
+const HELPERS: usize = 24;
+
 /// ────────────
 /// ❯ words
 /// ────────────
 ///   ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt
+///
+///   ● main
+///   ○ fork  Reading the manual                    29s · ↓ 4.1k tokens
 fn claude(lines: &[String]) -> Option<Range<usize>> {
     let last = last_row(lines)?;
-    // A status line of the person's own can add a row or two at the foot.
-    let bottom = (last.saturating_sub(3)..last)
+    let bottom = (last.saturating_sub(FOOT + HELPERS)..=last)
         .rev()
         .find(|&row| divider(&lines[row], 8))?;
-    let foot = lines[bottom + 1..=last].join("\n").to_lowercase();
-    if ["enter to ", "esc to cancel"]
+    let foot = lines[bottom + 1..=last]
         .iter()
-        .any(|s| foot.contains(s))
-        || !foot.lines().map(str::trim).any(|line| {
-            line.starts_with(['⏵', '⏸'])
-                || line.starts_with("? for shortcuts")
-                || line.starts_with("esc to interrupt")
-        })
-    {
+        .take(FOOT)
+        .map(|line| line.to_lowercase())
+        .collect::<Vec<_>>();
+    let asks = |line: &String| line.contains("enter to ") || line.contains("esc to cancel");
+    let names_mode = |line: &String| {
+        let line = line.trim();
+        line.starts_with(['⏵', '⏸'])
+            || line.starts_with("? for shortcuts")
+            || line.starts_with("esc to interrupt")
+    };
+    // In the plain mode that row goes away while someone types.
+    if foot.iter().any(asks) || bottom < last && !foot.iter().any(names_mode) {
         return None;
     }
     let width = lines[bottom].trim().chars().count();
@@ -104,6 +192,14 @@ fn claude(lines: &[String]) -> Option<Range<usize>> {
         && top + 1 < bottom
         && lines[top + 1].trim_start().starts_with('❯'))
     .then_some(top + 1..bottom)
+}
+
+/// The only row of that box, also while a list of commands is under it.
+pub(super) fn claude_line(lines: &[String]) -> Option<usize> {
+    let edge = |row: usize| lines.get(row).is_some_and(|line| divider(line, 8));
+    (1..lines.len())
+        .rev()
+        .find(|&row| lines[row].trim_start().starts_with('❯') && edge(row - 1) && edge(row + 1))
 }
 
 /// The box between two lines, or a bold mark between blank rows.
@@ -167,4 +263,184 @@ fn blank(line: &str) -> bool {
 
 fn last_row(lines: &[String]) -> Option<usize> {
     lines.iter().rposition(|line| !blank(line))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Prompt, exit_command, inspect, open};
+    use super::*;
+    use crate::cli::scripted::screen;
+
+    const RULE: &str = "────────────────────────────────────────";
+    const AUTO: &str = "  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// These rows, with the cursor after what is typed in the box.
+    fn frame(rows: &[&str], marker: char) -> Frame {
+        let mut frame = screen(&rows.join("\n"));
+        let row = rows.iter().rposition(|row| row.starts_with(marker));
+        let row = row.expect("a box");
+        let col = rows[row].chars().count().max(2);
+        frame.cursor = Some((col as u16, row as u16));
+        frame
+    }
+
+    fn claude_shows(rows: &[&str]) -> Prompt {
+        inspect(&frame(rows, '❯'), Provider::Claude, false)
+    }
+
+    #[test]
+    fn claude_works_on_while_someone_types_and_helpers_run() {
+        let line = "✢ Churning… (32m 48s · ↓ 64.3k tokens)";
+        let tip = "  ⎿  Tip: Use /btw to ask a side question";
+        let helpers = |count: usize| {
+            let mut rows = vec!["", "  ● main"];
+            rows.extend(vec![
+                "  ○ fork  Do you want to read it?     29m 40s · ↓ 1k tokens";
+                count
+            ]);
+            rows
+        };
+        let shown = |above: &[&'static str], typed: &'static str, below: &[&'static str]| {
+            let rows = [above, &["", RULE, typed, RULE], below].concat();
+            (
+                claude_shows(&rows),
+                open(&frame(&rows, '❯'), Provider::Claude),
+            )
+        };
+        let below = [&[AUTO][..], &helpers(4)].concat();
+        assert_eq!(
+            shown(&[line, tip], "❯ half a th", &below),
+            (Prompt::Working, false)
+        );
+        // Its list can be longer than what is read as the foot of the screen.
+        let below = [&[AUTO][..], &helpers(12)].concat();
+        assert_eq!(shown(&[line, tip], "❯ ", &below), (Prompt::Working, true));
+        assert_eq!(shown(&["● Done."], "❯ ", &below), (Prompt::Ready, true));
+        // In the plain mode the row under the box is gone.
+        assert_eq!(shown(&[line], "❯ half a th", &[]), (Prompt::Working, false));
+        for line in [
+            "· Waiting for 3 agents…",
+            "* Germinating… (1m 3s · ↓ 2.2k tokens · thought for 5s)",
+            "● Churning… (48s · ↓ 1k tokens)",
+        ] {
+            let plan = "  ⎿  ☐ Check the numbers";
+            let now = shown(&[line, plan, "", "❯ And then this"], "❯ half", &[AUTO]);
+            assert_eq!(now.0, Prompt::Working, "{line}");
+        }
+        for line in [
+            "✻ Churned for 32m 48s",
+            "✻ Worked for 3s · 2 commands still running…",
+            "● Running 1 command…",
+            "● Reading… (3 of 5 pages)",
+            "● Do you want to keep it?",
+            "● Press esc to interrupt it, or keep working (slowly).",
+        ] {
+            assert_eq!(shown(&[line], "❯ ", &[AUTO]).0, Prompt::Ready, "{line}");
+            let typed = shown(&[line], "❯ half a th", &[AUTO]);
+            assert_eq!(typed, (Prompt::Typed, false), "{line}");
+        }
+    }
+
+    #[test]
+    fn claude_can_draw_a_cursor_of_its_own() {
+        let shown = |rows: &[&str]| {
+            let mut frame = frame(rows, '❯');
+            frame.cursor = None;
+            let state = inspect(&frame, Provider::Claude, false);
+            (state, open(&frame, Provider::Claude))
+        };
+        let box_with = |typed| ["● Done.", "", RULE, typed, RULE, AUTO];
+        assert_eq!(shown(&box_with("❯ ")), (Prompt::Ready, true));
+        assert_eq!(shown(&box_with("❯ half a th")), (Prompt::Typed, false));
+        let line = "✢ Churning… (32m 48s · ↓ 64.3k tokens)";
+        let works = [line, "", RULE, "❯ ", RULE, AUTO];
+        assert_eq!(shown(&works), (Prompt::Working, true));
+        // A list of commands takes the place of the row under the box.
+        let exit = |typed, below| {
+            let rows = ["● Done.", "", RULE, typed, RULE, below];
+            exit_command(&screen(&rows.join("\n")), Provider::Claude)
+        };
+        assert!(exit("❯ /exit", "  /exit       Exit the CLI"));
+        assert!(!exit("❯ /export", "  /export     Save the conversation"));
+        assert!(!exit("❯ ", "❯ /exit"));
+        // A page of its own has the same mark, and no box.
+        let page = [
+            RULE,
+            "  Make this the default?",
+            "",
+            "  ❯ Yes",
+            "    No",
+            "",
+            "  enter to confirm · esc to decline",
+        ];
+        let mut frame = screen(&page.join("\n"));
+        assert_eq!(inspect(&frame, Provider::Claude, false), Prompt::Waiting);
+        assert!(!open(&frame, Provider::Claude));
+        // The other programs always show theirs in the box.
+        frame = screen(&box_with("❯ ").join("\n"));
+        assert!(!open(&frame, Provider::Hermes));
+    }
+
+    #[test]
+    fn a_title_in_the_upper_edge_hides_nothing() {
+        let title = "──────────────────────── Weekly plan ───";
+        assert_eq!(title.chars().count(), RULE.chars().count());
+        let line = "✳ Sorting… (3s)";
+        assert_eq!(
+            claude_shows(&[line, "", title, "❯ half", RULE, AUTO]),
+            Prompt::Working
+        );
+    }
+
+    #[test]
+    fn a_question_in_place_of_the_box_still_waits() {
+        for rows in [
+            &[
+                "Do you want to proceed?",
+                "❯ 1. Yes",
+                "  2. No",
+                "Esc to cancel",
+            ][..],
+            &[
+                RULE,
+                " Color",
+                "Which one?",
+                "❯ 1. Blue",
+                RULE,
+                "Enter to select",
+            ],
+            &[
+                "✢ Churning… (3s)",
+                RULE,
+                "❯ 1. Yes, proceed",
+                RULE,
+                "Esc to cancel",
+            ],
+        ] {
+            assert_eq!(claude_shows(rows), Prompt::Waiting, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn codex_works_on_over_long_words_in_its_box() {
+        let long = ["› One", "  two", "  three", "  four", "  five", "  six"];
+        let shows = |above: &[&'static str], typed: &[&'static str]| {
+            let below = ["", "  gpt-5.1-codex · D:\\plan", " "];
+            let rows = [above, &[""], typed, &below[..]].concat();
+            let mut frame = frame(&rows, '›');
+            let first = usize::from(frame.cursor.unwrap().1);
+            frame.rows[first][0].style.flags = CellStyle::BOLD;
+            inspect(&frame, Provider::Codex, true)
+        };
+        let line = "• Working (1m 12s • esc to interrupt) · 1 terminal running";
+        assert_eq!(
+            shows(&[line, "", "  ↳ And then this"], &long),
+            Prompt::Working
+        );
+        assert_eq!(shows(&["• Finished."], &long), Prompt::Typed);
+        assert_eq!(shows(&["• Finished."], &["› "]), Prompt::Ready);
+        let answer = "• Press esc to interrupt it, or keep working (slowly).";
+        assert_eq!(shows(&[answer], &["› "]), Prompt::Ready);
+        assert_eq!(shows(&[answer], &["› half a th"]), Prompt::Typed);
+    }
 }

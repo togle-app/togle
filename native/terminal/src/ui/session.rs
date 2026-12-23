@@ -108,7 +108,8 @@ impl SessionStatus {
         ui.painter().rect_filled(rect, 12, fill);
         let start = rect.min + vec2(look.before, look.above);
         words.show(ui, start, response.id.with("words"));
-        status_icon(ui, pos2(rect.left() + look.mark, rect.center().y), self);
+        let mark = pos2(rect.left() + look.mark, rect.center().y);
+        status_icon(ui, response.id, mark, self);
     }
 }
 

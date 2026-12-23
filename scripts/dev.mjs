@@ -90,6 +90,12 @@ function nativeToolEnvironment() {
 
 function nativeEnvironment(config = devConfig(root)) {
   const env = nativeToolEnvironment()
+  // The host passes its environment to every terminal. Settings for Metro, or left by an Electron Dev
+  // window that this command started in, would change the colors and builds of the agents in them.
+  if (env.NODE_ENV_ELECTRON_VITE) delete env.NODE_ENV
+  for (const name of Object.keys(env)) {
+    if (/^(FORCE_COLOR|EXPO_OFFLINE|NODE_ENV_ELECTRON_VITE|ELECTRON_.+)$/i.test(name)) delete env[name]
+  }
   for (const name of ['TOGLE_GHOSTTY_VT', 'TOGLE_NATIVE_VPS_GHOSTTY_VT', 'CARGO_TARGET_DIR', 'TOGLE_NATIVE_SHARED_FOLDER', 'TOGLE_NATIVE_FIND_AGENTS', 'TOGLE_NATIVE_SHARE_ALL', 'TOGLE_NATIVE_VOICE']) {
     if (tools[name]) env[name] ??= tools[name]
   }

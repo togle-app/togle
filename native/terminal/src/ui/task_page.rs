@@ -1,12 +1,19 @@
 //! The page of one task on a computer: its name, the conversation that works
 //! on it and the reply box. They stand in a readable column in the middle of
 //! the pane. The whole pane scrolls them, and its width sets their sizes.
+mod bar;
+#[cfg(feature = "window")]
+mod entry;
 mod intro;
 mod toolbar;
 #[cfg(feature = "window")]
 use super::markdown::Prose;
 use crate::theme::Palette;
+pub(super) use bar::underline;
+pub use bar::{BarLead, PageBar};
 use egui::{Color32, Id, Rangef, Rect, ScrollArea, Stroke, Ui, UiBuilder};
+#[cfg(feature = "window")]
+pub use entry::{EntryIntro, entry_text};
 pub use intro::TaskIntro;
 pub use toolbar::{TaskPager, TaskToolbar, ToolbarEvent};
 
@@ -111,7 +118,7 @@ pub fn task_details<R>(ui: &mut Ui, id: Id, contents: impl FnOnce(&mut Ui) -> R)
                 inner
             })
         });
-    keep_scroll(ui, output.state.offset.y);
+    keep_scroll(ui, id, output.state.offset.y);
     output.inner
 }
 
@@ -119,14 +126,46 @@ fn scrolled() -> Id {
     Id::new("task-page-scrolled")
 }
 
-/// The toolbar shows the name of the task once the page has moved it away.
-pub(super) fn keep_scroll(ui: &Ui, offset: f32) {
+/// Whether the name of the task is out of sight on its page.
+#[derive(Clone, Copy, Default)]
+struct Scrolled {
+    page: Option<Id>,
+    away: bool,
+    /// When the page last agreed with `away`.
+    at: f64,
+}
+
+/// How long the page has to stay moved.
+const STAYS: f64 = 0.25;
+
+/// The toolbar shows the name of the task once the page has moved it away. A
+/// turn that begins or ends moves the page back and forth, and the bar waits
+/// until that is over. Another page counts at once.
+pub(super) fn keep_scroll(ui: &Ui, page: Id, offset: f32) {
     let away = offset > 56.;
-    let before = ui.data_mut(|data| {
-        let kept = data.get_temp_mut_or_default::<bool>(scrolled());
-        std::mem::replace(kept, away)
+    let now = ui.input(|input| input.time);
+    let again = ui.data_mut(|data| {
+        let kept = data.get_temp_mut_or_default::<Scrolled>(scrolled());
+        let left = STAYS - (now - kept.at);
+        let waits = kept.page == Some(page) && kept.away != away && left > 0.;
+        if waits {
+            return Some(left);
+        }
+        let changed = kept.away != away;
+        *kept = Scrolled {
+            page: Some(page),
+            away,
+            at: now,
+        };
+        changed.then_some(0.)
     });
-    if before != away {
-        ui.ctx().request_repaint();
+    if let Some(left) = again {
+        let left = std::time::Duration::from_secs_f64(left);
+        ui.ctx().request_repaint_after(left);
     }
+}
+
+fn title_away(ui: &Ui) -> bool {
+    let kept = ui.data(|data| data.get_temp::<Scrolled>(scrolled()));
+    kept.is_some_and(|kept| kept.away)
 }

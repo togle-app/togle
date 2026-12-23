@@ -1,16 +1,14 @@
-use crate::devices::News;
+use crate::devices::{News, PairedSessions};
 use eframe::egui;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use togle_native_host::Client;
-use togle_native_terminal::{
-    theme,
-    ui::{
-        self as components, Density, Listed, MenuItem, ReviewAction, StartPane, TaskOwner,
-        TaskStatus, TaskToolbar, ToolbarEvent, ToolbarIcon,
-        page::{ButtonStyle, Field, SmallStyle, Words, actions, button, small_button},
-        review_actions, task_details, toast,
-    },
+use togle_native_terminal::ui::{
+    self as components, Density, ReviewAction, TaskOwner, TaskStatus,
+    page::Words,
+    review_actions,
+    task_list::{ListPane, ListSearch},
+    toast,
 };
 use togle_session::{Action, AgentProfile, Attention, AttentionId, Reply, Session, Task};
 
@@ -19,11 +17,53 @@ mod dev_reload;
 pub(crate) use conversation::ReviewPane;
 pub(crate) use dev_reload::PendingEdit;
 mod feed;
+mod list;
+pub(crate) use list::{Tag, device_menu};
+mod page;
 mod review;
 mod suggested;
 
+/// A task that comes to its agent.
+pub(crate) struct Visit<'a> {
+    pub agent: &'a AgentTarget,
+    /// Someone just chose the task and types next.
+    pub chosen: bool,
+    /// The agent opens when nothing runs it.
+    pub opens: bool,
+}
+
+/// What the page of a task has of its agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shows {
+    /// Its terminal, or what stands there while it opens.
+    Terminal,
+    /// The same, and someone asks there for the conversation.
+    Read,
+    /// It has no terminal.
+    Nothing,
+}
+
+/// Draws the terminal of an agent on the page of its task.
+pub(crate) trait AgentScreen {
+    /// Fills `ui`, which is the page below its bar.
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        client: &mut Client,
+        paired: &mut PairedSessions,
+        visit: &Visit<'_>,
+    ) -> Shows;
+}
+
+/// Whether a task shows its conversation in place of the terminal.
+struct Face {
+    reads: bool,
+    /// Someone decided it. That holds for as long as the window is open.
+    picked: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-enum TaskTab {
+pub(crate) enum TaskTab {
     #[default]
     All,
     Suggested,
@@ -42,31 +82,7 @@ pub(crate) enum TaskDevice {
     Shared(String),
 }
 
-pub(crate) fn device_menu<'a>(
-    ui: &mut egui::Ui,
-    device: &mut Option<TaskDevice>,
-    hosts: impl IntoIterator<Item = (&'a str, &'a str)>,
-) {
-    components::menu_divider(ui);
-    components::menu_heading(ui, "Device");
-    let every = MenuItem::new("All devices").checked(device.is_none());
-    if every.show(ui, true) {
-        *device = None;
-    }
-    let local = *device == Some(TaskDevice::Local);
-    if MenuItem::new("This computer").checked(local).show(ui, true) {
-        *device = Some(TaskDevice::Local);
-    }
-    let mut names = hosts.into_iter().collect::<Vec<_>>();
-    names.sort_by_key(|(id, name)| (name.to_lowercase(), *id));
-    for (id, name) in names {
-        let chosen = matches!(device.as_ref(), Some(TaskDevice::Shared(want)) if want == id);
-        if MenuItem::new(name).checked(chosen).show(ui, true) {
-            *device = Some(TaskDevice::Shared(id.to_owned()));
-        }
-    }
-}
-
+#[derive(Clone)]
 struct SharedTask {
     host: String,
     name: String,
@@ -74,6 +90,8 @@ struct SharedTask {
     id: u64,
     title: String,
     activity: components::TaskActivity,
+    /// The session that works on it, and the account that it uses.
+    agent: Option<(u64, String)>,
 }
 
 impl SharedTask {
@@ -86,30 +104,6 @@ impl SharedTask {
             id: &self.host,
             name: &self.name,
             server: self.server,
-        }
-    }
-}
-
-impl TaskTab {
-    fn show(&mut self, ui: &mut egui::Ui) {
-        ui.scope_builder(egui::UiBuilder::new().id("workspace-task-views"), |ui| {
-            self.draw(ui)
-        });
-    }
-
-    fn draw(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.x = 1.;
-        ui.spacing_mut().button_padding = egui::vec2(4., 7.);
-        ui.style_mut()
-            .text_styles
-            .insert(egui::TextStyle::Button, theme::semibold(11.));
-        let tabs = [
-            (Self::All, "All"),
-            (Self::Suggested, "Suggested"),
-            (Self::Scheduled, "Scheduled"),
-        ];
-        if let Some(tab) = components::tabs(ui, Density::Desktop, &tabs, *self) {
-            *self = tab;
         }
     }
 }
@@ -129,6 +123,10 @@ pub(crate) struct TaskView {
 
 pub struct TaskPanel {
     tasks: Vec<Task>,
+    /// The host has sent the tasks at least once.
+    listed: bool,
+    /// Why the last read failed.
+    unread: Option<String>,
     status_stamps: BTreeMap<u64, TaskStamp>,
     latest_change: u64,
     refreshed: Option<Instant>,
@@ -139,6 +137,11 @@ pub struct TaskPanel {
     shared: Vec<SharedTask>,
     shared_history: components::TaskHistory<(String, u64)>,
     selected_session: Option<u64>,
+    /// Someone just chose the task that shows, or another agent of it.
+    chosen: bool,
+    faces: HashMap<TaskTarget, Face>,
+    /// The session whose conversation this frame shows.
+    in_sight: Option<u64>,
     review_on_narrow: bool,
     title: String,
     focus_title: bool,
@@ -148,8 +151,7 @@ pub struct TaskPanel {
     removable: bool,
     /// The tasks that "Clear list" asked about.
     clearing: Option<Vec<Task>>,
-    query: String,
-    searching: bool,
+    search: ListSearch,
     filter: Option<TaskStatus>,
     device: Option<TaskDevice>,
     project: Option<String>,
@@ -172,6 +174,8 @@ impl Default for TaskPanel {
     fn default() -> Self {
         Self {
             tasks: Vec::new(),
+            listed: false,
+            unread: None,
             status_stamps: BTreeMap::new(),
             latest_change: 0,
             refreshed: None,
@@ -182,14 +186,16 @@ impl Default for TaskPanel {
             shared: Vec::new(),
             shared_history: Default::default(),
             selected_session: None,
+            chosen: false,
+            faces: HashMap::new(),
+            in_sight: None,
             review_on_narrow: false,
             title: String::new(),
             focus_title: false,
             start_agent: None,
             removable: false,
             clearing: None,
-            query: String::new(),
-            searching: false,
+            search: ListSearch::default(),
             filter: None,
             device: None,
             project: None,
@@ -212,14 +218,27 @@ impl Default for TaskPanel {
 
 struct TaskStamp {
     signature: (TaskStatus, Option<AttentionId>, Option<u64>),
+    /// When the task came to stand as it does.
     at: u64,
+    /// When it last moved up in the list. An agent that only starts or
+    /// finishes its work leaves it in its place.
+    moved: u64,
     sequence: u64,
 }
 
+/// Saved tasks use seconds. Session reports and the shared feed use milliseconds.
+fn saved_time(task: &Task) -> u64 {
+    (task.updated_at.unwrap_or_default().max(0) as u64).saturating_mul(1000)
+}
+
+/// What the row and the page say about its age.
 fn task_time(task: &Task, stamp: Option<&TaskStamp>) -> u64 {
-    // Saved tasks use seconds. Session reports and the shared feed use milliseconds.
-    let saved = (task.updated_at.unwrap_or_default().max(0) as u64).saturating_mul(1000);
-    saved.max(stamp.map_or(0, |stamp| stamp.at))
+    saved_time(task).max(stamp.map_or(0, |stamp| stamp.at))
+}
+
+/// What decides its place in the list.
+fn task_order(task: &Task, stamp: Option<&TaskStamp>) -> u64 {
+    saved_time(task).max(stamp.map_or(0, |stamp| stamp.moved))
 }
 
 /// Older imports kept a machine-readable link in the notes until a task
@@ -277,14 +296,13 @@ pub(crate) enum AgentTarget {
     Scheduled(crate::jobs::RunSession),
     NewTask(String),
     Local(u64),
-    Resumed(Box<Session>),
     Shared(crate::devices::PairedSelection),
 }
 
 pub(crate) struct SessionSources<'a> {
     pub local: &'a [Session],
     pub names: &'a components::SessionNames,
-    pub paired: &'a mut crate::devices::PairedSessions,
+    pub paired: &'a mut PairedSessions,
 }
 
 enum Command {
@@ -301,7 +319,7 @@ impl TaskPanel {
         self.filter = None;
         self.device = None;
         self.project = None;
-        self.query.clear();
+        self.search.close();
         self.folds.important_open = true;
         self.folds.resolved_open = true;
         self.select(Some(id));
@@ -310,6 +328,7 @@ impl TaskPanel {
     pub(crate) fn open_agent_task(&mut self, tasks: Vec<Task>, id: u64, session: u64) {
         self.tasks = tasks;
         self.open_task(id);
+        self.turn_face(TaskTarget::Local(id), true);
         self.selected_session = Some(session);
         self.refreshed = Some(Instant::now());
     }
@@ -319,7 +338,7 @@ impl TaskPanel {
         self.device = Some(TaskDevice::Shared(device.clone()));
         self.filter = None;
         self.project = None;
-        self.query.clear();
+        self.search.close();
         self.folds.important_open = true;
         self.folds.resolved_open = true;
         self.select_target(TaskTarget::Shared(device, id));
@@ -333,6 +352,7 @@ impl TaskPanel {
         agent: String,
     ) {
         self.open_shared_task(device.clone(), id);
+        self.turn_face(TaskTarget::Shared(device.clone(), id), true);
         self.selected_shared = None;
         self.restore_shared = Some(self.paired.created(device, scope, id, agent));
     }
@@ -348,13 +368,10 @@ impl TaskPanel {
         directory: &crate::devices::PairedSessions,
         visible: bool,
     ) {
-        self.jobs.sync(
-            ctx,
-            client,
-            directory,
-            visible && self.tab == TaskTab::Scheduled,
-        );
+        // Every tab does this, so Scheduled is complete when someone opens it.
+        self.jobs.sync(ctx, client, directory, visible);
     }
+
     pub(crate) fn schedule_task(&mut self, instructions: String, from_geni: bool) {
         self.open_scheduled();
         self.jobs.propose(instructions, from_geni);
@@ -391,6 +408,8 @@ impl TaskPanel {
         self.selected_session = view.session;
         self.restore_shared = view.shared;
         self.review_on_narrow = view.review;
+        // The window came back by itself. Nobody chose anything.
+        self.chosen = false;
         self.folds.important_open = view.important_open;
         self.folds.resolved_open = view.resolved_open;
     }
@@ -418,70 +437,127 @@ impl TaskPanel {
             .any(|task| !task.done && task.sessions.contains(&session))
     }
 
+    pub fn in_sight(&self) -> Option<u64> {
+        self.in_sight
+    }
+
+    /// `screen` draws the terminal of an agent on the page of its task.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
         profiles: &[&AgentProfile],
         folder: &str,
-        sources: SessionSources<'_>,
+        mut sources: SessionSources<'_>,
         attention: &[Attention],
+        screen: &mut dyn AgentScreen,
     ) -> Option<AgentTarget> {
+        // One tab has the whole frame. Another one that someone chooses draws
+        // in full in the next frame.
+        let tab = self.tab;
+        self.in_sight = None;
         let sessions = sources.local;
+        let workers = crate::jobs::Workers { profiles, folder };
         self.removable = client.supports_task_removal();
-        if self.tab == TaskTab::All || self.paired.has_unfinished_input() {
-            self.paired.refresh(ctx, client);
-            if let Some(selection) = self.paired.resolve_review(&mut self.restore_shared) {
-                self.selected_shared = Some(selection);
+        self.load(ctx, client, &sources, attention);
+        let page = ctx.available_rect();
+        let mut pane = ListPane::tasks(ctx, self.reads());
+        let alone = pane.alone();
+        let (mut next, mut asked) = (None, page::Asked::default());
+        pane.list(ctx, |ui| match tab {
+            TaskTab::All => (next, asked.command) = self.feed(ui, sessions),
+            TaskTab::Suggested => (next, asked.command) = self.suggested(ui),
+            TaskTab::Scheduled => next = self.jobs.list(ui, workers),
+        });
+        pane.details(ctx, |ui| match tab {
+            TaskTab::All => {
+                let page = self.page(ui, client, profiles, &mut sources, alone, screen);
+                asked.command = asked.command.take().or(page.command);
+                asked.open = page.open;
+            }
+            TaskTab::Suggested => self.suggestions.page(ui, alone),
+            TaskTab::Scheduled => {
+                let run = self.jobs.page(ui, client, workers, sessions, alone);
+                asked.open = run.map(AgentTarget::Scheduled);
+            }
+        });
+        let page::Asked { command, mut open } = asked;
+        match tab {
+            TaskTab::All => {}
+            TaskTab::Suggested => match self.suggestions.settle(ctx, client) {
+                Some(Ok(text)) => {
+                    self.message = Some(Message::new(text, None));
+                    // An added task belongs on the list at once.
+                    self.refreshed = None;
+                }
+                Some(Err(error)) => self.error = Some(error),
+                None => {}
+            },
+            TaskTab::Scheduled => {
+                if let Some(error) = self.jobs.settle(ctx, client, workers) {
+                    self.error = Some(error);
+                }
             }
         }
-        if self.tab == TaskTab::Scheduled {
-            return egui::CentralPanel::default()
-                .show(ctx, |ui| {
-                    self.jobs
-                        .show(ui, client, profiles, sessions, folder, |ui| {
-                            self.tab.show(ui)
-                        })
-                })
-                .inner
-                .map(AgentTarget::Scheduled);
+        let cleared = self.confirm_clear(ctx).map(Command::Clear);
+        let command = self.notice(ctx, page).or(cleared).or(command);
+        if let Some(title) = self.start_agent.take() {
+            open = Some(AgentTarget::NewTask(title));
         }
-        if self.tab == TaskTab::Suggested {
-            self.show_suggested(ctx, client);
-            return None;
+        if let Some(command) = command {
+            self.apply(ctx, client, command);
         }
-
-        self.refresh(ctx, client);
-        self.observe_status(sessions, attention);
-        let paired = &self.paired;
-        let agents = &*sources.paired;
-        self.shared = paired
-            .reports()
-            .flat_map(|(host, name, server, tasks)| {
-                tasks.iter().map(move |task| SharedTask {
-                    host: host.to_owned(),
-                    name: name.to_owned(),
-                    server,
-                    id: task.id,
-                    title: task.title.clone(),
-                    activity: paired.activity(host, task, agents),
-                })
-            })
-            .collect();
-        self.shared_history.observe(
-            self.shared
-                .iter_mut()
-                .map(|row| ((row.host.clone(), row.id), &mut row.activity)),
-            wall_millis(),
-        );
-        if let Some((host, id)) = &self.selected_shared
-            && !self
-                .shared
-                .iter()
-                .any(|task| &task.host == host && task.id == *id)
+        if let Some((_, chat)) = &mut self.chat
+            && (chat.take_open_terminal() || chat.take_resumed_cli().is_some())
+            && let Some(task) = self.selected
         {
-            self.select(None);
+            self.turn_face(TaskTarget::Local(task), false);
+            ctx.request_repaint();
         }
+        if let Some(id) = self.open_assignment
+            && let Some(assignment) = self.assignments.get_mut(&id)
+        {
+            let (show, updated) = assignment.show(ctx, client, profiles, folder);
+            if !show {
+                self.open_assignment = None;
+            }
+            if assignment.finished() {
+                self.assignments.remove(&id);
+            }
+            if let Some(task) = updated {
+                self.selected_session = task.sessions.first().copied();
+                self.chosen = true;
+                self.update(task);
+                self.refreshed = None;
+                ctx.request_repaint();
+            }
+        }
+        if let Some(next) = next {
+            self.tab = next;
+        }
+        if self.tab != tab {
+            ctx.request_repaint();
+        }
+        open
+    }
+
+    /// Reads what the tab shows. The last rows stay until there are new ones.
+    fn load(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut Client,
+        sources: &SessionSources<'_>,
+        attention: &[Attention],
+    ) {
+        // Every tab does this, so the first one is complete on the way back.
+        self.paired.refresh(ctx, client);
+        if let Some(selection) = self.paired.resolve_review(&mut self.restore_shared) {
+            self.selected_shared = Some(selection);
+        }
+        self.refresh(ctx, client);
+        self.observe_status(sources.local, attention);
+        self.load_shared(sources.paired);
         if self.draft.is_none()
             && self
                 .selected
@@ -498,215 +574,67 @@ impl TaskPanel {
                 News::Failed(error) => self.error = Some(error),
             }
         }
-        let split = ctx.content_rect().width() > 760.0 && ctx.available_rect().width() >= 590.0;
-        let page = ctx.available_rect();
-        let mut command = None;
-        let mut open = None;
-        if split {
-            let colors = theme::palette(&ctx.style().visuals);
-            let feed = egui::SidePanel::left("tasks-feed")
-                .default_width(256.0)
-                .width_range(256.0..=370.0)
-                .show_separator_line(false)
-                .frame(
-                    egui::Frame::side_top_panel(&ctx.style())
-                        .inner_margin(egui::Margin::symmetric(9, 16))
-                        .fill(colors.surface)
-                        .stroke(egui::Stroke::NONE),
-                )
-                .show(ctx, |ui| {
-                    command = self.feed(ui, sessions);
-                });
-            let edge = feed.response.rect;
-            let divider = ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::new("tasks-feed-divider"),
-            ));
-            divider.line_segment(
-                [
-                    edge.right_top() - egui::vec2(0.5, 0.0),
-                    edge.right_bottom() - egui::vec2(0.5, 0.0),
-                ],
-                egui::Stroke::new(1.0_f32, colors.line),
-            );
-            divider.rect_filled(
-                egui::Rect::from_center_size(edge.right_center(), egui::vec2(4., 36.)),
-                2.,
-                colors.muted.gamma_multiply(0.55),
-            );
+        match self.tab {
+            TaskTab::All => {}
+            TaskTab::Suggested => self.suggestions.refresh(ctx, client),
+            TaskTab::Scheduled => self.jobs.refresh(ctx, client),
         }
-        let reads = split
-            || self.review_on_narrow && (self.selected.is_some() || self.selected_shared.is_some());
-        // The page of a task reaches every edge. The list keeps its room.
-        let frame =
-            egui::Frame::central_panel(&ctx.style()).inner_margin(if reads { 0 } else { 16 });
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            if self.tab != TaskTab::All {
-                ctx.request_repaint();
-                return;
-            }
-            if !reads {
-                ui.reset_style();
-                command = self.feed(ui, sessions);
-                return;
-            }
-            if self.selected_shared.is_some() {
-                self.close_chat();
-            }
-            if let Some((host, id)) = &self.selected_shared
-                && let Some(task) = self
-                    .shared
-                    .iter()
-                    .find(|task| &task.host == host && task.id == *id)
-            {
-                let pager = split
-                    .then(|| self.review_pager(&task.key(), sessions))
-                    .flatten();
-                let alone = !split;
-                let mut linked = self.paired.conversation(host, *id, sources.paired, alone);
-                let agent = linked.as_ref().map(|review| review.identity());
-                let bar = TaskToolbar {
-                    title: &task.title,
-                    alone,
-                    account: agent.map(|(_, device, account)| (device, account)),
-                    opens_agent: linked
-                        .as_ref()
-                        .is_some_and(|review| review.can_open(sources.paired)),
-                    done: task.activity.status == TaskStatus::Resolved,
-                    can_mark: linked.as_ref().is_some_and(|review| review.can_mark()),
-                    pager: pager.as_ref().map(review::Pager::shown),
-                };
-                let event = bar.show(ui);
-                let page = agent.map(|(session, ..)| {
-                    crate::devices::PairedSelection::Open(host.clone(), session.to_string())
-                });
-                let mut opens = event == Some(ToolbarEvent::OpenAgent);
-                match event {
-                    Some(ToolbarEvent::Back) => self.review_on_narrow = false,
-                    Some(ToolbarEvent::Toggle) => {
-                        if let Some(view) = linked.as_mut() {
-                            view.toggle(ui, client);
-                        }
-                    }
-                    Some(ToolbarEvent::OpenAgent) => (),
-                    Some(turn) => {
-                        if let Some(next) = pager.and_then(|pager| pager.target(turn)) {
-                            self.select_target(next);
-                        }
-                    }
-                    None => {
-                        if let Some(view) = linked {
-                            opens = view.show(ui, client, sources.paired);
-                        } else {
-                            let id = egui::Id::new(("shared-task", host, id));
-                            open = task_details(ui, id, |ui| {
-                                ui.reset_style();
-                                self.paired
-                                    .review(ui, client, host, task.id, sources.paired)
-                                    .map(AgentTarget::Shared)
-                            });
-                        }
-                    }
-                }
-                if opens {
-                    open = page.map(AgentTarget::Shared);
-                }
-            } else if let Some(task) = self
-                .tasks
+    }
+
+    /// The tasks of paired devices. A device that has to answer again keeps
+    /// its last ones on the screen until it does.
+    fn load_shared(&mut self, agents: &PairedSessions) {
+        let paired = &self.paired;
+        let mut rows: Vec<_> = paired
+            .reports()
+            .flat_map(|(host, name, server, tasks)| {
+                tasks.iter().map(move |task| SharedTask {
+                    host: host.to_owned(),
+                    name: name.to_owned(),
+                    server,
+                    id: task.id,
+                    title: task.title.clone(),
+                    activity: paired.activity(host, task, agents),
+                    agent: paired.agent(host, task, agents),
+                })
+            })
+            .collect();
+        let before = std::mem::take(&mut self.shared);
+        rows.extend(before.into_iter().filter(|row| paired.lapsed(&row.host)));
+        self.shared = rows;
+        self.shared_history.observe(
+            self.shared
+                .iter_mut()
+                .map(|row| ((row.host.clone(), row.id), &mut row.activity)),
+            wall_millis(),
+        );
+        if let Some((host, id)) = &self.selected_shared
+            && !self
+                .shared
                 .iter()
-                .find(|task| Some(task.id) == self.selected)
-                .cloned()
-                .or_else(|| self.draft.clone())
-            {
-                let agent = self
-                    .linked_session(&task, sessions)
-                    .and_then(|id| sessions.iter().find(|session| session.id == id))
-                    .map(|session| (session.id, account_label(session, profiles)));
-                let can_mark = self.draft.is_none() && self.open_assignment.is_none();
-                let pager = split
-                    .then(|| self.review_pager(&TaskTarget::Local(task.id), sessions))
-                    .flatten();
-                let bar = TaskToolbar {
-                    title: &task.title,
-                    alone: !split,
-                    account: agent
-                        .as_ref()
-                        .map(|(_, account)| ("This computer", account.as_str())),
-                    opens_agent: agent.is_some(),
-                    done: task.done,
-                    can_mark,
-                    pager: pager.as_ref().map(review::Pager::shown),
-                };
-                match bar.show(ui) {
-                    Some(ToolbarEvent::Back) => {
-                        self.review_on_narrow = false;
-                        ctx.request_repaint();
-                        return;
-                    }
-                    Some(ToolbarEvent::OpenAgent) => {
-                        open = agent.as_ref().map(|(id, _)| AgentTarget::Local(*id));
-                    }
-                    Some(ToolbarEvent::Toggle) => {
-                        command = Some(toggle_completion(task));
-                        return;
-                    }
-                    Some(turn) => {
-                        if let Some(target) = pager.and_then(|pager| pager.target(turn)) {
-                            self.close_chat();
-                            self.select_target(target);
-                        }
-                        ctx.request_repaint();
-                        return;
-                    }
-                    None => {}
-                }
-                let account = agent.as_ref().map(|(_, account)| account.as_str());
-                let view = PageView {
-                    sources: &sources,
-                    can_start_agent: !profiles.is_empty(),
-                    alone: !split,
-                    account,
-                };
-                command = self.review(ui, task, client, view).or(command.take());
-            } else {
-                self.close_chat();
-                self.empty_review(ui);
-            }
-        });
-        command = self.notice(ctx, page).or(command);
-        if let Some(title) = self.start_agent.take() {
-            open = Some(AgentTarget::NewTask(title));
-        }
-        if let Some(command) = command {
-            self.apply(ctx, client, command);
-        }
-        if let Some((id, chat)) = &mut self.chat {
-            if chat.take_open_terminal() {
-                open = Some(AgentTarget::Local(*id));
-            }
-            if let Some(started) = chat.take_resumed_cli() {
-                open = Some(AgentTarget::Resumed(started));
-            }
-        }
-        if let Some(id) = self.open_assignment
-            && let Some(assignment) = self.assignments.get_mut(&id)
+                .any(|task| &task.host == host && task.id == *id)
         {
-            let (show, updated) = assignment.show(ctx, client, profiles, folder);
-            if !show {
-                self.open_assignment = None;
-            }
-            if assignment.finished() {
-                self.assignments.remove(&id);
-            }
-            if let Some(task) = updated {
-                self.selected_session = task.sessions.first().copied();
-                self.update(task);
-                self.refreshed = None;
-                ctx.request_repaint();
-            }
+            self.select(None);
         }
-        open
+    }
+
+    /// Whether a narrow window shows the page instead of the list.
+    fn reads(&self) -> bool {
+        match self.tab {
+            TaskTab::All => {
+                self.review_on_narrow && (self.selected.is_some() || self.selected_shared.is_some())
+            }
+            TaskTab::Suggested => self.suggestions.reads(),
+            TaskTab::Scheduled => self.jobs.reads(),
+        }
+    }
+
+    /// Suggested has the same box for a new task as All.
+    fn suggested(&mut self, ui: &mut egui::Ui) -> (Option<TaskTab>, Option<Command>) {
+        let mut suggestions = std::mem::take(&mut self.suggestions);
+        let head = suggestions.list(ui, |ui| self.composer(ui, false));
+        self.suggestions = suggestions;
+        head
     }
 
     fn linked_session(&self, task: &Task, sessions: &[Session]) -> Option<u64> {
@@ -771,16 +699,24 @@ impl TaskPanel {
             let stamp = self.status_stamps.entry(task.id).or_insert(TaskStamp {
                 signature,
                 at: source,
+                moved: source,
                 sequence: 0,
             });
             if signature != stamp.signature {
+                let (before, _, session) = stamp.signature;
                 stamp.signature = signature;
                 stamp.at = now;
-                changed.push((source, task.id));
-            } else if stamp.at == 0 {
-                // The first report may arrive after the task. Routine progress
-                // on the same turn must not keep bumping it back to the top.
-                stamp.at = source;
+                if before.rises_to(status) || session != signature.2 {
+                    stamp.moved = now;
+                    changed.push((source, task.id));
+                }
+            }
+            // The first report may arrive after the task. Routine progress
+            // on the same turn must not keep bumping it back to the top.
+            for at in [&mut stamp.at, &mut stamp.moved] {
+                if *at == 0 {
+                    *at = source;
+                }
             }
         }
         // One refresh can include multiple changes. Keep their order even when
@@ -794,333 +730,14 @@ impl TaskPanel {
         }
     }
 
-    fn show_suggested(&mut self, ctx: &egui::Context, client: &mut Client) {
-        let split = ctx.content_rect().width() > 760.0 && ctx.available_rect().width() >= 590.0;
-        let colors = theme::palette(&ctx.style().visuals);
-        let draw = |ui: &mut egui::Ui| {
-            ui.label(egui::RichText::new("Tasks").font(theme::display(22.0)));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| self.tab.show(ui));
-            ui.add_space(12.0);
-            self.suggestions.show(ui, client);
-        };
-        if split {
-            let side = egui::SidePanel::left("suggested-task-feed")
-                .default_width(312.0)
-                .width_range(238.0..=370.0)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.inner_margin(16).fill(colors.surface))
-                .show(ctx, draw);
-            let edge = side.response.rect;
-            ctx.layer_painter(side.response.layer_id).line_segment(
-                [edge.right_top(), edge.right_bottom()],
-                egui::Stroke::new(1.0_f32, colors.line),
-            );
-            egui::CentralPanel::default().show(ctx, |ui| {
-                StartPane {
-                    listed: Listed::Tasks,
-                    title: "Suggested tasks",
-                    text: "Choose a suggestion to review it or add it to Tasks.",
-                    action: None,
-                }
-                .show(ui);
-            });
-        } else {
-            egui::CentralPanel::default().show(ctx, draw);
-        }
-    }
-
-    fn feed_header(&mut self, ui: &mut egui::Ui, sessions: &[Session]) -> Option<Command> {
-        ui.label(egui::RichText::new("Tasks").font(theme::display(22.0)));
-        ui.add_space(13.0);
-        let mut focus_search = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.;
-            self.tab.show(ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ToolbarIcon::search(ui, Density::Desktop, self.searching, "Search tasks")
-                    .clicked()
-                {
-                    self.searching = !self.searching;
-                    self.query.clear();
-                    focus_search = self.searching;
-                }
-                let narrowed =
-                    self.filter.is_some() || self.device.is_some() || self.project.is_some();
-                let filter =
-                    ToolbarIcon::Filter.show(ui, Density::Desktop, narrowed, "Filter tasks");
-                components::menu(&filter, |ui| {
-                    let every = MenuItem::new("All statuses").checked(self.filter.is_none());
-                    if every.show(ui, true) {
-                        self.filter = None;
-                    }
-                    for status in TaskStatus::ALL {
-                        let item = MenuItem::new(status.label());
-                        if item.checked(self.filter == Some(status)).show(ui, true) {
-                            self.filter = Some(status);
-                        }
-                    }
-                    let linked: Vec<_> = self
-                        .tasks
-                        .iter()
-                        .filter_map(|task| task_session(task, sessions))
-                        .collect();
-                    let hosts: BTreeMap<_, _> = self
-                        .shared
-                        .iter()
-                        .map(|task| (task.host.as_str(), task.name.as_str()))
-                        .collect();
-                    if self.device.is_some() || !linked.is_empty() || !hosts.is_empty() {
-                        device_menu(ui, &mut self.device, hosts);
-                    }
-                    let projects: BTreeMap<_, _> = linked
-                        .into_iter()
-                        .filter_map(project_tag)
-                        .chain(
-                            self.shared
-                                .iter()
-                                .filter_map(|task| task.activity.project.clone()),
-                        )
-                        .map(|name| (name.to_lowercase(), name))
-                        .collect();
-                    if self.project.is_some() || !projects.is_empty() {
-                        components::menu_divider(ui);
-                        components::menu_heading(ui, "Project");
-                        let every = MenuItem::new("All projects");
-                        if every.checked(self.project.is_none()).show(ui, true) {
-                            self.project = None;
-                        }
-                        for (key, name) in projects {
-                            let chosen = self.project.as_ref() == Some(&key);
-                            if MenuItem::new(&name).checked(chosen).show(ui, true) {
-                                self.project = Some(key);
-                            }
-                        }
-                    }
-                });
-            });
-        });
-        if self.device.is_some() || self.project.is_some() || self.filter.is_some() {
-            ui.horizontal_wrapped(|ui| {
-                if let Some(device) = &self.device {
-                    let label = match device {
-                        TaskDevice::Local => "This computer",
-                        TaskDevice::Shared(host) => self
-                            .shared
-                            .iter()
-                            .find(|task| &task.host == host)
-                            .map_or("Unavailable device", |task| task.name.as_str()),
-                    };
-                    if clear_facet(ui, label, "device") {
-                        self.device = None;
-                    }
-                }
-                if let Some(project) = &self.project {
-                    let name = self
-                        .tasks
-                        .iter()
-                        .filter_map(|task| task_session(task, sessions))
-                        .filter_map(project_tag)
-                        .chain(
-                            self.shared
-                                .iter()
-                                .filter_map(|task| task.activity.project.clone()),
-                        )
-                        .find(|name| name.to_lowercase() == *project)
-                        .unwrap_or_else(|| "Unavailable project".into());
-                    if clear_facet(ui, &name, "project") {
-                        self.project = None;
-                    }
-                }
-                if let Some(status) = self.filter
-                    && clear_facet(ui, status.label(), "status")
-                {
-                    self.filter = None;
-                }
-            });
-        }
-        if self.searching {
-            let search = components::search_field(
-                ui,
-                Density::Desktop,
-                egui::TextEdit::singleline(&mut self.query),
-                "Search tasks",
-            );
-            if focus_search {
-                search.request_focus();
-            }
-            if (search.has_focus() || search.lost_focus())
-                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-            {
-                self.searching = false;
-                self.query.clear();
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.add_space(10.0);
-        (!self.searching).then(|| self.composer(ui)).flatten()
-    }
-
-    fn feed(&mut self, ui: &mut egui::Ui, sessions: &[Session]) -> Option<Command> {
-        let command = egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(7, 0))
-            .show(ui, |ui| self.feed_header(ui, sessions))
-            .inner;
-        ui.add_space(9.0);
-
-        let filter = self.scope().filter_id();
-        let (important, resolved) = task_groups(&self.tasks, sessions, self.scope());
-        let (shared_important, shared_resolved) = shared_groups(&self.shared, self.scope());
-        let [important_open, resolved_open] = self.folds.headings(filter);
-        let devices =
-            self.device.is_none() && (!shared_important.is_empty() || !shared_resolved.is_empty());
-        let progress = self.chat.as_ref().and_then(|(id, panel)| {
-            let text = panel.task_progress()?;
-            sessions
-                .iter()
-                .any(|row| row.id == *id && row.working && active_agent(row))
-                .then_some((*id, text))
-        });
-
-        let mut selected = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if important.is_empty()
-                    && resolved.is_empty()
-                    && shared_important.is_empty()
-                    && shared_resolved.is_empty()
-                {
-                    ui.label(
-                        egui::RichText::new(if filter.is_some() {
-                            "No matching tasks."
-                        } else {
-                            "Nothing on your list. Add a task to get started."
-                        })
-                        .weak(),
-                    );
-                }
-                ui.spacing_mut().item_spacing.y = 2.;
-                let layout = feed::Layout {
-                    id: ui.id().with((
-                        "tasks-list",
-                        filter,
-                        *important_open,
-                        *resolved_open,
-                        ui.available_width().round() as u32,
-                    )),
-                    top: ui.cursor().top(),
-                    devices,
-                    now: wall_millis(),
-                };
-                for (label, rows, shared, open) in [
-                    ("Important", important, shared_important, important_open),
-                    ("Resolved", resolved, shared_resolved, resolved_open),
-                ] {
-                    let count = rows.len() + shared.len();
-                    if count == 0 {
-                        continue;
-                    }
-                    if components::task_group_heading(ui, Density::Desktop, label, count, *open)
-                        .clicked()
-                    {
-                        *open = !*open;
-                    }
-                    if *open {
-                        for row in feed::combined(rows, shared, &self.status_stamps) {
-                            let is_selected = match &row.key {
-                                TaskTarget::Local(id) => self.selected == Some(*id),
-                                TaskTarget::Shared(host, id) => self
-                                    .selected_shared
-                                    .as_ref()
-                                    .is_some_and(|(h, k)| h == host && k == id),
-                            };
-                            if row.show(ui, &layout, is_selected, progress) {
-                                selected = Some(row.key);
-                            }
-                        }
-                    }
-                    ui.add_space(8.0);
-                }
-            });
-        if let Some(target) = selected {
-            self.select_target(target);
-        }
-        command
-    }
-
     fn scope(&self) -> TaskScope<'_> {
         TaskScope {
             status: self.filter,
             device: self.device.as_ref(),
             project: self.project.as_deref(),
-            query: &self.query,
+            query: self.search.text(),
             stamps: Some(&self.status_stamps),
         }
-    }
-
-    fn composer(&mut self, ui: &mut egui::Ui) -> Option<Command> {
-        let (options, submit) = components::task_composer(
-            ui,
-            Density::Desktop,
-            ui.id().with("task-composer-input"),
-            &mut self.title,
-            std::mem::take(&mut self.focus_title),
-            2000,
-        );
-        components::menu(&options, |ui| {
-            if MenuItem::new("Start with an agent").show(ui, true) {
-                self.start_agent = Some(self.title.trim().to_owned());
-            }
-            if MenuItem::new("Schedule a task").show(ui, true) {
-                self.schedule_task(self.title.trim().to_owned(), false);
-            }
-            let filled = self.removable && !self.tasks.is_empty();
-            if filled && MenuItem::new("Clear list").show(ui, true) {
-                self.clearing = Some(self.tasks.clone());
-            }
-        });
-        if let Some(tasks) = self.confirm_clear(ui) {
-            return Some(Command::Clear(tasks));
-        }
-        let title = self.title.trim();
-        (submit && !title.is_empty()).then(|| {
-            Command::Save(
-                Task {
-                    id: 0,
-                    version: 0,
-                    title: title.to_owned(),
-                    notes: String::new(),
-                    done: false,
-                    updated_at: None,
-                    sessions: Vec::new(),
-                    links_version: None,
-                },
-                SaveKind::Add,
-            )
-        })
-    }
-
-    /// Returns the tasks to remove once someone confirms.
-    fn confirm_clear(&mut self, ui: &mut egui::Ui) -> Option<Vec<Task>> {
-        let count = self.clearing.as_ref()?.len();
-        let density = Density::Desktop;
-        let items = if count == 1 { "item" } else { "items" };
-        ui.add_space(8.);
-        Words::Body.show(
-            ui,
-            density,
-            format!("Remove {count} {items} from your list?"),
-        );
-        ui.add_space(6.);
-        let [cancel, remove] = actions(ui, density, |ui| {
-            ["Cancel", "Remove all"]
-                .map(|label| small_button(ui, density, label, SmallStyle::Plain, true).clicked())
-        });
-        if cancel {
-            self.clearing = None;
-        }
-        remove.then(|| self.clearing.take()).flatten()
     }
 
     /// The last error, or what someone just did with a way back.
@@ -1132,7 +749,16 @@ impl TaskPanel {
             }
             return None;
         }
-        let message = self.message.as_ref()?;
+        let Some(message) = &self.message else {
+            // This one goes away by itself once a read works again.
+            let unread = match self.tab {
+                TaskTab::All => self.unread.as_deref(),
+                TaskTab::Suggested => self.suggestions.unread(),
+                TaskTab::Scheduled => self.jobs.unread(),
+            };
+            toast(ctx, id, page, unread?, None);
+            return None;
+        };
         let Some(left) = message.until.checked_duration_since(Instant::now()) else {
             self.message = None;
             return None;
@@ -1150,142 +776,11 @@ impl TaskPanel {
         None
     }
 
-    fn empty_review(&mut self, ui: &mut egui::Ui) {
-        let empty = self.tasks.is_empty() && self.shared.is_empty();
-        let pane = StartPane {
-            listed: Listed::Tasks,
-            title: if empty {
-                "What would you like to do?"
-            } else {
-                "Choose a task"
-            },
-            text: if empty {
-                "Keep a task here or start one with an agent."
-            } else {
-                "Select a task to open its conversation."
-            },
-            action: Some("Start with an agent"),
-        };
-        if pane.show(ui) {
-            self.start_agent = Some(self.title.trim().to_owned());
-        }
-    }
-
-    fn review(
-        &mut self,
-        ui: &mut egui::Ui,
-        task: Task,
-        client: &mut Client,
-        view: PageView<'_>,
-    ) -> Option<Command> {
-        if self.draft.is_some() {
-            return self.edit(ui, client);
-        }
-        let sessions = view.sources.local;
-        self.selected_session = self.linked_session(&task, sessions);
-        let session = self
-            .selected_session
-            .and_then(|id| linked_agent(id, sessions));
-        if self.chat.as_ref().map(|(id, _)| *id) != session.map(|session| session.id) {
-            self.close_chat();
-            self.chat = session.map(|session| {
-                let mut chat = crate::chat::ChatPanel::new(session.terminal_history());
-                if let Some(input) = self.chat_input.remove(&session.id) {
-                    chat.restore_unfinished_input(input);
-                }
-                (session.id, chat)
-            });
-        }
-
-        let mut active = self.chat.take();
-        let mut pane = ReviewPane {
-            task: &task,
-            status: task_status(&task, sessions),
-            panel: self,
-            view,
-            can_remove: client.supports_task_removal(),
-            command: None,
-            renames: false,
-        };
-        if let Some((id, chat)) = &mut active
-            && let Some(original) = session
-        {
-            chat.refresh(ui.ctx(), client, original);
-            ui.push_id(("task-chat", task.id, *id), |ui| {
-                chat.show(ui, client, original, Some(&mut pane))
-            });
-        } else {
-            let page = components::TaskPage::of(ui.available_width());
-            let id = egui::Id::new(("task-details", task.id));
-            task_details(ui, id, |ui| {
-                pane.heading(ui, page, None);
-                if !task.sessions.is_empty() {
-                    let text = "This session is unavailable. Your task is still here.";
-                    Words::Note.show(ui, Density::Desktop, text);
-                }
-                pane.actions(ui);
-            });
-        }
-        let (command, renames) = (pane.command, pane.renames);
-        self.chat = active;
-        if renames {
-            self.draft = Some(task);
-            self.error = None;
-        }
-        command
-    }
-
-    /// The name and the notes of a task while someone changes them.
-    fn edit(&mut self, ui: &mut egui::Ui, client: &mut Client) -> Option<Command> {
-        let draft = self.draft.as_mut()?;
-        let can_remove = client.supports_task_removal();
-        let (mut command, mut cancel) = (None, false);
-        let id = egui::Id::new(("task-edit", draft.id));
-        task_details(ui, id, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.;
-            let name = Field::line("Task name", "", 2_000);
-            let name = name.show(ui, Density::Desktop, &mut draft.title);
-            if ui.data_mut(|data| !data.get_temp_mut_or_default::<bool>(id).to_owned()) {
-                name.request_focus();
-            }
-            ui.data_mut(|data| data.insert_temp(id, true));
-            let enter = name.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            let notes = Field::text("Notes", "Optional", 8_000, 3);
-            notes.show(ui, Density::Desktop, &mut draft.notes);
-            cancel =
-                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-            if self.confirm_remove && can_remove {
-                command = confirm_removal(ui, draft, &mut self.confirm_remove);
-                return;
-            }
-            actions(ui, Density::Desktop, |ui| {
-                let valid = !draft.title.trim().is_empty();
-                let save = button(ui, Density::Desktop, "Save", ButtonStyle::Primary, valid);
-                if valid && (save.clicked() || enter) {
-                    command = Some(Command::Save(draft.clone(), SaveKind::Edit));
-                }
-                let plain = ButtonStyle::Secondary;
-                cancel |= button(ui, Density::Desktop, "Cancel", plain, true).clicked();
-                if can_remove && button(ui, Density::Desktop, "Remove", plain, true).clicked() {
-                    self.confirm_remove = true;
-                }
-            });
-        });
-        if cancel || command.is_some() {
-            ui.data_mut(|data| data.remove::<bool>(id));
-        }
-        if cancel {
-            self.draft = None;
-            self.confirm_remove = false;
-            self.error = None;
-        }
-        command
-    }
-
     fn select(&mut self, id: Option<u64>) {
         self.restore_shared = None;
         self.selected_shared = None;
         self.review_on_narrow = id.is_some();
+        self.chosen = id.is_some();
         if self.selected != id {
             if let Some(draft) = self.draft.take()
                 && self.edit_changed(&draft)
@@ -1307,8 +802,39 @@ impl TaskPanel {
                 self.select(None);
                 self.selected_shared = Some((host, id));
                 self.review_on_narrow = true;
+                self.chosen = true;
             }
         }
+    }
+
+    /// Whether the page has the conversation. `rests` says that it starts
+    /// with that, because the task is done and nothing runs its agent.
+    fn reads_conversation(&mut self, task: &TaskTarget, rests: bool) -> bool {
+        let chosen = self.chosen;
+        let face = self.faces.entry(task.clone()).or_insert(Face {
+            reads: rests,
+            picked: false,
+        });
+        if chosen && !face.picked {
+            face.reads = rests;
+        }
+        face.reads
+    }
+
+    /// Someone wants to read what was said, or to type in the terminal.
+    fn turn_face(&mut self, task: TaskTarget, reads: bool) {
+        let face = Face {
+            reads,
+            picked: true,
+        };
+        self.faces.insert(task, face);
+        self.chosen = true;
+    }
+
+    /// Whether the agent of a task opens for the one who chose it. The one of
+    /// a task that is done waits until someone asks for its terminal.
+    fn opens_agent(&self, task: &TaskTarget, done: bool) -> bool {
+        !done || self.faces.get(task).is_some_and(|face| face.picked)
     }
 
     fn edit_changed(&self, draft: &Task) -> bool {
@@ -1331,11 +857,15 @@ impl TaskPanel {
         ctx.request_repaint_after(interval);
         if self.refreshed.is_none_or(|last| last.elapsed() >= interval) {
             self.refreshed = Some(Instant::now());
-            match client.call(Action::Tasks) {
-                Ok(Reply::Tasks(tasks)) => self.tasks = tasks,
-                Ok(Reply::Error(error)) => self.error = Some(error),
-                _ => self.error = Some("Could not read Tasks.".into()),
-            }
+            self.unread = match client.call(Action::Tasks) {
+                Ok(Reply::Tasks(tasks)) => {
+                    self.tasks = tasks;
+                    self.listed = true;
+                    None
+                }
+                Ok(Reply::Error(error)) => Some(error),
+                _ => Some("Could not read Tasks.".into()),
+            };
         }
     }
 
@@ -1354,6 +884,8 @@ impl TaskPanel {
                         match kind {
                             SaveKind::Add => {
                                 self.title.clear();
+                                // Suggested can add one too.
+                                self.tab = TaskTab::All;
                                 self.select(Some(updated.id));
                             }
                             SaveKind::Toggle => {
@@ -1492,6 +1024,7 @@ impl Message {
 }
 
 /// What the page of a task needs from around it.
+#[derive(Clone, Copy)]
 pub(crate) struct PageView<'a> {
     sources: &'a SessionSources<'a>,
     can_start_agent: bool,
@@ -1536,18 +1069,6 @@ impl TaskScope<'_> {
             || self.project.is_some()
             || !self.query.trim().is_empty()
     }
-}
-
-pub(crate) fn clear_facet(ui: &mut egui::Ui, name: &str, facet: &str) -> bool {
-    let response = ui.small_button(format!("{name} ×"));
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            true,
-            format!("Clear {facet} · {name}"),
-        )
-    });
-    response.clicked()
 }
 
 fn linked_agent(id: u64, sessions: &[Session]) -> Option<&Session> {
@@ -1609,11 +1130,11 @@ fn task_groups<'a>(
     ordered.sort_by_key(|(task, _)| {
         let stamp = scope.stamps.and_then(|stamps| stamps.get(&task.id));
         std::cmp::Reverse((
-            task_time(task, stamp),
+            task_order(task, stamp),
             stamp.map_or(0, |stamp| stamp.sequence),
             // Links imported in one batch can share the same save time.
             // Fall back to the last real agent event, not the file order.
-            stamp.map_or(0, |stamp| stamp.at),
+            stamp.map_or(0, |stamp| stamp.moved),
         ))
     });
     ordered.into_iter().partition(|(task, _)| !task.done)
@@ -1765,7 +1286,7 @@ mod tests {
             })
         );
         assert_eq!(panel.review_pager(&TaskTarget::Local(1), &[]), None);
-        panel.query = "release".into();
+        panel.search = ListSearch::of("release");
         assert_eq!(
             panel.review_pager(&TaskTarget::Local(3), &[]),
             Some(review::Pager {
@@ -1834,6 +1355,7 @@ mod tests {
                         "Review",
                         Some("Test account"),
                     ),
+                    agent: None,
                 })
                 .collect(),
             ..TaskPanel::default()
@@ -2006,6 +1528,30 @@ mod tests {
     }
 
     #[test]
+    fn a_task_has_its_terminal_until_someone_wants_to_read() {
+        let mut panel = TaskPanel::default();
+        let (open, done) = (TaskTarget::Local(4), TaskTarget::Local(5));
+        panel.select(Some(4));
+        assert!(panel.chosen && !panel.reads_conversation(&open, false));
+        assert!(panel.opens_agent(&open, false));
+        // Nothing starts for a task that is done.
+        panel.select(Some(5));
+        assert!(panel.reads_conversation(&done, true));
+        assert!(!panel.opens_agent(&done, true));
+        // The page stays when someone reopens the task there.
+        panel.chosen = false;
+        assert!(panel.reads_conversation(&done, false));
+        panel.turn_face(done.clone(), false);
+        assert!(panel.chosen && !panel.reads_conversation(&done, true));
+        assert!(panel.opens_agent(&done, true));
+        // What someone decided is still there when they come back.
+        panel.turn_face(open.clone(), true);
+        panel.select(Some(5));
+        panel.select(Some(4));
+        assert!(panel.reads_conversation(&open, false));
+    }
+
+    #[test]
     fn task_row_opens_review_when_its_title_is_clicked() {
         let mut panel = TaskPanel {
             tasks: vec![Task {
@@ -2021,7 +1567,7 @@ mod tests {
             ..TaskPanel::default()
         };
         let ctx = egui::Context::default();
-        theme::apply_desktop(&ctx);
+        togle_native_terminal::theme::apply_desktop(&ctx);
         let mut draw = |events| {
             ctx.run(
                 egui::RawInput {

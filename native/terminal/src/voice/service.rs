@@ -45,6 +45,7 @@ pub struct Screen {
     pub scale: f32,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct BarFrame<'a> {
     pub view: &'a BarView,
     pub open: bool,
@@ -80,6 +81,7 @@ pub trait Desktop {
     fn escape(&mut self, on: bool);
     /// The keys that paste are down.
     fn pastes(&self) -> bool;
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn front_program(&self) -> Option<String>;
     fn screens(&self) -> Vec<Screen>;
     fn pointer(&self) -> Pos2;
@@ -99,6 +101,7 @@ pub trait Desktop {
     }
     /// Leaves the words that are being typed on it. False when there are
     /// none.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn leave_words(&mut self) -> bool {
         false
     }
@@ -222,6 +225,7 @@ impl Board {
 pub enum Wake {
     Ask(Ask),
     Host(Said),
+    #[cfg_attr(not(windows), allow(dead_code))]
     Typed(u64, Done),
     /// The picture of a dictation is saved, or None when that failed.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -419,6 +423,7 @@ impl<D: Desktop> Service<D> {
         service
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn desktop(&mut self) -> &mut D {
         &mut self.outside.desktop
     }
@@ -452,6 +457,7 @@ impl<D: Desktop> Service<D> {
     }
 
     /// One of the three went down, in whichever app.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn press(&mut self, what: Hotkey, now: Instant) {
         self.outside.now = now;
         if self.recording.is_some() {
@@ -468,6 +474,7 @@ impl<D: Desktop> Service<D> {
     }
 
     /// Esc went down while it cancels something here.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn escape(&mut self, now: Instant) {
         self.outside.now = now;
         if self.controller.draws() && self.outside.desktop.leave_words() {
@@ -909,7 +916,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::mpsc::{self, Receiver};
     use togle_session::voice::{
-        DictationPhase, DictationStatus, SpeechState, VoiceSettings, VoiceState,
+        DictationPhase, DictationStatus, Press, SpeechState, VoiceSettings, VoiceState,
     };
 
     #[derive(Default)]
@@ -1055,7 +1062,11 @@ mod tests {
                 _folder: folder,
             };
             stage.told(Said::Reply(VoiceReply::State(VoiceState {
-                settings: VoiceSettings::default(),
+                // Only Windows holds a key unless someone chose otherwise.
+                settings: VoiceSettings {
+                    press: Press::Hold,
+                    ..VoiceSettings::default()
+                },
                 vocabulary: Default::default(),
                 speech: SpeechState::Asleep,
                 online: None,

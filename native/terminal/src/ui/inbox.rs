@@ -85,6 +85,11 @@ impl InboxEditor {
         }
     }
 
+    /// Drops what someone typed for a conversation that is gone.
+    pub fn forget(&mut self, scope: &str, channel: &str) {
+        self.drafts.remove(&(scope.into(), channel.into()));
+    }
+
     /// Fills the remaining space. The conversation scrolls and the composer
     /// stays at the foot. `overview` draws above the agent's own conversation.
     pub fn show(
@@ -311,6 +316,11 @@ mod draft_tests {
         input.accepted("local", "a", &command("Unsent", false));
         assert_eq!(input.drafts.len(), 1);
         assert_eq!(input.drafts[&("other".into(), "a".into())], "Unsent");
+        input.forget("local", "a");
+        assert!(input.has_input());
+        // The agent is gone, and nobody can see what someone typed to it.
+        input.forget("other", "a");
+        assert!(!input.has_input());
         let prior = "é".repeat(1995);
         let quoted = quote("中文 example", &prior);
         assert_eq!(quoted.chars().count(), 2000);

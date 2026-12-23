@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made from build/icon.svg by npm run icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1392" android:viewportHeight="1392">
+    <path android:pathData="M0,0h1392v1392h-1392z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startColor="#6878FF" android:endColor="#414DD0"
+                android:startX="364" android:startY="264"
+                android:endX="1034" android:endY="1164" />
+        </aapt:attr>
+    </path>
+</vector>

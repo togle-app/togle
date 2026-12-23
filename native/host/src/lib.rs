@@ -232,6 +232,7 @@ pub struct Client {
     paired_schedules: bool,
     service_agents: bool,
     agent_usage: bool,
+    agent_states: bool,
     agent_groups: bool,
     linked_agent_tasks: bool,
     hand_back: bool,
@@ -270,6 +271,7 @@ impl Client {
             paired_schedules: false,
             service_agents: false,
             agent_usage: false,
+            agent_states: false,
             agent_groups: false,
             linked_agent_tasks: false,
             hand_back: false,
@@ -475,6 +477,12 @@ impl Client {
         self.compatible && self.agent_usage
     }
 
+    /// Whether agents say themselves what they do. An older host takes that
+    /// from their screens, where it flickers.
+    pub fn knows_agent_states(&self) -> bool {
+        self.compatible && self.agent_states
+    }
+
     fn host_info(&mut self) -> io::Result<Reply> {
         self.compatible = false;
         let reply = self.exchange(Action::HostInfo)?;
@@ -491,6 +499,7 @@ impl Client {
                 paired_schedules,
                 service_agents,
                 agent_usage,
+                agent_states,
                 agent_groups,
                 linked_agent_tasks,
                 hand_back,
@@ -521,6 +530,7 @@ impl Client {
                 self.paired_schedules = *paired_schedules;
                 self.service_agents = *service_agents;
                 self.agent_usage = *agent_usage;
+                self.agent_states = *agent_states;
                 self.agent_groups = *agent_groups;
                 self.linked_agent_tasks = *linked_agent_tasks;
                 self.hand_back = *hand_back;

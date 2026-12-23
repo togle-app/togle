@@ -72,12 +72,12 @@ impl Computer {
 
     fn act(&self, change: impl FnOnce(&mut Script)) {
         self.program.act(change);
-        self.agent().chat();
+        self.agent().stays();
     }
 
     fn until(&self, done: impl Fn(&Script) -> bool) {
         self.program.until(done);
-        self.agent().chat();
+        self.agent().stays();
     }
 
     /// The phone sends a message, or the same one again. Returns what it

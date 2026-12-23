@@ -104,7 +104,7 @@ impl<'a> Talk<'a> {
         });
         ui.advance_cursor_after_rect(room.intersect(view.min_rect()));
         if self.page.is_some() {
-            keep_scroll(ui, output.state.offset.y);
+            keep_scroll(ui, ui.id(), output.state.offset.y);
         }
         self.fade(ui, &output);
         let offered = matches!(earlier, Earlier::Offered | Earlier::Failed);
@@ -304,10 +304,13 @@ pub fn foot_line(ui: &mut Ui, words: Words, text: &str) {
         .show(ui, |ui| words.show(ui, Density::Desktop, text));
 }
 
+/// The room around the terminals of an agent, on every page.
+pub const PANE_MARGIN: Margin = Margin::symmetric(15, 14);
+
 /// The pane of one agent, for its conversation and its terminals.
 pub fn agent_pane(ctx: &Context) -> CentralPanel {
     let frame = Frame::central_panel(&ctx.style());
-    CentralPanel::default().frame(frame.inner_margin(Margin::symmetric(15, 14)))
+    CentralPanel::default().frame(frame.inner_margin(PANE_MARGIN))
 }
 
 /// The darker band that a conversation scrolls on, from here to the foot of

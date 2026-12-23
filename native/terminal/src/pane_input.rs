@@ -5,6 +5,9 @@ use crate::Live;
 use anyhow::{Result, bail};
 use togle_session::{Action, Reply};
 
+/// What the host says when someone else types there.
+const HELD: &str = "Another client holds input";
+
 impl Live {
     pub(super) fn take_input(&mut self) -> Result<()> {
         let session = self.session;
@@ -40,7 +43,11 @@ impl Live {
                 }
                 self.input = Some(next_input);
                 self.grid = None;
+                self.handed_back = false;
                 Ok(())
+            }
+            Reply::Error(error) if error == HELD => {
+                bail!("Another window or terminal is typing here. Try again once it stops.")
             }
             Reply::Error(error) => bail!("{error}"),
             _ => bail!("Could not acquire input"),

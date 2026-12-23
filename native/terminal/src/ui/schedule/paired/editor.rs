@@ -1,8 +1,9 @@
 //! A schedule draft never follows a device switch. The computer rechecks
 //! this exact project, profile and grant before accepting the request.
+use super::super::form::{self, ButtonStyle, Look, label};
 use super::{Event, Report, Request, Status, picker};
-use crate::ui::{self, Density, schedule};
-use egui::Ui;
+use crate::ui::{Answer, Density, page::Field, schedule};
+use egui::{Context, Id, Ui};
 use togle_session::{
     Repeat,
     checks::{RESERVE, Worker},
@@ -35,8 +36,6 @@ struct Draft {
     sent: bool,
     failure: Option<String>,
 }
-
-use super::super::form::{ButtonStyle, button, heading, label, notice};
 
 fn worker_caption(worker: &Worker) -> String {
     match worker.remaining {
@@ -158,7 +157,17 @@ impl Draft {
         false
     }
 
-    fn fields(&mut self, ui: &mut Ui) {
+    fn fields(&mut self, ui: &mut Ui, look: Look) {
+        if look.0 == Density::Desktop {
+            let title = Field::line("Task title", "Visible in shared Tasks", TITLE_BYTES);
+            title.show(ui, look.0, &mut self.task.title);
+            ui.add_space(8.);
+            let hint = "Describe the work and the result you need";
+            let work = Field::text("Task instructions", hint, INSTRUCTION_BYTES, 4);
+            work.show(ui, look.0, &mut self.task.instructions);
+            ui.add_space(9.);
+            return;
+        }
         let name = label(ui, "Task title");
         ui.add_space(4.);
         ui.add_sized(
@@ -187,167 +196,168 @@ impl Draft {
         ui.add_space(9.);
     }
 
-    fn choose(&mut self, ui: &mut Ui, offer: &Setup) {
-        heading(ui, "Choose an agent");
+    fn choose(&mut self, ui: &mut Ui, look: Look, offer: &Setup) {
+        look.heading(ui, "Choose an agent");
         for worker in &offer.workers {
             let selected = worker.key == self.task.worker;
             let enabled = worker.automatic && !offer.reading;
-            if ui
-                .add_enabled_ui(enabled, |ui| {
-                    ui::sheet_choice(ui, &worker.key, &worker.name, selected)
-                })
-                .inner
-                .clicked()
-            {
+            let detail = worker_caption(worker);
+            let words = (worker.name.as_str(), detail.as_str());
+            if look.choice(ui, &worker.key, words, Some(selected), enabled) {
                 self.task.worker.clone_from(&worker.key);
                 self.page = Page::Form;
             }
-            ui.weak(worker_caption(worker));
-            ui.add_space(4.);
+            if look.0 == Density::Touch {
+                look.note(ui, &detail);
+                ui.add_space(4.);
+            }
         }
         if offer.workers.is_empty() {
-            ui.weak("Connect a subscription on the computer to schedule work.");
+            look.note(
+                ui,
+                "Connect a subscription on the computer to schedule work.",
+            );
         }
         ui.add_space(6.);
-        if button(ui, "Cancel", ButtonStyle::Link, true) {
+        if look.cancel(ui) {
             self.page = Page::Form;
         }
     }
 
-    fn form(&mut self, ui: &mut Ui, host: &str, offer: &Setup) {
-        heading(
-            ui,
-            if self.original.is_some() {
-                "Edit schedule"
-            } else {
-                "Schedule a job"
-            },
-        );
-        ui.weak(format!("Run on {host} · {}", offer.folder));
+    fn form(&mut self, ui: &mut Ui, look: Look, host: &str, offer: &Setup) -> Option<Answer> {
+        self.name(ui, look);
+        look.note(ui, format!("Run on {host} · {}", offer.folder));
         ui.add_space(10.);
-        self.fields(ui);
-        label(ui, "Agent");
+        self.fields(ui, look);
+        look.label(ui, "Agent");
         ui.add_space(4.);
         self.fill_initial_worker(offer);
         let choice = self.choice(offer);
         let agent = choice.map_or("Choose an agent", |w| &w.name);
         if self.original.is_some() {
-            ui.label(agent);
-            ui.weak("This job keeps its agent, reports and pause setting.");
-        } else if button(ui, agent, ButtonStyle::Secondary, true) {
+            look.text(ui, agent);
+            let text = "This job keeps its agent, reports and pause setting.";
+            look.note(ui, text);
+        } else if look.button(ui, agent, ButtonStyle::Secondary, true) {
             self.page = Page::Agent;
         }
         ui.add_space(3.);
         if offer.reading || (offer.can_refresh && choice.is_none()) {
-            ui.weak("Checking allowance…");
+            look.note(ui, "Checking allowance…");
         } else if offer.workers.is_empty() {
-            ui.weak("Connect a subscription on the computer to schedule work.");
+            look.note(
+                ui,
+                "Connect a subscription on the computer to schedule work.",
+            );
         } else if !offer.workers.iter().any(|w| w.automatic) {
-            ui.weak("Use an idle subscription profile with available allowance. Profiles assigned to service checks stay reserved, even when paused.");
+            look.note(ui, "Use an idle subscription profile with available allowance. Profiles assigned to service checks stay reserved, even when paused.");
         } else if let Some(worker) = choice {
-            ui.weak(format!(
-                "{} · Keep {RESERVE}% in reserve",
-                worker_caption(worker)
-            ));
+            let left = worker_caption(worker);
+            look.note(ui, format!("{left} · Keep {RESERVE}% in reserve"));
         }
         ui.add_space(10.);
         let task = &mut self.task;
         schedule::time_fields(
             ui,
-            Density::Touch,
+            look.0,
             &mut task.first_day,
             &mut task.time,
             &task.timezone,
             &mut task.repeat,
         );
         ui.add_space(6.);
-        ui.weak(format!(
-            "{host} needs to be awake with Togle running. Missed calls are skipped."
-        ));
+        let awake =
+            format!("{host} needs to be awake with Togle running. Missed calls are skipped.");
+        look.note(ui, awake);
         if task.repeat == Repeat::Weekdays {
-            ui.weak("Weekend dates move to Monday.");
+            look.note(ui, "Weekend dates move to Monday.");
         }
         if let Some(error) = &self.failure {
-            notice(ui, error);
+            look.notice(ui, error);
         }
         let ready = self.request(offer);
         if let Err(problem) = ready
             && !self.task.title.is_empty()
             && !self.task.instructions.is_empty()
         {
-            notice(ui, problem);
+            look.notice(ui, problem);
         }
-        ui.add_space(10.);
-        if button(
+        look.answers(
             ui,
             "Review what the agent receives",
-            ButtonStyle::Primary,
             ready.is_ok(),
-        ) {
-            self.page = Page::Review;
-        }
+            "Cancel",
+        )
     }
 
-    fn review(&mut self, ui: &mut Ui, host: &str, offer: &Setup) -> Option<Event> {
-        heading(ui, "Review schedule");
-        label(ui, self.task.title.trim());
-        ui.weak(format!("Schedule on {host} · {}", offer.folder));
+    fn name(&self, ui: &mut Ui, look: Look) {
+        let title = if self.original.is_some() {
+            "Edit schedule"
+        } else {
+            "Schedule a job"
+        };
+        look.heading(ui, title);
+    }
+
+    fn review(
+        &mut self,
+        ui: &mut Ui,
+        look: Look,
+        host: &str,
+        offer: &Setup,
+    ) -> Option<Option<Event>> {
+        look.heading(ui, "Review schedule");
+        look.label(ui, self.task.title.trim());
+        look.note(ui, format!("Schedule on {host} · {}", offer.folder));
         ui.add_space(9.);
         if let Some(worker) = self.choice(offer) {
-            label(ui, &worker.name);
-            ui.weak(worker_caption(worker));
+            look.label(ui, &worker.name);
+            look.note(ui, worker_caption(worker));
         }
         let task = &self.task;
         if let Some(date) = schedule::wall_time(&task.first_day, &task.time, &task.timezone)
             .and_then(|at| schedule::first_run(at, task.repeat))
         {
-            ui.label(schedule::timing(task.repeat, &task.time));
-            ui.weak(format!(
-                "{} · {}",
-                date.format("%a, %b %-d, %Y"),
-                task.timezone
-            ));
+            look.text(ui, schedule::timing(task.repeat, &task.time));
+            let day = date.format("%a, %b %-d, %Y");
+            look.note(ui, format!("{day} · {}", task.timezone));
         }
         ui.add_space(10.);
-        label(ui, "Task instructions");
-        ui.label(task.instructions.trim());
+        look.label(ui, "Task instructions");
+        look.text(ui, task.instructions.trim());
         ui.add_space(10.);
-        ui.weak("Runs in a separate CLI session. Removing this device’s scheduling permission pauses future runs.");
+        look.note(ui, "Runs in a separate CLI session. Removing this device’s scheduling permission pauses future runs.");
         let ready = self.request(offer);
         if let Err(problem) = ready {
-            notice(ui, problem);
+            look.notice(ui, problem);
         }
-        ui.add_space(10.);
-        if button(
-            ui,
-            if self.original.is_some() {
-                "Save changes"
-            } else {
-                "Schedule job"
-            },
-            ButtonStyle::Primary,
-            ready.is_ok(),
-        ) && let Ok(request) = ready
-        {
-            self.sent = true;
-            self.failure = None;
-            let edit = match &self.original {
-                Some((job, _)) => Request::Manage(Box::new(Manage {
-                    job: job.clone(),
-                    action: Management::Save(Box::new(request)),
-                })),
-                None => Request::Create(Box::new(request)),
-            };
-            return Some(Event::Change(self.host.clone(), edit));
-        }
-        None
+        let main = if self.original.is_some() {
+            "Save changes"
+        } else {
+            "Schedule job"
+        };
+        let answer = look.answers(ui, main, ready.is_ok(), "Back to edit")?;
+        let Some(request) = ready.ok().filter(|_| answer == Answer::Confirm) else {
+            return Some(None);
+        };
+        self.sent = true;
+        self.failure = None;
+        let edit = match &self.original {
+            Some((job, _)) => Request::Manage(Box::new(Manage {
+                job: job.clone(),
+                action: Management::Save(Box::new(request)),
+            })),
+            None => Request::Create(Box::new(request)),
+        };
+        Some(Some(Event::Change(self.host.clone(), edit)))
     }
 
     fn show(&mut self, ui: &mut Ui, reports: &[Report<'_>], feeds: &Status<'_>) -> Reply {
+        let look = Look(feeds.density());
         if self.sent {
             if feeds.saving {
-                heading(ui, "Confirming…");
-                ui.weak("Waiting for the computer.");
+                look.heading(ui, "Confirming…");
+                look.note(ui, "Waiting for the computer.");
                 return Reply::Keep;
             }
             // A refresh, timeout or relaunch never implies a write succeeded.
@@ -359,52 +369,55 @@ impl Draft {
             self.page = Page::Form;
         }
         if self.page == Page::Discard {
-            if self.original.is_some() {
-                heading(ui, "Discard changes?");
-                ui.label("The saved schedule stays as it is.");
+            let (title, text) = if self.original.is_some() {
+                ("Discard changes?", "The saved schedule stays as it is.")
             } else {
-                heading(ui, "Discard schedule?");
-                ui.label("The title and instructions in this draft will be lost.");
-            }
-            ui.add_space(10.);
-            if button(ui, "Discard draft", ButtonStyle::Primary, true) {
-                return Reply::Close;
-            }
-            if button(ui, "Keep editing", ButtonStyle::Link, true) {
-                self.page = Page::Form;
-            }
-            return Reply::Keep;
+                (
+                    "Discard schedule?",
+                    "The title and instructions in this draft will be lost.",
+                )
+            };
+            look.heading(ui, title);
+            look.text(ui, text);
+            return match look.answers(ui, "Discard draft", true, "Keep editing") {
+                Some(Answer::Confirm) => Reply::Close,
+                Some(_) => {
+                    self.page = Page::Form;
+                    Reply::Keep
+                }
+                None => Reply::Keep,
+            };
         }
-        if let Some((host, offer)) = self.current(reports) {
+        let cancelled = if let Some((host, offer)) = self.current(reports) {
             match self.page {
                 Page::Agent => {
-                    self.choose(ui, offer);
+                    self.choose(ui, look, offer);
                     return Reply::Keep;
                 }
                 Page::Review => {
-                    if let Some(nav) = self.review(ui, host, offer) {
-                        return Reply::Submit(nav);
-                    }
-                    if button(ui, "Back to edit", ButtonStyle::Link, true) {
-                        self.page = Page::Form;
-                    }
-                    return Reply::Keep;
+                    return match self.review(ui, look, host, offer) {
+                        Some(Some(request)) => Reply::Submit(request),
+                        Some(None) => {
+                            self.page = Page::Form;
+                            Reply::Keep
+                        }
+                        None => Reply::Keep,
+                    };
                 }
-                Page::Form => self.form(ui, host, offer),
+                Page::Form => match self.form(ui, look, host, offer) {
+                    Some(Answer::Confirm) => {
+                        self.page = Page::Review;
+                        false
+                    }
+                    answer => answer.is_some(),
+                },
                 Page::Discard => unreachable!(),
             }
         } else {
             self.page = Page::Form;
-            heading(
-                ui,
-                if self.original.is_some() {
-                    "Edit schedule"
-                } else {
-                    "Schedule a job"
-                },
-            );
-            self.fields(ui);
-            notice(
+            self.name(ui, look);
+            self.fields(ui, look);
+            look.notice(
                 ui,
                 if self.original.is_some() {
                     "This schedule or its permission changed. Reopen it before saving."
@@ -413,10 +426,11 @@ impl Draft {
                 },
             );
             if let Some(problem) = &self.failure {
-                notice(ui, problem);
+                look.notice(ui, problem);
             }
-        }
-        if button(ui, "Cancel", ButtonStyle::Link, true) && self.cancel() {
+            look.cancel(ui)
+        };
+        if cancelled && self.cancel() {
             return Reply::Close;
         }
         Reply::Keep
@@ -491,26 +505,24 @@ impl Creator {
         false
     }
 
+    /// The way to a new schedule in the list of a phone.
+    pub(super) fn button(&mut self, ui: &mut Ui, reports: &[Report<'_>], saving: bool) {
+        let available = reports.iter().any(|r| r.schedule_setup.is_some());
+        if !available && !self.active() {
+            return;
+        }
+        let ready = !saving && !self.active() && available;
+        if form::button(ui, "Schedule a task", ButtonStyle::Link, ready) {
+            self.propose(None, String::new());
+        }
+    }
+
     pub(super) fn show(
         &mut self,
-        ui: &mut Ui,
+        ctx: &Context,
         reports: &[Report<'_>],
         feeds: &Status<'_>,
     ) -> Option<Event> {
-        let available = reports.iter().any(|r| r.schedule_setup.is_some());
-        if !available && !self.active() {
-            return None;
-        }
-        if feeds.local.is_none()
-            && button(
-                ui,
-                "Schedule a task",
-                ButtonStyle::Link,
-                !feeds.saving && !self.active() && available,
-            )
-        {
-            self.propose(None, String::new());
-        }
         if let Some((host, prompt)) = self.choosing.as_ref() {
             use picker::Decision;
             let work = schedule::new_task(prompt).map(|(work, _)| work);
@@ -518,7 +530,7 @@ impl Creator {
                 origin: self.geni_host.as_ref(),
                 text: work.as_deref().unwrap_or_default(),
             };
-            match picker::choose(ui, reports, feeds, host.as_deref(), job) {
+            match picker::choose(ctx, reports, feeds, host.as_deref(), job) {
                 Decision::Pending => {}
                 Decision::Cancel => self.choosing = None,
                 Decision::Local => {
@@ -542,13 +554,13 @@ impl Creator {
                     }
                     self.draft = Some(draft);
                     self.choosing = None;
-                    ui.ctx().request_repaint();
+                    ctx.request_repaint();
                 }
             }
             return None;
         }
         let draft = self.draft.as_mut()?;
-        let id = ui.id().with((
+        let id = Id::new((
             "create-schedule",
             draft
                 .original
@@ -559,11 +571,12 @@ impl Creator {
             draft.page,
         ));
         let before = draft.page;
-        let dialog = ui::touch_sheet(ui.ctx(), id, |ui| {
+        let look = Look(feeds.density());
+        let dialog = look.sheet(ctx, id, |ui| {
             if let Some(origin) = &self.geni_host
                 && matches!(draft.page, Page::Form | Page::Review)
             {
-                ui.weak(format!("Geni runs on {}", origin.name));
+                look.note(ui, format!("Geni runs on {}", origin.name));
                 ui.add_space(4.);
             }
             draft.show(ui, reports, feeds)
@@ -573,7 +586,7 @@ impl Creator {
             return None;
         }
         if draft.page != before {
-            ui.ctx().request_repaint();
+            ctx.request_repaint();
         }
         match dialog.inner {
             Reply::Close => self.draft = None,

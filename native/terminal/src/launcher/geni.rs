@@ -73,9 +73,9 @@ impl Launcher {
         self.geni.reveal_destination(ctx);
         ctx.request_repaint();
         match destination {
-            Destination::Agents => self.page = Page::Agents,
+            Destination::Agents => self.show_agents(),
             Destination::Usage => {
-                self.page = Page::Agents;
+                self.show_agents();
                 self.usage.active = true;
             }
             Destination::Tasks => self.page = Page::Tasks,
@@ -108,7 +108,7 @@ impl Launcher {
             Destination::Devices => self.show_section(SettingsSection::Devices),
             Destination::Profiles => {
                 self.page = Page::Agents;
-                self.active = None;
+                self.desk.put_back();
                 self.local = true;
                 self.paired.show_local();
             }
@@ -133,7 +133,7 @@ impl Launcher {
             }
             Destination::Master(link) => {
                 self.page = Page::Agents;
-                let opened = self.open_geni_master(link);
+                let opened = self.open_geni_master(ctx, link);
                 self.error = opened.err().map(|error| error.to_string());
             }
             Destination::Review(review) => {
@@ -161,11 +161,8 @@ impl Launcher {
         {
             bail!("This request is no longer waiting. Refresh Ask Geni.")
         }
-        self.open(review.session)?;
-        if let Some((active, window)) = &mut self.active
-            && *active == review.session
-            && let Some(workspace) = &mut window.workspace
-        {
+        let window = self.open(review.session)?;
+        if let Some(workspace) = &mut window.workspace {
             if workspace.terminal_history {
                 window.focus_cli();
             } else if let Some(chat) = &mut workspace.codex {
@@ -173,10 +170,11 @@ impl Launcher {
                 workspace.show_chat = true;
             }
         }
+        self.last.keep(self.desk.shown());
         Ok(())
     }
 
-    fn open_geni_master(&mut self, link: SessionLocation) -> Result<()> {
+    fn open_geni_master(&mut self, ctx: &egui::Context, link: SessionLocation) -> Result<()> {
         if let Some(device) = link.host {
             if link.process.is_some() || self.paired.has_unfinished_input() {
                 bail!("Finish the pending input before opening another agent.");
@@ -198,19 +196,14 @@ impl Launcher {
         {
             bail!("This agent changed. Open the session list again.")
         }
-        self.open(link.session)?;
-        if let Some((id, window)) = &mut self.active
-            && *id == link.session
-            && window
-                .workspace
-                .as_ref()
-                .is_some_and(|w| Some(w.master.pid) == link.process && !w.master.ended)
-            && !window.primary.ended()
-        {
-            window.focus_cli();
-            Ok(())
-        } else {
+        let window = self.open(link.session)?;
+        let same = window
+            .workspace
+            .as_ref()
+            .is_some_and(|w| Some(w.master.pid) == link.process && !w.master.ended);
+        if !same || window.primary.ended() {
             bail!("Could not open the original agent terminal.")
         }
+        self.enter(ctx, link.session)
     }
 }

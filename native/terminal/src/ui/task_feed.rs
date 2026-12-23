@@ -29,7 +29,10 @@ pub fn task_age(updated_at: u64, now: u64) -> Option<String> {
 pub struct TaskActivity {
     pub status: TaskStatus,
     pub project: Option<String>,
+    /// When it came to stand as it does.
     pub updated_at: u64,
+    /// When it last moved up in its list.
+    pub moved_at: u64,
     search: String,
     linked: bool,
 }
@@ -44,6 +47,7 @@ impl TaskActivity {
             },
             project: None,
             updated_at: 0,
+            moved_at: 0,
             search: String::new(),
             linked: false,
         }
@@ -69,6 +73,7 @@ impl TaskActivity {
             status,
             project,
             updated_at,
+            moved_at: updated_at,
             search,
             linked: true,
         }
@@ -96,11 +101,18 @@ impl TaskActivity {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Seen {
+    status: TaskStatus,
+    at: u64,
+    moved: u64,
+}
+
 /// Keep the displayed time of the most recent state transition. A routine
 /// refresh may update a session's last-seen time without changing the task.
 #[derive(Clone)]
 pub struct TaskHistory<K> {
-    rows: BTreeMap<K, (TaskStatus, u64)>,
+    rows: BTreeMap<K, Seen>,
 }
 
 impl<K> Default for TaskHistory<K> {
@@ -119,24 +131,24 @@ impl<K: Ord> TaskHistory<K> {
             let status = activity.status;
             if !activity.linked
                 && status != TaskStatus::Resolved
-                && let Some((old, at)) = previous
-                && old != TaskStatus::Resolved
+                && let Some(seen) = previous
+                && seen.status != TaskStatus::Resolved
             {
-                current.insert(key, (old, at));
+                activity.moved_at = seen.moved;
+                current.insert(key, seen);
                 continue;
             }
-            activity.updated_at = match previous {
-                Some((old, at)) if old == status => {
-                    if at > 0 {
-                        at
-                    } else {
-                        activity.updated_at.min(now)
-                    }
-                }
-                Some(_) => now,
-                None => activity.updated_at.min(now),
+            let reported = activity.updated_at.min(now);
+            let known = |at: u64| if at > 0 { at } else { reported };
+            let (at, moved) = match previous {
+                None => (reported, reported),
+                Some(seen) if seen.status == status => (known(seen.at), known(seen.moved)),
+                Some(seen) if seen.status.rises_to(status) => (now, now),
+                Some(seen) => (now, known(seen.moved)),
             };
-            current.insert(key, (status, activity.updated_at));
+            activity.updated_at = at;
+            activity.moved_at = moved;
+            current.insert(key, Seen { status, at, moved });
         }
         self.rows = current;
     }
@@ -192,6 +204,19 @@ mod tests {
         a.status = TaskStatus::NeedsInput;
         update(&mut a, &mut b, 16);
         assert_eq!((a.updated_at, b.updated_at), (16, 7));
+        assert_eq!((a.moved_at, b.moved_at), (16, 7));
+        // The end of a turn, and the next one, have a time but no new place.
+        for (status, now) in [(TaskStatus::Working, 17), (TaskStatus::Ready, 18)] {
+            a.status = status;
+            update(&mut a, &mut b, now);
+            assert_eq!((a.updated_at, a.moved_at), (now, 16));
+        }
+        let mut away = TaskActivity::plain(false);
+        update(&mut away, &mut b, 19);
+        assert_eq!((away.updated_at, away.moved_at), (0, 16));
+        a.status = TaskStatus::Resolved;
+        update(&mut a, &mut b, 20);
+        assert_eq!(a.moved_at, 20);
         assert_eq!(task_age(0, 1), None);
         assert_eq!(task_age(1, 605_000_000).as_deref(), Some("1w"));
     }

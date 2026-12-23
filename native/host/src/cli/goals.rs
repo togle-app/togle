@@ -323,7 +323,7 @@ impl Journal {
             prompt::Prompt::Waiting => GoalState::Waiting,
             prompt::Prompt::Working => GoalState::Working,
             prompt::Prompt::Ready => GoalState::Idle,
-            prompt::Prompt::Unknown => GoalState::Terminal,
+            prompt::Prompt::Unknown | prompt::Prompt::Typed => GoalState::Terminal,
         };
         let can_send = terminal && state == GoalState::Idle && archive.queue.is_empty();
         let row = GoalSession {

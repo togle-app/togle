@@ -64,12 +64,18 @@ impl Terminals {
     pub(crate) fn forget_master(&mut self, primary: u64) {
         // A continued master has a new process. Its shells still have the
         // same IDs and PIDs. Keep their input leases, but expire old edits.
-        self.leases.retain(|_, lease| {
+        let mut replaced = Vec::new();
+        for (id, lease) in &mut self.leases {
             if lease.primary == primary {
                 lease.review = None;
             }
-            lease.session != primary
-        });
+            if lease.session == primary {
+                replaced.push(id.clone());
+            }
+        }
+        for id in replaced {
+            self.end(&id);
+        }
     }
 
     pub(crate) fn edit(

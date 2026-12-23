@@ -87,15 +87,14 @@ impl Journal {
         enabled: bool,
         version: u64,
     ) -> Result<Option<Arc<Lease>>> {
-        let lease = self.requests().set_paired_yolo(current, enabled, version)?;
+        let lease = self.requests.set_paired_yolo(current, enabled, version)?;
         self.state.lock().unwrap().status(&self.port);
         Ok(lease)
     }
 
     /// None if this session has no switch for it.
     pub(crate) fn paired_yolo(&self, current: Option<&Arc<Lease>>) -> Option<(Yolo, bool)> {
-        let requests = self.requests();
-        let available = requests.yolo().available;
-        available.then(|| requests.paired_yolo(current))
+        let available = self.requests.yolo().available;
+        available.then(|| self.requests.paired_yolo(current))
     }
 }

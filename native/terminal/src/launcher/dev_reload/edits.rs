@@ -79,13 +79,7 @@ impl Launcher {
         if self.paired.has_unfinished_input() {
             return Some(Blocker::Paired);
         }
-        if self
-            .active
-            .as_ref()
-            .and_then(|(_, window)| window.workspace.as_ref())
-            .and_then(|workspace| workspace.codex.as_ref())
-            .is_some_and(crate::chat::ChatPanel::has_unfinished_input)
-        {
+        if self.desk.draft().is_some() {
             return Some(Blocker::Chat);
         }
         if self.agents.editing() {
@@ -150,16 +144,12 @@ impl Launcher {
         }
         if self.local
             && !self.paired.in_use()
-            && self.active.is_none()
+            && self.desk.active.is_none()
             && selected_project(Path::new(&self.folder)).is_none()
         {
             return Some(Blocker::Folder);
         }
-        if self.active.as_ref().is_some_and(|(_, window)| {
-            std::iter::once(&window.primary)
-                .chain(&window.shells)
-                .any(|pane| pane.typing())
-        }) {
+        if self.desk.typing() {
             return Some(Blocker::Wait("Finish typing in Terminal"));
         }
         if togle_native_terminal::ui::editing_text(ctx) && !self.geni.idle_after_send(ctx) {
@@ -203,7 +193,7 @@ impl Launcher {
                 match edit {
                     AgentProfile | Folder => {
                         self.paired.show_local();
-                        self.active = None;
+                        self.desk.put_back();
                         self.local = true;
                     }
                     Paired => {
@@ -213,8 +203,8 @@ impl Launcher {
                         }
                     }
                     Chat => {
-                        self.paired.show_local();
-                        if let Some((_, window)) = &mut self.active
+                        if let Some(id) = self.desk.draft()
+                            && let Ok(window) = self.open(id)
                             && let Some(workspace) = &mut window.workspace
                         {
                             workspace.show_chat = true;

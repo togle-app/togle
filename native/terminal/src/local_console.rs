@@ -42,6 +42,8 @@ struct Poll {
 
 struct Answer {
     view: Option<frame::View>,
+    /// How far back this screen was asked for.
+    back: u16,
     submitted: bool,
 }
 
@@ -88,6 +90,7 @@ impl Reader {
                         let repaint = view.is_some() || request.submitted || !request.screen;
                         reply.send(Answer {
                             view,
+                            back: request.back,
                             submitted: request.submitted,
                         })?;
                         if repaint {
@@ -123,6 +126,8 @@ pub(crate) struct LocalConsole {
     pub draft: String,
     pub files: Vec<std::path::PathBuf>,
     pub released: bool,
+    /// Someone chose this agent and types next.
+    pub focus: bool,
 }
 
 impl LocalConsole {
@@ -159,6 +164,7 @@ impl LocalConsole {
         if self.session != session.id {
             *self = Self {
                 session: session.id,
+                focus: self.focus,
                 ..Self::default()
             };
         }
@@ -192,7 +198,9 @@ impl LocalConsole {
                     }
                     if let Some(view) = answer.view {
                         self.history = view.history;
-                        self.back = view.offset;
+                        if self.back == answer.back {
+                            self.back = view.offset;
+                        }
                         self.screen.set(
                             view.frame,
                             ScreenView {
@@ -279,14 +287,17 @@ impl LocalConsole {
             &Look {
                 title,
                 fit: true,
+                follows: false,
                 writable: true,
+                back: self.back.into(),
+                above: Some(self.history.into()),
                 focus: header.focus,
                 quiet: false,
                 files: Some(true),
                 away: false,
             },
         );
-        if touched.response.clicked() {
+        if std::mem::take(&mut self.focus) || touched.response.clicked() {
             touched.response.request_focus();
         }
         if touched.scroll != 0 {

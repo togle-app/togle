@@ -1,5 +1,5 @@
 //! The pane beside a list before someone chooses one of its rows.
-use super::{Density, glyph::Glyph, page::Face};
+use super::{Density, Icon, glyph::Glyph, page::Face};
 use crate::theme::{bold, palette};
 use egui::{Align, FontId, Label, Rect, RichText, Sense, Ui, Vec2, vec2};
 
@@ -8,6 +8,11 @@ use egui::{Align, FontId, Label, Rect, RichText, Sense, Ui, Vec2, vec2};
 pub enum Listed {
     Agents,
     Tasks,
+    /// Tasks that someone can still add.
+    Suggestions,
+    Schedules,
+    Inbox,
+    Meetings,
 }
 
 pub struct StartPane<'a> {
@@ -47,11 +52,18 @@ impl StartPane<'_> {
     fn contents(self, ui: &mut Ui) -> bool {
         let colors = palette(ui.visuals());
         let (mark, _) = ui.allocate_exact_size(Vec2::splat(28.), Sense::hover());
-        let glyph = match self.listed {
-            Listed::Agents => Glyph::Terminal,
-            Listed::Tasks => Glyph::Todo,
+        let icon = match self.listed {
+            Listed::Agents => Err(Glyph::Terminal),
+            Listed::Tasks => Err(Glyph::Todo),
+            Listed::Suggestions => Ok(Icon::Sparkle),
+            Listed::Schedules => Ok(Icon::Clock),
+            Listed::Inbox => Ok(Icon::Inbox),
+            Listed::Meetings => Ok(Icon::Calendar),
         };
-        glyph.paint(ui.painter(), mark, colors.accent);
+        match icon {
+            Ok(icon) => icon.paint(ui, mark, colors.accent),
+            Err(glyph) => glyph.paint(ui.painter(), mark, colors.accent),
+        }
         ui.add_space(9.);
         let title = RichText::new(self.title).font(bold(18.)).color(colors.ink);
         ui.add(Label::new(title).wrap());
@@ -61,11 +73,13 @@ impl StartPane<'_> {
             .line_height(Some(19.5))
             .color(colors.muted);
         ui.add(Label::new(text).wrap());
-        let Some(action) = self.action else {
-            return false;
-        };
         ui.add_space(16.);
-        let face = Face::add(ui, Density::Desktop, action, true);
+        let face = Face::add(ui, Density::Desktop, self.action.unwrap_or("Add"), true);
+        if self.action.is_none() {
+            // Its room stays, so the name is in one place on every tab.
+            ui.add_space(face.size.y);
+            return false;
+        }
         face.show(ui, true).clicked()
     }
 }

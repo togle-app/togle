@@ -6,12 +6,15 @@ use super::{
 use chrono::Utc;
 use eframe::egui;
 use std::time::Instant;
-use togle_native_terminal::{
-    theme,
-    ui::{Density, group::CheckList},
+use togle_native_terminal::ui::{
+    Density,
+    assistant::setup::{Suggestion, suggest},
+    group::CheckList,
+    page::Words,
 };
 use togle_session::{
     CalendarEvent,
+    group_reports::Page,
     planner::{
         Keeper,
         agenda::Clock,
@@ -94,74 +97,97 @@ impl ServicePanel {
         }
     }
 
-    pub(crate) fn agenda_checks(&mut self, ui: &mut egui::Ui, remote: bool, empty: bool) {
-        let empty = empty
+    /// What someone has to know about the checks of the calendars. `remote`
+    /// says that a shared event is open, whose page has its own errors.
+    pub(crate) fn agenda_checks(&self, remote: bool, meetings: bool) -> AgendaChecks {
+        let feed = &self.group.feed;
+        let now = Instant::now();
+        let agents = || {
+            let jobs = self.jobs.iter().flat_map(|jobs| &jobs.jobs);
+            jobs.filter(|job| calendar_job(job))
+        };
+        let empty = !meetings
             && !self
                 .calendar
                 .direct
                 .calendars
                 .iter()
-                .any(|c| c.state.connected())
-            && self
-                .group
-                .feed
-                .calendars(Instant::now())
+                .any(|calendar| calendar.state.connected())
+            && feed
+                .calendars(now)
                 .all(|(_, report)| report.items.is_empty())
-            && !self
-                .jobs
-                .iter()
-                .flat_map(|jobs| &jobs.jobs)
-                .any(calendar_job);
+            && agents().next().is_none();
         let mut checks = CheckList::default();
-        for (origin, report) in self.group.feed.calendars(Instant::now()) {
+        for (origin, report) in feed.calendars(now) {
             checks.shared(origin, &report.checks);
         }
-        for job in self
-            .jobs
-            .iter()
-            .flat_map(|jobs| &jobs.jobs)
-            .filter(|job| calendar_job(job))
-        {
-            checks.local(
-                job,
-                self.calendar
-                    .reports
-                    .get(&job.id)
-                    .and_then(|cache| cache.report.as_ref()),
-            );
+        for job in agents() {
+            let cached = self.calendar.reports.get(&job.id);
+            checks.local(job, cached.and_then(|cache| cache.report.as_ref()));
         }
-        if let Some(prompt) = checks.show(ui, Density::Desktop, true) {
-            self.calendar.ask_geni = Some(prompt);
+        let mut notes = Vec::new();
+        if let Some(name) = feed.unavailable(now).next() {
+            notes.push(format!("Couldn’t refresh {name}. Checking again…"));
+        } else if empty && feed.checking() {
+            notes.push("Checking shared calendars…".into());
         }
-        if let Some(name) = self.group.feed.unavailable(Instant::now()).next() {
-            ui.weak(format!("Couldn’t refresh {name}. Checking again…"));
-        } else if empty && self.group.feed.checking() {
-            ui.weak("Checking shared calendars…");
-        }
-        if let Some(error) = self.group.error.as_ref().filter(|_| !remote) {
-            ui.colored_label(theme::palette(ui.visuals()).danger, error);
-        }
+        let partial = || {
+            let hides = self.calendar.visibility.as_ref();
+            self.calendar.reports.iter().any(|(job, cache)| {
+                !hides.is_some_and(|hides| hides.hides_agent(*job))
+                    && calendar_report(cache).is_some_and(|(_, complete)| !complete)
+            })
+        };
         if self.calendar.unavailable || self.calendar.direct_unavailable {
-            ui.weak("Could not read all calendars.");
-        } else if self.calendar.reports.iter().any(|(job, cache)| {
-            !self
-                .calendar
-                .visibility
-                .as_ref()
-                .is_some_and(|v| v.hides_agent(*job))
-                && calendar_report(cache).is_some_and(|(_, complete)| !complete)
-        }) {
-            ui.weak("A calendar check returned a partial list.");
-        } else if empty
-            && checks.is_empty()
-            && !self.group.feed.checking()
-            && togle_native_terminal::ui::assistant::setup::suggest(
-                ui,
-                Density::Desktop,
-                togle_session::group_reports::Page::Meetings,
-            )
-        {
-            self.calendar.ask_geni = Some(togle_session::group_reports::Page::Meetings.into());
+            notes.push("Could not read all calendars.".into());
+        } else if partial() {
+            notes.push("A calendar check returned a partial list.".into());
         }
+        AgendaChecks {
+            problem: self.group.error.clone().filter(|_| !remote),
+            start: empty && checks.is_empty() && notes.is_empty(),
+            checks,
+            notes,
+        }
+    }
+
+    pub(crate) fn ask_geni(&mut self, prompt: Suggestion) {
+        self.calendar.ask_geni = Some(prompt);
+    }
+}
+
+/// The first lines over the rows of the agenda. They scroll with the rows,
+/// so the name of the page never moves.
+pub(crate) struct AgendaChecks {
+    checks: CheckList,
+    notes: Vec<String>,
+    problem: Option<String>,
+    /// Nothing is connected, so Geni offers help.
+    start: bool,
+}
+
+impl AgendaChecks {
+    /// Returns what someone wants to ask Geni.
+    pub(crate) fn show(&self, ui: &mut egui::Ui) -> Option<Suggestion> {
+        ui.add_space(6.);
+        let mut asked = crate::services::check_status(ui, &self.checks);
+        let inset = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 0));
+        inset.show(ui, |ui| {
+            for note in &self.notes {
+                Words::Note.show(ui, Density::Desktop, note);
+                ui.add_space(6.);
+            }
+            if let Some(problem) = &self.problem {
+                Words::Problem.show(ui, Density::Desktop, problem);
+                ui.add_space(6.);
+            }
+            if self.start {
+                ui.add_space(8.);
+                if suggest(ui, Density::Desktop, Page::Meetings) {
+                    asked = Some(Page::Meetings.into());
+                }
+            }
+        });
+        asked
     }
 }

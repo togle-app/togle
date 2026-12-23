@@ -10,23 +10,48 @@ use std::{
     sync::mpsc::{TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
-use togle_native_reach::{DeviceTasks, DeviceUpdateRequired, PictureSubmission};
+use togle_native_reach::{
+    DeviceTasks, DeviceUpdateRequired, GaveWay, Patience, PictureSubmission, Way,
+};
 use togle_native_terminal::{
     agent_setup::{AgentSetup, DeviceAgentResult},
     ui::roster::UpdateHelp,
 };
 use togle_session::DeviceMeetingResult;
 
+/// A device answers a look at its list in less time than this.
+const SLOW: Duration = Duration::from_millis(1_500);
+
 /// A device joined or left the group, or its rights changed. This phone has
 /// the new list already.
 const REGROUPED: &str = "The group membership changed. Refresh your devices.";
 
 impl Phone {
+    /// Someone waits for the one connection of this phone. A look at the list
+    /// of another device gives way once that device is slow.
+    pub(super) fn needs_connection(&self, device: &str) {
+        if let Some((since, way)) = &self.look
+            && since.elapsed() >= SLOW
+            && self.asked.as_deref() != Some(device)
+        {
+            way.give();
+        }
+    }
+
     pub(super) fn run(&mut self, operation: Operation) {
         if self.pending.is_some() {
             return;
         }
         let asked = operation.target().map(str::to_owned);
+        let silent = asked
+            .as_deref()
+            .is_some_and(|host| self.agents.is_silent(host));
+        let looks = matches!(&operation, Operation::Sessions(_) | Operation::TaskFeed(..));
+        let look = looks.then(|| (Instant::now(), Way::default()));
+        let way = look
+            .as_ref()
+            .map(|(_, way)| way.clone())
+            .unwrap_or_default();
         let window = asked.as_deref().map(|host| {
             let focus = match &operation {
                 Operation::Resume(
@@ -121,31 +146,36 @@ impl Phone {
             Operation::Resume(_, ResumeView::Terminal { .. })
         )
         .then(crate::foreground::generation);
-        self.terminal_visible = false;
-        let terminal = self.terminal.take();
-        let connection = self.connection.take().filter(|connection| {
-            operation.target() == Some(&connection.host)
-                || matches!(
-                    operation,
-                    Operation::TaskFeed(..)
-                        | Operation::Project(..)
-                        | Operation::ServiceSetup(..)
-                        | Operation::Geni(..)
-                        | Operation::GeniDiscover(..)
-                        | Operation::GeniPage(..)
-                        | Operation::Sessions(..)
-                        | Operation::Chat(..)
-                        | Operation::Act(..)
-                        | Operation::Invite(..)
-                )
-        });
+        // A page stays that waits for what its device answers.
+        if !self.awaits_terminal() {
+            self.put_terminal_away();
+        }
+        let leaving = std::mem::take(&mut self.leaving);
+        let mut connection = self.connection.take();
+        let target = operation.target().map(str::to_owned);
+        let turns = matches!(
+            operation,
+            Operation::TaskFeed(..)
+                | Operation::Project(..)
+                | Operation::ServiceSetup(..)
+                | Operation::Geni(..)
+                | Operation::GeniDiscover(..)
+                | Operation::GeniPage(..)
+                | Operation::Sessions(..)
+                | Operation::Chat(..)
+                | Operation::Act(..)
+                | Operation::Invite(..)
+        );
         let root = self.store.clone();
         let worker = std::thread::Builder::new()
             .name("togle-phone-devices".into())
             .spawn(move || {
-                if let Some(terminal) = terminal {
-                    terminal.close();
+                for stream in leaving {
+                    connection = stream.join().ok().flatten().or(connection);
                 }
+                // Some requests turn it to their own device.
+                let connection = connection
+                    .filter(|connection| turns || target.as_ref() == Some(&connection.host));
                 let discovery = match &operation {
                     Operation::GeniDiscover(host) => Some(host.clone()),
                     _=>None,
@@ -173,21 +203,27 @@ impl Phone {
                         let limit = match &operation {
                             Operation::Project(..) | Operation::GeniDiscover(..) => Some(5),
                             Operation::Chat(..) | Operation::EarlierChat(..) => Some(10),
+                            // It did not answer the last time either.
+                            Operation::Sessions(_) | Operation::TaskFeed(..) if silent => Some(6),
                             _ => review.then_some(8),
                         };
                         let deadline = limit.map(|limit| started + Duration::from_secs(limit));
+                        let patience = Patience::new(deadline, way.clone());
                         let mut connection = match connection {
                             Some(connection) if connection.host != host => {
                                 let reader =
-                                    connection.reader.select_device_by(host.clone(), deadline)?;
+                                    connection.reader.select_device_by(host.clone(), patience)?;
                                 Box::new(Connection { reader, host })
                             }
-                            Some(connection) => connection,
+                            Some(mut connection) => {
+                                connection.reader.gives_way(way);
+                                connection
+                            }
                             None => {
                                 let reader = if let Some(generation) = resume_terminal {
                                     reconnect_device(root, &host, generation)?
                                 } else {
-                                    connect_device_by(root, host.clone(), deadline)?
+                                    connect_device_by(root, host.clone(), patience)?
                                 };
                                 Box::new(Connection { reader, host })
                             }
@@ -196,7 +232,16 @@ impl Phone {
                         if let Some(window) = window {
                             connection.reader.session_window(window);
                         }
-                        let update = remote_operation(&mut connection.reader, operation)?;
+                        let answer = remote_operation(&mut connection.reader, operation);
+                        connection.reader.gives_way(Way::default());
+                        let update = match answer {
+                            Err(error) if error.is::<GaveWay>() => {
+                                // Whoever comes next turns it to a device.
+                                connection.host.clear();
+                                Update::GaveWay
+                            }
+                            answer => answer?,
+                        };
                         if super::device_channel() == "dev"
                             && matches!(
                                 &update,
@@ -226,6 +271,7 @@ impl Phone {
             self.services.request = service_request;
             self.pending = Some(rx);
             self.asked = asked;
+            self.look = look;
             if let Some(request) = first_use {
                 self.onboarding.started(request);
             }
@@ -373,6 +419,7 @@ impl Phone {
         }
         self.onboarding.finished(result.is_err());
         let asked = self.asked.take();
+        self.look = None;
         let service_request = self.services.request.take();
         let view_request = self.view_request.take();
         let chat_request = self.chat_request.take();
@@ -419,13 +466,21 @@ impl Phone {
                     self.refresh_group();
                     return;
                 }
+                let problem = asked.as_deref().map_or_else(
+                    || error.to_string(),
+                    |host| self.device_problem(host, &error),
+                );
+                let returned = self.return_failed(view_request.as_ref(), problem.clone());
                 if let Some((host, task)) = &chat_request {
                     if self.contact.is_with(host, task) {
                         self.history.failed();
                         self.contact.failed(&error);
                     } else if !background {
-                        self.error = Some(self.device_problem(host, &error));
+                        self.error = Some(problem);
                     }
+                    return;
+                }
+                if returned {
                     return;
                 }
                 if let Some(host) = service_request {
@@ -451,10 +506,6 @@ impl Phone {
                 if let Some(host) = self.task_feeds.reading_host().map(str::to_owned) {
                     self.device_lost(&host, outdated);
                 }
-                let problem = asked.as_deref().map_or_else(
-                    || error.to_string(),
-                    |host| self.device_problem(host, &error),
-                );
                 if self.task_feeds.failed(&problem) {
                     return;
                 }
@@ -625,6 +676,10 @@ impl Phone {
                         self.restore_dev_view(ctx);
                     }
                 }
+            }
+            Update::GaveWay => {
+                self.agents.gave_way();
+                self.task_feeds.gave_way();
             }
             Update::CodeSent => self.onboarding.code_sent(),
             Update::GeniDiscovery(host, reply) => {
@@ -828,6 +883,11 @@ impl Phone {
                     self.open_phone_tasks();
                     return;
                 }
+                // Someone can leave a page before its device answers.
+                let left = view_request.is_none();
+                let view = view.filter(|chat| !left || self.contact.is_with(&host, &chat.task));
+                let terminal =
+                    terminal.filter(|_| matches!(view_request, Some(ResumeView::Terminal { .. })));
                 let checked = match view {
                     Some(chat) => {
                         let read_only = chat.can_send == Some(false)
@@ -851,7 +911,7 @@ impl Phone {
                 };
                 log::info!("Paired view checked after returning: {checked}");
                 if let Some((task, pane)) = terminal {
-                    self.open_terminal(host, task, pane);
+                    self.open_terminal(ctx, host, task, pane);
                 }
             }
         }
@@ -863,11 +923,8 @@ impl Phone {
         if outdated {
             self.agents.needs_update(host);
             let kept = self.terminal.as_ref();
-            if kept.is_some_and(|terminal| terminal.device() == host)
-                && let Some(terminal) = self.terminal.take()
-            {
-                terminal.keep_view(false);
-                self.terminal_visible = false;
+            if kept.is_some_and(|terminal| terminal.device() == host) {
+                self.put_terminal_away();
             }
         } else {
             self.agents.unavailable(host);

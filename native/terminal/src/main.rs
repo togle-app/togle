@@ -37,16 +37,6 @@ impl Workspace {
             _ => bail!("Could not open a project shell"),
         }
     }
-
-    fn master_terminal(&mut self) -> Result<Pane> {
-        match self.browser.call(Action::OpenCodexTerminal {
-            session: self.master.id,
-        })? {
-            Reply::Started(session) => self.attach_cli(&session),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not open the agent terminal"),
-        }
-    }
 }
 
 struct Window {
@@ -55,7 +45,12 @@ struct Window {
     layout: Tree,
     active_pane: PaneId,
     focus_pane: Option<PaneId>,
+    /// The terminal that has the keyboard in this frame.
+    keyboard: Option<PaneId>,
     maximized: Option<PaneId>,
+    /// Someone chose this agent. Its terminal gets the keyboard once it is
+    /// there.
+    wants_keys: enter::Wish,
     workspace: Option<Workspace>,
 }
 
@@ -88,9 +83,9 @@ impl Window {
         let open_shells = sessions
             .iter()
             .filter(|row| row.shell_of(session) && !row.ended);
-        let show_chat = !session.opens_terminal() && open_shells.clone().next().is_none();
-        let first = if show_chat {
-            Pane::new(unsafe { Terminal::load(ghostty, 80, 24)? }, None)?
+        let vacant = !session.opens_terminal() && open_shells.clone().next().is_none();
+        let first = if vacant {
+            Pane::vacant(ghostty)?
         } else {
             let mut pane = Pane::attach(ghostty, endpoint, session)?;
             pane.shell_title = session.program.as_ref().map(|agent| agent.name.clone());
@@ -111,7 +106,9 @@ impl Window {
             layout,
             active_pane,
             focus_pane: None,
+            keyboard: None,
             maximized: None,
+            wants_keys: Default::default(),
             workspace: Some(Workspace {
                 ghostty: ghostty.to_path_buf(),
                 endpoint: endpoint.to_path_buf(),
@@ -127,7 +124,7 @@ impl Window {
                 open_task: None,
                 archive_session: None,
                 codex,
-                show_chat,
+                show_chat: vacant && session.background_job.is_some(),
                 sign_in: session.sign_in,
                 terminal_history: session.terminal_history(),
                 controls: Default::default(),
@@ -135,27 +132,18 @@ impl Window {
         })
     }
 
-    /// Enter the existing CLI when it is available. A second window or a
-    /// paired device may already have the keyboard, so acquire only once.
+    /// The keys go to the agent. The first one takes the input from a phone
+    /// or another window that nobody types on.
     fn focus_cli(&mut self) {
-        let Some(workspace) = self.workspace.as_mut().filter(|workspace| {
-            (workspace.terminal_history || workspace.master.program.is_some())
-                && !workspace.master.ended
-        }) else {
+        if !self.primary.runs() {
             return;
-        };
-        let Some(live) = self.primary.live.as_mut().filter(|live| !live.ended) else {
-            return;
-        };
-        workspace.show_chat = false;
+        }
+        if let Some(workspace) = &mut self.workspace {
+            workspace.show_chat = false;
+        }
         self.maximized = None;
         self.active_pane = PaneId::Primary;
-        if live.input.is_none() {
-            self.primary.message = live.take_input().err().map(|error| error.to_string());
-        }
-        if live.input.is_some() {
-            self.focus_pane = Some(PaneId::Primary);
-        }
+        self.focus_pane = Some(PaneId::Primary);
     }
 
     fn show_panes(&mut self, ui: &mut egui::Ui) {
@@ -202,6 +190,7 @@ impl Window {
             self.active_pane = *id;
         }
         let mut command = None;
+        let mut go = None;
         for (id, bounds) in geometry.panes {
             let (index, pane) = match id {
                 PaneId::Primary => (0, &mut self.primary),
@@ -220,9 +209,6 @@ impl Window {
             };
             let active = self.active_pane == id;
             let focus = self.focus_pane == Some(id);
-            if focus {
-                self.focus_pane = None;
-            }
             let zoom = if self.maximized == Some(id) {
                 Some(PaneCommand::Restore)
             } else if can_zoom {
@@ -235,7 +221,11 @@ impl Window {
                 zoom,
                 close: matches!(id, PaneId::Shell(_)),
             });
-            let (focused, action) = pane.show(
+            let chat = workspace.codex.as_ref().filter(|_| index == 0);
+            let vacancy = chat
+                .filter(|_| pane.live.is_none() || pane.ended())
+                .map(|chat| chat.vacancy(&workspace.browser, &workspace.master));
+            let shown = pane.show(
                 ui,
                 bounds,
                 Some(PaneView {
@@ -250,15 +240,28 @@ impl Window {
                     focus,
                     zoom,
                     controls,
+                    vacancy,
                 }),
             );
-            if focused && press.is_none() && !active {
+            // A terminal without its first screen takes the keyboard later.
+            if focus && shown.focused {
+                self.focus_pane = None;
+            }
+            if shown.focused {
+                self.keyboard = Some(id);
+            }
+            if shown.focused && press.is_none() && !active {
                 self.active_pane = id;
                 ui.ctx().request_repaint();
             }
-            if let Some(action) = action {
+            if let Some(action) = shown.command {
                 command = Some((id, action));
             }
+            go = go.or(shown.go);
+        }
+        if let Some(go) = go {
+            self.start(&ui.ctx().clone(), go);
+            ui.ctx().request_repaint();
         }
         let mut save = geometry.saved_change;
         if let Some((id, command)) = command {
@@ -276,12 +279,7 @@ impl Window {
         };
         match command {
             PaneCommand::Split(axis) => match workspace.split() {
-                Ok((shell, mut pane)) => {
-                    // This local split was explicitly requested. Existing
-                    // shells discovered from other views keep their writer.
-                    if let Some(live) = &mut pane.live {
-                        pane.message = live.take_input().err().map(|error| error.to_string());
-                    }
+                Ok((shell, pane)) => {
                     self.layout.split(id, shell, axis);
                     self.shells.push(pane);
                     self.active_pane = PaneId::Shell(shell);
@@ -342,14 +340,6 @@ impl Window {
         if self.focus_pane == Some(id) {
             self.focus_pane = None;
         }
-        if self.shells.is_empty()
-            && let Some(workspace) = &mut self.workspace
-            && workspace.terminal_history
-            && (workspace.master.ended || self.primary.ended())
-        {
-            workspace.show_chat = true;
-            workspace.message = None;
-        }
     }
 
     fn save_layout(&mut self) {
@@ -362,8 +352,31 @@ impl Window {
     }
 }
 
+/// The part of the app that shows an agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Agents,
+    /// Under the title and the controls of its task.
+    Task,
+}
+
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        togle_native_terminal::ui::agent_pane(ctx).show(ctx, |ui| self.page(ui, Place::Agents));
+    }
+}
+
+impl Window {
+    /// Reads what is new and draws the agent in the rest of `ui`.
+    pub(crate) fn page(&mut self, ui: &mut egui::Ui, place: Place) {
+        let ctx = ui.ctx().clone();
+        self.settle(&ctx);
+        self.read(&ctx);
+        self.keyboard = None;
+        self.draw(ui, place);
+    }
+
+    fn read(&mut self, ctx: &egui::Context) {
         if let Some(workspace) = &mut self.workspace
             && let Some(chat) = &mut workspace.codex
         {
@@ -389,108 +402,71 @@ impl eframe::App for Window {
             }
             self.save_layout();
         }
-        let mut resumed = None;
-        let mut type_in = false;
-        togle_native_terminal::ui::agent_pane(ctx).show(ctx, |ui| {
-            if let Some(workspace) = &mut self.workspace {
-                #[cfg(windows)]
-                if let Some(chat) = workspace.codex.as_mut() {
-                    chat.console
-                        .update(ctx, &workspace.browser, &workspace.master, true);
-                }
-                if self.primary.ended() {
-                    workspace.heading.stopped();
-                }
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui, place: Place) {
+        if let Some(workspace) = &mut self.workspace {
+            #[cfg(windows)]
+            if let Some(chat) = workspace.codex.as_mut() {
+                chat.console
+                    .update(ui.ctx(), &workspace.browser, &workspace.master, true);
+            }
+            if self.primary.ended() {
+                workspace.heading.stopped();
+            }
+            if place == Place::Agents {
                 workspace.session_header(ui, self.primary.live.as_mut());
-                if workspace.codex.is_some() && workspace.master.background_job.is_none() {
-                    if workspace.terminal_history
-                        && matches!(
-                            workspace.controls,
-                            session_controls::Controls::ConfirmFinish
-                        )
-                        && let Some(live) = self.primary.live.as_mut().filter(|live| !live.ended)
-                    {
-                        ui.horizontal_wrapped(|ui| workspace.finish_confirmation(ui, live));
-                    }
-                    // Only a stopped agent can leave both a retained screen
-                    // and a saved conversation to review.
-                    let attached = self.primary.live.is_some() || !self.shells.is_empty();
-                    if attached && workspace.show_chat {
-                        if ui.button("Back to terminal").clicked() {
-                            workspace.show_chat = false;
-                            self.focus_pane = Some(self.active_pane);
-                        }
-                    } else if attached
-                        && (workspace.master.ended || self.primary.ended())
-                        && ui.button("Review conversation").clicked()
-                    {
-                        workspace.show_chat = true;
-                    }
-                }
-                workspace.control_notice(ui, self.primary.ended());
-                type_in = workspace.agent_terminal(ui, self.primary.live.as_mut());
-                #[cfg(windows)]
-                if self.primary.live.is_none()
-                    && self.shells.is_empty()
-                    && let Some(chat) = &mut workspace.codex
-                    && chat.console.follows()
-                {
-                    chat.show_usage(ui);
-                    chat.console.show(ui, &workspace.heading.detail);
-                    return;
-                }
-                if workspace.show_chat
-                    && let Some(chat) = &mut workspace.codex
-                {
-                    if let Some(message) = &workspace.message {
-                        ui.label(message);
-                    }
-                    chat.show(ui, &mut workspace.browser, &workspace.master, None);
-                    resumed = chat.take_resumed_cli();
-                    let attached = self.primary.live.is_some() || !self.shells.is_empty();
-                    if chat.take_open_terminal() && attached {
-                        workspace.show_chat = false;
-                        self.focus_pane = Some(self.active_pane);
-                        ctx.request_repaint();
-                    }
-                    return;
-                }
-                if let Some(chat) = &mut workspace.codex {
-                    chat.show_usage(ui);
-                    chat.show_approvals(ui, &mut workspace.browser, &workspace.master);
+            }
+            if matches!(
+                workspace.controls,
+                session_controls::Controls::ConfirmFinish
+            ) && let Some(live) = self.primary.live.as_mut().filter(|live| !live.ended)
+            {
+                ui.horizontal_wrapped(|ui| workspace.finish_confirmation(ui, live));
+            }
+            workspace.control_notice(ui, self.primary.ended());
+            if workspace.agent_terminal(ui, self.primary.live.as_mut()) {
+                self.wants_keys.want();
+            }
+            #[cfg(windows)]
+            if self.primary.live.is_none()
+                && self.shells.is_empty()
+                && let Some(chat) = &mut workspace.codex
+                && chat.console.follows()
+            {
+                chat.show_usage(ui);
+                chat.console.show(ui, &workspace.heading.detail);
+                return;
+            }
+            if workspace.show_chat
+                && let Some(chat) = &mut workspace.codex
+            {
+                // A scheduled run has only what it said.
+                let scheduled = workspace.master.background_job.is_some();
+                if !scheduled && ui.button("Back to terminal").clicked() {
+                    workspace.show_chat = false;
+                    self.wants_keys.want();
                 }
                 if let Some(message) = &workspace.message {
                     ui.label(message);
                 }
-                if workspace.master.outside.is_some()
-                    && self.primary.live.is_none()
-                    && self.shells.is_empty()
-                    && let Some(chat) = &mut workspace.codex
-                {
-                    chat.show_without_terminal(ui, &mut workspace.browser, &workspace.master);
-                    resumed = chat.take_resumed_cli();
-                    return;
+                chat.show(ui, &mut workspace.browser, &workspace.master, None);
+                if chat.take_open_terminal() && !scheduled {
+                    workspace.show_chat = false;
+                    self.wants_keys.want();
+                    ui.ctx().request_repaint();
                 }
+                return;
             }
-            self.show_panes(ui);
-        });
-        if type_in {
-            self.focus_cli();
-        }
-        // Attach the returned master before the next launcher poll. A second
-        // lookup on the following frame could select a different process.
-        if let Some(started) = resumed
-            && let Some(workspace) = &mut self.workspace
-        {
-            match workspace.attach_cli(&started) {
-                Ok(pane) => {
-                    self.primary = pane;
-                    workspace.message = None;
-                    self.focus_cli();
-                }
-                Err(error) => workspace.message = Some(error.to_string()),
+            if let Some(chat) = &mut workspace.codex {
+                chat.show_usage(ui);
+                chat.show_approvals(ui, &mut workspace.browser, &workspace.master);
+            }
+            if let Some(message) = &workspace.message {
+                ui.label(message);
             }
         }
+        self.show_panes(ui);
     }
 }
 
@@ -587,7 +563,9 @@ fn main() -> Result<()> {
                 layout: Tree::default(),
                 active_pane: PaneId::Primary,
                 focus_pane: None,
+                keyboard: None,
                 maximized: None,
+                wants_keys: Default::default(),
                 workspace: None,
             })
         }
@@ -612,7 +590,9 @@ fn main() -> Result<()> {
     let (app_id, app_title) = release_identity
         .map(|identity| (identity.app_id, identity.app_title))
         .unwrap_or((app_id, app_title));
-    let viewport = egui::ViewportBuilder::default().with_app_id(app_id);
+    let viewport = egui::ViewportBuilder::default()
+        .with_app_id(app_id)
+        .with_icon(app_icon::icon());
     let viewport = if mode == "workspace" {
         #[cfg(windows)]
         let viewport = viewport.with_decorations(false).with_has_shadow(true);
@@ -685,6 +665,7 @@ fn check_desktop(ghostty: &Path, mut args: impl Iterator<Item = std::ffi::OsStri
         eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
             viewport: egui::ViewportBuilder::default()
+                .with_icon(app_icon::icon())
                 .with_visible(false)
                 .with_inner_size([64.0, 64.0]),
             ..Default::default()
@@ -708,6 +689,7 @@ fn check_desktop(ghostty: &Path, mut args: impl Iterator<Item = std::ffi::OsStri
 
 mod agent_group;
 mod agent_terminal;
+mod app_icon;
 mod chat;
 mod clipboard;
 #[cfg(target_os = "linux")]
@@ -717,6 +699,7 @@ mod desktop_macos;
 #[cfg(any(windows, target_os = "macos"))]
 mod desktop_motion;
 mod devices;
+mod enter;
 mod geni;
 mod host_update;
 mod jobs;

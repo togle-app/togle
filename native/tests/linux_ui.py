@@ -63,18 +63,28 @@ def visible(label):
             if node.getState().contains(pyatspi.STATE_SHOWING)]
 
 
-def starting(prefix):
-    """Showing nodes whose name begins with these words."""
+def named(fits):
+    """Showing nodes whose name passes this test."""
     def walk(node):
         if node is None:
             return
-        if (node.name or "").startswith(prefix):
+        if fits(node.name or ""):
             yield node
         for child in node:
             yield from walk(child)
 
     return [node for node in walk(desktop)
             if node.getState().contains(pyatspi.STATE_SHOWING)]
+
+
+def starting(prefix):
+    """Showing nodes whose name begins with these words."""
+    return named(lambda name: name.startswith(prefix))
+
+
+def ending(suffix):
+    """Showing nodes whose name ends with these words."""
+    return named(lambda name: name.endswith(suffix))
 
 
 def focus_window():

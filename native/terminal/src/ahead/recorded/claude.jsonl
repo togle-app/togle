@@ -1,0 +1,1770 @@
+{"name":"narrow","size":[44,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[168,168,168],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[255,255,255],"background":[50,50,50],"selected":false},{"style":{"foreground":"Default","background":"Direct","flags":0},"text":"","foreground":[255,255,255],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[235,159,127],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀",1],"  ",["Opus 5.6 · API Usage Billing     ",4]],"3":[[" ▝▝   ▝▝ ",1],"  ",["~\\made-up\\place\\here\\made-up…    ",4]],"26":[["────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← …",4]]}}
+{"t":842,"keys":"p"}
+{"t":849,"cursor":null,"rows":{"27":["❯ p",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":928,"keys":"l"}
+{"t":931,"cursor":null,"rows":{"27":["❯ pl",[" ",6]]}}
+{"t":984,"keys":"e"}
+{"t":986,"cursor":null,"rows":{"27":["❯ ple",[" ",6]]}}
+{"t":1125,"keys":"a"}
+{"t":1129,"cursor":null,"rows":{"27":["❯ plea",[" ",6]]}}
+{"t":1168,"keys":"s"}
+{"t":1172,"cursor":null,"rows":{"27":["❯ pleas",[" ",6]]}}
+{"t":1290,"keys":"e"}
+{"t":1294,"cursor":null,"rows":{"27":["❯ please",[" ",6]]}}
+{"t":1383,"keys":" "}
+{"t":1387,"cursor":null,"rows":{"27":["❯ please ",[" ",6]]}}
+{"t":1423,"keys":"l"}
+{"t":1425,"cursor":null,"rows":{"27":["❯ please l",[" ",6]]}}
+{"t":1540,"keys":"o"}
+{"t":1544,"cursor":null,"rows":{"27":["❯ please lo",[" ",6]]}}
+{"t":1576,"keys":"o"}
+{"t":1581,"cursor":null,"rows":{"27":["❯ please loo",[" ",6]]}}
+{"t":1681,"keys":"k"}
+{"t":1684,"cursor":null,"rows":{"27":["❯ please look",[" ",6]]}}
+{"t":1723,"keys":" "}
+{"t":1728,"cursor":null,"rows":{"27":["❯ please look ",[" ",6]]}}
+{"t":1769,"keys":"a"}
+{"t":1772,"cursor":null,"rows":{"27":["❯ please look a",[" ",6]]}}
+{"t":1872,"keys":"t"}
+{"t":1877,"cursor":null,"rows":{"27":["❯ please look at",[" ",6]]}}
+{"t":2043,"keys":" "}
+{"t":2051,"cursor":null,"rows":{"27":["❯ please look at ",[" ",6]]}}
+{"t":2095,"keys":"t"}
+{"t":2100,"cursor":null,"rows":{"27":["❯ please look at t",[" ",6]]}}
+{"t":2164,"keys":"h"}
+{"t":2168,"cursor":null,"rows":{"27":["❯ please look at th",[" ",6]]}}
+{"t":2301,"keys":"e"}
+{"t":2306,"cursor":null,"rows":{"27":["❯ please look at the",[" ",6]]}}
+{"t":2493,"keys":" "}
+{"t":2498,"cursor":null,"rows":{"27":["❯ please look at the ",[" ",6]]}}
+{"t":2622,"keys":"s"}
+{"t":2626,"cursor":null,"rows":{"27":["❯ please look at the s",[" ",6]]}}
+{"t":2720,"keys":"m"}
+{"t":2725,"cursor":null,"rows":{"27":["❯ please look at the sm",[" ",6]]}}
+{"t":2917,"keys":"a"}
+{"t":2921,"cursor":null,"rows":{"27":["❯ please look at the sma",[" ",6]]}}
+{"t":2956,"keys":"l"}
+{"t":2960,"cursor":null,"rows":{"27":["❯ please look at the smal",[" ",6]]}}
+{"t":3132,"keys":"l"}
+{"t":3137,"cursor":null,"rows":{"27":["❯ please look at the small",[" ",6]]}}
+{"t":3212,"keys":" "}
+{"t":3217,"cursor":null,"rows":{"27":["❯ please look at the small ",[" ",6]]}}
+{"t":3269,"keys":"t"}
+{"t":3271,"cursor":null,"rows":{"27":["❯ please look at the small t",[" ",6]]}}
+{"t":3319,"keys":"e"}
+{"t":3323,"cursor":null,"rows":{"27":["❯ please look at the small te",[" ",6]]}}
+{"t":3402,"keys":"s"}
+{"t":3404,"cursor":null,"rows":{"27":["❯ please look at the small tes",[" ",6]]}}
+{"t":3572,"keys":"t"}
+{"t":3575,"cursor":null,"rows":{"27":["❯ please look at the small test",[" ",6]]}}
+{"t":3633,"keys":"s"}
+{"t":3635,"cursor":null,"rows":{"27":["❯ please look at the small tests",[" ",6]]}}
+{"t":3762,"keys":" "}
+{"t":3766,"cursor":null,"rows":{"27":["❯ please look at the small tests ",[" ",6]]}}
+{"t":3902,"keys":"a"}
+{"t":3906,"cursor":null,"rows":{"27":["❯ please look at the small tests a",[" ",6]]}}
+{"t":3996,"keys":"n"}
+{"t":3998,"cursor":null,"rows":{"27":["❯ please look at the small tests an",[" ",6]]}}
+{"t":4120,"keys":"d"}
+{"t":4124,"cursor":null,"rows":{"27":["❯ please look at the small tests and",[" ",6]]}}
+{"t":4161,"keys":" "}
+{"t":4164,"cursor":null,"rows":{"27":["❯ please look at the small tests and ",[" ",6]]}}
+{"t":4202,"keys":"t"}
+{"t":4204,"cursor":null,"rows":{"27":["❯ please look at the small tests and t",[" ",6]]}}
+{"t":4268,"keys":"e"}
+{"t":4271,"cursor":null,"rows":{"27":["❯ please look at the small tests and te",[" ",6]]}}
+{"t":4415,"keys":"l"}
+{"t":4419,"cursor":null,"rows":{"27":["❯ please look at the small tests and tel",[" ",6]]}}
+{"t":4518,"keys":"l"}
+{"t":4521,"cursor":null,"rows":{"27":["❯ please look at the small tests and tell",[" ",6]]}}
+{"t":4602,"keys":" "}
+{"t":4605,"cursor":null,"rows":{"27":["❯ please look at the small tests and tell ",[" ",6]]}}
+{"t":4732,"keys":"m"}
+{"t":4737,"cursor":null,"rows":{"25":[["────────────────────────────────────────────",5]],"26":["❯ please look at the small tests and tell"],"27":["  m",[" ",6]]}}
+{"t":4840,"keys":"e"}
+{"t":4843,"cursor":null,"rows":{"27":["  me",[" ",6]]}}
+{"t":4922,"keys":" "}
+{"t":4926,"cursor":null,"rows":{"27":["  me ",[" ",6]]}}
+{"t":5087,"keys":"w"}
+{"t":5090,"cursor":null,"rows":{"27":["  me w",[" ",6]]}}
+{"t":5237,"keys":"h"}
+{"t":5241,"cursor":null,"rows":{"27":["  me wh",[" ",6]]}}
+{"t":5309,"keys":"t"}
+{"t":5313,"cursor":null,"rows":{"27":["  me wht",[" ",6]]}}
+{"t":5437,"keys":"a"}
+{"t":5440,"cursor":null,"rows":{"27":["  me whta",[" ",6]]}}
+{"t":5557,"keys":""}
+{"t":5562,"cursor":null,"rows":{"27":["  me wht",[" ",6]]}}
+{"t":5688,"keys":""}
+{"t":5691,"cursor":null,"rows":{"27":["  me wh",[" ",6]]}}
+{"t":5807,"keys":"a"}
+{"t":5810,"cursor":null,"rows":{"27":["  me wha",[" ",6]]}}
+{"t":5887,"keys":"t"}
+{"t":5892,"cursor":null,"rows":{"27":["  me what",[" ",6]]}}
+{"t":6084,"keys":" "}
+{"t":6089,"cursor":null,"rows":{"27":["  me what ",[" ",6]]}}
+{"t":6136,"keys":"f"}
+{"t":6141,"cursor":null,"rows":{"27":["  me what f",[" ",6]]}}
+{"t":6238,"keys":"a"}
+{"t":6240,"cursor":null,"rows":{"27":["  me what fa",[" ",6]]}}
+{"t":6397,"keys":"i"}
+{"t":6402,"cursor":null,"rows":{"27":["  me what fai",[" ",6]]}}
+{"t":6455,"keys":"l"}
+{"t":6459,"cursor":null,"rows":{"27":["  me what fail",[" ",6]]}}
+{"t":6568,"keys":"s"}
+{"t":6574,"cursor":null,"rows":{"27":["  me what fails",[" ",6]]}}
+{"t":7107,"keys":"\r"}
+{"t":7170,"cursor":null,"rows":{"6":[["❯ ",7],["please look at the small tests and tell   ",8]],"7":[["  ",9],["me what fails                             ",8]],"24":[["✶",1]," ",["Onio",1],["nin",10],["g… ",1]],"25":[],"26":[["────────────────────────────────────────────",5]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt · ←…",4]]}}
+{"t":7216,"cursor":null,"rows":{"24":[["✻",1]," ",["Onio",1],["nin",10],["g… ",1]]}}
+{"t":7316,"cursor":null,"rows":{"24":[["✽",1]," ",["Oni",1],["oni",10],["ng… ",1]]}}
+{"t":7531,"cursor":null,"rows":{"24":[["✽",1]," ",["On",1],["ion",10],["ing… ",1]]}}
+{"t":7758,"cursor":null,"rows":{"24":[["✻",1]," ",["O",1],["nio",10],["ning… ",1]]}}
+{"t":7807,"keys":"a"}
+{"t":7821,"cursor":null,"rows":{"27":[["❯ ",4],"a",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":7876,"cursor":null,"rows":{"24":[["✶",1]," ",["Oni",10],["oning… ",1],["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":7952,"keys":"n"}
+{"t":7955,"cursor":null,"rows":{"27":[["❯ ",4],"an",[" ",6]]}}
+{"t":7989,"cursor":null,"rows":{"24":[["*",1]," ",["Oni",10],["oning… ",1],["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":8087,"cursor":null,"rows":{"24":[["✢",1]," ",["On",10],["ioning… ",1],["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":8112,"keys":"d"}
+{"t":8115,"cursor":null,"rows":{"27":[["❯ ",4],"and",[" ",6]]}}
+{"t":8202,"cursor":null,"rows":{"24":[["✢",1]," ",["On",10],["ioning… ",1],["(1s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":8240,"keys":" "}
+{"t":8243,"cursor":null,"rows":{"27":[["❯ ",4],"and ",[" ",6]]}}
+{"t":8316,"cursor":null,"rows":{"24":[["·",1]," ",["O",10],["nioning… ",1],["(1s · ↓",4]," ",["10 tokens)",4]]}}
+{"t":8419,"cursor":null,"rows":{"9":[["●",11]," word0 word1 word2 word3 word4 word5 word6"],"10":["  word7 word8 word9 word10 word11 word12"],"11":["  word13 word14 word15 word16 word17 word18"],"12":["  word19 Done."],"14":[["✻",4]," ",["Crunched for 1s · done 2:24 PM",4]],"24":[],"27":["❯ and ",[" ",6]]}}
+{"t":8421,"keys":"t"}
+{"t":8426,"cursor":null,"rows":{"27":["❯ and t",[" ",6]]}}
+{"t":8505,"keys":"h"}
+{"t":8509,"cursor":null,"rows":{"27":["❯ and th",[" ",6]]}}
+{"t":8654,"keys":"e"}
+{"t":8656,"cursor":null,"rows":{"27":["❯ and the",[" ",6]]}}
+{"t":8785,"keys":"n"}
+{"t":8788,"cursor":null,"rows":{"27":["❯ and then",[" ",6]]}}
+{"t":8914,"keys":" "}
+{"t":8918,"cursor":null,"rows":{"27":["❯ and then ",[" ",6]]}}
+{"t":9023,"keys":"c"}
+{"t":9028,"cursor":null,"rows":{"27":["❯ and then c",[" ",6]]}}
+{"t":9197,"keys":"h"}
+{"t":9201,"cursor":null,"rows":{"27":["❯ and then ch",[" ",6]]}}
+{"t":9388,"keys":"e"}
+{"t":9392,"cursor":null,"rows":{"27":["❯ and then che",[" ",6]]}}
+{"t":9499,"keys":"c"}
+{"t":9501,"cursor":null,"rows":{"27":["❯ and then chec",[" ",6]]}}
+{"t":9643,"keys":"k"}
+{"t":9645,"cursor":null,"rows":{"27":["❯ and then check",[" ",6]]}}
+{"t":9684,"keys":" "}
+{"t":9687,"cursor":null,"rows":{"27":["❯ and then check ",[" ",6]]}}
+{"t":9834,"keys":"t"}
+{"t":9837,"cursor":null,"rows":{"27":["❯ and then check t",[" ",6]]}}
+{"t":9975,"keys":"h"}
+{"t":9977,"cursor":null,"rows":{"27":["❯ and then check th",[" ",6]]}}
+{"t":10174,"keys":"e"}
+{"t":10178,"cursor":null,"rows":{"27":["❯ and then check the",[" ",6]]}}
+{"t":10344,"keys":" "}
+{"t":10348,"cursor":null,"rows":{"27":["❯ and then check the ",[" ",6]]}}
+{"t":10424,"keys":"d"}
+{"t":10426,"cursor":null,"rows":{"27":["❯ and then check the d",[" ",6]]}}
+{"t":10520,"keys":"o"}
+{"t":10524,"cursor":null,"rows":{"27":["❯ and then check the do",[" ",6]]}}
+{"t":10664,"keys":"c"}
+{"t":10668,"cursor":null,"rows":{"27":["❯ and then check the doc",[" ",6]]}}
+{"t":10699,"keys":"s"}
+{"t":10702,"cursor":null,"rows":{"27":["❯ and then check the docs",[" ",6]]}}
+{"t":10808,"keys":" "}
+{"t":10812,"cursor":null,"rows":{"27":["❯ and then check the docs ",[" ",6]]}}
+{"t":10867,"keys":"t"}
+{"t":10871,"cursor":null,"rows":{"27":["❯ and then check the docs t",[" ",6]]}}
+{"t":10918,"keys":"o"}
+{"t":10922,"cursor":null,"rows":{"27":["❯ and then check the docs to",[" ",6]]}}
+{"t":10958,"keys":"o"}
+{"t":10962,"cursor":null,"rows":{"27":["❯ and then check the docs too",[" ",6]]}}
+{"t":11721,"keys":"\r"}
+{"t":11734,"cursor":null,"rows":{"16":[["❯ ",7],["and then check the docs too               ",8]],"22":[["✻",1]," ",["Gusting",1],["… ",10]],"23":[["  ⎿  Tip: Start small, ask Claude for a ",4]],"24":["     ",["plan, and check its edits",4]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt",4]]}}
+{"t":11897,"cursor":null,"rows":{"22":[["✶",1]," ",["Gustin",1],["g… ",10]]}}
+{"t":12011,"cursor":null,"rows":{"22":[["*",1]," ",["Gustin",1],["g… ",10]]}}
+{"t":12126,"cursor":null,"rows":{"22":[["✢",1]," ",["Gusti",1],["ng… ",10]]}}
+{"t":12358,"cursor":null,"rows":{"22":[["·",1]," ",["Gust",1],["ing",10],["…",1],[" ",10],["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":12467,"cursor":null,"rows":{"22":[["·",1]," ",["Gus",1],["tin",10],["g…",1],[" ",10],["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":12680,"cursor":null,"rows":{"22":[["✢",1]," ",["Gu",1],["sti",10],["ng…",1],[" ",10],["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":12793,"cursor":null,"rows":{"22":[["✢",1]," ",["Gu",1],["sti",10],["ng…",1],[" ",10],["(1s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":12908,"cursor":null,"rows":{"22":[["*",1]," ",["G",1],["ust",10],["ing…",1],[" ",10],["(1s · ↓",4]," ",["10 tokens)",4]]}}
+{"t":12975,"cursor":null,"rows":{"18":[["●",11]," word0 word1 word2 word3 word4 word5 word6"],"19":["  word7 word8 word9 word10 word11 word12"],"20":["  word13 word14 word15 word16 word17 word18"],"21":["  word19 Done."],"22":[],"23":[["✻ Cogitated for 1s · done 2:24 PM",4]],"24":[],"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts        ",4]]}}
+{"t":14222,"keys":"g"}
+{"t":14231,"cursor":null,"rows":{"27":["❯ g",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":14260,"keys":"o"}
+{"t":14264,"cursor":null,"rows":{"27":["❯ go",[" ",6]]}}
+{"t":14305,"keys":":"}
+{"t":14307,"cursor":null,"rows":{"27":["❯ go:",[" ",6]]}}
+{"t":14359,"keys":"l"}
+{"t":14361,"cursor":null,"rows":{"27":["❯ go:l",[" ",6]]}}
+{"t":14442,"keys":"o"}
+{"t":14446,"cursor":null,"rows":{"27":["❯ go:lo",[" ",6]]}}
+{"t":14478,"keys":"n"}
+{"t":14481,"cursor":null,"rows":{"27":["❯ go:lon",[" ",6]]}}
+{"t":14536,"keys":"g"}
+{"t":14540,"cursor":null,"rows":{"27":["❯ go:long",[" ",6]]}}
+{"t":14599,"keys":" "}
+{"t":14604,"cursor":null,"rows":{"27":["❯ go:long ",[" ",6]]}}
+{"t":14683,"keys":"p"}
+{"t":14687,"cursor":null,"rows":{"27":["❯ go:long p",[" ",6]]}}
+{"t":14763,"keys":"l"}
+{"t":14767,"cursor":null,"rows":{"27":["❯ go:long pl",[" ",6]]}}
+{"t":14845,"keys":"e"}
+{"t":14847,"cursor":null,"rows":{"27":["❯ go:long ple",[" ",6]]}}
+{"t":14892,"keys":"a"}
+{"t":14899,"cursor":null,"rows":{"27":["❯ go:long plea",[" ",6]]}}
+{"t":14948,"keys":"s"}
+{"t":14952,"cursor":null,"rows":{"27":["❯ go:long pleas",[" ",6]]}}
+{"t":15000,"keys":"e"}
+{"t":15003,"cursor":null,"rows":{"27":["❯ go:long please",[" ",6]]}}
+{"t":15285,"keys":"\r"}
+{"t":15299,"cursor":null,"rows":{"0":[["❯ ",7],["please look at the small tests and tell   ",8]],"1":[["  ",9],["me what fails                             ",8]],"2":[],"3":[["● ",11],"word0 word1 word2 word3 word4 word5 word6",[" ",4]],"4":["  word7 word8 word9 word10 word11 word12"],"5":["  word13 word14 word15 word16 word17 word18"],"6":["  word19 Done."],"7":[],"8":[["✻",4]," ",["Crunched for 1s · done 2:24 PM",4]],"9":[],"10":[["❯ ",7],["and then check the docs too               ",8]],"11":[],"12":[["●",11]," word0 word1 word2 word3 word4 word5 word6"],"13":["  word7 word8 word9 word10 word11 word12"],"14":["  word13 word14 word15 word16 word17 word18"],"15":["  word19 Done."],"16":[],"17":[["✻",4]," ",["Cogitated for 1s · done 2:24 PM",4]],"18":[],"19":[["❯ ",7],["go:long please                            ",8]],"20":[],"21":[["✽",1]," ",["Simmering…",1]],"22":[["  ⎿  Tip: Use plan mode to prepare for a ",4]],"23":[" ",[" ",4],"   ",["complex request before making changes ·",4]],"24":["     ",["shift+tab to cycle to plan mode",4]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt",4]]}}
+{"t":15706,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]]}}
+{"t":15820,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]," ",["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":15934,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":16048,"cursor":null,"rows":{"21":[["*",1]," ",["Simmering…",1]," ",["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":16161,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":16278,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":16390,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["4 tokens)",4]]}}
+{"t":16487,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["5 tokens)",4]]}}
+{"t":16603,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["7 tokens)",4]]}}
+{"t":16717,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["9 tokens)",4]]}}
+{"t":16832,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["15 tokens)",4]]}}
+{"t":16948,"cursor":null,"rows":{"21":[["*",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["16 tokens)",4]]}}
+{"t":17059,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["18 tokens)",4]]}}
+{"t":17174,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["20 tokens)",4]]}}
+{"t":17272,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(1s · ↓",4]," ",["22 tokens)",4]]}}
+{"t":17385,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["28 tokens)",4]]}}
+{"t":17499,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["30 tokens)",4]]}}
+{"t":17614,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["32 tokens)",4]]}}
+{"t":17728,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["33 tokens)",4]]}}
+{"t":17843,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["35 tokens)",4]]}}
+{"t":17957,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["41 tokens)",4]]}}
+{"t":18056,"cursor":null,"rows":{"21":[["*",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["44 tokens)",4]]}}
+{"t":18171,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["45 tokens)",4]]}}
+{"t":18283,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(2s · ↓",4]," ",["47 tokens)",4]]}}
+{"t":18396,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(3s · ↓",4]," ",["54 tokens)",4]]}}
+{"t":18510,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering",1],["…",10]," ",["(3s · ↓",4]," ",["57 tokens)",4]]}}
+{"t":18625,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering",1],["…",10]," ",["(3s · ↓",4]," ",["60 tokens)",4]]}}
+{"t":18740,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmerin",1],["g…",10]," ",["(3s · ↓",4]," ",["61 tokens)",4]]}}
+{"t":18855,"cursor":null,"rows":{"21":[["*",1]," ",["Simmerin",1],["g…",10]," ",["(3s · ↓",4]," ",["63 tokens)",4]]}}
+{"t":18952,"cursor":null,"rows":{"21":[["*",1]," ",["Simmeri",1],["ng…",10]," ",["(3s · ↓",4]," ",["69 tokens)",4]]}}
+{"t":19066,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmer",1],["ing",10],["…",1]," ",["(3s · ↓",4]," ",["71 tokens)",4]]}}
+{"t":19183,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmer",1],["ing",10],["…",1]," ",["(3s · ↓",4]," ",["73 tokens)",4]]}}
+{"t":19296,"cursor":null,"rows":{"21":[["✽",1]," ",["Simme",1],["rin",10],["g…",1]," ",["(4s · ↓",4]," ",["74 tokens)",4]]}}
+{"t":19410,"cursor":null,"rows":{"21":[["✽",1]," ",["Simme",1],["rin",10],["g…",1]," ",["(4s · ↓",4]," ",["82 tokens)",4]]}}
+{"t":19526,"cursor":null,"rows":{"21":[["✽",1]," ",["Simm",1],["eri",10],["ng…",1]," ",["(4s · ↓",4]," ",["86 tokens)",4]]}}
+{"t":19623,"cursor":null,"rows":{"21":[["✽",1]," ",["Simm",1],["eri",10],["ng…",1]," ",["(4s · ↓",4]," ",["88 tokens)",4]]}}
+{"t":19737,"cursor":null,"rows":{"21":[["✻",1]," ",["Sim",1],["mer",10],["ing…",1]," ",["(4s · ↓",4]," ",["89 tokens)",4]]}}
+{"t":19850,"cursor":null,"rows":{"21":[["✶",1]," ",["Sim",1],["mer",10],["ing…",1]," ",["(4s · ↓",4]," ",["91 tokens)",4]]}}
+{"t":19964,"cursor":null,"rows":{"21":[["*",1]," ",["Si",1],["mme",10],["ring…",1]," ",["(4s · ↓",4]," ",["98 tokens)",4]]}}
+{"t":20078,"cursor":null,"rows":{"21":[["*",1]," ",["S",1],["imm",10],["ering…",1]," ",["(4s · ↓",4]," ",["99 tokens)",4]]}}
+{"t":20191,"cursor":null,"rows":{"21":[["✢",1]," ",["S",1],["imm",10],["ering…",1]," ",["(4s · ↓",4]," ",["101 tokens)",4]]}}
+{"t":20306,"cursor":null,"rows":{"21":[["·",1]," ",["Sim",10],["mering…",1]," ",["(5s · ↓",4]," ",["102 tokens)",4]]}}
+{"t":20420,"cursor":null,"rows":{"21":[["·",1]," ",["Sim",10],["mering…",1]," ",["(5s · ↓",4]," ",["112 tokens)",4]]}}
+{"t":20535,"cursor":null,"rows":{"21":[["·",1]," ",["Si",10],["mmering…",1]," ",["(5s · ↓",4]," ",["114 tokens)",4]]}}
+{"t":20631,"cursor":null,"rows":{"21":[["·",1]," ",["Si",10],["mmering…",1]," ",["(5s · ↓",4]," ",["115 tokens)",4]]}}
+{"t":20746,"cursor":null,"rows":{"21":[["✢",1]," ",["S",10],["immering…",1]," ",["(5s · ↓",4]," ",["117 tokens)",4]]}}
+{"t":20860,"cursor":null,"rows":{"21":[["*",1]," ",["Simmering…",1]," ",["(5s · ↓",4]," ",["119 tokens)",4]]}}
+{"t":20974,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(5s · ↓",4]," ",["125 tokens)",4]]}}
+{"t":21089,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(5s · ↓",4]," ",["127 tokens)",4]]}}
+{"t":21205,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]," ",["(5s · ↓",4]," ",["128 tokens)",4]]}}
+{"t":21318,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["130 tokens)",4]]}}
+{"t":21415,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["132 tokens)",4]]}}
+{"t":21532,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["139 tokens)",4]]}}
+{"t":21645,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["140 tokens)",4]]}}
+{"t":21762,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["142 tokens)",4]]}}
+{"t":21877,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["144 tokens)",4]]}}
+{"t":21990,"cursor":null,"rows":{"21":[["*",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["151 tokens)",4]]}}
+{"t":22088,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["155 tokens)",4]]}}
+{"t":22200,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(6s · ↓",4]," ",["157 tokens)",4]]}}
+{"t":22315,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["159 tokens)",4]]}}
+{"t":22428,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["160 tokens)",4]]}}
+{"t":22543,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["167 tokens)",4]]}}
+{"t":22656,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["168 tokens)",4]]}}
+{"t":22770,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["171 tokens)",4]]}}
+{"t":22885,"cursor":null,"rows":{"21":[["*",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["172 tokens)",4]]}}
+{"t":22991,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["179 tokens)",4]]}}
+{"t":23098,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["183 tokens)",4]]}}
+{"t":23212,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]," ",["(7s · ↓",4]," ",["185 tokens)",4]]}}
+{"t":23299,"keys":"w"}
+{"t":23308,"cursor":null,"rows":{"27":[["❯ ",4],"w",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":23337,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["186 tokens)",4]]}}
+{"t":23441,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["188 tokens)",4]]}}
+{"t":23492,"keys":"h"}
+{"t":23494,"cursor":null,"rows":{"27":[["❯ ",4],"wh",[" ",6]]}}
+{"t":23549,"keys":"i"}
+{"t":23552,"cursor":null,"rows":{"27":[["❯ ",4],"whi",[" ",6]]}}
+{"t":23569,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["194 tokens)",4]]}}
+{"t":23610,"keys":"l"}
+{"t":23614,"cursor":null,"rows":{"27":[["❯ ",4],"whil",[" ",6]]}}
+{"t":23654,"cursor":null,"rows":{"21":[["✽",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["197 tokens)",4]]}}
+{"t":23679,"keys":"e"}
+{"t":23684,"cursor":null,"rows":{"27":[["❯ ",4],"while",[" ",6]]}}
+{"t":23750,"keys":" "}
+{"t":23752,"cursor":null,"rows":{"27":[["❯ ",4],"while ",[" ",6]]}}
+{"t":23770,"cursor":null,"rows":{"21":[["✻",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["198 tokens)",4]]}}
+{"t":23863,"keys":"i"}
+{"t":23864,"cursor":null,"rows":{"27":[["❯ ",4],"while i",[" ",6]]}}
+{"t":23882,"cursor":null,"rows":{"21":[["✶",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["200 tokens)",4]]}}
+{"t":23993,"keys":"t"}
+{"t":23996,"cursor":null,"rows":{"21":[["*",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["207 tokens)",4]],"27":[["❯ ",4],"while it",[" ",6]]}}
+{"t":24069,"keys":" "}
+{"t":24071,"cursor":null,"rows":{"27":[["❯ ",4],"while it ",[" ",6]]}}
+{"t":24100,"keys":"w"}
+{"t":24103,"cursor":null,"rows":{"27":[["❯ ",4],"while it w",[" ",6]]}}
+{"t":24122,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["210 tokens)",4]]}}
+{"t":24202,"keys":"r"}
+{"t":24207,"cursor":null,"rows":{"27":[["❯ ",4],"while it wr",[" ",6]]}}
+{"t":24223,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmering…",1]," ",["(8s · ↓",4]," ",["213 tokens)",4]]}}
+{"t":24295,"keys":"i"}
+{"t":24297,"cursor":null,"rows":{"27":[["❯ ",4],"while it wri",[" ",6]]}}
+{"t":24338,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(9s · ↓",4]," ",["214 tokens)",4]]}}
+{"t":24422,"keys":"t"}
+{"t":24424,"cursor":null,"rows":{"27":[["❯ ",4],"while it writ",[" ",6]]}}
+{"t":24454,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering…",1]," ",["(9s · ↓",4]," ",["216 tokens)",4]]}}
+{"t":24550,"cursor":null,"rows":{"21":[["·",1]," ",["Simmering",1],["…",10]," ",["(9s · ↓",4]," ",["222 tokens)",4]]}}
+{"t":24615,"keys":"e"}
+{"t":24619,"cursor":null,"rows":{"27":[["❯ ",4],"while it write",[" ",6]]}}
+{"t":24665,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmerin",1],["g…",10]," ",["(9s · ↓",4]," ",["225 tokens)",4]]}}
+{"t":24762,"keys":"s"}
+{"t":24767,"cursor":null,"rows":{"27":[["❯ ",4],"while it writes",[" ",6]]}}
+{"t":24784,"cursor":null,"rows":{"21":[["✢",1]," ",["Simmerin",1],["g…",10]," ",["(9s · ↓",4]," ",["226 tokens)",4]]}}
+{"t":24881,"keys":" "}
+{"t":24885,"cursor":null,"rows":{"27":[["❯ ",4],"while it writes ",[" ",6]]}}
+{"t":24902,"cursor":null,"rows":{"21":[["*",1]," ",["Simmeri",1],["ng…",10]," ",["(9s · ↓",4]," ",["228 tokens)",4]]}}
+{"t":24933,"cursor":null,"rows":{"0":["  blue box holds seven small stones and one"],"1":["  of"],"3":[" ",[" ",11],"them is warm today. The blue box holds"],"4":["  seven"],"5":["  small stones and one of them is warm"],"6":["  today."],"7":["  The blue box holds seven small stones and"],"8":["  one"],"10":["  of them is warm today. The blue box holds"],"11":["  seven small stones and one of them is warm"],"12":[],"13":["  today. The blue box holds seven small"],"14":["  stones and"],"15":[],"16":["  one of them is warm today. The blue box"],"17":["  holds seven small stones and one of them"],"18":["  is"],"19":["  warm today. The blue box holds seven small"],"20":["  stones"],"21":[],"22":["  and one of them is warm today."],"23":[" ",[" ",4]],"24":[["✻",4]," ",["Cooked for 9s · done 2:25 PM",4]],"27":["❯ while it writes ",[" ",6]]}}
+{"t":25016,"keys":"I"}
+{"t":25020,"cursor":null,"rows":{"27":["❯ while it writes I",[" ",6]]}}
+{"t":25162,"keys":" "}
+{"t":25165,"cursor":null,"rows":{"27":["❯ while it writes I ",[" ",6]]}}
+{"t":25202,"keys":"t"}
+{"t":25204,"cursor":null,"rows":{"27":["❯ while it writes I t",[" ",6]]}}
+{"t":25386,"keys":"y"}
+{"t":25388,"cursor":null,"rows":{"27":["❯ while it writes I ty",[" ",6]]}}
+{"t":25549,"keys":"p"}
+{"t":25552,"cursor":null,"rows":{"27":["❯ while it writes I typ",[" ",6]]}}
+{"t":25728,"keys":"e"}
+{"t":25731,"cursor":null,"rows":{"27":["❯ while it writes I type",[" ",6]]}}
+{"t":25894,"keys":" "}
+{"t":25899,"cursor":null,"rows":{"27":["❯ while it writes I type ",[" ",6]]}}
+{"t":25992,"keys":"a"}
+{"t":25994,"cursor":null,"rows":{"27":["❯ while it writes I type a",[" ",6]]}}
+{"t":26090,"keys":" "}
+{"t":26094,"cursor":null,"rows":{"27":["❯ while it writes I type a ",[" ",6]]}}
+{"t":26138,"keys":"s"}
+{"t":26142,"cursor":null,"rows":{"27":["❯ while it writes I type a s",[" ",6]]}}
+{"t":26276,"keys":"e"}
+{"t":26279,"cursor":null,"rows":{"27":["❯ while it writes I type a se",[" ",6]]}}
+{"t":26318,"keys":"c"}
+{"t":26320,"cursor":null,"rows":{"27":["❯ while it writes I type a sec",[" ",6]]}}
+{"t":26360,"keys":"o"}
+{"t":26362,"cursor":null,"rows":{"27":["❯ while it writes I type a seco",[" ",6]]}}
+{"t":26425,"keys":"n"}
+{"t":26428,"cursor":null,"rows":{"27":["❯ while it writes I type a secon",[" ",6]]}}
+{"t":26484,"keys":"d"}
+{"t":26487,"cursor":null,"rows":{"27":["❯ while it writes I type a second",[" ",6]]}}
+{"t":26572,"keys":" "}
+{"t":26576,"cursor":null,"rows":{"27":["❯ while it writes I type a second ",[" ",6]]}}
+{"t":26612,"keys":"q"}
+{"t":26616,"cursor":null,"rows":{"27":["❯ while it writes I type a second q",[" ",6]]}}
+{"t":26642,"keys":"u"}
+{"t":26645,"cursor":null,"rows":{"27":["❯ while it writes I type a second qu",[" ",6]]}}
+{"t":26699,"keys":"e"}
+{"t":26703,"cursor":null,"rows":{"27":["❯ while it writes I type a second que",[" ",6]]}}
+{"t":26747,"keys":"s"}
+{"t":26751,"cursor":null,"rows":{"27":["❯ while it writes I type a second ques",[" ",6]]}}
+{"t":26839,"keys":"t"}
+{"t":26843,"cursor":null,"rows":{"27":["❯ while it writes I type a second quest",[" ",6]]}}
+{"t":26874,"keys":"i"}
+{"t":26878,"cursor":null,"rows":{"27":["❯ while it writes I type a second questi",[" ",6]]}}
+{"t":27054,"keys":"o"}
+{"t":27058,"cursor":null,"rows":{"27":["❯ while it writes I type a second questio",[" ",6]]}}
+{"t":27189,"keys":"n"}
+{"t":27193,"cursor":null,"rows":{"27":["❯ while it writes I type a second question",[" ",6]]}}
+{"t":27245,"keys":" "}
+{"t":27251,"cursor":null,"rows":{"0":["  of"],"1":[],"2":["  them is warm today. The blue box holds"],"3":[" ",[" ",11],"seven"],"4":["  small stones and one of them is warm"],"5":["  today."],"6":["  The blue box holds seven small stones and"],"7":["  one"],"8":[],"9":["  of them is warm today. The blue box holds"],"10":["  seven small stones and one of them is warm"],"11":[],"12":["  today. The blue box holds seven small"],"13":["  stones and"],"14":[],"15":["  one of them is warm today. The blue box"],"16":["  holds seven small stones and one of them"],"17":["  is"],"18":["  warm today. The blue box holds seven small"],"19":["  stones"],"20":[],"21":["  and one of them is warm today."],"22":[],"23":[["✻ Cooked for 9s · done 2:25 PM",4]],"24":[],"25":[["────────────────────────────────────────────",5]],"26":["❯ while it writes I type a second question"],"27":["  ",[" ",6]]}}
+{"t":27318,"keys":"a"}
+{"t":27322,"cursor":null,"rows":{"27":["  a",[" ",6]]}}
+{"t":27408,"keys":"b"}
+{"t":27411,"cursor":null,"rows":{"27":["  ab",[" ",6]]}}
+{"t":27500,"keys":"o"}
+{"t":27504,"cursor":null,"rows":{"27":["  abo",[" ",6]]}}
+{"t":27552,"keys":"u"}
+{"t":27555,"cursor":null,"rows":{"27":["  abou",[" ",6]]}}
+{"t":27727,"keys":"t"}
+{"t":27730,"cursor":null,"rows":{"27":["  about",[" ",6]]}}
+{"t":27926,"keys":" "}
+{"t":27929,"cursor":null,"rows":{"27":["  about ",[" ",6]]}}
+{"t":28036,"keys":"t"}
+{"t":28040,"cursor":null,"rows":{"27":["  about t",[" ",6]]}}
+{"t":28149,"keys":"h"}
+{"t":28152,"cursor":null,"rows":{"27":["  about th",[" ",6]]}}
+{"t":28194,"keys":"e"}
+{"t":28196,"cursor":null,"rows":{"27":["  about the",[" ",6]]}}
+{"t":28242,"keys":" "}
+{"t":28246,"cursor":null,"rows":{"27":["  about the ",[" ",6]]}}
+{"t":28331,"keys":"s"}
+{"t":28335,"cursor":null,"rows":{"27":["  about the s",[" ",6]]}}
+{"t":28407,"keys":"t"}
+{"t":28410,"cursor":null,"rows":{"27":["  about the st",[" ",6]]}}
+{"t":28578,"keys":"o"}
+{"t":28583,"cursor":null,"rows":{"27":["  about the sto",[" ",6]]}}
+{"t":28636,"keys":"n"}
+{"t":28640,"cursor":null,"rows":{"27":["  about the ston",[" ",6]]}}
+{"t":28671,"keys":"e"}
+{"t":28674,"cursor":null,"rows":{"27":["  about the stone",[" ",6]]}}
+{"t":28863,"keys":"s"}
+{"t":28866,"cursor":null,"rows":{"27":["  about the stones",[" ",6]]}}
+{"t":29384,"keys":""}
+{"t":29388,"cursor":null,"rows":{"27":["  about the stone",[" ",6]]}}
+{"t":29428,"keys":""}
+{"t":29432,"cursor":null,"rows":{"27":["  about the ston",[" ",6]]}}
+{"t":29508,"keys":""}
+{"t":29514,"cursor":null,"rows":{"27":["  about the sto",[" ",6]]}}
+{"t":29541,"keys":""}
+{"t":29544,"cursor":null,"rows":{"27":["  about the st",[" ",6]]}}
+{"t":29619,"keys":""}
+{"t":29624,"cursor":null,"rows":{"27":["  about the s",[" ",6]]}}
+{"t":29737,"keys":""}
+{"t":29742,"cursor":null,"rows":{"27":["  about the ",[" ",6]]}}
+{"t":29846,"keys":""}
+{"t":29850,"cursor":null,"rows":{"27":["  about the",[" ",6]]}}
+{"t":29940,"keys":""}
+{"t":29944,"cursor":null,"rows":{"27":["  about th",[" ",6]]}}
+{"t":33494,"keys":" "}
+{"t":33501,"cursor":null,"rows":{"27":["  about th ",[" ",6]]}}
+{"t":33587,"keys":"a"}
+{"t":33591,"cursor":null,"rows":{"27":["  about th a",[" ",6]]}}
+{"t":33646,"keys":"n"}
+{"t":33651,"cursor":null,"rows":{"27":["  about th an",[" ",6]]}}
+{"t":33808,"keys":"d"}
+{"t":33811,"cursor":null,"rows":{"27":["  about th and",[" ",6]]}}
+{"t":33930,"keys":" "}
+{"t":33935,"cursor":null,"rows":{"27":["  about th and ",[" ",6]]}}
+{"t":34093,"keys":"w"}
+{"t":34097,"cursor":null,"rows":{"27":["  about th and w",[" ",6]]}}
+{"t":34180,"keys":"a"}
+{"t":34184,"cursor":null,"rows":{"27":["  about th and wa",[" ",6]]}}
+{"t":34248,"keys":"i"}
+{"t":34251,"cursor":null,"rows":{"27":["  about th and wai",[" ",6]]}}
+{"t":34417,"keys":"t"}
+{"t":34422,"cursor":null,"rows":{"27":["  about th and wait",[" ",6]]}}
+{"name":"work","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[168,168,168],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[255,255,255],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[235,159,127],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":4},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀",1],"  ",["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝ ",1],"  ",["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":836,"keys":"g"}
+{"t":839,"cursor":null,"rows":{"27":["❯ g",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":886,"keys":"o"}
+{"t":887,"cursor":null,"rows":{"27":["❯ go",[" ",6]]}}
+{"t":925,"keys":":"}
+{"t":927,"cursor":null,"rows":{"27":["❯ go:",[" ",6]]}}
+{"t":995,"keys":"s"}
+{"t":998,"cursor":null,"rows":{"27":["❯ go:s",[" ",6]]}}
+{"t":1030,"keys":"l"}
+{"t":1031,"cursor":null,"rows":{"27":["❯ go:sl",[" ",6]]}}
+{"t":1092,"keys":"o"}
+{"t":1096,"cursor":null,"rows":{"27":["❯ go:slo",[" ",6]]}}
+{"t":1145,"keys":"w"}
+{"t":1148,"cursor":null,"rows":{"27":["❯ go:slow",[" ",6]]}}
+{"t":1179,"keys":" "}
+{"t":1181,"cursor":null,"rows":{"27":["❯ go:slow ",[" ",6]]}}
+{"t":1240,"keys":"p"}
+{"t":1243,"cursor":null,"rows":{"27":["❯ go:slow p",[" ",6]]}}
+{"t":1273,"keys":"l"}
+{"t":1276,"cursor":null,"rows":{"27":["❯ go:slow pl",[" ",6]]}}
+{"t":1329,"keys":"e"}
+{"t":1333,"cursor":null,"rows":{"27":["❯ go:slow ple",[" ",6]]}}
+{"t":1364,"keys":"a"}
+{"t":1366,"cursor":null,"rows":{"27":["❯ go:slow plea",[" ",6]]}}
+{"t":1400,"keys":"s"}
+{"t":1402,"cursor":null,"rows":{"27":["❯ go:slow pleas",[" ",6]]}}
+{"t":1456,"keys":"e"}
+{"t":1459,"cursor":null,"rows":{"27":["❯ go:slow please",[" ",6]]}}
+{"t":1738,"keys":"\r"}
+{"t":1818,"cursor":null,"rows":{"6":[["❯ ",7],["go:slow please                                                                                    ",8]],"24":[["✻",1]," ",["Cereb",1],["rat",9],["ing… ",1]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt · ← for agents",4]]}}
+{"t":2043,"cursor":null,"rows":{"24":[["✶",1]," ",["Cere",1],["bra",9],["ting… ",1]]}}
+{"t":2159,"cursor":null,"rows":{"24":[["*",1]," ",["Cere",1],["bra",9],["ting… ",1]]}}
+{"t":2274,"cursor":null,"rows":{"24":[["✢",1]," ",["Cer",1],["ebr",9],["ating… ",1]]}}
+{"t":2372,"cursor":null,"rows":{"24":[["·",1]," ",["Ce",1],["reb",9],["rating… ",1]]}}
+{"t":2600,"cursor":null,"rows":{"24":[["·",1]," ",["C",1],["ere",9],["brating… ",1]]}}
+{"t":2738,"keys":"a"}
+{"t":2747,"cursor":null,"rows":{"27":[["❯ ",4],"a",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":2811,"keys":"l"}
+{"t":2813,"cursor":null,"rows":{"27":[["❯ ",4],"al",[" ",6]]}}
+{"t":2831,"cursor":null,"rows":{"24":[["✢",1]," ",["Cer",9],["ebrating… ",1]]}}
+{"t":2894,"keys":"s"}
+{"t":2898,"cursor":null,"rows":{"27":[["❯ ",4],"als",[" ",6]]}}
+{"t":3017,"keys":"o"}
+{"t":3020,"cursor":null,"rows":{"27":[["❯ ",4],"also",[" ",6]]}}
+{"t":3045,"cursor":null,"rows":{"24":[["*",1]," ",["Ce",9],["rebrating… ",1]]}}
+{"t":3157,"cursor":null,"rows":{"24":[["✶",1]," ",["Ce",9],["rebrating… ",1]]}}
+{"t":3173,"keys":" "}
+{"t":3177,"cursor":null,"rows":{"27":[["❯ ",4],"also ",[" ",6]]}}
+{"t":3272,"cursor":null,"rows":{"24":[["✻",1]," ",["C",9],["erebrating… ",1]]}}
+{"t":3292,"keys":"d"}
+{"t":3296,"cursor":null,"rows":{"27":[["❯ ",4],"also d",[" ",6]]}}
+{"t":3387,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrating… ",1]]}}
+{"t":3392,"keys":"o"}
+{"t":3394,"cursor":null,"rows":{"27":[["❯ ",4],"also do",[" ",6]]}}
+{"t":3550,"keys":" "}
+{"t":3554,"cursor":null,"rows":{"27":[["❯ ",4],"also do ",[" ",6]]}}
+{"t":3615,"keys":"t"}
+{"t":3619,"cursor":null,"rows":{"27":[["❯ ",4],"also do t",[" ",6]]}}
+{"t":3762,"keys":"h"}
+{"t":3764,"cursor":null,"rows":{"27":[["❯ ",4],"also do th",[" ",6]]}}
+{"t":3826,"cursor":null,"rows":{"24":[["✻",1]," ",["Cerebrating… ",1]]}}
+{"t":3851,"keys":"i"}
+{"t":3854,"cursor":null,"rows":{"27":[["❯ ",4],"also do thi",[" ",6]]}}
+{"t":3926,"keys":"s"}
+{"t":3930,"cursor":null,"rows":{"27":[["❯ ",4],"also do this",[" ",6]]}}
+{"t":3945,"cursor":null,"rows":{"24":[["✶",1]," ",["Cerebrating… ",1]]}}
+{"t":4170,"cursor":null,"rows":{"24":[["*",1]," ",["Cerebrating… ",1]]}}
+{"t":4281,"cursor":null,"rows":{"24":[["✢",1]," ",["Cerebrating… ",1]]}}
+{"t":4300,"keys":"\r"}
+{"t":4300,"keys":"a"}
+{"t":4312,"cursor":null,"rows":{"8":[["❯ also do this                                                                                      ",7]],"9":[["  ⎿  Queued · ctrl+x ctrl+s to send now",4]],"27":[["❯ ",4],["P",6],["ress up to edit queued messages",10]],"29":["  ",["⏸ manual mode on · esc to interrupt · ← for agents",4]]}}
+{"t":4322,"cursor":null,"rows":{"27":[["❯ ",4],"a",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":4391,"keys":"n"}
+{"t":4395,"cursor":null,"rows":{"27":[["❯ ",4],"an",[" ",6]]}}
+{"t":4410,"cursor":null,"rows":{"24":[["·",1]," ",["Cerebrating… ",1]]}}
+{"t":4533,"keys":"d"}
+{"t":4537,"cursor":null,"rows":{"27":[["❯ ",4],"and",[" ",6]]}}
+{"t":4612,"keys":" "}
+{"t":4615,"cursor":null,"rows":{"27":[["❯ ",4],"and ",[" ",6]]}}
+{"t":4730,"keys":"o"}
+{"t":4734,"cursor":null,"rows":{"27":[["❯ ",4],"and o",[" ",6]]}}
+{"t":4835,"cursor":null,"rows":{"24":[["✢",1]," ",["Cerebrating… ",1],["(3s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":4855,"keys":"n"}
+{"t":4858,"cursor":null,"rows":{"27":[["❯ ",4],"and on",[" ",6]]}}
+{"t":4951,"cursor":null,"rows":{"24":[["*",1]," ",["Cerebrating… ",1],["(3s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":4954,"keys":"e"}
+{"t":4958,"cursor":null,"rows":{"27":[["❯ ",4],"and one",[" ",6]]}}
+{"t":5069,"keys":" "}
+{"t":5071,"cursor":null,"rows":{"27":[["❯ ",4],"and one ",[" ",6]]}}
+{"t":5136,"keys":"m"}
+{"t":5139,"cursor":null,"rows":{"27":[["❯ ",4],"and one m",[" ",6]]}}
+{"t":5177,"cursor":null,"rows":{"24":[["✶",1]," ",["Cerebrating… ",1],["(3s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":5202,"keys":"o"}
+{"t":5206,"cursor":null,"rows":{"27":[["❯ ",4],"and one mo",[" ",6]]}}
+{"t":5283,"keys":"r"}
+{"t":5286,"cursor":null,"rows":{"27":[["❯ ",4],"and one mor",[" ",6]]}}
+{"t":5302,"cursor":null,"rows":{"24":[["✻",1]," ",["Cerebrating… ",1],["(3s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":5407,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrating… ",1],["(3s · ↓",4]," ",["4 tokens)",4]]}}
+{"t":5412,"keys":"e"}
+{"t":5415,"cursor":null,"rows":{"27":[["❯ ",4],"and one more",[" ",6]]}}
+{"t":5515,"keys":" "}
+{"t":5518,"cursor":null,"rows":{"27":[["❯ ",4],"and one more ",[" ",6]]}}
+{"t":5534,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrating… ",1],["(3s · ↓",4]," ",["5 tokens)",4]]}}
+{"t":5607,"keys":"t"}
+{"t":5610,"cursor":null,"rows":{"27":[["❯ ",4],"and one more t",[" ",6]]}}
+{"t":5632,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrating… ",1],["(3s · ↓",4]," ",["7 tokens)",4]]}}
+{"t":5726,"keys":"h"}
+{"t":5728,"cursor":null,"rows":{"27":[["❯ ",4],"and one more th",[" ",6]]}}
+{"t":5744,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrating… ",1],["(3s · ↓",4]," ",["8 tokens)",4]]}}
+{"t":5832,"keys":"i"}
+{"t":5835,"cursor":null,"rows":{"27":[["❯ ",4],"and one more thi",[" ",6]]}}
+{"t":5853,"cursor":null,"rows":{"24":[["✻",1]," ",["Cerebrating… ",1],["(4s · ↓",4]," ",["8 tokens)",4]]}}
+{"t":5923,"keys":"n"}
+{"t":5926,"cursor":null,"rows":{"27":[["❯ ",4],"and one more thin",[" ",6]]}}
+{"t":5959,"cursor":null,"rows":{"24":[["✶",1]," ",["Cerebrating… ",1],["(4s · ↓",4]," ",["10 tokens)",4]]}}
+{"t":6063,"keys":"g"}
+{"t":6065,"cursor":null,"rows":{"27":[["❯ ",4],"and one more thing",[" ",6]]}}
+{"t":6082,"cursor":null,"rows":{"24":[["*",1]," ",["Cerebrating… ",1],["(4s · ↓",4]," ",["12 tokens)",4]]}}
+{"t":6186,"cursor":null,"rows":{"24":[["*",1]," ",["Cerebrating… ",1],["(4s · ↓",4]," ",["13 tokens)",4]]}}
+{"t":6299,"cursor":null,"rows":{"24":[["✢",1]," ",["Cerebrating… ",1],["(4s · ↓",4]," ",["14 tokens)",4]]}}
+{"t":6415,"cursor":null,"rows":{"24":[["·",1]," ",["Cerebrating… ",1],["(4s · ↓",4]," ",["14 tokens)",4]]}}
+{"t":6595,"keys":"\r"}
+{"t":6607,"cursor":null,"rows":{"9":[],"10":[["❯ and one more thing                                                                                ",7]],"11":[["  ⎿  Queued · ctrl+x ctrl+s to send now",4]],"27":[["❯ ",4],["P",6],["ress up to edit queued messages",10]],"29":["  ",["⏸ manual mode on · esc to interrupt · ← for agents",4]]}}
+{"t":6651,"cursor":null,"rows":{"24":[["·",1]," ",["Cerebrating… ",1],["(4s · ↓",4]," ",["16 tokens)",4]]}}
+{"t":6740,"cursor":null,"rows":{"24":[["·",1]," ",["Cerebrating… ",1],["(4s · ↓",4]," ",["17 tokens)",4]]}}
+{"t":6855,"cursor":null,"rows":{"24":[["✢",1]," ",["Cerebrating… ",1],["(5s · ↓",4]," ",["19 tokens)",4]]}}
+{"t":6968,"cursor":null,"rows":{"24":[["*",1]," ",["Cerebrating",1],["…",9],[" ",1],["(5s · ↓",4]," ",["20 tokens)",4]]}}
+{"t":7083,"cursor":null,"rows":{"24":[["✶",1]," ",["Cerebrating",1],["…",9],[" ",1],["(5s · ↓",4]," ",["20 tokens)",4]]}}
+{"t":7096,"keys":"t"}
+{"t":7103,"cursor":null,"rows":{"27":[["❯ ",4],"t",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":7180,"keys":"h"}
+{"t":7184,"cursor":null,"rows":{"27":[["❯ ",4],"th",[" ",6]]}}
+{"t":7202,"cursor":null,"rows":{"24":[["✶",1]," ",["Cerebratin",1],["g…",9],[" ",1],["(5s · ↓",4]," ",["22 tokens)",4]]}}
+{"t":7299,"keys":"e"}
+{"t":7301,"cursor":null,"rows":{"27":[["❯ ",4],"the",[" ",6]]}}
+{"t":7319,"cursor":null,"rows":{"24":[["✻",1]," ",["Cerebratin",1],["g…",9],[" ",1],["(5s · ↓",4]," ",["23 tokens)",4]]}}
+{"t":7412,"keys":" "}
+{"t":7416,"cursor":null,"rows":{"27":[["❯ ",4],"the ",[" ",6]]}}
+{"t":7431,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrati",1],["ng…",9],[" ",1],["(5s · ↓",4]," ",["25 tokens)",4]]}}
+{"t":7523,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrati",1],["ng…",9],[" ",1],["(5s · ↓",4]," ",["27 tokens)",4]]}}
+{"t":7560,"keys":"l"}
+{"t":7564,"cursor":null,"rows":{"27":[["❯ ",4],"the l",[" ",6]]}}
+{"t":7637,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrat",1],["ing",9],["… ",1],["(5s · ↓",4]," ",["27 tokens)",4]]}}
+{"t":7693,"keys":"a"}
+{"t":7697,"cursor":null,"rows":{"27":[["❯ ",4],"the la",[" ",6]]}}
+{"t":7752,"cursor":null,"rows":{"24":[["✽",1]," ",["Cerebrat",1],["ing",9],["… ",1],["(6s · ↓",4]," ",["29 tokens)",4]]}}
+{"t":7783,"keys":"s"}
+{"t":7786,"cursor":null,"rows":{"27":[["❯ ",4],"the las",[" ",6]]}}
+{"t":7864,"cursor":null,"rows":{"8":[["● ",11],"word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14"],"9":["  word15 word16 word17 word18 word19 Done."],"10":[],"11":[["✻ Churned for 6s · done 3:36 PM",4]],"13":[["❯ also do this                                                                                      ",7]],"15":[["❯ and one more thing                                                                                ",7]],"24":[["✽",1]," ",["Shim",1],["myi",9],["ng… ",1],["(0s · ↓ 29 tokens)",4]]}}
+{"t":7900,"cursor":null,"rows":{"24":[["✻",1]," ",["Shi",1],["mmy",9],["ing… ",1],["(0s · ↓ 20 tokens)",4]]}}
+{"t":7942,"keys":"t"}
+{"t":7946,"cursor":null,"rows":{"27":[["❯ ",4],"the last",[" ",6]]}}
+{"t":7988,"cursor":null,"rows":{"24":[["✶",1]," ",["Sh",1],["imm",9],["ying… ",1],["(0s · ↓ 16 tokens)",4]]}}
+{"t":8014,"keys":" "}
+{"t":8019,"cursor":null,"rows":{"27":[["❯ ",4],"the last ",[" ",6]]}}
+{"t":8085,"cursor":null,"rows":{"24":[["*",1]," ",["Sh",1],["imm",9],["ying… ",1],["(0s · ↓ 14 tokens)",4]]}}
+{"t":8116,"keys":"o"}
+{"t":8121,"cursor":null,"rows":{"27":[["❯ ",4],"the last o",[" ",6]]}}
+{"t":8212,"cursor":null,"rows":{"24":[["✢",1]," ",["S",1],["him",9],["mying… ",1],["(0s · ↓ 13 tokens)",4]]}}
+{"t":8253,"keys":"n"}
+{"t":8260,"cursor":null,"rows":{"27":[["❯ ",4],"the last on",[" ",6]]}}
+{"t":8314,"cursor":null,"rows":{"24":[["✢",1]," ",["S",1],["him",9],["mying… ",1],["(0s · ↓ 11 tokens)",4]]}}
+{"t":8329,"keys":"e"}
+{"t":8332,"cursor":null,"rows":{"27":[["❯ ",4],"the last one",[" ",6]]}}
+{"t":8426,"cursor":null,"rows":{"24":[["·",1]," ",["Shi",9],["mmying… ",1],["(0s · ↓ 9 tokens)",4]]}}
+{"t":8542,"cursor":null,"rows":{"24":[["·",1]," ",["Shi",9],["mmying… ",1],["(0s · ↓ 7 tokens)",4]]}}
+{"t":8654,"cursor":null,"rows":{"24":[["·",1]," ",["Sh",9],["immying… ",1],["(0s · ↓ 6 tokens)",4]]}}
+{"t":8768,"cursor":null,"rows":{"24":[["·",1]," ",["Sh",9],["immying… ",1],["(0s · ↓ 4 tokens)",4]]}}
+{"t":8880,"cursor":null,"rows":{"24":[["✢",1]," ",["S",9],["himmying… ",1],["(1s · ↓ 2 tokens)",4]]}}
+{"t":8978,"cursor":null,"rows":{"24":[["*",1]," ",["Shimmying… ",1],["(1s · ↓ 1 tokens)",4]]}}
+{"t":9093,"cursor":null,"rows":{"24":[["✶",1]," ",["Shimmying… ",1]]}}
+{"t":9208,"cursor":null,"rows":{"24":[["✻",1]," ",["Shimmying… ",1]]}}
+{"t":9435,"cursor":null,"rows":{"24":[["✽",1]," ",["Shimmying… ",1]]}}
+{"t":9876,"cursor":null,"rows":{"24":[["✻",1]," ",["Shimmying… ",1]]}}
+{"t":9990,"cursor":null,"rows":{"24":[["✶",1]," ",["Shimmying… ",1]]}}
+{"t":10104,"cursor":null,"rows":{"24":[["*",1]," ",["Shimmying… ",1]]}}
+{"t":10216,"cursor":null,"rows":{"24":[["✢",1]," ",["Shimmying… ",1]]}}
+{"t":10445,"cursor":null,"rows":{"24":[["·",1]," ",["Shimmying… ",1]]}}
+{"t":10771,"cursor":null,"rows":{"24":[["✢",1]," ",["Shimmying… ",1]]}}
+{"t":10900,"cursor":null,"rows":{"13":[["❯ ",7],["also do this",8],["                                                                                      ",7]],"15":[["❯ ",7],["and one more thing",8],["                                                                                ",7]]}}
+{"t":11000,"cursor":null,"rows":{"24":[["*",1]," ",["Shimmying… ",1],["(3s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":11114,"cursor":null,"rows":{"24":[["✶",1]," ",["Shimmying… ",1],["(3s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":11229,"cursor":null,"rows":{"24":[["✻",1]," ",["Shimmying… ",1],["(3s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":11457,"cursor":null,"rows":{"24":[["✽",1]," ",["Shimmying… ",1],["(3s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":11569,"cursor":null,"rows":{"24":[["✽",1]," ",["Shimmying… ",1],["(3s · ↓",4]," ",["4 tokens)",4]]}}
+{"t":11666,"cursor":null,"rows":{"24":[["✽",1]," ",["Shimmying… ",1],["(3s · ↓",4]," ",["6 tokens)",4]]}}
+{"t":11782,"cursor":null,"rows":{"24":[["✻",1]," ",["Shimmying… ",1],["(3s · ↓",4]," ",["7 tokens)",4]]}}
+{"t":11896,"cursor":null,"rows":{"24":[["✻",1]," ",["Shimmying… ",1],["(4s · ↓",4]," ",["8 tokens)",4]]}}
+{"t":12009,"cursor":null,"rows":{"24":[["✶",1]," ",["Shimmying… ",1],["(4s · ↓",4]," ",["8 tokens)",4]]}}
+{"t":12123,"cursor":null,"rows":{"24":[["*",1]," ",["Shimmying… ",1],["(4s · ↓",4]," ",["10 tokens)",4]]}}
+{"t":12237,"cursor":null,"rows":{"24":[["✢",1]," ",["Shimmying… ",1],["(4s · ↓",4]," ",["12 tokens)",4]]}}
+{"t":12350,"cursor":null,"rows":{"24":[["✢",1]," ",["Shimmying… ",1],["(4s · ↓",4]," ",["13 tokens)",4]]}}
+{"t":12465,"cursor":null,"rows":{"24":[["·",1]," ",["Shimmying… ",1],["(4s · ↓",4]," ",["14 tokens)",4]]}}
+{"t":12563,"cursor":null,"rows":{"24":[["·",1]," ",["Shimmying",1],["…",9],[" ",1],["(4s · ↓",4]," ",["14 tokens)",4]]}}
+{"t":12676,"cursor":null,"rows":{"24":[["·",1]," ",["Shimmying",1],["…",9],[" ",1],["(4s · ↓",4]," ",["16 tokens)",4]]}}
+{"t":12790,"cursor":null,"rows":{"24":[["✢",1]," ",["Shimmyin",1],["g…",9],[" ",1],["(4s · ↓",4]," ",["17 tokens)",4]]}}
+{"t":12902,"cursor":null,"rows":{"24":[["✢",1]," ",["Shimmyin",1],["g…",9],[" ",1],["(5s · ↓",4]," ",["19 tokens)",4]]}}
+{"t":13018,"cursor":null,"rows":{"24":[["*",1]," ",["Shimmyi",1],["ng…",9],[" ",1],["(5s · ↓",4]," ",["20 tokens)",4]]}}
+{"t":13134,"cursor":null,"rows":{"24":[["✶",1]," ",["Shimmyi",1],["ng…",9],[" ",1],["(5s · ↓",4]," ",["20 tokens)",4]]}}
+{"t":13246,"cursor":null,"rows":{"24":[["✻",1]," ",["Shimmy",1],["ing",9],["… ",1],["(5s · ↓",4]," ",["22 tokens)",4]]}}
+{"t":13371,"cursor":null,"rows":{"24":[["✻",1]," ",["Shimmy",1],["ing",9],["… ",1],["(5s · ↓",4]," ",["23 tokens)",4]]}}
+{"t":13472,"cursor":null,"rows":{"24":[["✽",1]," ",["Shimm",1],["yin",9],["g… ",1],["(5s · ↓",4]," ",["25 tokens)",4]]}}
+{"t":13571,"cursor":null,"rows":{"24":[["✽",1]," ",["Shim",1],["myi",9],["ng… ",1],["(5s · ↓",4]," ",["27 tokens)",4]]}}
+{"t":13800,"cursor":null,"rows":{"24":[["✻",1]," ",["Shi",1],["mmy",9],["ing… ",1],["(5s · ↓",4]," ",["29 tokens)",4]]}}
+{"t":13921,"cursor":null,"rows":{"17":[["●",11]," word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14"],"18":["  word15 word16 word17 word18 word19 Done."],"20":[["✻",4]," ",["Worked for 6s · done 3:36 PM",4]],"24":[],"27":["❯ the last one",[" ",6]]}}
+{"t":14439,"keys":" "}
+{"t":14449,"cursor":null,"rows":{"27":["❯ the last one ",[" ",6]]}}
+{"t":14503,"keys":"a"}
+{"t":14505,"cursor":null,"rows":{"27":["❯ the last one a",[" ",6]]}}
+{"t":14631,"keys":"n"}
+{"t":14633,"cursor":null,"rows":{"27":["❯ the last one an",[" ",6]]}}
+{"t":14768,"keys":"d"}
+{"t":14769,"cursor":null,"rows":{"27":["❯ the last one and",[" ",6]]}}
+{"t":14886,"keys":" "}
+{"t":14888,"cursor":null,"rows":{"27":["❯ the last one and ",[" ",6]]}}
+{"t":15034,"keys":"w"}
+{"t":15038,"cursor":null,"rows":{"27":["❯ the last one and w",[" ",6]]}}
+{"t":15126,"keys":"a"}
+{"t":15128,"cursor":null,"rows":{"27":["❯ the last one and wa",[" ",6]]}}
+{"t":15257,"keys":"i"}
+{"t":15259,"cursor":null,"rows":{"27":["❯ the last one and wai",[" ",6]]}}
+{"t":15377,"keys":"t"}
+{"t":15380,"cursor":null,"rows":{"27":["❯ the last one and wait",[" ",6]]}}
+{"name":"question","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[168,168,168],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[255,255,255],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[235,159,127],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[177,185,249],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[233,154,122],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[230,149,117],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[225,139,107],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[223,134,102],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[220,129,97],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀",1],"  ",["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝ ",1],"  ",["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":840,"keys":"g"}
+{"t":846,"cursor":null,"rows":{"27":["❯ g",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":890,"keys":"o"}
+{"t":891,"cursor":null,"rows":{"27":["❯ go",[" ",6]]}}
+{"t":930,"keys":":"}
+{"t":932,"cursor":null,"rows":{"27":["❯ go:",[" ",6]]}}
+{"t":999,"keys":"a"}
+{"t":1001,"cursor":null,"rows":{"27":["❯ go:a",[" ",6]]}}
+{"t":1034,"keys":"s"}
+{"t":1036,"cursor":null,"rows":{"27":["❯ go:as",[" ",6]]}}
+{"t":1097,"keys":"k"}
+{"t":1098,"cursor":null,"rows":{"27":["❯ go:ask",[" ",6]]}}
+{"t":1149,"keys":" "}
+{"t":1152,"cursor":null,"rows":{"27":["❯ go:ask ",[" ",6]]}}
+{"t":1184,"keys":"n"}
+{"t":1186,"cursor":null,"rows":{"27":["❯ go:ask n",[" ",6]]}}
+{"t":1244,"keys":"o"}
+{"t":1251,"cursor":null,"rows":{"27":["❯ go:ask no",[" ",6]]}}
+{"t":1277,"keys":"w"}
+{"t":1281,"cursor":null,"rows":{"27":["❯ go:ask now",[" ",6]]}}
+{"t":1535,"keys":"\r"}
+{"t":1572,"cursor":null,"rows":{"6":[["❯ ",7],["go:ask now                                                                                        ",8]],"24":[["✽",1]," ",["Onio",1],["nin",9],["g… ",1]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt · ← for agents",4]]}}
+{"t":1603,"cursor":null,"rows":{"24":[["✽",1]," ",["Oni",1],["oni",9],["ng… ",1]]}}
+{"t":1834,"cursor":null,"rows":{"24":[["✻",1]," ",["On",1],["ion",9],["ing… ",1]]}}
+{"t":2045,"cursor":null,"rows":{"24":[["✶",1]," ",["O",1],["nio",9],["ning… ",1]]}}
+{"t":2159,"cursor":null,"rows":{"24":[["*",1]," ",["O",1],["nio",9],["ning… ",1]]}}
+{"t":2275,"cursor":null,"rows":{"24":[["✢",1]," ",["Oni",9],["oning… ",1]]}}
+{"t":2408,"cursor":null,"rows":{"19":["────────────────────────────────────────────────────────────────────────────────────────────────────"],"20":["  ",["Ask",3],[" · ",4],"Color"],"22":["  Which color?"],"23":["  ",["❯",10]," ",["1.",4]," ",["Red",10]],"24":["       ",["Warm",4]],"25":["    ",["2.",4]," Blue"],"26":["       ",["Cold                                                                                         ",4]],"27":["    ",["3. Type something else",4]],"28":[],"29":["  ",["↑/↓ to navigate · enter to select · esc to cancel",4]]}}
+{"t":4535,"keys":"x"}
+{"t":4544,"cursor":null,"rows":{"23":["    ",["1.",4]," Red"],"27":["  ",["❯",10]," ",["3. ",4],"x",[" ",6]],"29":["  ",["↑/↓ to navigate · enter to submit · ctrl+g to edit in Notepad · esc to cancel",4]]}}
+{"t":4693,"keys":"q"}
+{"t":4697,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xq",[" ",6]]}}
+{"t":5253,"keys":"\u001b[B"}
+{"t":5504,"keys":"\u001b[B"}
+{"t":5755,"keys":"\u001b[B"}
+{"t":6006,"keys":"m"}
+{"t":6009,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqm",[" ",6]]}}
+{"t":6108,"keys":"y"}
+{"t":6113,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy",[" ",6]]}}
+{"t":6252,"keys":" "}
+{"t":6255,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy ",[" ",6]]}}
+{"t":6325,"keys":"o"}
+{"t":6328,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy o",[" ",6]]}}
+{"t":6408,"keys":"w"}
+{"t":6412,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy ow",[" ",6]]}}
+{"t":6531,"keys":"n"}
+{"t":6535,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own",[" ",6]]}}
+{"t":6686,"keys":" "}
+{"t":6691,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own ",[" ",6]]}}
+{"t":6805,"keys":"w"}
+{"t":6809,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own w",[" ",6]]}}
+{"t":6905,"keys":"o"}
+{"t":6909,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own wo",[" ",6]]}}
+{"t":7063,"keys":"r"}
+{"t":7068,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own wor",[" ",6]]}}
+{"t":7128,"keys":"d"}
+{"t":7133,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own word",[" ",6]]}}
+{"t":7275,"keys":"s"}
+{"t":7279,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own words",[" ",6]]}}
+{"t":7865,"keys":""}
+{"t":7869,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own word",[" ",6]]}}
+{"t":7934,"keys":""}
+{"t":7940,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own wor",[" ",6]]}}
+{"t":8002,"keys":""}
+{"t":8004,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own wo",[" ",6]]}}
+{"t":8081,"keys":""}
+{"t":8082,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own w",[" ",6]]}}
+{"t":8190,"keys":""}
+{"t":8192,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own ",[" ",6]]}}
+{"t":8262,"keys":"a"}
+{"t":8268,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own a",[" ",6]]}}
+{"t":8358,"keys":"n"}
+{"t":8362,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own an",[" ",6]]}}
+{"t":8456,"keys":"s"}
+{"t":8459,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own ans",[" ",6]]}}
+{"t":8540,"keys":"w"}
+{"t":8545,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own answ",[" ",6]]}}
+{"t":8633,"keys":"e"}
+{"t":8639,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own answe",[" ",6]]}}
+{"t":8698,"keys":"r"}
+{"t":8703,"cursor":null,"rows":{"27":["  ",["❯",10]," ",["3. ",4],"xqmy own answer",[" ",6]]}}
+{"t":9163,"keys":"\r"}
+{"t":9216,"cursor":null,"rows":{"19":[],"20":[],"22":[],"23":[],"24":[["✶",1]," ",["Onioning… ",9],["(running PermissionRequest hook · 0s · ↓",4]," ",["15 tokens)",4]],"25":[],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":[["❯ ",4],[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · esc to interrupt",4]]}}
+{"t":9227,"cursor":null,"rows":{"8":[["●",4]," Answered Claude's questions:"],"9":[["  ⎿  · Which color? → xqmy own answer",4]],"24":[["✻",1]," ",["Onioning… ",9],["(running PermissionRequest hook · 0s · ↓",4]," ",["15 tokens)",4]]}}
+{"t":9329,"cursor":null,"rows":{"24":[["✻",1]," ",["Onioning…",11],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["15 tokens)",4]]}}
+{"t":9442,"cursor":null,"rows":{"24":[["✽",1]," ",["Onioning…",12],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["15 tokens)",4]]}}
+{"t":9558,"cursor":null,"rows":{"24":[["✽",1]," ",["Onioning…",13],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["15 tokens)",4]]}}
+{"t":9673,"cursor":null,"rows":{"24":[["✽",1]," ",["Onioning…",14],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["15 tokens)",4]]}}
+{"t":9786,"cursor":null,"rows":{"24":[["✽",1]," ",["Onioning…",15],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["15 tokens)",4]]}}
+{"t":9823,"cursor":null,"rows":{"24":[["✽",1]," ",["Onioning…",1],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["15 tokens)",4]]}}
+{"t":9883,"cursor":null,"rows":{"24":[["✻",1]," ",["Onioning…",1],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["17 tokens)",4]]}}
+{"t":10000,"cursor":null,"rows":{"24":[["✶",1]," ",["Onioning…",1],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["17 tokens)",4]]}}
+{"t":10113,"cursor":null,"rows":{"24":[["*",1]," ",["Onioning…",1],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["17 tokens)",4]]}}
+{"t":10227,"cursor":null,"rows":{"24":[["✢",1]," ",["Onioning…",1],[" ",9],["(running PermissionRequest hook · 1s · ↓",4]," ",["17 tokens)",4]]}}
+{"t":10339,"cursor":null,"rows":{"24":[["✢",1]," ",["Onioning…",1],[" ",9],["(running PermissionRequest hook · 2s · ↓",4]," ",["17 tokens)",4]]}}
+{"t":10424,"cursor":null,"rows":{"24":[["✢",1]," ",["Onioning…",1],[" ",9],["(2s · ↓ 17 tokens)",4]]}}
+{"t":10456,"cursor":null,"rows":{"11":[["●",16]," word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14"],"12":["  word15 word16 word17 word18 word19 Done."],"14":[["✻",4]," ",["Baked for 2s · done 3:36 PM",4]],"24":[],"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts",4]]}}
+{"t":10664,"keys":"a"}
+{"t":10674,"cursor":null,"rows":{"27":["❯ a",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":10746,"keys":"n"}
+{"t":10749,"cursor":null,"rows":{"27":["❯ an",[" ",6]]}}
+{"t":10874,"keys":"d"}
+{"t":10878,"cursor":null,"rows":{"27":["❯ and",[" ",6]]}}
+{"t":10978,"keys":" "}
+{"t":10980,"cursor":null,"rows":{"27":["❯ and ",[" ",6]]}}
+{"t":11070,"keys":"t"}
+{"t":11074,"cursor":null,"rows":{"27":["❯ and t",[" ",6]]}}
+{"t":11189,"keys":"h"}
+{"t":11192,"cursor":null,"rows":{"27":["❯ and th",[" ",6]]}}
+{"t":11295,"keys":"e"}
+{"t":11300,"cursor":null,"rows":{"27":["❯ and the",[" ",6]]}}
+{"t":11386,"keys":"n"}
+{"t":11388,"cursor":null,"rows":{"27":["❯ and then",[" ",6]]}}
+{"t":11526,"keys":" "}
+{"t":11529,"cursor":null,"rows":{"27":["❯ and then ",[" ",6]]}}
+{"t":11657,"keys":"t"}
+{"t":11660,"cursor":null,"rows":{"27":["❯ and then t",[" ",6]]}}
+{"t":11742,"keys":"h"}
+{"t":11746,"cursor":null,"rows":{"27":["❯ and then th",[" ",6]]}}
+{"t":11860,"keys":"i"}
+{"t":11864,"cursor":null,"rows":{"27":["❯ and then thi",[" ",6]]}}
+{"t":11973,"keys":"s"}
+{"t":11976,"cursor":null,"rows":{"27":["❯ and then this",[" ",6]]}}
+{"name":"rows","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀  ",1],["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝   ",1],["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":834,"keys":"f"}
+{"t":837,"cursor":null,"rows":{"27":["❯ f",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":921,"keys":"i"}
+{"t":934,"cursor":null,"rows":{"27":["❯ fi",[" ",6]]}}
+{"t":978,"keys":"r"}
+{"t":1001,"cursor":null,"rows":{"27":["❯ fir",[" ",6]]}}
+{"t":1120,"keys":"s"}
+{"t":1130,"cursor":null,"rows":{"27":["❯ firs",[" ",6]]}}
+{"t":1163,"keys":"t"}
+{"t":1172,"cursor":null,"rows":{"27":["❯ first",[" ",6]]}}
+{"t":1285,"keys":" "}
+{"t":1307,"cursor":null,"rows":{"27":["❯ first ",[" ",6]]}}
+{"t":1379,"keys":"l"}
+{"t":1392,"cursor":null,"rows":{"27":["❯ first l",[" ",6]]}}
+{"t":1420,"keys":"i"}
+{"t":1431,"cursor":null,"rows":{"27":["❯ first li",[" ",6]]}}
+{"t":1537,"keys":"n"}
+{"t":1552,"cursor":null,"rows":{"27":["❯ first lin",[" ",6]]}}
+{"t":1574,"keys":"e"}
+{"t":1588,"cursor":null,"rows":{"27":["❯ first line",[" ",6]]}}
+{"t":1680,"keys":"\u001b\r"}
+{"t":1712,"cursor":null,"rows":{"24":["                                                                         ",["ctrl+g to edit in Notepad",4]],"25":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"26":["❯ first line"],"27":["  ",[" ",6]]}}
+{"t":2081,"keys":"s"}
+{"t":2095,"cursor":null,"rows":{"27":["  s",[" ",6]]}}
+{"t":2124,"keys":"e"}
+{"t":2138,"cursor":null,"rows":{"27":["  se",[" ",6]]}}
+{"t":2170,"keys":"c"}
+{"t":2188,"cursor":null,"rows":{"27":["  sec",[" ",6]]}}
+{"t":2273,"keys":"o"}
+{"t":2299,"cursor":null,"rows":{"27":["  seco",[" ",6]]}}
+{"t":2446,"keys":"n"}
+{"t":2458,"cursor":null,"rows":{"27":["  secon",[" ",6]]}}
+{"t":2498,"keys":"d"}
+{"t":2509,"cursor":null,"rows":{"27":["  second",[" ",6]]}}
+{"t":2567,"keys":" "}
+{"t":2580,"cursor":null,"rows":{"27":["  second ",[" ",6]]}}
+{"t":2704,"keys":"l"}
+{"t":2718,"cursor":null,"rows":{"27":["  second l",[" ",6]]}}
+{"t":2896,"keys":"i"}
+{"t":2911,"cursor":null,"rows":{"27":["  second li",[" ",6]]}}
+{"t":3025,"keys":"n"}
+{"t":3046,"cursor":null,"rows":{"27":["  second lin",[" ",6]]}}
+{"t":3123,"keys":"e"}
+{"t":3135,"cursor":null,"rows":{"27":["  second line",[" ",6]]}}
+{"t":3622,"keys":"\\"}
+{"t":3630,"cursor":null,"rows":{"27":["  second line\\",[" ",6]]}}
+{"t":3724,"keys":"\r"}
+{"t":3730,"cursor":null,"rows":{"23":["                                                                         ",["ctrl+g to edit in Notepad",4]],"24":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"25":["❯ first line"],"26":["  second line"],"27":["  ",[" ",6]]}}
+{"t":4125,"keys":"t"}
+{"t":4138,"cursor":null,"rows":{"27":["  t",[" ",6]]}}
+{"t":4164,"keys":"h"}
+{"t":4174,"cursor":null,"rows":{"27":["  th",[" ",6]]}}
+{"t":4341,"keys":"i"}
+{"t":4354,"cursor":null,"rows":{"27":["  thi",[" ",6]]}}
+{"t":4421,"keys":"r"}
+{"t":4429,"cursor":null,"rows":{"27":["  thir",[" ",6]]}}
+{"t":4476,"keys":"d"}
+{"t":4484,"cursor":null,"rows":{"27":["  third",[" ",6]]}}
+{"t":4831,"keys":""}
+{"t":4840,"cursor":null,"rows":{"27":["  thir",[" ",6]]}}
+{"t":4910,"keys":""}
+{"t":4918,"cursor":null,"rows":{"27":["  thi",[" ",6]]}}
+{"t":5020,"keys":""}
+{"t":5024,"cursor":null,"rows":{"27":["  th",[" ",6]]}}
+{"t":5091,"keys":""}
+{"t":5100,"cursor":null,"rows":{"27":["  t",[" ",6]]}}
+{"t":5187,"keys":""}
+{"t":5191,"cursor":null,"rows":{"27":["  ",[" ",6]]}}
+{"t":5286,"keys":""}
+{"t":5293,"cursor":null,"rows":{"23":[],"24":["                                                                         ",["ctrl+g to edit in Notepad  ",4]],"25":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"26":["❯ first line"],"27":["  second line",[" ",6]]}}
+{"t":5672,"keys":" "}
+{"t":5684,"cursor":null,"rows":{"27":["  second line ",[" ",6]]}}
+{"t":5796,"keys":"t"}
+{"t":5808,"cursor":null,"rows":{"27":["  second line t",[" ",6]]}}
+{"t":5838,"keys":"a"}
+{"t":5844,"cursor":null,"rows":{"27":["  second line ta",[" ",6]]}}
+{"t":5879,"keys":"i"}
+{"t":5892,"cursor":null,"rows":{"27":["  second line tai",[" ",6]]}}
+{"t":5946,"keys":"l"}
+{"t":5951,"cursor":null,"rows":{"27":["  second line tail",[" ",6]]}}
+{"t":6394,"keys":"\u001b[A"}
+{"t":6402,"cursor":null,"rows":{"26":["❯ first line",[" ",6]],"27":["  second line tail"]}}
+{"t":6696,"keys":"u"}
+{"t":6702,"cursor":null,"rows":{"24":[]}}
+{"t":6710,"cursor":null,"rows":{"26":["❯ first lineu",[" ",6]]}}
+{"t":6802,"keys":"p"}
+{"t":6813,"cursor":null,"rows":{"26":["❯ first lineup",[" ",6]]}}
+{"t":7190,"keys":""}
+{"t":7208,"cursor":null,"rows":{"26":["❯ first lineu",[" ",6]]}}
+{"t":7238,"keys":""}
+{"t":7258,"cursor":null,"rows":{"26":["❯ first line",[" ",6]]}}
+{"t":7282,"keys":""}
+{"t":7302,"cursor":null,"rows":{"26":["❯ first lin",[" ",6]]}}
+{"t":7322,"keys":""}
+{"t":7346,"cursor":null,"rows":{"26":["❯ first li",[" ",6]]}}
+{"t":7377,"keys":""}
+{"t":7396,"cursor":null,"rows":{"26":["❯ first l",[" ",6]]}}
+{"t":7429,"keys":""}
+{"t":7454,"cursor":null,"rows":{"26":["❯ first ",[" ",6]]}}
+{"t":7467,"keys":""}
+{"t":7484,"cursor":null,"rows":{"26":["❯ first",[" ",6]]}}
+{"t":7515,"keys":""}
+{"t":7529,"cursor":null,"rows":{"26":["❯ firs",[" ",6]]}}
+{"t":7562,"keys":""}
+{"t":7577,"cursor":null,"rows":{"26":["❯ fir",[" ",6]]}}
+{"t":7619,"keys":""}
+{"t":7637,"cursor":null,"rows":{"26":["❯ fi",[" ",6]]}}
+{"t":7671,"keys":""}
+{"t":7684,"cursor":null,"rows":{"26":["❯ f",[" ",6]]}}
+{"t":7710,"keys":""}
+{"t":7722,"cursor":null,"rows":{"26":["❯ ",[" ",6]]}}
+{"t":7770,"keys":""}
+{"t":7804,"keys":""}
+{"t":7848,"keys":""}
+{"t":7902,"keys":""}
+{"t":7937,"keys":""}
+{"t":7983,"keys":""}
+{"t":8015,"keys":""}
+{"t":8066,"keys":""}
+{"t":8120,"keys":""}
+{"t":8168,"keys":""}
+{"t":8224,"keys":""}
+{"t":8265,"keys":""}
+{"t":8317,"keys":""}
+{"t":8365,"keys":""}
+{"t":8413,"keys":""}
+{"t":8457,"keys":""}
+{"t":8514,"keys":""}
+{"t":8574,"keys":""}
+{"name":"middle","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀",1],"  ",["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝ ",1],"  ",["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":837,"keys":"o"}
+{"t":840,"cursor":null,"rows":{"27":["❯ o",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":924,"keys":"n"}
+{"t":939,"cursor":null,"rows":{"27":["❯ on",[" ",6]]}}
+{"t":981,"keys":"e"}
+{"t":991,"cursor":null,"rows":{"27":["❯ one",[" ",6]]}}
+{"t":1123,"keys":" "}
+{"t":1134,"cursor":null,"rows":{"27":["❯ one ",[" ",6]]}}
+{"t":1166,"keys":"t"}
+{"t":1183,"cursor":null,"rows":{"27":["❯ one t",[" ",6]]}}
+{"t":1290,"keys":"w"}
+{"t":1303,"cursor":null,"rows":{"27":["❯ one tw",[" ",6]]}}
+{"t":1382,"keys":"o"}
+{"t":1396,"cursor":null,"rows":{"27":["❯ one two",[" ",6]]}}
+{"t":1423,"keys":" "}
+{"t":1436,"cursor":null,"rows":{"27":["❯ one two ",[" ",6]]}}
+{"t":1540,"keys":"f"}
+{"t":1557,"cursor":null,"rows":{"27":["❯ one two f",[" ",6]]}}
+{"t":1586,"keys":"o"}
+{"t":1603,"cursor":null,"rows":{"27":["❯ one two fo",[" ",6]]}}
+{"t":1690,"keys":"u"}
+{"t":1699,"cursor":null,"rows":{"27":["❯ one two fou",[" ",6]]}}
+{"t":1733,"keys":"r"}
+{"t":1747,"cursor":null,"rows":{"27":["❯ one two four",[" ",6]]}}
+{"t":1779,"keys":" "}
+{"t":1789,"cursor":null,"rows":{"27":["❯ one two four ",[" ",6]]}}
+{"t":1882,"keys":"f"}
+{"t":1891,"cursor":null,"rows":{"27":["❯ one two four f",[" ",6]]}}
+{"t":2053,"keys":"i"}
+{"t":2063,"cursor":null,"rows":{"27":["❯ one two four fi",[" ",6]]}}
+{"t":2105,"keys":"v"}
+{"t":2117,"cursor":null,"rows":{"27":["❯ one two four fiv",[" ",6]]}}
+{"t":2174,"keys":"e"}
+{"t":2186,"cursor":null,"rows":{"27":["❯ one two four five",[" ",6]]}}
+{"t":2614,"keys":"\u001b[D"}
+{"t":2633,"cursor":null,"rows":{"27":["❯ one two four fiv",["e",6]]}}
+{"t":2731,"keys":"\u001b[D"}
+{"t":2748,"cursor":null,"rows":{"27":["❯ one two four fi",["v",6],"e"]}}
+{"t":2818,"keys":"\u001b[D"}
+{"t":2839,"cursor":null,"rows":{"27":["❯ one two four f",["i",6],"ve"]}}
+{"t":2890,"keys":"\u001b[D"}
+{"t":2902,"cursor":null,"rows":{"27":["❯ one two four ",["f",6],"ive"]}}
+{"t":3010,"keys":"\u001b[D"}
+{"t":3017,"cursor":null,"rows":{"27":["❯ one two four",[" ",6],"five"]}}
+{"t":3054,"keys":"\u001b[D"}
+{"t":3061,"cursor":null,"rows":{"27":["❯ one two fou",["r",6]," five"]}}
+{"t":3163,"keys":"\u001b[D"}
+{"t":3167,"cursor":null,"rows":{"27":["❯ one two fo",["u",6],"r five"]}}
+{"t":3227,"keys":"\u001b[D"}
+{"t":3231,"cursor":null,"rows":{"27":["❯ one two f",["o",6],"ur five"]}}
+{"t":3279,"keys":"\u001b[D"}
+{"t":3286,"cursor":null,"rows":{"27":["❯ one two ",["f",6],"our five"]}}
+{"t":3631,"keys":"t"}
+{"t":3637,"cursor":null,"rows":{"27":["❯ one two t",["f",6],"our five"]}}
+{"t":3714,"keys":"h"}
+{"t":3720,"cursor":null,"rows":{"27":["❯ one two th",["f",6],"our five"]}}
+{"t":3883,"keys":"r"}
+{"t":3895,"cursor":null,"rows":{"27":["❯ one two thr",["f",6],"our five"]}}
+{"t":3945,"keys":"e"}
+{"t":3951,"cursor":null,"rows":{"27":["❯ one two thre",["f",6],"our five"]}}
+{"t":4074,"keys":"e"}
+{"t":4089,"cursor":null,"rows":{"27":["❯ one two three",["f",6],"our five"]}}
+{"t":4214,"keys":" "}
+{"t":4225,"cursor":null,"rows":{"27":["❯ one two three ",["f",6],"our five"]}}
+{"t":4608,"keys":""}
+{"t":4617,"cursor":null,"rows":{"27":["❯ one two three",["f",6],"our five"]}}
+{"t":4724,"keys":""}
+{"t":4739,"cursor":null,"rows":{"27":["❯ one two thre",["f",6],"our five"]}}
+{"t":4791,"keys":""}
+{"t":4803,"cursor":null,"rows":{"27":["❯ one two thr",["f",6],"our five"]}}
+{"t":5159,"keys":"\u001b[C"}
+{"t":5166,"cursor":null,"rows":{"27":["❯ one two thrf",["o",6],"ur five"]}}
+{"t":5240,"keys":"\u001b[C"}
+{"t":5248,"cursor":null,"rows":{"27":["❯ one two thrfo",["u",6],"r five"]}}
+{"t":5369,"keys":"\u001b[C"}
+{"t":5376,"cursor":null,"rows":{"27":["❯ one two thrfou",["r",6]," five"]}}
+{"t":5473,"keys":"\u001b[C"}
+{"t":5483,"cursor":null,"rows":{"27":["❯ one two thrfour",[" ",6],"five"]}}
+{"t":5565,"keys":"x"}
+{"t":5572,"cursor":null,"rows":{"27":["❯ one two thrfourx",[" ",6],"five"]}}
+{"t":5695,"keys":"y"}
+{"t":5710,"cursor":null,"rows":{"27":["❯ one two thrfourxy",[" ",6],"five"]}}
+{"t":6106,"keys":"\u001b[H"}
+{"t":6139,"cursor":null,"rows":{"27":["❯ ",["o",6],"ne two thrfourxy five"]}}
+{"t":6407,"keys":"s"}
+{"t":6417,"cursor":null,"rows":{"27":["❯ s",["o",6],"ne two thrfourxy five"]}}
+{"t":6488,"keys":"o"}
+{"t":6499,"cursor":null,"rows":{"27":["❯ so",["o",6],"ne two thrfourxy five"]}}
+{"t":6654,"keys":" "}
+{"t":6666,"cursor":null,"rows":{"27":["❯ so ",["o",6],"ne two thrfourxy five"]}}
+{"t":7108,"keys":"\u001b[F"}
+{"t":7136,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five",[" ",6]]}}
+{"t":7409,"keys":" "}
+{"t":7428,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five ",[" ",6]]}}
+{"t":7481,"keys":"s"}
+{"t":7505,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five s",[" ",6]]}}
+{"t":7609,"keys":"i"}
+{"t":7623,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five si",[" ",6]]}}
+{"t":7729,"keys":"x"}
+{"t":7742,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five six",[" ",6]]}}
+{"t":8213,"keys":"\u001b[1;5D"}
+{"t":8225,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five ",["s",6],"ix"]}}
+{"t":8513,"keys":"a"}
+{"t":8523,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five a",["s",6],"ix"]}}
+{"t":8668,"keys":"n"}
+{"t":8715,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five an",["s",6],"ix"]}}
+{"t":8748,"keys":"d"}
+{"t":8769,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five and",["s",6],"ix"]}}
+{"t":8945,"keys":" "}
+{"t":8955,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five and ",["s",6],"ix"]}}
+{"t":9299,"keys":"\u001b[D"}
+{"t":9311,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five and",[" ",6],"six"]}}
+{"t":9342,"keys":"\u001b[D"}
+{"t":9359,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five an",["d",6]," six"]}}
+{"t":9396,"keys":"\u001b[D"}
+{"t":9409,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five a",["n",6],"d six"]}}
+{"t":9431,"keys":"\u001b[D"}
+{"t":9456,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five ",["a",6],"nd six"]}}
+{"t":9476,"keys":"\u001b[D"}
+{"t":9493,"cursor":null,"rows":{"27":["❯ so one two thrfourxy five",[" ",6],"and six"]}}
+{"t":9508,"keys":"\u001b[D"}
+{"t":9524,"cursor":null,"rows":{"27":["❯ so one two thrfourxy fiv",["e",6]," and six"]}}
+{"t":9559,"keys":"\u001b[D"}
+{"t":9575,"cursor":null,"rows":{"27":["❯ so one two thrfourxy fi",["v",6],"e and six"]}}
+{"t":9612,"keys":"\u001b[D"}
+{"t":9627,"cursor":null,"rows":{"27":["❯ so one two thrfourxy f",["i",6],"ve and six"]}}
+{"t":9660,"keys":"\u001b[D"}
+{"t":9674,"cursor":null,"rows":{"27":["❯ so one two thrfourxy ",["f",6],"ive and six"]}}
+{"t":9718,"keys":"\u001b[D"}
+{"t":9726,"cursor":null,"rows":{"27":["❯ so one two thrfourxy",[" ",6],"five and six"]}}
+{"t":9758,"keys":"\u001b[D"}
+{"t":9771,"cursor":null,"rows":{"27":["❯ so one two thrfourx",["y",6]," five and six"]}}
+{"t":9809,"keys":"\u001b[D"}
+{"t":9819,"cursor":null,"rows":{"27":["❯ so one two thrfour",["x",6],"y five and six"]}}
+{"t":9857,"keys":"\u001b[D"}
+{"t":9869,"cursor":null,"rows":{"27":["❯ so one two thrfou",["r",6],"xy five and six"]}}
+{"t":9905,"keys":"\u001b[D"}
+{"t":9919,"cursor":null,"rows":{"27":["❯ so one two thrfo",["u",6],"rxy five and six"]}}
+{"t":9950,"keys":"\u001b[D"}
+{"t":9964,"cursor":null,"rows":{"27":["❯ so one two thrf",["o",6],"urxy five and six"]}}
+{"t":10008,"keys":"\u001b[D"}
+{"t":10035,"cursor":null,"rows":{"27":["❯ so one two thr",["f",6],"ourxy five and six"]}}
+{"t":10067,"keys":"\u001b[D"}
+{"t":10087,"cursor":null,"rows":{"27":["❯ so one two th",["r",6],"fourxy five and six"]}}
+{"t":10112,"keys":"\u001b[D"}
+{"t":10130,"cursor":null,"rows":{"27":["❯ so one two t",["h",6],"rfourxy five and six"]}}
+{"t":10162,"keys":"\u001b[D"}
+{"t":10178,"cursor":null,"rows":{"27":["❯ so one two ",["t",6],"hrfourxy five and six"]}}
+{"t":10195,"keys":"\u001b[D"}
+{"t":10209,"cursor":null,"rows":{"27":["❯ so one two",[" ",6],"thrfourxy five and six"]}}
+{"t":10247,"keys":"\u001b[D"}
+{"t":10259,"cursor":null,"rows":{"27":["❯ so one tw",["o",6]," thrfourxy five and six"]}}
+{"t":10297,"keys":"\u001b[D"}
+{"t":10312,"cursor":null,"rows":{"27":["❯ so one t",["w",6],"o thrfourxy five and six"]}}
+{"t":10357,"keys":"\u001b[D"}
+{"t":10374,"cursor":null,"rows":{"27":["❯ so one ",["t",6],"wo thrfourxy five and six"]}}
+{"t":10413,"keys":"\u001b[D"}
+{"t":10428,"cursor":null,"rows":{"27":["❯ so one",[" ",6],"two thrfourxy five and six"]}}
+{"t":10452,"keys":"\u001b[D"}
+{"t":10477,"cursor":null,"rows":{"27":["❯ so on",["e",6]," two thrfourxy five and six"]}}
+{"t":10495,"keys":"\u001b[D"}
+{"t":10512,"cursor":null,"rows":{"27":["❯ so o",["n",6],"e two thrfourxy five and six"]}}
+{"t":10545,"keys":"\u001b[D"}
+{"t":10557,"cursor":null,"rows":{"27":["❯ so ",["o",6],"ne two thrfourxy five and six"]}}
+{"t":10577,"keys":"\u001b[D"}
+{"t":10591,"cursor":null,"rows":{"27":["❯ so",[" ",6],"one two thrfourxy five and six"]}}
+{"t":10621,"keys":"\u001b[D"}
+{"t":10633,"cursor":null,"rows":{"27":["❯ s",["o",6]," one two thrfourxy five and six"]}}
+{"t":10657,"keys":"\u001b[D"}
+{"t":10675,"cursor":null,"rows":{"27":["❯ ",["s",6],"o one two thrfourxy five and six"]}}
+{"t":10691,"keys":"\u001b[D"}
+{"t":10726,"keys":"\u001b[D"}
+{"t":10780,"keys":"\u001b[D"}
+{"t":10815,"keys":"\u001b[D"}
+{"t":10853,"keys":"\u001b[D"}
+{"t":10895,"keys":"\u001b[D"}
+{"t":10952,"keys":"\u001b[D"}
+{"t":10985,"keys":"\u001b[D"}
+{"t":11029,"keys":"\u001b[D"}
+{"t":11076,"keys":"\u001b[D"}
+{"t":11134,"keys":"n"}
+{"t":11149,"cursor":null,"rows":{"27":["❯ n",["s",6],"o one two thrfourxy five and six"]}}
+{"t":11303,"keys":"o"}
+{"t":11319,"cursor":null,"rows":{"27":["❯ no",["s",6],"o one two thrfourxy five and six"]}}
+{"t":11482,"keys":" "}
+{"t":11498,"cursor":null,"rows":{"27":["❯ no ",["s",6],"o one two thrfourxy five and six"]}}
+{"t":11964,"keys":"\u001b[3~"}
+{"t":11969,"cursor":null,"rows":{"27":["❯ no ",["o",6]," one two thrfourxy five and six"]}}
+{"t":12165,"keys":"\u0017"}
+{"t":12178,"cursor":null,"rows":{"27":["❯ ",["o",6]," one two thrfourxy five and six"]}}
+{"name":"suggestion","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[168,168,168],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[255,255,255],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[235,159,127],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀  ",1],["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝   ",1],["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":842,"keys":"g"}
+{"t":847,"cursor":null,"rows":{"27":["❯ g",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":889,"keys":"o"}
+{"t":893,"cursor":null,"rows":{"27":["❯ go",[" ",6]]}}
+{"t":928,"keys":":"}
+{"t":930,"cursor":null,"rows":{"27":["❯ go:",[" ",6]]}}
+{"t":991,"keys":"e"}
+{"t":995,"cursor":null,"rows":{"27":["❯ go:e",[" ",6]]}}
+{"t":1025,"keys":"n"}
+{"t":1030,"cursor":null,"rows":{"27":["❯ go:en",[" ",6]]}}
+{"t":1082,"keys":"g"}
+{"t":1086,"cursor":null,"rows":{"27":["❯ go:eng",[" ",6]]}}
+{"t":1131,"keys":"l"}
+{"t":1134,"cursor":null,"rows":{"27":["❯ go:engl",[" ",6]]}}
+{"t":1165,"keys":"i"}
+{"t":1167,"cursor":null,"rows":{"27":["❯ go:engli",[" ",6]]}}
+{"t":1221,"keys":"s"}
+{"t":1223,"cursor":null,"rows":{"27":["❯ go:englis",[" ",6]]}}
+{"t":1254,"keys":"h"}
+{"t":1256,"cursor":null,"rows":{"27":["❯ go:english",[" ",6]]}}
+{"t":1306,"keys":" "}
+{"t":1310,"cursor":null,"rows":{"27":["❯ go:english ",[" ",6]]}}
+{"t":1340,"keys":"n"}
+{"t":1341,"cursor":null,"rows":{"27":["❯ go:english n",[" ",6]]}}
+{"t":1375,"keys":"o"}
+{"t":1378,"cursor":null,"rows":{"27":["❯ go:english no",[" ",6]]}}
+{"t":1427,"keys":"w"}
+{"t":1428,"cursor":null,"rows":{"27":["❯ go:english now",[" ",6]]}}
+{"t":1700,"keys":"\r"}
+{"t":1795,"cursor":null,"rows":{"6":[["❯ ",7],["go:english now                                                                                    ",8]],"24":[["✽",1]," ",["Symbi",1],["oti",9],["ng… ",1]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt · ← for agents",4]]}}
+{"t":1838,"cursor":null,"rows":{"24":[["✻",1]," ",["Symb",1],["iot",9],["ing… ",1]]}}
+{"t":2053,"cursor":null,"rows":{"24":[["✶",1]," ",["Sym",1],["bio",9],["ting… ",1]]}}
+{"t":2168,"cursor":null,"rows":{"24":[["*",1]," ",["Sym",1],["bio",9],["ting… ",1]]}}
+{"t":2282,"cursor":null,"rows":{"24":[["✢",1]," ",["Sy",1],["mbi",9],["oting… ",1]]}}
+{"t":2380,"cursor":null,"rows":{"24":[["·",1]," ",["S",1],["ymb",9],["ioting… ",1]]}}
+{"t":2608,"cursor":null,"rows":{"24":[["·",1]," ",["Sym",9],["bioting… ",1]]}}
+{"t":2837,"cursor":null,"rows":{"24":[["✢",1]," ",["Sy",9],["mbioting… ",1],["(1s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":2952,"cursor":null,"rows":{"24":[["✢",1]," ",["Sy",9],["mbioting… ",1],["(1s · ↓",4]," ",["3 tokens)",4]]}}
+{"t":3044,"cursor":null,"rows":{"8":[["●",10]," Do you want to continue with the esc to interrupt plan?"],"10":[["✻",4]," ",["Brewed for 1s · done 3:36 PM",4]],"24":[],"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":6701,"keys":"D"}
+{"t":6712,"cursor":null,"rows":{"27":["❯ D",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":6796,"keys":"o"}
+{"t":6798,"cursor":null,"rows":{"27":["❯ Do",[" ",6]]}}
+{"t":6903,"keys":" "}
+{"t":6907,"cursor":null,"rows":{"27":["❯ Do ",[" ",6]]}}
+{"t":7059,"keys":"y"}
+{"t":7061,"cursor":null,"rows":{"27":["❯ Do y",[" ",6]]}}
+{"t":7254,"keys":"o"}
+{"t":7256,"cursor":null,"rows":{"27":["❯ Do yo",[" ",6]]}}
+{"t":7404,"keys":"u"}
+{"t":7406,"cursor":null,"rows":{"27":["❯ Do you",[" ",6]]}}
+{"t":7532,"keys":" "}
+{"t":7536,"cursor":null,"rows":{"27":["❯ Do you ",[" ",6]]}}
+{"t":7729,"keys":"l"}
+{"t":7732,"cursor":null,"rows":{"27":["❯ Do you l",[" ",6]]}}
+{"t":7815,"keys":"i"}
+{"t":7820,"cursor":null,"rows":{"27":["❯ Do you li",[" ",6]]}}
+{"t":7999,"keys":"k"}
+{"t":8003,"cursor":null,"rows":{"27":["❯ Do you lik",[" ",6]]}}
+{"t":8114,"keys":"e"}
+{"t":8116,"cursor":null,"rows":{"27":["❯ Do you like",[" ",6]]}}
+{"t":8212,"keys":" "}
+{"t":8216,"cursor":null,"rows":{"27":["❯ Do you like ",[" ",6]]}}
+{"t":8306,"keys":"i"}
+{"t":8309,"cursor":null,"rows":{"27":["❯ Do you like i",[" ",6]]}}
+{"t":8424,"keys":"t"}
+{"t":8428,"cursor":null,"rows":{"27":["❯ Do you like it",[" ",6]]}}
+{"t":9103,"keys":"\u0015"}
+{"t":9108,"cursor":null,"rows":{"25":["                                                                      ",["ctrl+y to paste deleted text",4]],"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts",4]]}}
+{"t":10405,"keys":"D"}
+{"t":10411,"cursor":null,"rows":{"27":["❯ D",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":10624,"keys":"x"}
+{"t":10626,"cursor":null,"rows":{"27":["❯ Dx",[" ",6]]}}
+{"t":10883,"keys":"\u0015"}
+{"t":10889,"cursor":null,"rows":{"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts",4]]}}
+{"t":11684,"keys":"g"}
+{"t":11688,"cursor":null,"rows":{"27":["❯ g",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":11747,"keys":"o"}
+{"t":11748,"cursor":null,"rows":{"27":["❯ go",[" ",6]]}}
+{"t":11796,"keys":":"}
+{"t":11798,"cursor":null,"rows":{"27":["❯ go:",[" ",6]]}}
+{"t":11854,"keys":"e"}
+{"t":11857,"cursor":null,"rows":{"27":["❯ go:e",[" ",6]]}}
+{"t":11888,"keys":"n"}
+{"t":11890,"cursor":null,"rows":{"27":["❯ go:en",[" ",6]]}}
+{"t":11922,"keys":"g"}
+{"t":11926,"cursor":null,"rows":{"27":["❯ go:eng",[" ",6]]}}
+{"t":11962,"keys":"l"}
+{"t":11966,"cursor":null,"rows":{"27":["❯ go:engl",[" ",6]]}}
+{"t":12027,"keys":"i"}
+{"t":12030,"cursor":null,"rows":{"27":["❯ go:engli",[" ",6]]}}
+{"t":12079,"keys":"s"}
+{"t":12082,"cursor":null,"rows":{"27":["❯ go:englis",[" ",6]]}}
+{"t":12125,"keys":"h"}
+{"t":12127,"cursor":null,"rows":{"27":["❯ go:english",[" ",6]]}}
+{"t":12185,"keys":" "}
+{"t":12186,"cursor":null,"rows":{"27":["❯ go:english ",[" ",6]]}}
+{"t":12238,"keys":"n"}
+{"t":12240,"cursor":null,"rows":{"27":["❯ go:english n",[" ",6]]}}
+{"t":12284,"keys":"o"}
+{"t":12287,"cursor":null,"rows":{"27":["❯ go:english no",[" ",6]]}}
+{"t":12354,"keys":"w"}
+{"t":12355,"cursor":null,"rows":{"27":["❯ go:english now",[" ",6]]}}
+{"t":12621,"keys":"\r"}
+{"t":12645,"cursor":null,"rows":{"12":[["❯ ",7],["go:english now                                                                                    ",8]],"23":[["·",1]," ",["Lollygagging… ",1]],"24":[["  ⎿  Tip: Start small, ask Claude for a plan, and check its edits",4]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt",4]]}}
+{"t":12806,"cursor":null,"rows":{"23":[["✢",1]," ",["Lollygagging… ",1]]}}
+{"t":13033,"cursor":null,"rows":{"23":[["*",1]," ",["Lollygagging… ",1]]}}
+{"t":13130,"cursor":null,"rows":{"23":[["✶",1]," ",["Lollygagging… ",1]]}}
+{"t":13250,"cursor":null,"rows":{"23":[["✻",1]," ",["Lollygagging… ",1]]}}
+{"t":13478,"cursor":null,"rows":{"23":[["✽",1]," ",["Lollygagging… ",1]]}}
+{"t":13690,"cursor":null,"rows":{"23":[["✽",1]," ",["Lollygagging… ",1],["(1s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":13806,"cursor":null,"rows":{"23":[["✻",1]," ",["Lollygagging",1],["…",9],[" ",1],["(1s · ↓",4]," ",["3 tokens)",4]]}}
+{"t":13884,"cursor":null,"rows":{"14":[["●",10]," Do you want to continue with the esc to interrupt plan?"],"16":[["✻",4]," ",["Sautéed for 1s · done 3:36 PM",4]],"23":[],"24":[],"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts",4]]}}
+{"t":14109,"cursor":null,"rows":{"25":[]}}
+{"t":17622,"keys":"D"}
+{"t":17631,"cursor":null,"rows":{"27":["❯ D",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":17732,"keys":"o"}
+{"t":17735,"cursor":null,"rows":{"27":["❯ Do",[" ",6]]}}
+{"t":17881,"keys":" "}
+{"t":17886,"cursor":null,"rows":{"27":["❯ Do ",[" ",6]]}}
+{"t":18025,"keys":"y"}
+{"t":18027,"cursor":null,"rows":{"27":["❯ Do y",[" ",6]]}}
+{"t":18210,"keys":"o"}
+{"t":18213,"cursor":null,"rows":{"27":["❯ Do yo",[" ",6]]}}
+{"t":18379,"keys":"u"}
+{"t":18382,"cursor":null,"rows":{"27":["❯ Do you",[" ",6]]}}
+{"t":18494,"keys":" "}
+{"t":18498,"cursor":null,"rows":{"27":["❯ Do you ",[" ",6]]}}
+{"t":18692,"keys":"l"}
+{"t":18695,"cursor":null,"rows":{"27":["❯ Do you l",[" ",6]]}}
+{"t":18787,"keys":"i"}
+{"t":18790,"cursor":null,"rows":{"27":["❯ Do you li",[" ",6]]}}
+{"t":18917,"keys":"k"}
+{"t":18921,"cursor":null,"rows":{"27":["❯ Do you lik",[" ",6]]}}
+{"t":19089,"keys":"e"}
+{"t":19092,"cursor":null,"rows":{"27":["❯ Do you like",[" ",6]]}}
+{"t":19188,"keys":" "}
+{"t":19190,"cursor":null,"rows":{"27":["❯ Do you like ",[" ",6]]}}
+{"t":19327,"keys":"i"}
+{"t":19329,"cursor":null,"rows":{"27":["❯ Do you like i",[" ",6]]}}
+{"t":19412,"keys":"t"}
+{"t":19414,"cursor":null,"rows":{"27":["❯ Do you like it",[" ",6]]}}
+{"t":20074,"keys":"\u0015"}
+{"t":20082,"cursor":null,"rows":{"25":["                                                                      ",["ctrl+y to paste deleted text",4]],"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts",4]]}}
+{"t":21377,"keys":"D"}
+{"t":21380,"cursor":null,"rows":{"27":["❯ D",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":21654,"keys":"x"}
+{"t":21658,"cursor":null,"rows":{"27":["❯ Dx",[" ",6]]}}
+{"t":21912,"keys":"\u0015"}
+{"t":21915,"cursor":null,"rows":{"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts",4]]}}
+{"name":"burst","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[168,168,168],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[255,255,255],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀",1],"  ",["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝ ",1],"  ",["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":843,"keys":"q"}
+{"t":849,"cursor":null,"rows":{"27":["❯ q",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":880,"keys":"u"}
+{"t":882,"cursor":null,"rows":{"27":["❯ qu",[" ",6]]}}
+{"t":903,"keys":"ick f"}
+{"t":906,"cursor":null,"rows":{"27":["❯ quick f",[" ",6]]}}
+{"t":933,"keys":"inger"}
+{"t":935,"cursor":null,"rows":{"27":["❯ quick finger",[" ",6]]}}
+{"t":938,"keys":"s"}
+{"t":944,"cursor":null,"rows":{"27":["❯ quick fingers",[" ",6]]}}
+{"t":994,"keys":" se"}
+{"t":997,"cursor":null,"rows":{"27":["❯ quick fingers se",[" ",6]]}}
+{"t":1010,"keys":"n"}
+{"t":1014,"cursor":null,"rows":{"27":["❯ quick fingers sen",[" ",6]]}}
+{"t":1023,"keys":"d s"}
+{"t":1026,"cursor":null,"rows":{"27":["❯ quick fingers send s",[" ",6]]}}
+{"t":1057,"keys":"evera"}
+{"t":1059,"cursor":null,"rows":{"27":["❯ quick fingers send severa",[" ",6]]}}
+{"t":1086,"keys":"l"}
+{"t":1089,"cursor":null,"rows":{"27":["❯ quick fingers send several",[" ",6]]}}
+{"t":1102,"keys":" "}
+{"t":1106,"cursor":null,"rows":{"27":["❯ quick fingers send several ",[" ",6]]}}
+{"t":1154,"keys":"lette"}
+{"t":1157,"cursor":null,"rows":{"27":["❯ quick fingers send several lette",[" ",6]]}}
+{"t":1179,"keys":"r"}
+{"t":1183,"cursor":null,"rows":{"27":["❯ quick fingers send several letter",[" ",6]]}}
+{"t":1220,"keys":"s"}
+{"t":1222,"cursor":null,"rows":{"27":["❯ quick fingers send several letters",[" ",6]]}}
+{"t":1231,"keys":" in o"}
+{"t":1235,"keys":"n"}
+{"t":1240,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in on",[" ",6]]}}
+{"t":1285,"keys":"e "}
+{"t":1287,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one ",[" ",6]]}}
+{"t":1315,"keys":"pie"}
+{"t":1317,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one pie",[" ",6]]}}
+{"t":1359,"keys":"ce "}
+{"t":1361,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece ",[" ",6]]}}
+{"t":1384,"keys":"when "}
+{"t":1385,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when ",[" ",6]]}}
+{"t":1412,"keys":"t"}
+{"t":1416,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when t",[" ",6]]}}
+{"t":1466,"keys":"h"}
+{"t":1470,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when th",[" ",6]]}}
+{"t":1472,"keys":"e w"}
+{"t":1477,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the w",[" ",6]]}}
+{"t":1486,"keys":"ay "}
+{"t":1490,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way ",[" ",6]]}}
+{"t":1534,"keys":"is"}
+{"t":1536,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is",[" ",6]]}}
+{"t":1560,"keys":" sl"}
+{"t":1562,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is sl",[" ",6]]}}
+{"t":1595,"keys":"ow an"}
+{"t":1598,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow an",[" ",6]]}}
+{"t":1631,"keys":"d thi"}
+{"t":1636,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and thi",[" ",6]]}}
+{"t":1647,"keys":"s "}
+{"t":1650,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this ",[" ",6]]}}
+{"t":1689,"keys":"i"}
+{"t":1692,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this i",[" ",6]]}}
+{"t":1740,"keys":"s wha"}
+{"t":1744,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is wha",[" ",6]]}}
+{"t":1782,"keys":"t"}
+{"t":1785,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what",[" ",6]]}}
+{"t":1824,"keys":" t"}
+{"t":1828,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what t",[" ",6]]}}
+{"t":1883,"keys":"hen c"}
+{"t":1887,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what then c",[" ",6]]}}
+{"t":1918,"keys":"o"}
+{"t":1921,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what then co",[" ",6]]}}
+{"t":1958,"keys":"mes "}
+{"t":1960,"cursor":null,"rows":{"25":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"26":["❯ quick fingers send several letters in one piece when the way is slow and this is what then comes"],"27":["  ",[" ",6]]}}
+{"t":2375,"keys":""}
+{"t":2379,"cursor":null,"rows":{"25":[],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what then com",[" ",6]]}}
+{"t":2425,"keys":""}
+{"t":2432,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what then",[" ",6]]}}
+{"t":2465,"keys":"ab"}
+{"t":2468,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what thenab",[" ",6]]}}
+{"t":2534,"keys":""}
+{"t":2538,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what thena",[" ",6]]}}
+{"t":2569,"keys":"xyz"}
+{"t":2574,"cursor":null,"rows":{"27":["❯ quick fingers send several letters in one piece when the way is slow and this is what thexyz",[" ",6]]}}
+{"t":3032,"keys":"\u0015"}
+{"t":3044,"cursor":null,"rows":{"25":["                                                                      ",["ctrl+y to paste deleted text",4]],"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":3635,"keys":"all in one piece\r"}
+{"t":3660,"cursor":null,"rows":{"6":[["❯ ",7],["all in one piece                                                                                  ",8]],"24":[["✽",1]," ",["Befuddling… ",1]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt · ← for agents",4]]}}
+{"t":3816,"cursor":null,"rows":{"24":[["✻",1]," ",["Befuddling… ",1]]}}
+{"t":3930,"cursor":null,"rows":{"24":[["✶",1]," ",["Befuddling… ",1]]}}
+{"t":4156,"cursor":null,"rows":{"24":[["*",1]," ",["Befuddling… ",1]]}}
+{"t":4260,"cursor":null,"rows":{"24":[["✢",1]," ",["Befuddling… ",1]]}}
+{"t":4370,"cursor":null,"rows":{"24":[["·",1]," ",["Befuddling… ",1],["(0s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":4722,"cursor":null,"rows":{"24":[["·",1]," ",["Befuddling… ",1],["(1s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":4825,"cursor":null,"rows":{"24":[["✢",1]," ",["Befuddling… ",1],["(1s · ↓",4]," ",["2 tokens)",4]]}}
+{"t":4938,"cursor":null,"rows":{"24":[["*",1]," ",["Befuddling… ",1],["(1s · ↓",4]," ",["10 tokens)",4]]}}
+{"t":4988,"cursor":null,"rows":{"8":[["●",9]," word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14"],"9":["  word15 word16 word17 word18 word19 Done."],"11":[["✻",4]," ",["Cogitated for 1s · done 3:36 PM",4]],"24":[],"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":5136,"keys":"next"}
+{"t":5142,"cursor":null,"rows":{"27":["❯ next",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"name":"vim","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀  ",1],["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝   ",1],["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["-- INSERT -- ⏸ manual mode on · ← for agents",4]]}}
+{"t":838,"keys":"h"}
+{"t":852,"cursor":null,"rows":{"27":["❯ h",[" ",6]],"29":["  ",["-- INSERT -- ⏸ manual mode on",4]]}}
+{"t":924,"keys":"e"}
+{"t":929,"cursor":null,"rows":{"27":["❯ he",[" ",6]]}}
+{"t":981,"keys":"l"}
+{"t":986,"cursor":null,"rows":{"27":["❯ hel",[" ",6]]}}
+{"t":1124,"keys":"l"}
+{"t":1136,"cursor":null,"rows":{"27":["❯ hell",[" ",6]]}}
+{"t":1167,"keys":"o"}
+{"t":1170,"cursor":null,"rows":{"27":["❯ hello",[" ",6]]}}
+{"t":1289,"keys":" "}
+{"t":1292,"cursor":null,"rows":{"27":["❯ hello ",[" ",6]]}}
+{"t":1381,"keys":"w"}
+{"t":1386,"cursor":null,"rows":{"27":["❯ hello w",[" ",6]]}}
+{"t":1422,"keys":"o"}
+{"t":1424,"cursor":null,"rows":{"27":["❯ hello wo",[" ",6]]}}
+{"t":1539,"keys":"r"}
+{"t":1544,"cursor":null,"rows":{"27":["❯ hello wor",[" ",6]]}}
+{"t":1576,"keys":"l"}
+{"t":1578,"cursor":null,"rows":{"27":["❯ hello worl",[" ",6]]}}
+{"t":1680,"keys":"d"}
+{"t":1685,"cursor":null,"rows":{"27":["❯ hello world",[" ",6]]}}
+{"t":2123,"keys":"\u001b"}
+{"t":2183,"cursor":null,"rows":{"27":["❯ hello worl",["d",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":2724,"keys":"h"}
+{"t":2729,"cursor":null,"rows":{"27":["❯ hello wor",["l",6],"d"]}}
+{"t":2888,"keys":"h"}
+{"t":2893,"cursor":null,"rows":{"27":["❯ hello wo",["r",6],"ld"]}}
+{"t":3102,"keys":"x"}
+{"t":3106,"cursor":null,"rows":{"27":["❯ hello wo",["l",6],"d"]}}
+{"t":3377,"keys":"0"}
+{"t":3379,"cursor":null,"rows":{"27":["❯ ",["h",6],"ello wold"]}}
+{"t":3546,"keys":"i"}
+{"t":3553,"cursor":null,"rows":{"29":["  ",["-- INSERT -- ⏸ manual mode on",4]]}}
+{"t":3730,"keys":"x"}
+{"t":3733,"cursor":null,"rows":{"27":["❯ x",["h",6],"ello wold"]}}
+{"t":4275,"keys":"\u001b"}
+{"t":4336,"cursor":null,"rows":{"27":["❯ ",["x",6],"hello wold"],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":4876,"keys":"d"}
+{"t":5072,"keys":"d"}
+{"t":5078,"cursor":null,"rows":{"27":["❯ ",[" ",6]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":5730,"keys":"j"}
+{"t":5920,"keys":"k"}
+{"t":6168,"keys":"h"}
+{"t":6324,"keys":"l"}
+{"t":6560,"keys":"w"}
+{"t":6739,"keys":"b"}
+{"t":7205,"keys":"i"}
+{"t":7213,"cursor":null,"rows":{"29":["  ",["-- INSERT -- ⏸ manual mode on · ← for agents",4]]}}
+{"t":7318,"keys":"h"}
+{"t":7326,"cursor":null,"rows":{"27":["❯ h",[" ",6]],"29":["  ",["-- INSERT -- ⏸ manual mode on",4]]}}
+{"t":7449,"keys":"i"}
+{"t":7453,"cursor":null,"rows":{"27":["❯ hi",[" ",6]]}}
+{"t":7631,"keys":" "}
+{"t":7637,"cursor":null,"rows":{"27":["❯ hi ",[" ",6]]}}
+{"t":7750,"keys":"t"}
+{"t":7755,"cursor":null,"rows":{"27":["❯ hi t",[" ",6]]}}
+{"t":7909,"keys":"h"}
+{"t":7914,"cursor":null,"rows":{"27":["❯ hi th",[" ",6]]}}
+{"t":8074,"keys":"e"}
+{"t":8078,"cursor":null,"rows":{"27":["❯ hi the",[" ",6]]}}
+{"t":8212,"keys":"r"}
+{"t":8216,"cursor":null,"rows":{"27":["❯ hi ther",[" ",6]]}}
+{"t":8366,"keys":"e"}
+{"t":8370,"cursor":null,"rows":{"27":["❯ hi there",[" ",6]]}}
+{"name":"fullscreen","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[168,168,168],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[255,255,255],"background":[50,50,50],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[235,159,127],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[220,129,97],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[177,185,249],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":1},"text":"","foreground":[177,185,249],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[80,80,80],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":1},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀  ",1],["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝   ",1],["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ ",[" ",6]],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":841,"keys":"g"}
+{"t":845,"cursor":null,"rows":{"27":["❯ g",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":891,"keys":"o"}
+{"t":893,"cursor":null,"rows":{"27":["❯ go",[" ",6]]}}
+{"t":930,"keys":":"}
+{"t":932,"cursor":null,"rows":{"27":["❯ go:",[" ",6]]}}
+{"t":1000,"keys":"b"}
+{"t":1004,"cursor":null,"rows":{"27":["❯ go:b",[" ",6]]}}
+{"t":1034,"keys":"a"}
+{"t":1036,"cursor":null,"rows":{"27":["❯ go:ba",[" ",6]]}}
+{"t":1097,"keys":"s"}
+{"t":1100,"cursor":null,"rows":{"27":["❯ go:bas",[" ",6]]}}
+{"t":1150,"keys":"h"}
+{"t":1153,"cursor":null,"rows":{"27":["❯ go:bash",[" ",6]]}}
+{"t":1184,"keys":" "}
+{"t":1187,"cursor":null,"rows":{"27":["❯ go:bash ",[" ",6]]}}
+{"t":1245,"keys":"n"}
+{"t":1246,"cursor":null,"rows":{"27":["❯ go:bash n",[" ",6]]}}
+{"t":1278,"keys":"o"}
+{"t":1282,"cursor":null,"rows":{"27":["❯ go:bash no",[" ",6]]}}
+{"t":1335,"keys":"w"}
+{"t":1338,"cursor":null,"rows":{"27":["❯ go:bash now",[" ",6]]}}
+{"t":1571,"keys":"\r"}
+{"t":1608,"cursor":null,"rows":{"6":[["❯ ",7],["go:bash now                                                                                       ",8]],"24":[["✽",1]," ",["Bo",1],["opi",9],["ng… ",1]],"27":[["❯ ",4],[" ",6]],"29":["  ",["⏸ manual mode on · esc to interrupt · ← for agents",4]]}}
+{"t":1771,"keys":"I"}
+{"t":1780,"cursor":null,"rows":{"27":[["❯ ",4],"I",[" ",6]],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":1807,"cursor":null,"rows":{"24":[["✻",1]," ",["B",1],["oop",9],["ing… ",1]]}}
+{"t":1841,"keys":" "}
+{"t":1844,"cursor":null,"rows":{"27":[["❯ ",4],"I ",[" ",6]]}}
+{"t":1944,"keys":"t"}
+{"t":1947,"cursor":null,"rows":{"27":[["❯ ",4],"I t",[" ",6]]}}
+{"t":2032,"cursor":null,"rows":{"24":[["✶",1]," ",["Boo",9],["ping… ",1]]}}
+{"t":2087,"keys":"y"}
+{"t":2090,"cursor":null,"rows":{"27":[["❯ ",4],"I ty",[" ",6]]}}
+{"t":2147,"cursor":null,"rows":{"24":[["*",1]," ",["Boo",9],["ping… ",1]]}}
+{"t":2160,"keys":"p"}
+{"t":2164,"cursor":null,"rows":{"27":[["❯ ",4],"I typ",[" ",6]]}}
+{"t":2243,"keys":"e"}
+{"t":2247,"cursor":null,"rows":{"27":[["❯ ",4],"I type",[" ",6]]}}
+{"t":2264,"cursor":null,"rows":{"24":[["✢",1]," ",["Bo",9],["oping… ",1]]}}
+{"t":2360,"cursor":null,"rows":{"24":[["·",1]," ",["B",9],["ooping… ",1]]}}
+{"t":2366,"keys":" "}
+{"t":2376,"cursor":null,"rows":{"27":[["❯ ",4],"I type ",[" ",6]]}}
+{"t":2509,"cursor":null,"rows":{"24":[["·",1]," ",["Booping…",10],[" ",1]]}}
+{"t":2522,"keys":"o"}
+{"t":2562,"cursor":null,"rows":{"9":[["────────────────────────────────────────────────────────────────────────────────────────────────────",11]],"10":[" ",["Bash command",12]],"11":[" ",["Wait a bit",4]],"13":[["╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",13]],"14":[" ping -n 5 127.0.0.1 > out.txt"],"15":[["╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",13]],"17":[" Do you want to proceed?"],"18":["   ",["1. Yes",4]],"19":["   ",["2. Yes, and always allow access to ",4],["D:\\work\\of\\a\\made-up\\person\\here\\made-up-folder-01234\\project",14]],"20":["      ",["from this project",4]],"21":["   ",["3. Yes, and switch to auto mode · auto mode handles these prompts for you",4]],"22":["   ",["4. No",4]],"24":["  ",["Send or clear your message to answer · ctrl+s to stash",4]],"27":[["❯ ",4],"I type o",[" ",6]]}}
+{"t":2612,"cursor":null,"rows":{"0":[["▝▜",1],["█████",2],["█▀",1],"  ",["Opus 5.6 · API Usage Billing",4]],"1":[[" ▝▝   ▝▝ ",1],"  ",["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"2":[],"3":[],"4":[["❯ ",7],["go:bash now                                                                                       ",8]],"6":[["● ",4],"Waiting a bit"],"7":[["  ⎿  $ ping -n 5 127.0.0.1 > out.txt",4]]}}
+{"t":2641,"keys":"n"}
+{"t":2643,"cursor":null,"rows":{"27":[["❯ ",4],"I type on",[" ",6]]}}
+{"t":2741,"keys":" "}
+{"t":2744,"cursor":null,"rows":{"27":[["❯ ",4],"I type on ",[" ",6]]}}
+{"t":2814,"cursor":null,"rows":{"6":[["  ",4],"Waiting a bit"]}}
+{"t":2899,"keys":"w"}
+{"t":2904,"cursor":null,"rows":{"27":[["❯ ",4],"I type on w",[" ",6]]}}
+{"t":2964,"keys":"h"}
+{"t":2968,"cursor":null,"rows":{"27":[["❯ ",4],"I type on wh",[" ",6]]}}
+{"t":3119,"keys":"i"}
+{"t":3124,"cursor":null,"rows":{"27":[["❯ ",4],"I type on whi",[" ",6]]}}
+{"t":3208,"keys":"l"}
+{"t":3213,"cursor":null,"rows":{"27":[["❯ ",4],"I type on whil",[" ",6]]}}
+{"t":3283,"keys":"e"}
+{"t":3289,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while",[" ",6]]}}
+{"t":3356,"keys":" "}
+{"t":3360,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while ",[" ",6]]}}
+{"t":3419,"cursor":null,"rows":{"6":[["● ",4],"Waiting a bit"]}}
+{"t":3447,"keys":"i"}
+{"t":3451,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while i",[" ",6]]}}
+{"t":3590,"keys":"t"}
+{"t":3596,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it",[" ",6]]}}
+{"t":3669,"keys":" "}
+{"t":3671,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it ",[" ",6]]}}
+{"t":3787,"keys":"a"}
+{"t":3790,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it a",[" ",6]]}}
+{"t":3912,"keys":"s"}
+{"t":3915,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it as",[" ",6]]}}
+{"t":4010,"keys":"k"}
+{"t":4013,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it ask",[" ",6]]}}
+{"t":4029,"cursor":null,"rows":{"6":[["  ",4],"Waiting a bit"]}}
+{"t":4125,"keys":"s"}
+{"t":4128,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks",[" ",6]]}}
+{"t":4192,"keys":" "}
+{"t":4196,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks ",[" ",6]]}}
+{"t":4259,"keys":"m"}
+{"t":4261,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks m",[" ",6]]}}
+{"t":4340,"keys":"e"}
+{"t":4342,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me",[" ",6]]}}
+{"t":4468,"keys":" "}
+{"t":4470,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me ",[" ",6]]}}
+{"t":4572,"keys":"s"}
+{"t":4576,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me s",[" ",6]]}}
+{"t":4642,"cursor":null,"rows":{"6":[["● ",4],"Waiting a bit"]}}
+{"t":4664,"keys":"o"}
+{"t":4668,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me so",[" ",6]]}}
+{"t":4783,"keys":"m"}
+{"t":4786,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me som",[" ",6]]}}
+{"t":4889,"keys":"e"}
+{"t":4893,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me some",[" ",6]]}}
+{"t":4979,"keys":"t"}
+{"t":4981,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me somet",[" ",6]]}}
+{"t":5119,"keys":"h"}
+{"t":5123,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me someth",[" ",6]]}}
+{"t":5245,"cursor":null,"rows":{"6":[["  ",4],"Waiting a bit"]}}
+{"t":5250,"keys":"i"}
+{"t":5255,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me somethi",[" ",6]]}}
+{"t":5334,"keys":"n"}
+{"t":5336,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me somethin",[" ",6]]}}
+{"t":5452,"keys":"g"}
+{"t":5454,"cursor":null,"rows":{"27":[["❯ ",4],"I type on while it asks me something",[" ",6]]}}
+{"t":5849,"cursor":null,"rows":{"6":[["● ",4],"Waiting a bit"]}}
+{"t":6468,"cursor":null,"rows":{"6":[["  ",4],"Waiting a bit"]}}
+{"t":6566,"keys":"\u001b"}
+{"t":6644,"cursor":null,"rows":{"0":[],"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀",1],"  ",["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝ ",1],"  ",["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"4":[],"6":[["❯ ",7],["go:bash now                                                                                       ",8]],"7":[],"8":["  ",["Did not run ",4],["1",14],[" call",4]],"9":[["  ⎿  $ ping -n 5 127.0.0.1 > out.txt                                                                ",4]],"10":[["  ⎿  Interrupted · What should Claude do instead?",4]],"11":[],"13":[],"14":[],"15":[],"17":[],"18":[],"19":[],"20":[],"21":[],"22":[],"24":[],"27":["❯ I type on while it asks me something",[" ",6]]}}
+{"t":8066,"keys":"b"}
+{"t":8070,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingb",[" ",6]]}}
+{"t":8246,"keys":"a"}
+{"t":8250,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingba",[" ",6]]}}
+{"t":8400,"keys":"c"}
+{"t":8403,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingbac",[" ",6]]}}
+{"t":8480,"keys":"k"}
+{"t":8483,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingback",[" ",6]]}}
+{"t":8678,"keys":" "}
+{"t":8679,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingback ",[" ",6]]}}
+{"t":8728,"keys":"a"}
+{"t":8730,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingback a",[" ",6]]}}
+{"t":8830,"keys":"g"}
+{"t":8832,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingback ag",[" ",6]]}}
+{"t":8990,"keys":"a"}
+{"t":8993,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingback aga",[" ",6]]}}
+{"t":9046,"keys":"i"}
+{"t":9050,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingback agai",[" ",6]]}}
+{"t":9159,"keys":"n"}
+{"t":9161,"cursor":null,"rows":{"27":["❯ I type on while it asks me somethingback again",[" ",6]]}}
+{"name":"cursor","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[215,119,87],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[168,168,168],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[136,136,136],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":[2,27],"rows":{"1":[[" ▐",1],["▛███▛█",2],"   ",["Claude Code",3]," ",["v2.1.357",4]],"2":[["▝▜",1],["█████",2],["█▀",1],"  ",["Opus 5.6 · API Usage Billing",4]],"3":[[" ▝▝   ▝▝ ",1],"  ",["~\\made-up\\place\\here\\made-up-folder-01234\\project",4]],"26":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"27":["❯ "],"28":[["────────────────────────────────────────────────────────────────────────────────────────────────────",5]],"29":["  ",["⏸ manual mode on · ? for shortcuts · ← for agents",4]]}}
+{"t":835,"keys":"o"}
+{"t":840,"cursor":[3,27],"rows":{"27":["❯ o"],"29":["  ",["⏸ manual mode on",4]]}}
+{"t":921,"keys":"n"}
+{"t":922,"cursor":[4,27],"rows":{"27":["❯ on"]}}
+{"t":977,"keys":"e"}
+{"t":979,"cursor":[5,27],"rows":{"27":["❯ one"]}}
+{"t":1118,"keys":" "}
+{"t":1125,"cursor":[6,27],"rows":{}}
+{"t":1161,"keys":"t"}
+{"t":1165,"cursor":[7,27],"rows":{"27":["❯ one t"]}}
+{"t":1283,"keys":"w"}
+{"t":1288,"cursor":[8,27],"rows":{"27":["❯ one tw"]}}
+{"t":1376,"keys":"o"}
+{"t":1380,"cursor":[9,27],"rows":{"27":["❯ one two"]}}
+{"t":1416,"keys":" "}
+{"t":1419,"cursor":[10,27],"rows":{}}
+{"t":1534,"keys":"f"}
+{"t":1537,"cursor":[11,27],"rows":{"27":["❯ one two f"]}}
+{"t":1570,"keys":"o"}
+{"t":1574,"cursor":[12,27],"rows":{"27":["❯ one two fo"]}}
+{"t":1675,"keys":"u"}
+{"t":1677,"cursor":[13,27],"rows":{"27":["❯ one two fou"]}}
+{"t":1717,"keys":"r"}
+{"t":1721,"cursor":[14,27],"rows":{"27":["❯ one two four"]}}
+{"t":1763,"keys":" "}
+{"t":1765,"cursor":[15,27],"rows":{}}
+{"t":1866,"keys":"f"}
+{"t":1868,"cursor":[16,27],"rows":{"27":["❯ one two four f"]}}
+{"t":2038,"keys":"i"}
+{"t":2040,"cursor":[17,27],"rows":{"27":["❯ one two four fi"]}}
+{"t":2089,"keys":"v"}
+{"t":2092,"cursor":[18,27],"rows":{"27":["❯ one two four fiv"]}}
+{"t":2157,"keys":"e"}
+{"t":2162,"cursor":[19,27],"rows":{"27":["❯ one two four five"]}}
+{"t":2595,"keys":"\u001b[D"}
+{"t":2597,"cursor":[18,27],"rows":{}}
+{"t":2711,"keys":"\u001b[D"}
+{"t":2713,"cursor":[17,27],"rows":{}}
+{"t":2798,"keys":"\u001b[D"}
+{"t":2799,"cursor":[16,27],"rows":{}}
+{"t":2870,"keys":"\u001b[D"}
+{"t":2871,"cursor":[15,27],"rows":{}}
+{"t":2989,"keys":"\u001b[D"}
+{"t":2993,"cursor":[14,27],"rows":{}}
+{"t":3033,"keys":"\u001b[D"}
+{"t":3034,"cursor":[13,27],"rows":{}}
+{"t":3142,"keys":"\u001b[D"}
+{"t":3145,"cursor":[12,27],"rows":{}}
+{"t":3206,"keys":"\u001b[D"}
+{"t":3207,"cursor":[11,27],"rows":{}}
+{"t":3260,"keys":"\u001b[D"}
+{"t":3262,"cursor":[10,27],"rows":{}}
+{"t":3610,"keys":"t"}
+{"t":3617,"cursor":[11,27],"rows":{"27":["❯ one two tfour five"]}}
+{"t":3693,"keys":"h"}
+{"t":3698,"cursor":[12,27],"rows":{"27":["❯ one two thfour five"]}}
+{"t":3863,"keys":"r"}
+{"t":3864,"cursor":[13,27],"rows":{"27":["❯ one two thrfour five"]}}
+{"t":3924,"keys":"e"}
+{"t":3928,"cursor":[14,27],"rows":{"27":["❯ one two threfour five"]}}
+{"t":4054,"keys":"e"}
+{"t":4057,"cursor":[15,27],"rows":{"27":["❯ one two threefour five"]}}
+{"t":4193,"keys":" "}
+{"t":4196,"cursor":[16,27],"rows":{"27":["❯ one two three four five"]}}
+{"t":4588,"keys":""}
+{"t":4590,"cursor":[15,27],"rows":{"27":["❯ one two threefour five"]}}
+{"t":4702,"keys":""}
+{"t":4704,"cursor":[14,27],"rows":{"27":["❯ one two threfour five"]}}
+{"t":4769,"keys":""}
+{"t":4772,"cursor":[13,27],"rows":{"27":["❯ one two thrfour five"]}}
+{"t":5136,"keys":"\u001b[C"}
+{"t":5140,"cursor":[14,27],"rows":{}}
+{"t":5217,"keys":"\u001b[C"}
+{"t":5219,"cursor":[15,27],"rows":{}}
+{"t":5346,"keys":"\u001b[C"}
+{"t":5347,"cursor":[16,27],"rows":{}}
+{"t":5449,"keys":"\u001b[C"}
+{"t":5450,"cursor":[17,27],"rows":{}}
+{"t":5541,"keys":"x"}
+{"t":5544,"cursor":[18,27],"rows":{"27":["❯ one two thrfourx five"]}}
+{"t":5671,"keys":"y"}
+{"t":5676,"cursor":[19,27],"rows":{"27":["❯ one two thrfourxy five"]}}
+{"t":6079,"keys":"\u001b[H"}
+{"t":6082,"cursor":[2,27],"rows":{}}
+{"t":6380,"keys":"s"}
+{"t":6384,"cursor":[3,27],"rows":{"27":["❯ sone two thrfourxy five"]}}
+{"t":6461,"keys":"o"}
+{"t":6464,"cursor":[4,27],"rows":{"27":["❯ soone two thrfourxy five"]}}
+{"t":6627,"keys":" "}
+{"t":6629,"cursor":[5,27],"rows":{"27":["❯ so one two thrfourxy five"]}}
+{"t":7077,"keys":"\u001b[F"}
+{"t":7080,"cursor":[27,27],"rows":{}}
+{"t":7377,"keys":" "}
+{"t":7381,"cursor":[28,27],"rows":{}}
+{"t":7449,"keys":"s"}
+{"t":7454,"cursor":[29,27],"rows":{"27":["❯ so one two thrfourxy five s"]}}
+{"t":7577,"keys":"i"}
+{"t":7582,"cursor":[30,27],"rows":{"27":["❯ so one two thrfourxy five si"]}}
+{"t":7697,"keys":"x"}
+{"t":7700,"cursor":[31,27],"rows":{"27":["❯ so one two thrfourxy five six"]}}
+{"t":8177,"keys":"\u001b[1;5D"}
+{"t":8181,"cursor":[28,27],"rows":{}}
+{"t":8478,"keys":"a"}
+{"t":8481,"cursor":[29,27],"rows":{"27":["❯ so one two thrfourxy five asix"]}}
+{"t":8632,"keys":"n"}
+{"t":8638,"cursor":[30,27],"rows":{"27":["❯ so one two thrfourxy five ansix"]}}
+{"t":8713,"keys":"d"}
+{"t":8723,"cursor":[31,27],"rows":{"27":["❯ so one two thrfourxy five andsix"]}}
+{"t":8911,"keys":" "}
+{"t":8915,"cursor":[32,27],"rows":{"27":["❯ so one two thrfourxy five and six"]}}
+{"t":9262,"keys":"\u001b[D"}
+{"t":9265,"cursor":[31,27],"rows":{}}
+{"t":9305,"keys":"\u001b[D"}
+{"t":9309,"cursor":[30,27],"rows":{}}
+{"t":9358,"keys":"\u001b[D"}
+{"t":9360,"cursor":[29,27],"rows":{}}
+{"t":9394,"keys":"\u001b[D"}
+{"t":9397,"cursor":[28,27],"rows":{}}
+{"t":9439,"keys":"\u001b[D"}
+{"t":9443,"cursor":[27,27],"rows":{}}
+{"t":9471,"keys":"\u001b[D"}
+{"t":9473,"cursor":[26,27],"rows":{}}
+{"t":9521,"keys":"\u001b[D"}
+{"t":9524,"cursor":[25,27],"rows":{}}
+{"t":9575,"keys":"\u001b[D"}
+{"t":9579,"cursor":[24,27],"rows":{}}
+{"t":9623,"keys":"\u001b[D"}
+{"t":9625,"cursor":[23,27],"rows":{}}
+{"t":9680,"keys":"\u001b[D"}
+{"t":9683,"cursor":[22,27],"rows":{}}
+{"t":9720,"keys":"\u001b[D"}
+{"t":9721,"cursor":[21,27],"rows":{}}
+{"t":9771,"keys":"\u001b[D"}
+{"t":9773,"cursor":[20,27],"rows":{}}
+{"t":9819,"keys":"\u001b[D"}
+{"t":9823,"cursor":[19,27],"rows":{}}
+{"t":9868,"keys":"\u001b[D"}
+{"t":9870,"cursor":[18,27],"rows":{}}
+{"t":9912,"keys":"\u001b[D"}
+{"t":9916,"cursor":[17,27],"rows":{}}
+{"t":9968,"keys":"\u001b[D"}
+{"t":9970,"cursor":[16,27],"rows":{}}
+{"t":10027,"keys":"\u001b[D"}
+{"t":10029,"cursor":[15,27],"rows":{}}
+{"t":10072,"keys":"\u001b[D"}
+{"t":10075,"cursor":[14,27],"rows":{}}
+{"t":10122,"keys":"\u001b[D"}
+{"t":10125,"cursor":[13,27],"rows":{}}
+{"t":10155,"keys":"\u001b[D"}
+{"t":10157,"cursor":[12,27],"rows":{}}
+{"t":10206,"keys":"\u001b[D"}
+{"t":10208,"cursor":[11,27],"rows":{}}
+{"t":10256,"keys":"\u001b[D"}
+{"t":10260,"cursor":[10,27],"rows":{}}
+{"t":10317,"keys":"\u001b[D"}
+{"t":10320,"cursor":[9,27],"rows":{}}
+{"t":10372,"keys":"\u001b[D"}
+{"t":10375,"cursor":[8,27],"rows":{}}
+{"t":10411,"keys":"\u001b[D"}
+{"t":10416,"cursor":[7,27],"rows":{}}
+{"t":10453,"keys":"\u001b[D"}
+{"t":10454,"cursor":[6,27],"rows":{}}
+{"t":10504,"keys":"\u001b[D"}
+{"t":10507,"cursor":[5,27],"rows":{}}
+{"t":10535,"keys":"\u001b[D"}
+{"t":10537,"cursor":[4,27],"rows":{}}
+{"t":10579,"keys":"\u001b[D"}
+{"t":10581,"cursor":[3,27],"rows":{}}
+{"t":10615,"keys":"\u001b[D"}
+{"t":10617,"cursor":[2,27],"rows":{}}
+{"t":10649,"keys":"\u001b[D"}
+{"t":10681,"keys":"\u001b[D"}
+{"t":10735,"keys":"\u001b[D"}
+{"t":10770,"keys":"\u001b[D"}
+{"t":10808,"keys":"\u001b[D"}
+{"t":10850,"keys":"\u001b[D"}
+{"t":10906,"keys":"\u001b[D"}
+{"t":10939,"keys":"\u001b[D"}
+{"t":10983,"keys":"\u001b[D"}
+{"t":11030,"keys":"\u001b[D"}
+{"t":11088,"keys":"n"}
+{"t":11092,"cursor":[3,27],"rows":{"27":["❯ nso one two thrfourxy five and six"]}}
+{"t":11258,"keys":"o"}
+{"t":11261,"cursor":[4,27],"rows":{"27":["❯ noso one two thrfourxy five and six"]}}
+{"t":11435,"keys":" "}
+{"t":11439,"cursor":[5,27],"rows":{"27":["❯ no so one two thrfourxy five and six"]}}
+{"t":11914,"keys":"\u001b[3~"}
+{"t":11916,"cursor":[5,27],"rows":{"27":["❯ no o one two thrfourxy five and six"]}}
+{"t":12115,"keys":"\u0017"}
+{"t":12116,"cursor":[2,27],"rows":{"27":["❯ o one two thrfourxy five and six"]}}

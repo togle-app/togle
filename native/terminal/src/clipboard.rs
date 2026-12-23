@@ -3,6 +3,7 @@
 //! its path. Claude Code and Codex attach it as a picture.
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
+use eframe::egui;
 use image::{ImageFormat, RgbaImage};
 use std::{
     fs::{self, OpenOptions},
@@ -34,6 +35,53 @@ pub(crate) fn read(folder: PathBuf) -> Result<Reading> {
             let _ = send.send(clip(&folder));
         })?;
     Ok(receive)
+}
+
+/// Files that someone pastes into a message.
+#[derive(Default)]
+pub(crate) struct Pasting(Option<Reading>);
+
+impl Pasting {
+    /// Someone pasted, and the clipboard holds something other than words.
+    pub fn asked(input: &egui::InputState) -> bool {
+        let empty =
+            |event: &egui::Event| matches!(event, egui::Event::Paste(words) if words.is_empty());
+        input.events.iter().any(empty)
+    }
+
+    pub fn start(&mut self) -> Result<()> {
+        if self.0.is_none() {
+            let folder = togle_native_host::dev_home()?.join("pasted");
+            self.0 = Some(read(folder)?);
+        }
+        Ok(())
+    }
+
+    pub fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The files, once they are there. Words are already in their field.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<Result<Vec<PathBuf>>> {
+        let answer = match self.0.as_ref()?.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(60));
+                return None;
+            }
+            Ok(Ok(Clip::Files(files))) => Ok(files),
+            Ok(Ok(Clip::Words(_) | Clip::Empty)) | Err(_) => Ok(Vec::new()),
+            Ok(Err(error)) => Err(error),
+        };
+        self.0 = None;
+        Some(answer)
+    }
+
+    #[cfg(test)]
+    pub fn from(clip: Result<Clip>) -> Self {
+        let (send, receive) = mpsc::sync_channel(1);
+        send.send(clip).unwrap();
+        Self(Some(receive))
+    }
 }
 
 fn clip(folder: &Path) -> Result<Clip> {
@@ -144,6 +192,27 @@ fn prune(folder: &Path, now: SystemTime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasted_files_arrive_once_and_words_stay_in_their_field() {
+        let ctx = egui::Context::default();
+        let mut pasting = Pasting::default();
+        assert!(pasting.poll(&ctx).is_none() && !pasting.busy());
+        let files = vec![PathBuf::from("paste-1.png")];
+        let mut pasting = Pasting::from(Ok(Clip::Files(files.clone())));
+        assert!(pasting.busy());
+        assert_eq!(pasting.poll(&ctx).unwrap().unwrap(), files);
+        assert!(pasting.poll(&ctx).is_none() && !pasting.busy());
+        let mut pasting = Pasting::from(Ok(Clip::Words("Look".into())));
+        assert!(pasting.poll(&ctx).unwrap().unwrap().is_empty());
+        let mut pasting = Pasting::from(Err(anyhow::anyhow!("no")));
+        assert!(pasting.poll(&ctx).unwrap().is_err() && !pasting.busy());
+        let (send, receive) = mpsc::sync_channel::<Result<Clip>>(1);
+        let mut pasting = Pasting(Some(receive));
+        assert!(pasting.poll(&ctx).is_none() && pasting.busy());
+        drop(send);
+        assert!(pasting.poll(&ctx).unwrap().unwrap().is_empty());
+    }
 
     #[test]
     fn a_pasted_picture_becomes_a_file_that_is_kept_for_a_week() {

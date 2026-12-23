@@ -11,7 +11,7 @@ import time
 
 import pyatspi
 import linux_ui
-from linux_ui import (activate, ask_geni, click_composer, desktop, focus_window, open_geni,
+from linux_ui import (activate, ask_geni, click_composer, desktop, ending, focus_window, open_geni,
                       runs_on, starting, type_question, until, visible)
 
 
@@ -130,28 +130,32 @@ def review_scheduled_run(folder, profile):
             return job["latest"]["state"] == "finished" and job["latest"]["session"]
         return until(finished, "the scheduled fixture result")
 
+    def runs():
+        """The finished runs on the page of the schedule, the newest first."""
+        return ending(", Finished")
+
     response = data_folder / "claude" / profile / "fixture-report.txt"
     response.write_text("First scheduled response")
     original = run_once()
     activate(until(lambda: visible("Tasks"), "the Tasks tab")[0])
     activate(until(lambda: visible("Scheduled"), "the scheduled tasks tab")[0])
-    activate(until(lambda: visible("History for " + name), "the job's history")[0])
-    activate(until(lambda: visible("View result"), "the first result")[0])
-    until(lambda: visible("First scheduled response") and visible("Back to history"), "the read-only report")
+    activate(until(lambda: starting(name + ", "), "the schedule in the list")[0])
+    activate(until(runs, "the first run")[0])
+    until(lambda: visible("First scheduled response") and visible("Schedule options"), "the read-only report")
     response.write_text("Second scheduled response")
     assert run_once() != original
     time.sleep(1.3)
     assert visible("First scheduled response") and not visible("Second scheduled response")
-    activate(visible("Back to history")[0])
-    activate(until(lambda: len(visible("View result")) == 2 and visible("View result"), "both reports")[0])
-    until(lambda: visible("Second scheduled response") and visible("Open session"), "the latest report")
+    activate(until(lambda: len(runs()) == 2 and runs(), "both runs")[0])
+    until(lambda: visible("Second scheduled response") and visible("Open session")
+          and not visible("First scheduled response"), "the latest report")
     activate(visible("Open session")[0])
-    until(lambda: visible("Second scheduled response") and not visible("Back to history"), "the selected session")
+    until(lambda: visible("Second scheduled response") and not visible("Schedule options"), "the selected session")
     assert not visible("Take input") and not visible("Stop agent") and not visible("Agent terminal")
     after = {(row["id"], row["pid"]) for row in rpc("list")["data"]
              if not row.get("background_job")}
     assert after == before, (after, before)
-    print("View result stayed on the original scheduled report. Open session did not create or replace an agent.")
+    print("The page stayed on the original scheduled report. Open session did not create or replace an agent.")
 
     def press(label):
         activate(until(lambda: visible(label), label)[0])
@@ -165,7 +169,7 @@ def review_scheduled_run(folder, profile):
         return rpc("scheduled_jobs")["data"]
 
     press("Tasks")
-    if not visible("History for " + name):
+    if not visible("Options for " + name):
         press("Scheduled")
     confirm_dialog()
     press("Cancel")
@@ -175,20 +179,20 @@ def review_scheduled_run(folder, profile):
     changed = rpc("set_schedule_enabled", id=job["id"], version=job["version"], enabled=False)
     assert changed["result"] == "scheduled_job", changed
     until(lambda: not visible("Remove this schedule?") and
-          visible("The schedule changed. Check the latest version before removing it."), "the stale confirmation to close")
+          visible("It changed in the meantime. Check it before you remove it."), "the stale confirmation to close")
     assert any(row["id"] == job["id"] for row in jobs()["jobs"])
     confirm_dialog()
     press("Remove schedule")
-    until(lambda: jobs().get("past_jobs", {}).get(str(job["id"])) == name and visible("Recent runs"),
+    until(lambda: jobs().get("past_jobs", {}).get(str(job["id"])) == name and starting("Recent runs, "),
           "the removed schedule in the past run list")
     assert all(row["id"] != job["id"] for row in jobs()["jobs"])
     assert not visible("Options for " + name)
-    press("History for " + name)
-    until(lambda: visible("Schedule removed") and len(visible("View result")) == 2, "both saved runs")
-    activate(visible("View result")[1])
-    until(lambda: visible("First scheduled response") and visible("Back to history"), "the original session")
-    press("Close")
-    until(lambda: not visible("Back to history"), "the saved result to close")
+    activate(until(lambda: starting(name + ", Finished"), "the past runs in the list")[0])
+    until(lambda: visible("Schedule removed. Its results stay here.") and len(runs()) == 2, "both saved runs")
+    activate(runs()[1])
+    until(lambda: visible("First scheduled response"), "the original session")
+    activate(runs()[1])
+    until(lambda: not visible("First scheduled response"), "the saved result to close")
     assert {(row["id"], row["pid"]) for row in rpc("list")["data"] if not row.get("background_job")} == before
     print("Schedule removal kept both earlier reports, refused a stale confirmation and preserved the live agent slots.")
 

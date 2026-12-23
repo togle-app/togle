@@ -9,6 +9,7 @@ mod paired;
 mod subjects;
 
 use super::{chrome, usage::UsagePane};
+use crate::agent_group::places::{self, Places, Report};
 use crate::devices::{FilteredFolds, Scope};
 use editor::{Dismiss, Editor, Subject};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
@@ -34,6 +35,7 @@ pub(super) struct AgentList {
     saved: folds::Folds,
     file: Option<PathBuf>,
     last_selected: Option<u64>,
+    places: Places<u64>,
     drag: drag::Drag,
     filtered: FilteredFolds,
 }
@@ -52,13 +54,22 @@ pub(super) enum Destination {
     Session(u64),
     Paired(crate::devices::PairedSelection),
     PairedGroup(crate::agent_group::paired::Target),
-    Resume(u64),
     /// Opens it with the question whether to end it in its terminal.
     TakeOver(u64),
     Settings,
     New,
     Group(crate::quick_task::GroupPicker),
     QuickTask,
+}
+
+/// What decides where the row of this agent stands.
+fn standing(session: &Session) -> Report<u64> {
+    Report {
+        key: session.id,
+        status: ui::SessionStatus::from_local(session),
+        answer: session.new_turn,
+        updated: session.updated_at,
+    }
 }
 
 impl AgentList {
@@ -242,10 +253,13 @@ impl AgentList {
         let held = self.drag.begin_frame(ui.ctx());
         let groups = held.as_deref().unwrap_or(&self.groups);
         let version = groups.version;
+        let agents = view.rows.iter().map(standing);
+        self.places.follow(agents, places::aims(ui));
         let directory = Directory::build(
             view.rows,
             groups,
             &self.names,
+            &self.places,
             *view.filter,
             view.search,
             now,
@@ -282,10 +296,12 @@ impl AgentList {
             destination: &mut destination,
             change: &mut change,
         };
+        let width = ui.available_width();
         egui::ScrollArea::vertical()
             .id_salt(("native-agent-cards", directory.filtering))
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show(&mut super::usage::beside_bar(ui), |ui| {
+                ui.set_max_width(width);
                 if directory.filtering {
                     if !directory.matches.is_empty() {
                         if list.device(ui, &mut self.filtered.local) {

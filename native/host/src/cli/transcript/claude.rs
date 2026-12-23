@@ -4,7 +4,6 @@
 use super::{ResumeRecord, activity, merge::Message, turn::Phase};
 use anyhow::{Result, ensure};
 use serde_json::Value;
-use std::path::Path;
 
 /// Everything that Claude Code itself puts into a person's message.
 const ADDED: [&str; 12] = [
@@ -55,17 +54,12 @@ pub(super) fn record(row: &Value, source: &ResumeRecord) -> Result<Option<Messag
 }
 
 fn owned(row: &Value, source: &ResumeRecord) -> Result<()> {
-    // A person's own conversation can move between folders, and a fork keeps
-    // the ID of the conversation that it began with.
-    if source.found {
-        return Ok(());
-    }
-    let cwd = row["cwd"].as_str();
-    let cwd = cwd.and_then(|cwd| Path::new(cwd).canonicalize().ok());
+    // A fork keeps the ID of the conversation that it began with. The folder
+    // says nothing here: Claude Code moves to others while it works. The
+    // record that `ResumeRecord::verify` finds ties the thread to its project.
     ensure!(
-        row["sessionId"] == source.thread.as_str()
-            && cwd.as_deref() == Some(source.folder.as_path()),
-        "This Claude record belongs to another project or thread"
+        source.found || row["sessionId"] == source.thread.as_str(),
+        "This Claude record belongs to another thread"
     );
     Ok(())
 }

@@ -34,14 +34,7 @@ impl TerminalClient for Connection {
             }
             Action::DeviceRead { ticket: 17 } => Reply::PairedTerminal(PairedTerminalView {
                 handle: if self.wrong_handle { 502 } else { 501 },
-                screen: None,
-                panes: None,
-                pane_token: None,
-                master_ended: false,
-                pane_error: None,
-                input_notice: None,
-                added_pane: None,
-                files: false,
+                ..Default::default()
             }),
             Action::PairedTerminal {
                 handle,
@@ -71,7 +64,7 @@ fn switch(text: &str) -> PairedSessions {
     paired.selected = Some(("first".into(), "Same title".into()));
     paired.terminals.pending_input(501, text);
     paired.select(("second".into(), "Same title".into()));
-    assert!(paired.departing.is_some());
+    assert_eq!(paired.departing.len(), 1);
     assert!(paired.has_unfinished_input());
     assert!(!paired.terminals.input_pending());
     paired
@@ -89,7 +82,7 @@ fn committed_keys_stay_with_their_original_agent_and_pane() {
     for _ in 0..6 {
         poll(&mut paired, &mut client);
     }
-    assert!(paired.departing.is_none());
+    assert!(paired.departing.is_empty());
     assert_eq!(client.received.len(), 2);
     assert!(client.received.iter().all(|(id, _)| *id == 501));
     assert_eq!(
@@ -122,7 +115,8 @@ fn losing_the_original_grant_or_connection_drops_unsent_input() {
             );
         }
         poll(&mut paired, &mut client);
-        assert!(paired.departing.is_none() && client.received.is_empty());
+        assert!(paired.departing.is_empty() && client.received.is_empty());
+        assert!(paired.kept.keys().is_empty());
         assert_eq!(client.closed.is_empty(), reconnect);
     }
 }
@@ -137,7 +131,7 @@ fn changed_handle_cannot_take_over_the_next_chunk() {
     for _ in 0..6 {
         poll(&mut paired, &mut client);
     }
-    assert!(paired.departing.is_none());
+    assert!(paired.departing.is_empty());
     assert_eq!(client.received.len(), 1);
     assert_eq!(client.closed, [501]);
 }

@@ -8,7 +8,7 @@ npm run dev:all -- my-vps
 
 Replace `my-vps` with your SSH alias or omit it for local work. This starts the Rust desktop and the available Native mobile clients. Supply a VPS to build and sync a Rust headless host, or leave it out and ask Geni to set up your VPS in the running app. On a Mac, a booted or explicitly selected iPhone simulator starts with the full stack. A mobile device is optional. For the desktop alone, run `npm run dev`.
 
-The VPS keeps the current revision running until its sessions are idle. The VPS and local Rust watchers use your working tree, including uncommitted edits.
+The VPS keeps the current revision running until its sessions are idle. The first build on a VPS takes about ten minutes because it optimizes the host. After an edit it takes about half a minute. The VPS and local Rust watchers use your working tree, including uncommitted edits.
 
 ## Watch Rust UI changes
 
@@ -93,7 +93,7 @@ On the phone, open **…** on a schedule you created. **Edit schedule** loads th
 
 You can also open a draft with **Tasks → + → Schedule a task** or type `/schedule-agent Review QA milestones` in Ask Geni. The Tasks button opens the form directly. In chat, the desktop model responds before the form opens. **Cancel** leaves existing jobs and the original task text unchanged. **Tasks → + → Start with an agent** opens New task on desktop. On a paired phone this action checks the project and agent before opening one master terminal. In **Settings → Devices** on the computer, enable Chat, Terminal, project Tasks, agent setup and the new task permission. Removing Chat, Terminal, Tasks or agent setup clears that last permission. Review the computer, project, profile and instructions on the phone. **Start task** sends one first message and links the new shared task to that master. An uncertain receipt keeps the draft for manual review. Check Agents and Tasks before sending again.
 
-In **Tasks → Scheduled** on the computer, choose **View result** for the run you want. The report stays on that run when another starts. **Open session** shows the recorded conversation for that run. To stop future runs, use **Remove schedule** and confirm on the computer. A change from another window cancels the confirmation. Previous run reports remain available under Recent runs.
+In **Tasks → Scheduled** on the computer, open a schedule and select the run you want. The report stays on that run when another starts. **Open session** shows the recorded conversation for that run. To stop future runs, use **Remove schedule** and confirm on the computer. A change from another window cancels the confirmation. Previous run reports remain available under Recent runs. **Remove agent** ends an Inbox or Calendar agent. An Inbox agent takes its updates and chat with it, and tasks made from them stay. A Calendar agent takes its events, and saved meetings and notes stay. A run has to end before its agent can go.
 
 An ordinary job starts the installed CLI in a separate session with the selected profile. Codex uses `codex exec --sandbox read-only -` and checks whether it trusts the project. For automatic runs the host requires a fresh subscription reading with more than 10% remaining and an available agent. The host currently verifies subscription capacity for Codex only. Other profiles can still run a computer-created job through **Run now**, subject to the profile’s billing. A skipped occurrence appears in history. The scheduled run never continues a foreground agent or opens a shell in that item.
 

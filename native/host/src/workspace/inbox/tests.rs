@@ -117,6 +117,59 @@ fn report_reordering_keeps_only_the_verified_threads_and_never_guesses() -> Resu
     Ok(())
 }
 
+#[test]
+fn a_removed_agent_takes_its_updates_and_chat_and_only_its_task_stays() -> Result<()> {
+    let (root, mut ws, job) = fixture()?;
+    publish(&mut ws, job, &[("a", "First"), ("b", "Second")])?;
+    let topic = target(&ws, job, Some(0));
+    let view = ws.inbox_discussion(topic)?;
+    let task = ws
+        .create_inbox_task(topic, &view.revision)?
+        .task
+        .expect("the update made a task");
+    let version = topic.version;
+    assert!(ws.scheduled_jobs(TIME).agent_removal);
+    assert_eq!(ws.inbox_unread(), 2);
+
+    // A reviewer who saw another version, or a check in progress, keeps it.
+    assert!(ws.remove_job(job, version + 1).is_err());
+    let (_, mut run) = ws.claim(job, version, TIME, false, None)?;
+    assert!(ws.remove_job(job, version + 1).is_err());
+    run.state = JobState::Finished;
+    ws.update_run(run.clone())?;
+    ws.remove_job(job, version + 1)?;
+
+    let mut ws = Workspace::open(root.path())?;
+    let report = ws.scheduled_jobs(TIME);
+    assert!(report.jobs.is_empty() && report.history.is_empty() && report.past_jobs.is_empty());
+    assert!(ws.service_report(job).is_empty());
+    assert_eq!(ws.inbox_unread(), 0);
+    assert!(ws.inbox_discussion(topic).is_err());
+    let kept = serde_json::to_value(&ws.records.inbox)?;
+    for part in ["channels", "links", "epochs"] {
+        assert_eq!(kept[part], serde_json::json!({}), "{part}");
+    }
+    assert!(ws.records.tasks.iter().any(|row| row.id == task));
+
+    // Neither the clock nor a late answer of the last check brings it back.
+    assert!(ws.due(i64::MAX).is_none());
+    assert!(ws.update_run(run).is_err());
+    let again = ws.connect_service(
+        AgentProfile {
+            provider: Provider::Codex,
+            id: "office".into(),
+            name: "Office".into(),
+        },
+        Service::Email,
+        root.path().to_owned(),
+        false,
+        TIME,
+    )?;
+    assert!(again.id > job && again.latest.is_none());
+    assert!(ws.service_report(again.id).is_empty());
+    Ok(())
+}
+
 #[cfg(feature = "geni-api")]
 #[test]
 fn agent_history_is_private_across_restarts_and_stale_answers_are_rejected() -> Result<()> {

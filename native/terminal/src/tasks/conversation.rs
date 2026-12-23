@@ -1,11 +1,11 @@
 //! The page of a task on this computer: its heading, and what someone can do
 //! with it after the last answer.
 use super::{
-    Command, Density, PageView, Task, TaskPanel, TaskStatus, ToolbarIcon, confirm_removal, egui,
-    linked_agent, task_time, toggle_completion, wall_millis,
+    Command, Density, PageView, Task, TaskPanel, TaskStatus, confirm_removal, egui, linked_agent,
+    task_time, toggle_completion, wall_millis,
 };
 use togle_native_terminal::ui::{
-    MenuItem, ReviewAction, TaskIntro, TaskPage, menu, menu_divider, menu_heading,
+    MenuItem, ReviewAction, TaskIntro, TaskPage, ToolbarIcon, menu, menu_divider, menu_heading,
     page::{SmallStyle, small_button},
     review_actions, task_age,
 };
@@ -49,7 +49,7 @@ impl ReviewPane<'_> {
     }
 
     /// The agents of this task, and those that it can take.
-    fn links(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn links(&mut self, ui: &mut egui::Ui) {
         let task = self.task;
         let selected = self.panel.selected_session;
         let sessions = self.view.sources.local;
@@ -65,6 +65,7 @@ impl ReviewPane<'_> {
             let row = MenuItem::new(&caption).checked(selected == Some(*id));
             if row.show(ui, session.is_some()) {
                 self.panel.selected_session = Some(*id);
+                self.panel.chosen = true;
                 ui.ctx().request_repaint();
             }
         }

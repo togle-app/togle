@@ -823,6 +823,7 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 paired_schedules: false,
                 service_agents: false,
                 agent_usage: false,
+                agent_states: false,
                 agent_groups: false,
                 linked_agent_tasks: false,
                 hand_back: false,

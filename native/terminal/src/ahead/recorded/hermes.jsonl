@@ -1,0 +1,237 @@
+{"name":"talk","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[184,134,11],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[97,75,30],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[255,215,0],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[205,127,50],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":1},"text":"","foreground":[255,215,0],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[255,191,0],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":1},"text":"","foreground":[255,191,0],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[218,165,32],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[220,191,116],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[255,248,220],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[139,134,130],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":0},"text":"","foreground":[76,175,80],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":1},"text":"","foreground":[255,248,220],"background":[0,0,0],"selected":false},{"style":{"foreground":"Direct","background":"Direct","flags":0},"text":"","foreground":[255,255,255],"background":[184,134,11],"selected":false},{"style":{"foreground":"Direct","background":"Default","flags":1},"text":"","foreground":[218,165,32],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":null,"rows":{"0":["                         ",["Nous Research · Messenger of the Digital Gods                             ",1],["│",2]],"1":[" ",["──────────────────────────────────────────────────────────────────────────────────────────────    ",3],["│",2]],"2":["                                                                                                   ",["┃",3]],"3":[" ",["╭──────────────────────────────────────────────────────────────────────────────────────────────╮  ",4],["┃",3]],"4":[" ",["│                                                                                              │  ",4],["┃",3]],"5":[" ",["│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⡀⠀⣀⣀⠀⢀⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀               ",4],["Hermes Agent v0.22.5 (2026.9.24)",5],"               ",["│  ",4],["┃",3]],"6":[" ",["│  ⠀⠀⠀⠀⠀⠀⢀⣠⣴⣾⣿⣿⣇⠸⣿⣿⠇⣸⣿⣿⣷⣦⣄⡀⠀⠀⠀⠀⠀⠀                                                              │  ",4],["┃",3]],"7":[" ",["│  ",4],["⠀⢀⣠⣴⣶⠿⠋⣩⡿⣿⡿⠻⣿⡇⢠⡄⢸⣿⠟⢿⣿⢿⣍⠙⠿⣶⣦⣄⡀⠀                                                              ",6],["│  ",4],["┃",3]],"8":[" ",["│  ",4],["⠀⠀⠉⠉⠁⠶⠟⠋⠀⠉⠀⢀⣈⣁⡈⢁⣈⣁⡀⠀⠉⠀⠙⠻⠶⠈⠉⠉⠀⠀      ▾ ",6],["Available Tools",7],"                                       ",["│  ",4],["┃",3]],"9":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣴⣿⡿⠛⢁⡈⠛⢿⣿⣦⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",3],["browser-use: ",8],["browser_exec                               ",9],["│  ",4],["┃",3]],"10":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠿⣿⣦⣤⣈⠁⢠⣴⣿⠿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",3],["clarify: ",8],["clarify                                        ",9],["│  ",4],["┃",3]],"11":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠻⢿⣿⣦⡉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",6],["code_execution: ",8],["execute_code                            ",9],["│  ",4],["┃",3]],"12":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⢷⣦⣈⠛⠃⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",6],["delegation: ",8],["delegate_task                               ",9],["│  ",4],["┃",3]],"13":[" ",["│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣴⠦⠈⠙⠿⣦⡄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",4],["file: ",8],["patch, read_file, search_files, write_file        ",9],["│  ",4],["┃",3]],"14":[" ",["│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠸⣿⣤⡈⠁⢤⣿⠇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",4],["memory: ",8],["memory                                          ",9],["│  ",4],["┃",3]],"15":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠛⠷⠄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",1],["other: ",8],["tool_call, tool_describe, tool_search            ",9],["│  ",4],["┃",3]],"16":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⠑⢶⣄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",1],["skills: ",8],["skill_manage, skill_view, skills_list           ",9],["│  ",4],["┃",3]],"17":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⠁⢰⡆⠈⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      (and 3 more toolsets…)                                  ",1],["│  ",4],["┃",3]],"18":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠳⠈⣡⠞⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                              ",1],["│  ",4],["┃",3]],"19":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",1],["▸ ",6],["Available Skills",7],[" (39) in 10 categories                ",1],["│  ",4],["┃",3]],"20":[" ",["│  ",4],["test-model ",6],["· Nous Research          ",1],["19 tools · 39 skills · ",10],["/help for commands               ",1],["│  ",4],["┃",3]],"21":[" ",["│  ",4],["D:\\work\\of\\a\\made-up\\person\\here\\…                                                          ",1],["│  ",4],["┃",3]],"22":[" ",["│  ",4],["Session: ",8],["d2ecc71d                                                                           ",11],["│  ",4],["┃",3]],"23":[" ",["│                                                                                              │  ",4],["┃",3]],"24":[" ",["╰──────────────────────────────────────────────────────────────────────────────────────────────╯  ",4],["┃",3]],"25":["                                                                                                   ",["┃",3]],"28":[" ",["─ ",4],["ready ",12],["│ test model │ 18s │ voice off ",1],["│ 1 session",6],"     ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]],"29":[" ",["❯",13]," ",["T",14],["ry \"/help\" for commands",1]]}}
+{"t":496,"keys":"p"}
+{"t":519,"cursor":[0,29],"rows":{}}
+{"t":537,"cursor":[4,29],"rows":{"29":[" ",["❯",13]," ",["p",10]]}}
+{"t":582,"keys":"l"}
+{"t":586,"cursor":[5,29],"rows":{"29":[" ",["❯",13]," ",["pl",10]]}}
+{"t":638,"keys":"e"}
+{"t":642,"cursor":[6,29],"rows":{"29":[" ",["❯",13]," ",["ple",10]]}}
+{"t":780,"keys":"a"}
+{"t":781,"cursor":[7,29],"rows":{"29":[" ",["❯",13]," ",["plea",10]]}}
+{"t":824,"keys":"s"}
+{"t":830,"cursor":[8,29],"rows":{"29":[" ",["❯",13]," ",["pleas",10]]}}
+{"t":946,"keys":"e"}
+{"t":948,"cursor":[9,29],"rows":{"29":[" ",["❯",13]," ",["please",10]]}}
+{"t":1014,"cursor":[9,29],"rows":{"28":[" ",["─ ",4],["ready ",12],["│ test model │ 19s │ voice off ",1],["│ 1 session",6],"     ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":1039,"keys":" "}
+{"t":1041,"cursor":[10,29],"rows":{"29":[" ",["❯",13]," ",["please ",10]]}}
+{"t":1080,"keys":"l"}
+{"t":1086,"cursor":[11,29],"rows":{"29":[" ",["❯",13]," ",["please l",10]]}}
+{"t":1197,"keys":"o"}
+{"t":1201,"cursor":[12,29],"rows":{"29":[" ",["❯",13]," ",["please lo",10]]}}
+{"t":1234,"keys":"o"}
+{"t":1244,"cursor":[13,29],"rows":{"29":[" ",["❯",13]," ",["please loo",10]]}}
+{"t":1338,"keys":"k"}
+{"t":1342,"cursor":[14,29],"rows":{"29":[" ",["❯",13]," ",["please look",10]]}}
+{"t":1381,"keys":" "}
+{"t":1388,"cursor":[15,29],"rows":{"29":[" ",["❯",13]," ",["please look ",10]]}}
+{"t":1427,"keys":"a"}
+{"t":1431,"cursor":[16,29],"rows":{"29":[" ",["❯",13]," ",["please look a",10]]}}
+{"t":1530,"keys":"t"}
+{"t":1532,"cursor":[17,29],"rows":{"29":[" ",["❯",13]," ",["please look at",10]]}}
+{"t":1701,"keys":" "}
+{"t":1703,"cursor":[18,29],"rows":{"29":[" ",["❯",13]," ",["please look at ",10]]}}
+{"t":1753,"keys":"t"}
+{"t":1757,"cursor":[19,29],"rows":{"29":[" ",["❯",13]," ",["please look at t",10]]}}
+{"t":1822,"keys":"h"}
+{"t":1825,"cursor":[20,29],"rows":{"29":[" ",["❯",13]," ",["please look at th",10]]}}
+{"t":1959,"keys":"e"}
+{"t":1962,"cursor":[21,29],"rows":{"29":[" ",["❯",13]," ",["please look at the",10]]}}
+{"t":2010,"cursor":[21,29],"rows":{"28":[" ",["─ ",4],["ready ",12],["│ test model │ 20s │ voice off ",1],["│ 1 session",6],"     ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":2151,"keys":" "}
+{"t":2152,"cursor":[22,29],"rows":{"29":[" ",["❯",13]," ",["please look at the ",10]]}}
+{"t":2280,"keys":"s"}
+{"t":2281,"cursor":[23,29],"rows":{"29":[" ",["❯",13]," ",["please look at the s",10]]}}
+{"t":2378,"keys":"m"}
+{"t":2380,"cursor":[24,29],"rows":{"29":[" ",["❯",13]," ",["please look at the sm",10]]}}
+{"t":2575,"keys":"a"}
+{"t":2578,"cursor":[25,29],"rows":{"29":[" ",["❯",13]," ",["please look at the sma",10]]}}
+{"t":2614,"keys":"l"}
+{"t":2620,"cursor":[26,29],"rows":{"29":[" ",["❯",13]," ",["please look at the smal",10]]}}
+{"t":2790,"keys":"l"}
+{"t":2792,"cursor":[27,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small",10]]}}
+{"t":2870,"keys":" "}
+{"t":2871,"cursor":[28,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small ",10]]}}
+{"t":2925,"keys":"t"}
+{"t":2928,"cursor":[29,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small t",10]]}}
+{"t":2976,"keys":"e"}
+{"t":2979,"cursor":[30,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small te",10]]}}
+{"t":3023,"cursor":[30,29],"rows":{"28":[" ",["─ ",4],["ready ",12],["│ test model │ 21s │ voice off ",1],["│ 1 session",6],"     ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":3060,"keys":"s"}
+{"t":3062,"cursor":[31,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tes",10]]}}
+{"t":3230,"keys":"t"}
+{"t":3231,"cursor":[32,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small test",10]]}}
+{"t":3291,"keys":"s"}
+{"t":3295,"cursor":[33,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests",10]]}}
+{"t":3421,"keys":" "}
+{"t":3423,"cursor":[34,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests ",10]]}}
+{"t":3560,"keys":"a"}
+{"t":3562,"cursor":[35,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests a",10]]}}
+{"t":3654,"keys":"n"}
+{"t":3657,"cursor":[36,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests an",10]]}}
+{"t":3778,"keys":"d"}
+{"t":3782,"cursor":[37,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and",10]]}}
+{"t":3820,"keys":" "}
+{"t":3826,"cursor":[38,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and ",10]]}}
+{"t":3862,"keys":"t"}
+{"t":3868,"cursor":[39,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and t",10]]}}
+{"t":3928,"keys":"e"}
+{"t":3931,"cursor":[40,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and te",10]]}}
+{"t":4011,"cursor":[40,29],"rows":{"28":[" ",["─ ",4],["ready ",12],["│ test model │ 22s │ voice off ",1],["│ 1 session",6],"     ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":4074,"keys":"l"}
+{"t":4078,"cursor":[41,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tel",10]]}}
+{"t":4178,"keys":"l"}
+{"t":4180,"cursor":[42,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell",10]]}}
+{"t":4262,"keys":" "}
+{"t":4265,"cursor":[43,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell ",10]]}}
+{"t":4392,"keys":"m"}
+{"t":4395,"cursor":[44,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell m",10]]}}
+{"t":4500,"keys":"e"}
+{"t":4503,"cursor":[45,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me",10]]}}
+{"t":4582,"keys":" "}
+{"t":4585,"cursor":[46,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me ",10]]}}
+{"t":4748,"keys":"w"}
+{"t":4750,"cursor":[47,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me w",10]]}}
+{"t":4897,"keys":"h"}
+{"t":4900,"cursor":[48,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me wh",10]]}}
+{"t":4970,"keys":"t"}
+{"t":4970,"cursor":[49,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me wht",10]]}}
+{"t":5020,"cursor":[49,29],"rows":{"28":[" ",["─ ",4],["ready ",12],["│ test model │ 23s │ voice off ",1],["│ 1 session",6],"     ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":5098,"keys":"a"}
+{"t":5100,"cursor":[50,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me whta",10]]}}
+{"t":5218,"keys":""}
+{"t":5222,"cursor":[49,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me wht",10]]}}
+{"t":5348,"keys":""}
+{"t":5351,"cursor":[48,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me wh",10]]}}
+{"t":5468,"keys":"a"}
+{"t":5471,"cursor":[49,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me wha",10]]}}
+{"t":5548,"keys":"t"}
+{"t":5550,"cursor":[50,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me what",10]]}}
+{"t":5745,"keys":" "}
+{"t":5746,"cursor":[51,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me what ",10]]}}
+{"t":5796,"keys":"f"}
+{"t":5799,"cursor":[52,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me what f",10]]}}
+{"t":5898,"keys":"a"}
+{"t":5901,"cursor":[53,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me what fa",10]]}}
+{"t":6012,"cursor":[53,29],"rows":{"28":[" ",["─ ",4],["ready ",12],["│ test model │ 24s │ voice off ",1],["│ 1 session",6],"     ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":6057,"keys":"i"}
+{"t":6060,"cursor":[54,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me what fai",10]]}}
+{"t":6114,"keys":"l"}
+{"t":6116,"cursor":[55,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me what fail",10]]}}
+{"t":6227,"keys":"s"}
+{"t":6230,"cursor":[56,29],"rows":{"29":[" ",["❯",13]," ",["please look at the small tests and tell me what fails",10]]}}
+{"t":6766,"keys":"\r"}
+{"t":6834,"cursor":null,"rows":{}}
+{"t":6844,"cursor":null,"rows":{"0":[" ",["│  ⠀⠀⠀⠀⠀⠀⢀⣠⣴⣾⣿⣿⣇⠸⣿⣿⠇⣸⣿⣿⣷⣦⣄⡀⠀⠀⠀⠀⠀⠀",4],"                                                             ",[" ",1],["│",4],["  ",1],["│",2]],"1":[" ",["│  ",4],["⠀⢀⣠⣴⣶⠿⠋⣩⡿⣿⡿⠻⣿⡇⢠⡄⢸⣿⠟⢿⣿⢿⣍⠙⠿⣶⣦⣄⡀⠀",6],"                                                             ",[" ",3],["│",4],["  ┃",3]],"2":[" ",["│",4],"  ",["⠀⠀⠉⠉⠁⠶⠟⠋⠀⠉⠀⢀⣈⣁⡈⢁⣈⣁⡀⠀⠉⠀⠙⠻⠶⠈⠉⠉⠀⠀",6],"      ",["▾ ",6],["Available Tools",7],"                                       ",["│",4],"  ",["┃",3]],"3":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣴⣿⡿⠛⢁⡈⠛⢿⣿⣦⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",3],["browser-use: ",8],["browser_exec",9],"                               ",["│  ",4],["┃",3]],"4":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠿⣿⣦⣤⣈⠁⢠⣴⣿⠿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",3],["      ",4],["clarify: ",8],["clarify",9],["                                        │  ",4],["┃",3]],"5":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠻⢿⣿⣦⡉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",6],["      ",4],["code_execution: ",8],["execute_code",9],"                            ",["│  ",4],["┃",3]],"6":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⢷⣦⣈⠛⠃⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",6],["      ",4],["delegation: ",8],["delegate_task",9],["                               │  ",4],["┃",3]],"7":[" ",["│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣴⠦⠈⠙⠿⣦⡄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",4],["      ",6],["file: ",8],["patch, read_file, search_files, write_file",9],["        ",6],["│  ",4],["┃",3]],"8":[" ",["│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠸⣿⣤⡈⠁⢤⣿⠇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",4],["      ",6],["memory: ",8],["memory   ",9],"                                       ",["│  ",4],["┃",3]],"9":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠛⠷⠄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",1],["      ",3],["other: ",8],["tool_call, tool_describe, tool_search            ",9],["│  ",4],["┃",3]],"10":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⠑⢶⣄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",1],["      ",3],["skills: ",8],["skill_manage, skill_view, skills_list           ",9],["│  ",4],["┃",3]],"11":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⠁⢰⡆⠈⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",1],["      ",6],["(and 3 more toolsets…)      ",1],["                            ",9],["│  ",4],["┃",3]],"12":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠳⠈⣡⠞⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",1],["      ",6],"                         ",["                               ",9],["│  ",4],["┃",3]],"13":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",1],["      ",4],["▸ ",6],["Available Skills",7],[" (39) in 10 categories        ",1],["        ",9],["│  ",4],["┃",3]],"14":[" ",["│  ",4],["test-model ",6],["· Nous Research    ",1],["      ",4],["19 tools · 39 skills · ",10],["/help for commands",1],["               ",9],["│  ",4],["┃",3]],"15":[" ",["│  ",4],["D:\\work\\of\\a\\made-up\\person\\here\\…  ",1],"                                            ",["            ",9],["│  ",4],["┃",3]],"16":[" ",["│  ",4],["Session: ",8],["d2ecc71d",11],"             ",["      ",1],"                                             ",["           ",9],["│  ",4],["┃",3]],"17":[" ",["│  ",4],"                              ",["      ",1],"                      ",["                                  ",1],["│  ",4],["┃",3]],"18":[" ",["╰──────────────────────────────────────────────────────────────────────────────────────────────╯  ",4],["┃",3]],"19":["  ",["  ",4],"                              ",["      ",1],"                                        ",["                ",1]," ",["  ",4],["┃",3]],"20":["  ",["  ",4],"                          ",["          ",1],"                                         ",["               ",1]," ",["  ",4],["┃",3]],"21":[" ",["❯ ",15],["please look at the small tests and tell me what fails",8],["                                        ",1]," ",["  ",4],["┃",3]],"22":["  ",["  ",4],"                 ",["                                                                           ",11]," ",["  ",4],["┃",3]],"23":["  ",["                                                                                              ",4]," ",["  ",4],["┃",3]],"24":[" ",["queued (1)",1],"                                                                                      ",["  ",4],["┃",3]],"25":[" ",["  1. please look at the small tests and tell me what fails",1]],"28":[" ",["─ ",4],["ಠ_ಠ reflecting…    │ test model │ 24s",1],"                ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]],"29":[" ",["❯",13]," ",["C",14],["trl+C to interrupt…",1]]}}
+{"t":6879,"cursor":[0,29],"rows":{}}
+{"t":6908,"cursor":[3,29],"rows":{"1":[" ",["│  ",4],["⠀⢀⣠⣴⣶⠿⠋⣩⡿⣿⡿⠻⣿⡇⢠⡄⢸⣿⠟⢿⣿⢿⣍⠙⠿⣶⣦⣄⡀⠀",6],"                                                             ",[" ",3],["│",4],["  ",3],["│",2]],"2":[" ",["│",4],"  ",["⠀⠀⠉⠉⠁⠶⠟⠋⠀⠉⠀⢀⣈⣁⡈⢁⣈⣁⡀⠀⠉⠀⠙⠻⠶⠈⠉⠉⠀⠀",6],"      ",["▾ ",6],["Available Tools",7],"                                       ",["│",4],"  ",["│",2]],"3":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣴⣿⡿⠛⢁⡈⠛⢿⣿⣦⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",3],["browser-use: ",8],["browser_exec",9],"                               ",["│  ",4],["│",2]],"4":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠿⣿⣦⣤⣈⠁⢠⣴⣿⠿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",3],["      ",4],["clarify: ",8],["clarify",9],["                                        │  ",4],["│",2]],"5":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠻⢿⣿⣦⡉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",6],["      ",4],["code_execution: ",8],["execute_code",9],"                            ",["│  ",4],["│",2]],"23":["  ",["                                                                                              ",4]," ",["  ",4]],"24":[" ",["queued (1)",1],"                                                                                      ",["  ",4]],"28":[" ",["─ ",4],["ready ",12],["│ test model │ 24s │ ✓ 0s │ voice off",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]],"29":[" ",["❯",13]]}}
+{"t":6951,"cursor":null,"rows":{}}
+{"t":6980,"cursor":null,"rows":{"0":[" ",["╭──────────────────────────────────────────────────────────────────────────────────────────────╮",4],["  ",1],["│",2]],"1":[" ",["│  ",4],"                                                                                           ",[" ",3],["│",4],["  ",3],["│",2]],"2":[" ",["│",4],"  ",["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⡀⠀⣀⣀⠀⢀⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",4],"               ",["Hermes Agent v0.22.5 (2026.9.24)",5],"               ",["│",4],"  ",["│",2]],"3":[" ",["│  ⠀⠀⠀⠀⠀⠀⢀⣠⣴⣾⣿⣿⣇⠸⣿⣿⠇⣸⣿⣿⣷⣦⣄⡀⠀⠀⠀⠀⠀⠀",4],["      ",3],"                                                        ",["│  ",4],["│",2]],"4":[" ",["│  ",4],["⠀⢀⣠⣴⣶⠿⠋⣩⡿⣿⡿⠻⣿⡇⢠⡄⢸⣿⠟⢿⣿⢿⣍⠙⠿⣶⣦⣄⡀⠀",6],["      ",4],"                ",["                                        │  ",4],["│",2]],"5":[" ",["│  ",4],["⠀⠀⠉⠉⠁⠶⠟⠋⠀⠉⠀⢀⣈⣁⡈⢁⣈⣁⡀⠀⠉⠀⠙⠻⠶⠈⠉⠉⠀⠀",6],["      ",4],["▾ ",6],["Available Tools",7],"                                       ",["│  ",4],["│",2]],"6":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣴⣿⡿⠛⢁⡈⠛⢿⣿⣦⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",3],["      ",4],["browser-use: ",8],["browser_exec",9],["                               │  ",4],["┃",3]],"7":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠿⣿⣦⣤⣈⠁⢠⣴⣿⠿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",3],["      ",6],["clarify: ",8],["clarify",9],"                                ",["        ",6],["│  ",4],["┃",3]],"8":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠻⢿⣿⣦⡉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",6],["code_execution: ",8],["execute_code",9],"                            ",["│  ",4],["┃",3]],"9":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⢷⣦⣈⠛⠃⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",6],["      ",3],["delegation: ",8],["delegate_task",9],"                   ",["            ",9],["│  ",4],["┃",3]],"10":[" ",["│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣴⠦⠈⠙⠿⣦⡄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",4],["      ",3],["file: ",8],["patch, read_file, search_files, write_file        ",9],["│  ",4],["┃",3]],"11":[" ",["│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠸⣿⣤⡈⠁⢤⣿⠇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",4],["      ",6],["memory: ",8],["memory        ",9],["      ",1],["                            ",9],["│  ",4],["┃",3]],"12":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠛⠷⠄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",1],["      ",6],["other: ",8],["tool_call, tool_describe, tool_search            ",9],["│  ",4],["┃",3]],"13":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⠑⢶⣄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",1],["      ",4],["skills: ",8],["skill_manage, skill_view, skills_list",9],["   ",1],["        ",9],["│  ",4],["┃",3]],"14":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⠁⢰⡆⠈⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",1],["      ",4],["(and 3 more toolsets…)",1],"                   ",["               ",9],["│  ",4],["┃",3]],"15":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠳⠈⣡⠞⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",1],"                                            ",["            ",9],["│  ",4],["┃",3]],"16":[" ",["│  ",4],["⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀      ",1],["▸ ",6],["Available Skills",7],[" (39) in 10 categories",1],"     ",["           ",9],["│  ",4],["┃",3]],"17":[" ",["│  ",4],["test-model ",6],["· Nous Research",1],"    ",["      ",1],["19 tools · 39 skills · ",10],["/help for commands               ",1],["│  ",4],["┃",3]],"18":[" ",["│  ",4],["D:\\work\\of\\a\\made-up\\person\\here\\…",1],"                                                          ",["│  ",4],["┃",3]],"19":[" ",["│  ",4],["Session: ",8],["d2ecc71d",11],"             ",["      ",1],"                                        ",["                ",1],["│  ",4],["┃",3]],"20":[" ",["│  ",4],"                          ",["          ",1],"                                         ",["               ",1],["│  ",4],["┃",3]],"21":[" ",["╰──────────────────────────────────────────────────────────────────────────────────────────────╯  ",4],["┃",3]],"24":[" ",["❯ ",15],["please look at the small tests and tell me what fails",8],"                                         ",["  ",4]],"25":[],"28":[" ",["─ ",4],["◉_◉ formulating…   · 0s │ test model       ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]],"29":[" ",["❯",13]," ",["C",14],["trl+C to interrupt…",1]]}}
+{"t":7021,"cursor":null,"rows":{"4":[" ",["│  ",4],["⠀⢀⣠⣴⣶⠿⠋⣩⡿⣿⡿⠻⣿⡇⢠⡄⢸⣿⠟⢿⣿⢿⣍⠙⠿⣶⣦⣄⡀⠀",6],["      ",4],"                ",["                                        │  ",4],["┃",3]],"5":[" ",["│  ",4],["⠀⠀⠉⠉⠁⠶⠟⠋⠀⠉⠀⢀⣈⣁⡈⢁⣈⣁⡀⠀⠉⠀⠙⠻⠶⠈⠉⠉⠀⠀",6],["      ",4],["▾ ",6],["Available Tools",7],"                                       ",["│  ",4],["┃",3]],"23":["  ",["                                                                                              ",4]," ",["  ",4],["┃",3]],"24":[" ",["❯ ",15],["please look at the small tests and tell me what fails",8],"                                         ",["  ",4],["┃",3]],"25":["                                                                                                   ",["┃",3]]}}
+{"t":7467,"keys":"a"}
+{"t":7481,"cursor":[0,29],"rows":{}}
+{"t":7487,"cursor":[4,29],"rows":{"29":[" ",["❯",13]," ",["a",10]]}}
+{"t":7611,"keys":"n"}
+{"t":7614,"cursor":[5,29],"rows":{"29":[" ",["❯",13]," ",["an",10]]}}
+{"t":7772,"keys":"d"}
+{"t":7774,"cursor":[6,29],"rows":{"29":[" ",["❯",13]," ",["and",10]]}}
+{"t":7900,"keys":" "}
+{"t":7902,"cursor":[7,29],"rows":{"29":[" ",["❯",13]," ",["and ",10]]}}
+{"t":8080,"keys":"t"}
+{"t":8090,"cursor":[8,29],"rows":{"29":[" ",["❯",13]," ",["and t",10]]}}
+{"t":8164,"keys":"h"}
+{"t":8167,"cursor":[9,29],"rows":{"29":[" ",["❯",13]," ",["and th",10]]}}
+{"t":8314,"keys":"e"}
+{"t":8315,"cursor":[10,29],"rows":{"29":[" ",["❯",13]," ",["and the",10]]}}
+{"t":8445,"keys":"n"}
+{"t":8447,"cursor":[11,29],"rows":{"29":[" ",["❯",13]," ",["and then",10]]}}
+{"t":8575,"keys":" "}
+{"t":8576,"cursor":[12,29],"rows":{"29":[" ",["❯",13]," ",["and then ",10]]}}
+{"t":8683,"keys":"c"}
+{"t":8685,"cursor":[13,29],"rows":{"29":[" ",["❯",13]," ",["and then c",10]]}}
+{"t":8857,"keys":"h"}
+{"t":8858,"cursor":[14,29],"rows":{"29":[" ",["❯",13]," ",["and then ch",10]]}}
+{"t":8956,"cursor":[14,29],"rows":{"28":[" ",["─ ",4],["◉_◉ formulating…   · 1s │ test model       ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":9048,"keys":"e"}
+{"t":9051,"cursor":[15,29],"rows":{"29":[" ",["❯",13]," ",["and then che",10]]}}
+{"t":9159,"keys":"c"}
+{"t":9162,"cursor":[16,29],"rows":{"29":[" ",["❯",13]," ",["and then chec",10]]}}
+{"t":9302,"keys":"k"}
+{"t":9304,"cursor":[17,29],"rows":{"29":[" ",["❯",13]," ",["and then check",10]]}}
+{"t":9343,"keys":" "}
+{"t":9354,"cursor":[18,29],"rows":{"29":[" ",["❯",13]," ",["and then check ",10]]}}
+{"t":9454,"cursor":[18,29],"rows":{"28":[" ",["─ ",4],["(°ロ\uffff°) brainstorming… · 1s │ test model    ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":9493,"keys":"t"}
+{"t":9496,"cursor":[19,29],"rows":{"29":[" ",["❯",13]," ",["and then check t",10]]}}
+{"t":9634,"keys":"h"}
+{"t":9635,"cursor":[20,29],"rows":{"29":[" ",["❯",13]," ",["and then check th",10]]}}
+{"t":9834,"keys":"e"}
+{"t":9835,"cursor":[21,29],"rows":{"29":[" ",["❯",13]," ",["and then check the",10]]}}
+{"t":9955,"cursor":[21,29],"rows":{"28":[" ",["─ ",4],["(°ロ\uffff°) brainstorming… · 3s │ test model    ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":10004,"keys":" "}
+{"t":10006,"cursor":[22,29],"rows":{"29":[" ",["❯",13]," ",["and then check the ",10]]}}
+{"t":10084,"keys":"d"}
+{"t":10091,"cursor":[23,29],"rows":{"29":[" ",["❯",13]," ",["and then check the d",10]]}}
+{"t":10180,"keys":"o"}
+{"t":10183,"cursor":[24,29],"rows":{"29":[" ",["❯",13]," ",["and then check the do",10]]}}
+{"t":10325,"keys":"c"}
+{"t":10327,"cursor":[25,29],"rows":{"29":[" ",["❯",13]," ",["and then check the doc",10]]}}
+{"t":10359,"keys":"s"}
+{"t":10372,"cursor":[26,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs",10]]}}
+{"t":10468,"keys":" "}
+{"t":10470,"cursor":[27,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs ",10]]}}
+{"t":10528,"keys":"t"}
+{"t":10532,"cursor":[28,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs t",10]]}}
+{"t":10579,"keys":"o"}
+{"t":10584,"cursor":[29,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs to",10]]}}
+{"t":10620,"keys":"o"}
+{"t":10628,"cursor":[30,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too",10]]}}
+{"t":10958,"cursor":[30,29],"rows":{"28":[" ",["─ ",4],["(°ロ\uffff°) brainstorming… · 4s │ test model    ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":11956,"cursor":[30,29],"rows":{"28":[" ",["─ ",4],["( ˘⌣˘)♡ pondering…     · 4s │ test model   ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":11977,"cursor":[30,29],"rows":{"28":[" ",["─ ",4],["( ˘⌣˘)♡ pondering…     · 5s │ test model   ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":12959,"cursor":[30,29],"rows":{"28":[" ",["─ ",4],["( ˘⌣˘)♡ pondering…     · 6s │ test model   ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":13958,"cursor":[30,29],"rows":{"28":[" ",["─ ",4],["( ˘⌣˘)♡ pondering…     · 7s │ test model   ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":14455,"cursor":[30,29],"rows":{"28":[" ",["─ ",4],["ヽ\uffff(>∀<☆)☆ contemplating… · 7s │ test model ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":14958,"cursor":[30,29],"rows":{"28":[" ",["─ ",4],["ヽ\uffff(>∀<☆)☆ contemplating… · 8s │ test model ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":15383,"keys":" "}
+{"t":15384,"cursor":[31,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too ",10]]}}
+{"t":15422,"keys":"y"}
+{"t":15426,"cursor":[32,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too y",10]]}}
+{"t":15467,"keys":"e"}
+{"t":15476,"cursor":[33,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too ye",10]]}}
+{"t":15521,"keys":"s"}
+{"t":15524,"cursor":[34,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes",10]]}}
+{"t":15604,"keys":" "}
+{"t":15605,"cursor":[35,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes ",10]]}}
+{"t":15642,"keys":"p"}
+{"t":15657,"cursor":[36,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes p",10]]}}
+{"t":15703,"keys":"l"}
+{"t":15709,"cursor":[37,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes pl",10]]}}
+{"t":15766,"keys":"e"}
+{"t":15769,"cursor":[38,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes ple",10]]}}
+{"t":15850,"keys":"a"}
+{"t":15852,"cursor":[39,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes plea",10]]}}
+{"t":15930,"keys":"s"}
+{"t":15932,"cursor":[40,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes pleas",10]]}}
+{"t":15982,"cursor":[40,29],"rows":{"28":[" ",["─ ",4],["ヽ\uffff(>∀<☆)☆ contemplating… · 9s │ test model ",1],"          ",[" ─ ",4],[" Togle-0123456789abcdef0123456789abcdef ",7],[" ",8]]}}
+{"t":16012,"keys":"e"}
+{"t":16015,"cursor":[41,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please",10]]}}
+{"t":16060,"keys":" "}
+{"t":16066,"cursor":[42,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please ",10]]}}
+{"t":16116,"keys":"d"}
+{"t":16117,"cursor":[43,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please d",10]]}}
+{"t":16168,"keys":"o"}
+{"t":16170,"cursor":[44,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please do",10]]}}
+{"t":16251,"keys":" "}
+{"t":16254,"cursor":[45,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please do ",10]]}}
+{"t":16339,"keys":"t"}
+{"t":16343,"cursor":[46,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please do t",10]]}}
+{"t":16380,"keys":"h"}
+{"t":16393,"cursor":[47,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please do th",10]]}}
+{"t":16422,"keys":"a"}
+{"t":16426,"cursor":[48,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please do tha",10]]}}
+{"t":16466,"keys":"t"}
+{"t":16482,"cursor":[49,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please do that",10]]}}
+{"t":16511,"keys":" "}
+{"t":16523,"cursor":[50,29],"rows":{"29":[" ",["❯",13]," ",["and then check the docs too yes please do that ",10]]}}

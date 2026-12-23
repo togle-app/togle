@@ -1,4 +1,6 @@
 //! Grouping and search are pure. Moving a row never changes its launch directory.
+use crate::agent_group::places::{Places, WORKING};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use togle_native_terminal::ui::{SessionFilter, SessionNames, SessionStatus};
@@ -25,22 +27,13 @@ fn newest(a: &&Session, b: &&Session) -> std::cmp::Ordering {
     (b.updated_at, b.id).cmp(&(a.updated_at, a.id))
 }
 
-/// Working agents can redraw many times a second. Use a stable name for
-/// that section, then sort the other sections by their last activity.
-fn order(rows: &mut [&Session], groups: &AgentGroups) {
+/// Agents that work follow each other by name. In the other parts the last
+/// one that came is first.
+fn order(rows: &mut [&Session], groups: &AgentGroups, places: &Places<u64>) {
     rows.sort_by_cached_key(|row| {
-        let rank = match SessionStatus::from_local(row) {
-            SessionStatus::Waiting => 0,
-            SessionStatus::Working => 1,
-            SessionStatus::Idle if row.new_turn.is_some() => 2,
-            _ => 3,
-        };
-        let (name, at) = if rank == 1 {
-            (groups.title(row).to_lowercase(), 0)
-        } else {
-            (String::new(), row.updated_at)
-        };
-        (rank, name, std::cmp::Reverse(at), row.id)
+        let (part, at) = places.of(&row.id);
+        let name = (part == WORKING).then(|| groups.title(row).to_lowercase());
+        (part, name, at, row.id)
     })
 }
 
@@ -49,6 +42,7 @@ impl<'a> Directory<'a> {
         rows: &'a [Session],
         groups: &AgentGroups,
         names: &'a SessionNames,
+        places: &Places<u64>,
         filter: SessionFilter,
         search: &str,
         now: u64,
@@ -156,11 +150,12 @@ impl<'a> Directory<'a> {
             }
         }
         for card in &mut result.cards {
-            order(&mut card.recent, groups);
-            order(&mut card.earlier, groups);
+            order(&mut card.recent, groups, places);
+            order(&mut card.earlier, groups, places);
         }
         result.archived.sort_by(newest);
-        result.matches.sort_by(newest);
+        let newest = |row: &&Session| (places.of(&row.id).1, Reverse(row.id));
+        result.matches.sort_by_key(newest);
         result
     }
 }
@@ -168,8 +163,15 @@ impl<'a> Directory<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launcher::agents::standing;
     use serde_json::json;
     use togle_session::AgentGroup;
+
+    fn places(rows: &[Session]) -> Places<u64> {
+        let mut places = Places::default();
+        places.follow(rows.iter().map(standing), false);
+        places
+    }
 
     fn session(id: u64, folder: &str) -> Session {
         serde_json::from_value(json!({
@@ -197,7 +199,15 @@ mod tests {
         rows[1].ended = true;
         let groups = AgentGroups::default();
         let names = SessionNames::local(&rows, &groups);
-        let dir = Directory::build(&rows, &groups, &names, SessionFilter::All, "", 86_400_010);
+        let dir = Directory::build(
+            &rows,
+            &groups,
+            &names,
+            &places(&rows),
+            SessionFilter::All,
+            "",
+            86_400_010,
+        );
         assert_eq!(dir.cards.len(), 2);
         assert_eq!(dir.cards[1].name, "project");
         assert_eq!(dir.cards[1].recent[0].id, 1);
@@ -220,7 +230,15 @@ mod tests {
         groups.titles.insert(2, "Alpha".into());
         groups.titles.insert(3, "Beta".into());
         let names = SessionNames::local(&rows, &groups);
-        let dir = Directory::build(&rows, &groups, &names, SessionFilter::All, "", 151_000_000);
+        let dir = Directory::build(
+            &rows,
+            &groups,
+            &names,
+            &places(&rows),
+            SessionFilter::All,
+            "",
+            151_000_000,
+        );
         assert_eq!(
             dir.cards[0].recent.iter().map(|r| r.id).collect::<Vec<_>>(),
             [5, 2, 3, 4, 6]
@@ -233,7 +251,15 @@ mod tests {
         let rows = [session(8, "/app"), session(19, "/app")];
         let groups = AgentGroups::default();
         let names = SessionNames::local(&rows, &groups);
-        let directory = Directory::build(&rows, &groups, &names, SessionFilter::All, "#19", 300);
+        let directory = Directory::build(
+            &rows,
+            &groups,
+            &names,
+            &places(&rows),
+            SessionFilter::All,
+            "#19",
+            300,
+        );
         assert_eq!(directory.matches.len(), 1);
         assert_eq!(directory.matches[0].id, 19);
         assert!(!groups.title(&rows[1]).contains('#'));
@@ -255,6 +281,7 @@ mod tests {
             &rows,
             &groups,
             &names,
+            &places(&rows),
             SessionFilter::Waiting,
             "claude",
             300,
@@ -264,7 +291,15 @@ mod tests {
         assert_eq!(dir.counts, [2, 1, 0, 0]);
         assert_eq!(dir.archived[0].id, 3);
         let names = SessionNames::local(&rows, &groups);
-        let dir = Directory::build(&rows, &groups, &names, SessionFilter::All, "follow", 300);
+        let dir = Directory::build(
+            &rows,
+            &groups,
+            &names,
+            &places(&rows),
+            SessionFilter::All,
+            "follow",
+            300,
+        );
         assert_eq!(dir.matches.len(), 1);
         assert_eq!(dir.cards[0].name, "Follow ups");
     }

@@ -23,7 +23,10 @@ on:
       - 'src/main/geni/skills/**'
       - 'src/main/release-key.ts'
       - 'src/main/runners/agent-packages.json'
-      - 'build/icon.ico'
+      - 'build/icon.*'
+      - 'mobile/ios/Togle/Images.xcassets/AppIcon.appiconset/**'
+      - 'scripts/android-icon.cjs'
+      - 'test/native-icons.test.mjs'
       - '.github/workflows/native-dev.yml'
   pull_request:
     branches: [build]
@@ -47,7 +50,10 @@ on:
       - 'src/main/geni/skills/**'
       - 'src/main/release-key.ts'
       - 'src/main/runners/agent-packages.json'
-      - 'build/icon.ico'
+      - 'build/icon.*'
+      - 'mobile/ios/Togle/Images.xcassets/AppIcon.appiconset/**'
+      - 'scripts/android-icon.cjs'
+      - 'test/native-icons.test.mjs'
       - '.github/workflows/native-dev.yml'
   workflow_dispatch:
 
@@ -117,8 +123,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends curl openssl xz-utils xauth xdotool xvfb \
             libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
-      - name: Check generated installers
-        run: node --test test/install-scripts.test.mjs
+      - name: Check generated installers and icons
+        run: node --test test/install-scripts.test.mjs test/native-icons.test.mjs
       - name: Check Native Dev launchers
         run: node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/dev-native-android.test.mjs test/dev-native-ios.test.mjs test/dev-native-vps.test.mjs
       - name: Build pinned Ghostty library

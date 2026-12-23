@@ -401,7 +401,12 @@ fn usage_reads_as_recorded_and_can_be_asked_for_again() {
         duration_mins: Some(300),
         resets_at: Some(NOW / 1000 + 3600),
     };
-    let first = report(12_345, vec![limit]);
+    let week = togle_session::LimitWindow {
+        used_percent: 7,
+        duration_mins: Some(10_080),
+        resets_at: Some(NOW / 1000 + 125 * 3600),
+    };
+    let first = report(12_345, vec![week, limit]);
     let second = report(655, Vec::new());
     let mut devices = [
         device("vps", DeviceLink::Online, Vec::new()),
@@ -414,14 +419,18 @@ fn usage_reads_as_recorded_and_can_be_asked_for_again() {
         assert!(!page.draw(&devices).has("All devices"));
         page.press(&devices, "Agent usage");
         let shown = page.draw(&devices);
-        assert!(shown.has("13,000 tokens") && shown.has("Limit used"));
+        assert!(shown.has("13,000 tokens"));
+        // Both limits with their own time, before a press.
         let name = "Codex · Team account limits on Studio VPS";
         let about = &shown.find(name).unwrap().about;
-        assert_eq!(about, "12.3K tokens · Last 7 days");
+        assert_eq!(
+            about,
+            "12.3K tokens · Last 7 days · 5-hour 82% used · Resets in 1h 0m · \
+             Weekly 7% used · Resets in 5d 5h"
+        );
         page.press(&devices, name);
         let shown = page.draw(&devices);
         assert!(shown.has("12,345 tokens · Last 7 days"));
-        assert!(shown.has("18% left · Resets in 1h 0m"));
         page.press(&devices, "By agent");
         assert!(page.draw(&devices).has("2 devices"));
         let mut offline = [

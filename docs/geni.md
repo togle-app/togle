@@ -218,7 +218,7 @@ Ask Geni to “set up my calendar agent” or open **Meetings → Calendars** on
 
 A check reads the primary calendar from yesterday through the next seven days. You can refresh from a paired phone. A successful first check on a subscription profile with a current allowance lets you enable **Check every 30 minutes**. The host needs to be running, online and above its usage reserve. Each check uses the CLI profile’s allowance. Togle leaves automatic checks off initially and keeps metered profiles manual. A missing or ambiguous MCP sign-in or an invalid response stops recurring checks for that connection. A temporary service error leaves the next scheduled check in place. Previous findings and meetings are retained.
 
-Meetings from an agent are read-only. Use the original calendar to change an event or send invitations. In **Agent profiles**, explicitly choose which verified profiles can provide preparation sources. Disconnecting stops checks and removes imported events from the agenda. Togle keeps the preparation for meetings you worked on.
+Meetings from an agent are read-only. Use the original calendar to change an event or send invitations. In **Agent profiles**, explicitly choose which verified profiles can provide preparation sources. Disconnecting stops checks and removes imported events from the agenda. In the Rust desktop app, use **Remove agent** in **Meetings → Calendars** or in **Tasks → Scheduled**. Togle keeps the preparation for meetings you worked on.
 
 ### How service checks work
 

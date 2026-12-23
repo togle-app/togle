@@ -1,82 +1,298 @@
-//! Reflow a host grid into a narrow view without resizing the running CLI.
-//! Trailing grid padding must not push the prompt above a bottom-anchored view.
-use super::{Frame, Selection};
+//! Fits the lines of a terminal into a narrow view, without resizing the
+//! program behind it. Words stay whole. What only fills a line, such as the
+//! rest of a rule or the color behind a changed line, gets no row of its own.
+use super::{Frame, Selection, row_text};
+use crate::{Cell, Rgb};
+use std::iter::successors;
+use unicode_width::UnicodeWidthChar;
+
+/// What programs draw as wide as their own window.
+const RULES: &str = "─━═╌╍┄┅┈┉▀▄▁▔";
+/// The rows of a table or of a box begin with one of these. They break at the
+/// same place, so that their columns stay in line.
+const EDGES: &str = "│┃║|";
 
 pub struct Reflow {
     pub frame: Frame,
-    continued: Vec<bool>,
+    /// Where each row comes from.
+    pub(super) parts: Vec<Part>,
 }
 
-impl Reflow {
-    pub fn fit(source: &Frame, columns: usize) -> Self {
-        let columns = columns.max(1);
-        let mut rows = Vec::new();
-        let mut continued = Vec::new();
-        let mut cursor = None;
-        let mut used = 1;
-        for (line, row) in source.rows.iter().enumerate() {
-            let caret = source
-                .cursor
-                .filter(|(_, y)| usize::from(*y) == line)
-                .map(|(x, _)| usize::from(x));
-            let mut end = row
-                .iter()
-                .rposition(|cell| {
-                    cell.selected
-                        || cell.background != source.background
-                        || !(cell.text.is_empty() || cell.text == " ")
-                })
-                .map_or(0, |i| i + 1);
-            if let Some(x) = caret {
-                end = end.max(x + 1);
-                cursor = Some(((x % columns) as u16, (rows.len() + x / columns) as u16));
-            }
-            // Keep at least one row per original line up to the last meaningful one.
-            // Full chunks retain spaces between characters and make selection indexing stable.
-            let chunks = end.div_ceil(columns).max(1);
-            for (i, chunk) in row.chunks(columns).take(chunks).enumerate() {
-                rows.push(chunk.to_vec());
-                continued.push(i + 1 < chunks);
-            }
-            if end != 0 {
-                used = rows.len();
-            }
-        }
-        rows.truncate(used);
-        continued.truncate(used);
+/// One row of a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Part {
+    /// The cell of the line that it begins with.
+    pub start: usize,
+    /// How many cells of the line are in it. The others are blank.
+    pub shown: usize,
+    /// The line goes on in the next row.
+    pub continued: bool,
+}
+
+/// What a line has in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Content {
+    /// The first cell of each word, and the one after its last.
+    words: Vec<(u16, u16)>,
+    /// The cells up to the end of what fills the line after its last word.
+    end: usize,
+}
+
+fn blank(cell: &Cell) -> bool {
+    cell.text.is_empty() || cell.text == " "
+}
+
+/// Its letter takes two cells. The second one has no text.
+fn wide(cell: &Cell) -> bool {
+    let letter = cell.text.chars().next();
+    letter.is_some_and(|letter| letter.width() == Some(2))
+}
+
+impl Content {
+    pub fn of(line: &[Cell], background: Rgb) -> Self {
+        let last = line
+            .iter()
+            .rposition(|cell| cell.selected || cell.background != background || !blank(cell));
+        let Some(last) = last else {
+            return Self::default();
+        };
+        let (end, last) = (last + 1, &line[last]);
+        let same = |cell: &&Cell| {
+            let even = (cell.background, cell.selected) == (last.background, last.selected);
+            even && (cell.text == last.text || blank(cell) && blank(last))
+        };
+        let run = line[..end].iter().rev().take_while(same).count();
+        // One colored cell alone can be the cursor that a program draws.
+        let fills = run > 1 && (blank(last) || RULES.contains(&last.text));
+        let filled = if fills { end - run } else { end };
         Self {
-            frame: Frame {
-                rows,
-                cursor,
-                background: source.background,
-            },
-            continued,
+            words: words(&line[..filled], background),
+            end,
         }
     }
 
+    /// The cursor shows wherever it is.
+    fn hold(&mut self, cell: usize) {
+        self.end = self.end.max(cell + 1);
+        let cell = cell as u16;
+        let next = self.words.partition_point(|word| word.1 <= cell);
+        if self.words.get(next).is_none_or(|word| word.0 > cell) {
+            self.words.insert(next, (cell, cell + 1));
+        }
+    }
+
+    /// The cell that each row begins with, in a view of this width.
+    fn starts(&self, columns: usize) -> impl Iterator<Item = usize> {
+        let columns = columns.max(1);
+        successors(Some(0), move |start| {
+            let edge = start + columns;
+            let next = self
+                .words
+                .partition_point(|word| usize::from(word.1) <= edge);
+            let word = usize::from(self.words.get(next)?.0);
+            // A word that would leave most of the row empty breaks at its edge.
+            Some(if word > start + columns / 2 {
+                word
+            } else {
+                edge
+            })
+        })
+    }
+
+    pub fn rows(&self, columns: usize) -> usize {
+        self.starts(columns).count()
+    }
+
+    pub fn parts(&self, columns: usize) -> Vec<Part> {
+        let mut starts = self.starts(columns).peekable();
+        let mut parts = Vec::new();
+        while let Some(start) = starts.next() {
+            let next = starts.peek().copied();
+            let end = next.unwrap_or(self.end).min(start + columns);
+            parts.push(Part {
+                start,
+                shown: end.saturating_sub(start),
+                continued: next.is_some(),
+            });
+        }
+        parts
+    }
+}
+
+fn words(line: &[Cell], background: Rgb) -> Vec<(u16, u16)> {
+    let mut words: Vec<(usize, usize)> = Vec::new();
+    // A letter can go on with the word before it.
+    let mut open = false;
+    let mut x = 0;
+    while let Some(cell) = line.get(x) {
+        let before = words.last().map(|word| line[word.1 - 1].background);
+        let plain = cell.background == background || Some(cell.background) == before;
+        if plain && !cell.selected && blank(cell) {
+            open = false;
+            x += 1;
+            continue;
+        }
+        let double = wide(cell) && line.get(x + 1).is_some_and(|next| next.text.is_empty());
+        let end = x + 1 + usize::from(double);
+        match words.last_mut().filter(|_| open && !double) {
+            Some(word) => word.1 = end,
+            None => words.push((x, end)),
+        }
+        open = !double;
+        x = end;
+    }
+    if let (Some(first), Some(last)) = (words.first(), words.last())
+        && EDGES.contains(&line[first.0].text)
+    {
+        words = vec![(first.0, last.1)];
+    }
+    let short = |cell: usize| cell.min(u16::MAX.into()) as u16;
+    let words = words.into_iter();
+    words.map(|(from, to)| (short(from), short(to))).collect()
+}
+
+impl Part {
+    /// Its cells of the line, and blank ones up to the edge of the view.
+    pub fn cells(&self, line: &[Cell], columns: usize, background: Rgb) -> Vec<Cell> {
+        let end = (self.start + self.shown).min(line.len());
+        let mut cells = line.get(self.start..end).unwrap_or_default().to_vec();
+        // The color behind a line goes on to the edge.
+        let last = if self.continued {
+            cells.last()
+        } else {
+            line.last()
+        };
+        let blank = Cell {
+            style: Default::default(),
+            text: String::new(),
+            foreground: Rgb::default(),
+            background: last.map_or(background, |last| last.background),
+            selected: false,
+        };
+        cells.resize(columns, blank);
+        cells
+    }
+}
+
+impl Reflow {
+    pub(super) fn empty(background: Rgb) -> Self {
+        Self {
+            frame: Frame {
+                rows: Vec::new(),
+                background,
+                cursor: None,
+            },
+            parts: Vec::new(),
+        }
+    }
+
+    /// Ends with the last line that has something in it, so that blank ones
+    /// do not push the prompt out of a view of the end.
+    pub fn fit(source: &Frame, columns: usize) -> Self {
+        let columns = columns.max(1);
+        let mut view = Self::empty(source.background);
+        let mut used = 1;
+        for (y, line) in source.rows.iter().enumerate() {
+            let mut content = Content::of(line, source.background);
+            let cursor = source.cursor.filter(|(_, row)| usize::from(*row) == y);
+            let cursor = cursor.map(|(x, _)| usize::from(x));
+            if let Some(x) = cursor {
+                content.hold(x);
+            }
+            for part in content.parts(columns) {
+                if let Some(x) = cursor.and_then(|x| x.checked_sub(part.start)) {
+                    view.frame.cursor = Some((x as u16, view.parts.len() as u16));
+                }
+                let cells = part.cells(line, columns, source.background);
+                view.frame.rows.push(cells);
+                view.parts.push(part);
+            }
+            if content.end != 0 {
+                used = view.parts.len();
+            }
+        }
+        view.frame.rows.truncate(used);
+        view.parts.truncate(used);
+        view
+    }
+
+    /// The marked words as the program printed them, without the breaks that
+    /// this view added.
     pub fn selected_text(&self, selection: &Selection) -> String {
-        selection.text(&self.frame, |row| self.continued[row])
+        let columns = self.frame.rows.first().map_or(0, Vec::len);
+        let mut text = String::new();
+        let mut before: Option<&Part> = None;
+        for (y, (row, part)) in self.frame.rows.iter().zip(&self.parts).enumerate() {
+            let marked = |x: usize| selection.selected(y * columns + x);
+            if !(0..columns).any(marked) {
+                continue;
+            }
+            if before.is_some_and(|before| !before.continued) {
+                text.truncate(text.trim_end_matches(' ').len());
+                text.push('\n');
+            }
+            text += &row_text(&row[..part.shown.min(row.len())], marked);
+            before = Some(part);
+        }
+        text.truncate(text.trim_end_matches(' ').len());
+        text
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cell, Rgb};
 
-    fn sample() -> Frame {
-        let cell = Cell {
-            text: " ".into(),
+    const BLACK: Rgb = Rgb(0, 0, 0);
+
+    fn cell(text: impl Into<String>) -> Cell {
+        Cell {
+            text: text.into(),
             foreground: Rgb(255, 255, 255),
-            background: Rgb::default(),
+            background: BLACK,
             selected: false,
             style: Default::default(),
-        };
-        Frame {
-            rows: vec![vec![cell; 80]; 24],
-            cursor: Some((2, 1)),
-            background: Rgb::default(),
         }
+    }
+
+    fn line(words: &str, columns: usize) -> Vec<Cell> {
+        let mut line = Vec::new();
+        for letter in words.chars() {
+            line.push(cell(letter));
+            if letter.width() == Some(2) {
+                line.push(cell(""));
+            }
+        }
+        line.resize(columns, cell(""));
+        line
+    }
+
+    fn sample() -> Frame {
+        Frame {
+            rows: vec![line("", 80); 24],
+            cursor: Some((2, 1)),
+            background: BLACK,
+        }
+    }
+
+    fn shown(view: &Reflow) -> Vec<String> {
+        let rows = view.frame.rows.iter();
+        rows.map(|row| row_text(row, |_| true).trim_end().to_owned())
+            .collect()
+    }
+
+    fn fitted(words: &str, columns: usize) -> Vec<String> {
+        let frame = Frame {
+            rows: vec![line(words, 120)],
+            cursor: None,
+            background: BLACK,
+        };
+        let view = Reflow::fit(&frame, columns);
+        assert!(view.frame.rows.iter().all(|row| row.len() == columns));
+        let content = Content::of(&frame.rows[0], frame.background);
+        assert_eq!(content.rows(columns), view.parts.len());
+        assert_eq!(content.parts(columns), view.parts);
+        shown(&view)
     }
 
     #[test]
@@ -92,18 +308,100 @@ mod tests {
     }
 
     #[test]
+    fn words_stay_whole_and_long_ones_break_at_the_edge() {
+        let words = "The cart total is wrong when a coupon is used twice.";
+        let rows = ["The cart total is wrong when a coupon", "is used twice."];
+        assert_eq!(fitted(words, 38), rows);
+        assert_eq!(fitted(words, 37), rows);
+        // A path begins beside the words before it.
+        let rows = ["● src/menu/lunch/specials/w", "eekday/page.tsx"];
+        assert_eq!(
+            fitted("● src/menu/lunch/specials/weekday/page.tsx", 27),
+            rows
+        );
+        // Words at the other end of the line follow without blank rows.
+        let words = format!("  ? for shortcuts{}12% left", " ".repeat(80));
+        assert_eq!(fitted(&words, 40), ["  ? for shortcuts", "12% left"]);
+        // Letters of two cells do not break in half.
+        assert_eq!(
+            fitted("面条和米饭都很好吃", 7),
+            ["面条和", "米饭都", "很好吃"]
+        );
+        assert_eq!(fitted("", 7), [""]);
+    }
+
+    #[test]
+    fn the_columns_of_a_table_stay_in_line() {
+        let rows = [
+            "│ Name          │ State      │ Folder",
+            "├───────────────┼────────────┼───────",
+            "│ Checkout page │ Working    │ shop",
+        ];
+        for row in rows {
+            let (left, right): (String, String) = (
+                row.chars().take(20).collect(),
+                row.chars().skip(20).collect(),
+            );
+            let parts = [left.trim_end(), right.trim_end()].map(str::to_owned);
+            assert_eq!(fitted(row, 20)[..2], parts, "{row}");
+        }
+    }
+
+    #[test]
     fn selection_joins_soft_wraps_but_keeps_original_line_breaks() {
         let mut grid = sample();
-        for (i, c) in "shell prompt".chars().enumerate() {
-            grid.rows[0][i].text = c.to_string();
-        }
-        grid.rows[1][0].text = ">".into();
-        grid.rows[3][0].text = "!".into();
+        grid.rows[0] = line("shell prompt", 80);
+        grid.rows[1] = line(">", 80);
+        grid.rows[3] = line("!", 80);
         let view = Reflow::fit(&grid, 6);
         assert_eq!(view.frame.cursor, Some((2, 2)));
         let mut selection = Selection::default();
         selection.start(0, 24);
         assert_eq!(view.selected_text(&selection), "shell prompt\n>\n\n!");
+
+        // The room after a word that went to the next row is not in the text.
+        grid.rows[0] = line("a shell prompt", 80);
+        let view = Reflow::fit(&grid, 10);
+        assert_eq!(shown(&view)[..2], ["a shell", "prompt"]);
+        selection.start(2, 12);
+        assert_eq!(view.selected_text(&selection), "shell pro");
+    }
+
+    #[test]
+    fn a_changed_line_and_a_rule_take_no_extra_rows() {
+        let green = Rgb(20, 60, 30);
+        let mut grid = sample();
+        grid.rows[0] = line("+ const total = add(price, fee)", 80);
+        for cell in &mut grid.rows[0] {
+            cell.background = green;
+        }
+        grid.rows[1] = line(&"─".repeat(80), 80);
+        grid.rows[2] = line(&format!("{:>79}", "!"), 80);
+        grid.cursor = None;
+        let view = Reflow::fit(&grid, 28);
+        let rule = "─".repeat(28);
+        let rows = ["+ const total = add(price,", "fee)", &rule, "", "!"];
+        assert_eq!(shown(&view), rows);
+        for row in &view.frame.rows[..2] {
+            assert!(row.iter().all(|cell| cell.background == green));
+        }
+        assert_eq!(view.frame.rows[4][27].background, BLACK);
+        // The cursor shows wherever it is.
+        grid.cursor = Some((40, 0));
+        let view = Reflow::fit(&grid, 28);
+        assert_eq!(view.frame.cursor, Some((13, 1)));
+        assert_eq!(view.frame.rows.len(), 5);
+    }
+
+    #[test]
+    fn a_line_goes_on_in_the_next_row_when_its_cursor_leaves_the_edge() {
+        let mut grid = sample();
+        grid.rows[0] = line("> hello", 80);
+        for (cursor, at) in [(6, (6, 0)), (7, (7, 0)), (8, (0, 1))] {
+            grid.cursor = Some((cursor, 0));
+            let view = Reflow::fit(&grid, 8);
+            assert_eq!(view.frame.cursor, Some(at));
+        }
     }
 
     #[test]
@@ -111,13 +409,19 @@ mod tests {
         let mut grid = sample();
         grid.cursor = Some((62, 2));
         let view = Reflow::fit(&grid, 30);
-        assert_eq!(view.frame.cursor, Some((2, 4)));
-        assert_eq!(view.frame.rows.len(), 5);
+        assert_eq!(view.frame.cursor, Some((0, 3)));
+        assert_eq!(view.frame.rows.len(), 4);
         grid.rows[9][52].background = Rgb(1, 2, 3);
         assert_eq!(Reflow::fit(&grid, 80).frame.rows.len(), 10);
         grid.cursor = None;
         let view = Reflow::fit(&grid, 40);
         assert_eq!(view.frame.rows.len(), 11);
-        assert_eq!(view.frame.rows[10][12].background, Rgb(1, 2, 3));
+        assert_eq!(view.frame.rows[10][0].background, Rgb(1, 2, 3));
+        // A program draws its own cursor behind a word.
+        grid.rows[9] = line("one two", 80);
+        grid.rows[9][7].background = Rgb(1, 2, 3);
+        let view = Reflow::fit(&grid, 7);
+        assert_eq!(shown(&view)[9..], ["one", "two"]);
+        assert_eq!(view.frame.rows[10][3].background, Rgb(1, 2, 3));
     }
 }

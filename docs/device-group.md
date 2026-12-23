@@ -48,7 +48,7 @@ Opening a scheduling form can check the allowance of an idle account on a comput
 
 Review the instructions and choose **Schedule job**. The phone sends that request directly to TSOL. Work PC keeps answering Geni. Nothing opens on its desktop and it receives no second job. If TSOL goes offline before the receipt arrives, check its Scheduled list before sending again.
 
-Other devices with schedule controls can see the job, check run history, pause, resume or request a run. Instructions stay out of the shared list. Reopening the draft for editing or removing the job remotely requires the original creating device and its current grants. Local editing on the execution host transfers ownership there after saving.
+Other devices with schedule controls can see the job, check run history, pause, resume or request a run. Instructions stay out of the shared list. Reopening the draft for editing or removing the job remotely requires the original creating device and its current grants. An Inbox or Calendar agent can be removed only on the computer that runs it. A paired device can pause it. Local editing on the execution host transfers ownership there after saving.
 
 ## Setup and trust
 

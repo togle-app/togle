@@ -2872,8 +2872,11 @@ async function checkPhoneTerminal(client, guest, phoneId) {
   entered.push('trust')
   await until(async () => (await client.call('list')).data.find(row => row.id === session)?.waiting,
     'a decision in the CLI')
-  const blocked = await report()
-  assert.equal(blocked.state, 'waiting')
+  // The host gives an agent a moment to send the request itself.
+  const blocked = await until(async () => {
+    const row = await report()
+    return row.state === 'waiting' && row
+  }, 'the decision in the report')
   assert.equal(blocked.waitingFor, 'approval')
   assert.equal(blocked.canSend, true)
   assert.equal(blocked.native_holds, true, 'a message must never answer the question')

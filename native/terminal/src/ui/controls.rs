@@ -326,6 +326,22 @@ impl ToolbarIcon {
     }
 }
 
+/// The box over a list. Its line says whether someone types in `editor`.
+pub(super) fn list_box(ui: &Ui, density: Density, editor: Id) -> Frame {
+    let colors = palette(ui.visuals());
+    let border = if ui.memory(|memory| memory.has_focus(editor)) {
+        colors.accent
+    } else {
+        colors.line
+    };
+    let above = if density == Density::Touch { 0 } else { 4 };
+    Frame::new()
+        .fill(colors.surface)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(3, above))
+}
+
 /// Returns the button for more options, and whether the draft was sent.
 pub fn task_composer(
     ui: &mut Ui,
@@ -335,19 +351,8 @@ pub fn task_composer(
     focus: bool,
     limit: usize,
 ) -> (Response, bool) {
-    let colors = palette(ui.visuals());
-    let border = if ui.memory(|memory| memory.has_focus(id)) {
-        colors.accent
-    } else {
-        colors.line
-    };
-    let touch = density == Density::Touch;
-    let height = if touch { 42.0 } else { 30.0 };
-    Frame::new()
-        .fill(colors.surface)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(10)
-        .inner_margin(Margin::symmetric(3, if touch { 0 } else { 4 }))
+    let height = ToolbarIcon::side(density);
+    list_box(ui, density, id)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -398,7 +403,18 @@ pub fn task_group_heading(
     count: usize,
     expanded: bool,
 ) -> Response {
-    fold_heading(ui, density, label, expanded, Some(count), false)
+    group_heading(ui, density, label, (count, "tasks"), expanded)
+}
+
+/// The name of a group of rows and how many there are of these things.
+pub(super) fn group_heading(
+    ui: &mut Ui,
+    density: Density,
+    label: &str,
+    count: (usize, &str),
+    expanded: bool,
+) -> Response {
+    fold_heading(ui, density, label, expanded, count)
 }
 
 /// The same 24-unit settings glyph as the desktop navigation rail.
@@ -418,30 +434,16 @@ fn usage_icon(ui: &Ui, center: egui::Pos2, color: egui::Color32) {
     super::Icon::Usage.paint(ui, Rect::from_center_size(center, vec2(17., 17.)), color);
 }
 
-pub(super) fn section_heading(
-    ui: &mut Ui,
-    density: Density,
-    label: &str,
-    expanded: bool,
-    chart: bool,
-) -> Response {
-    fold_heading(ui, density, label, expanded, None, chart)
-}
-
 fn fold_heading(
     ui: &mut Ui,
     density: Density,
     label: &str,
     expanded: bool,
-    count: Option<usize>,
-    chart: bool,
+    (count, things): (usize, &str),
 ) -> Response {
     let colors = palette(ui.visuals());
-    let boxed = chart && density == Density::Desktop;
     let height = if density == Density::Touch {
         42.0
-    } else if boxed {
-        34.
     } else {
         28.0
     };
@@ -452,57 +454,28 @@ fn fold_heading(
             WidgetType::CollapsingHeader,
             ui.is_enabled(),
             expanded,
-            count.map_or_else(|| label.to_owned(), |n| format!("{label}, {n} tasks")),
+            format!("{label}, {count} {things}"),
         )
     });
     let painter = ui.painter();
-    let rect = if boxed {
-        painter.rect(
-            rect,
-            8,
-            if response.hovered() {
-                colors.raised
-            } else {
-                colors.surface
-            },
-            Stroke::new(
-                1.0_f32,
-                if response.has_focus() {
-                    colors.accent
-                } else {
-                    colors.line
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
-        rect.shrink2(vec2(10., 0.))
-    } else {
-        background(ui, rect.shrink2(vec2(0.0, 2.0)), &response, false);
-        rect
-    };
-    let chart = chart && rect.width() >= 140.;
-    if chart {
-        usage_icon(ui, rect.left_center() + vec2(9., 0.), colors.muted);
-    }
+    background(ui, rect.shrink2(vec2(0.0, 2.0)), &response, false);
+    // On a computer the name stands in line with the words of the rows.
+    let inset = if density == Density::Desktop { 9. } else { 2. };
     let title = painter.text(
-        rect.left_center() + vec2(if chart { 25.0 } else { 2.0 }, 0.0),
+        rect.left_center() + vec2(inset, 0.0),
         Align2::LEFT_CENTER,
         label,
-        semibold(if boxed { 12. } else { 14. }),
+        semibold(14.),
         colors.ink,
     );
-    let center = if let Some(count) = count {
-        let count = painter.text(
-            title.right_center() + vec2(4.0, 0.0),
-            Align2::LEFT_CENTER,
-            format!("· {count}"),
-            FontId::proportional(13.0),
-            colors.muted,
-        );
-        count.right_center() + vec2(12.0, 0.0)
-    } else {
-        rect.right_center() - vec2(10.0, 0.0)
-    };
+    let count = painter.text(
+        title.right_center() + vec2(4.0, 0.0),
+        Align2::LEFT_CENTER,
+        format!("· {count}"),
+        FontId::proportional(13.0),
+        colors.muted,
+    );
+    let center = count.right_center() + vec2(12.0, 0.0);
     let points = if expanded {
         [(-3.5, -1.8), (0.0, 1.8), (3.5, -1.8)]
     } else {

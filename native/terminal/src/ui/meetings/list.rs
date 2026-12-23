@@ -5,13 +5,14 @@ use super::{
     week::WeekStrip,
 };
 use crate::{
-    theme::{display, palette, semibold},
+    theme::{palette, semibold},
     ui::{
         Density, Icon, ToolbarIcon,
         glyph::Glyph,
         lines::Passage,
         page::{Compact, Face},
         search_field,
+        task_list::{ABOVE, BESIDE, INSET, list_title, wide_list},
     },
 };
 use chrono::NaiveDate;
@@ -87,7 +88,7 @@ impl AgendaState {
 
 /// The width of the list. A narrow page shows either the list or a meeting.
 pub fn agenda_width(page: f32) -> Option<f32> {
-    (page > 690.).then(|| (page * 0.3).round().clamp(292., 340.))
+    (page > 690.).then(|| wide_list(page))
 }
 
 const FOOT: f32 = 54.;
@@ -95,8 +96,19 @@ const FOOT: f32 = 54.;
 impl<K: Clone + PartialEq + std::hash::Hash> AgendaList<'_, K> {
     /// Fills the whole place that `ui` has.
     pub fn show(self, ui: &mut Ui, state: &mut AgendaState) -> Option<AgendaEvent<K>> {
+        self.show_with(ui, state, |_| ())
+    }
+
+    /// `above` draws over the rows and scrolls with them, so a line that
+    /// comes or goes there never moves the name of the page.
+    pub fn show_with(
+        self,
+        ui: &mut Ui,
+        state: &mut AgendaState,
+        above: impl FnOnce(&mut Ui),
+    ) -> Option<AgendaEvent<K>> {
         let pane = ui.max_rect();
-        let place = Rect::from_min_max(pane.min + vec2(0., 14.), pane.max);
+        let place = Rect::from_min_max(pane.min + vec2(0., ABOVE), pane.max);
         let mut top = ui.new_child(UiBuilder::new().max_rect(place).id_salt("agenda-head"));
         top.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let mut event = self.head(&mut top, state);
@@ -129,35 +141,29 @@ impl<K: Clone + PartialEq + std::hash::Hash> AgendaList<'_, K> {
             pos2(pane.right() - 2., foot.top()),
         );
         let mut list = ui.new_child(UiBuilder::new().max_rect(body).id_salt("agenda"));
-        event = event.or(self.body(&mut list, state));
+        event = event.or(self.body(&mut list, state, above));
         event.or(self.foot(ui, foot))
     }
 
     fn head(&self, ui: &mut Ui, state: &mut AgendaState) -> Option<AgendaEvent<K>> {
         let mut event = None;
-        let ink = palette(ui.visuals()).ink;
-        let size = vec2(ui.available_width(), 30.);
-        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-        let row = row.shrink2(vec2(15., 0.));
-        let words = Passage::new(ui, "Meetings", display(17.), ink, 20.4, f32::INFINITY);
-        let at = pos2(row.left(), row.center().y - words.height() / 2.);
-        words.show(ui, at, ui.id().with("title"));
-        let layout = Layout::right_to_left(Align::Center);
-        let mut end = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
-        end.spacing_mut().item_spacing.x = 6.;
-        let new = Face::compact(&end, "New", Compact::Plain)
-            .icon(Icon::Plus)
-            .named("New meeting".into());
-        if new.show(&mut end, self.ready).clicked() {
-            event = Some(AgendaEvent::New);
-        }
         let open = state.search.is_some();
-        let search = ToolbarIcon::Search;
-        let button = search.show(&mut end, Density::Desktop, open, "Search meetings");
+        let row = ui.available_rect_before_wrap().shrink2(vec2(INSET, 0.));
+        let mut title = ui.new_child(UiBuilder::new().max_rect(row).id_salt("title"));
+        let button = list_title(&mut title, "Meetings", |end| {
+            let new = Face::compact(end, "New", Compact::Plain)
+                .icon(Icon::Plus)
+                .named("New meeting".into());
+            if new.show(end, self.ready).clicked() {
+                event = Some(AgendaEvent::New);
+            }
+            ToolbarIcon::search(end, Density::Desktop, open, "Search meetings")
+        });
         if button.clicked() {
             state.search = if open { None } else { Some(String::new()) };
         }
-        ui.add_space(13.);
+        ui.advance_cursor_after_rect(title.min_rect());
+        ui.add_space(BESIDE);
         if let Some(text) = &mut state.search {
             let id = Id::new("search-meetings");
             let words = "Search meetings and notes";
@@ -182,7 +188,12 @@ impl<K: Clone + PartialEq + std::hash::Hash> AgendaList<'_, K> {
         event
     }
 
-    fn body(&self, ui: &mut Ui, state: &mut AgendaState) -> Option<AgendaEvent<K>> {
+    fn body(
+        &self,
+        ui: &mut Ui,
+        state: &mut AgendaState,
+        above: impl FnOnce(&mut Ui),
+    ) -> Option<AgendaEvent<K>> {
         let mut event = None;
         let query = state.query().to_owned();
         // Every day and every search starts at its top.
@@ -193,6 +204,7 @@ impl<K: Clone + PartialEq + std::hash::Hash> AgendaList<'_, K> {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 ui.set_max_width(ui.available_width() - 7.);
+                above(ui);
                 if query.is_empty() && !self.connected && self.notice.is_none() {
                     event = event.take().or(self.welcome(ui));
                 }

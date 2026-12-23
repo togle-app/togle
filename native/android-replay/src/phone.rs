@@ -11,12 +11,16 @@ mod dispatch;
 mod drafts;
 #[path = "phone/first_use.rs"]
 mod first_use;
+#[path = "phone/look.rs"]
+mod look;
 #[path = "phone/session_bar.rs"]
 mod session_bar;
 #[path = "phone/task_page.rs"]
 mod task_page;
 #[path = "phone/task_review.rs"]
 mod task_review;
+#[path = "phone/terminal_page.rs"]
+mod terminal_page;
 use connection::{connect_device, remote_operation};
 #[path = "phone/agents.rs"]
 mod agents;
@@ -67,7 +71,7 @@ mod vault;
 
 use anyhow::{Context, Result};
 use eframe::egui;
-use live_terminal::{LiveTerminal, ViewAction};
+use live_terminal::LiveTerminal;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -75,7 +79,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use togle_native_reach::PictureSubmission;
 use togle_native_reach::{
     DeviceAction, DeviceChat, DeviceKind, DeviceReader, DeviceTask, DeviceTasks, Invitation,
-    ProjectInboxItem, ProjectTasks,
+    ProjectInboxItem, ProjectTasks, Way,
 };
 use togle_native_terminal::agent_setup::{
     AgentSetup, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup,
@@ -201,6 +205,8 @@ enum Update {
         recovery_failed: bool,
     },
     CodeSent,
+    /// Someone needed the connection for another device.
+    GaveWay,
     Sessions(String, DeviceTasks),
     Project(
         String,
@@ -290,6 +296,8 @@ pub struct Phone {
     pending: Option<Receiver<Answer>>,
     /// The device that the running request goes to.
     asked: Option<String>,
+    /// Since when it looks at a list there, and how it gives way.
+    look: Option<(Instant, Way)>,
     pairing: Option<pairing::Attempt>,
     refresh_in_background: bool,
     last_chat_check: Option<Instant>,
@@ -343,6 +351,8 @@ pub struct Phone {
     needs_refresh: bool,
     terminal: Option<LiveTerminal>,
     terminal_visible: bool,
+    /// The streams that end. The next one waits for them.
+    leaving: Vec<live_terminal::Stream>,
     onboarding: onboarding::Forms,
     account_open: bool,
     invite: Option<invite::Invitation>,
@@ -354,7 +364,7 @@ pub struct Phone {
 
 impl Phone {
     #[cfg(target_os = "android")]
-    fn new(android: AndroidApp) -> Result<Self> {
+    fn new(android: AndroidApp, ctx: &egui::Context) -> Result<Self> {
         let store = android
             .internal_data_path()
             .context("Android did not provide app storage")?
@@ -363,11 +373,12 @@ impl Phone {
             } else {
                 "native-devices"
             });
+        look::restore(&store, ctx);
         Ok(Self::restore(store, android))
     }
 
     #[cfg(target_os = "ios")]
-    pub fn new() -> Result<Self> {
+    pub fn new(ctx: &egui::Context) -> Result<Self> {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
@@ -382,6 +393,7 @@ impl Phone {
             .join(folder)
             .join("Devices");
         let observer = crate::foreground::Observer::new()?;
+        look::restore(&store, ctx);
         Ok(Self::restore(store, observer))
     }
 
@@ -404,6 +416,7 @@ impl Phone {
             store,
             pending: None,
             asked: None,
+            look: None,
             pairing: None,
             refresh_in_background: false,
             last_chat_check: None,
@@ -451,6 +464,7 @@ impl Phone {
             needs_refresh: false,
             terminal: None,
             terminal_visible: false,
+            leaving: Vec::new(),
             onboarding: onboarding::Forms::new(phone_name()),
             account_open: false,
             invite: None,
@@ -463,19 +477,6 @@ impl Phone {
             app.run(Operation::Status);
         }
         app
-    }
-
-    fn terminal_view(&self) -> Option<ResumeView> {
-        let terminal = self.terminal.as_ref().filter(|_| self.terminal_visible)?;
-        let (host, task) = terminal.session();
-        if self.active.as_ref() != Some(&host) {
-            return None;
-        }
-        Some(ResumeView::Terminal {
-            return_to_chat: self.contact.is_with(&host, &task.key),
-            task: task.key,
-            pane: terminal.selected_pane(),
-        })
     }
 
     fn observe_foreground(&mut self, ctx: &egui::Context) -> bool {
@@ -516,12 +517,7 @@ impl Phone {
                     );
                 }
                 if self.terminal_visible {
-                    self.terminal_visible = false;
-                    ctx.memory_mut(|memory| {
-                        if let Some(focused) = memory.focused() {
-                            memory.surrender_focus(focused);
-                        }
-                    });
+                    self.rest_terminal(ctx);
                 }
                 if self.drafts_changed.is_some() {
                     self.checkpoint_drafts();
@@ -529,7 +525,9 @@ impl Phone {
                 // Someone reads on where they were, and the page asks for what
                 // changed since then.
                 self.contact.remembered();
-                self.project = None;
+                // A terminal that someone opened from Tasks leads back there.
+                let tasks = matches!(self.project, Some(Project::Tasks));
+                self.project = (tasks && self.terminal_visible).then_some(Project::Tasks);
                 self.services = Default::default();
                 self.agent_setup_allowed = false;
             }
@@ -543,41 +541,6 @@ impl Phone {
         let tasks = matches!(self.project, Some(Project::Tasks));
         self.terminal_visible
             || !self.geni.open && (self.contact.is_open() && !tasks || self.reviewed(ctx).is_some())
-    }
-
-    fn leave_terminal(&mut self) {
-        if let Some(terminal) = &mut self.terminal {
-            let (host, task) = terminal.session();
-            self.agents
-                .remember_pane(&host, &task, terminal.selected_pane());
-            terminal.hide();
-        }
-        self.terminal_visible = false;
-    }
-
-    fn open_terminal(&mut self, host: String, task: DeviceTask, pane: Option<String>) {
-        self.picture = None;
-        if let Some(terminal) = self
-            .terminal
-            .as_mut()
-            .filter(|terminal| terminal.matches(&host, &task.key))
-        {
-            terminal.update_summary(task, pane);
-        } else {
-            let connection = self
-                .connection
-                .take()
-                .filter(|connection| connection.host == host);
-            self.terminal = Some(LiveTerminal::new(
-                self.store.clone(),
-                host,
-                task,
-                connection,
-                self.terminal.take(),
-                pane,
-            ));
-        }
-        self.terminal_visible = true;
     }
 }
 
@@ -661,7 +624,7 @@ impl eframe::App for Phone {
             self.send_waiting(ctx);
         }
         self.start_invitation();
-        if !self.contact.is_open() || self.terminal_visible {
+        if !self.contact.is_open() || (self.terminal_visible && !self.awaits_terminal()) {
             self.open_after_chat = None;
         }
         let resume = if active && self.pending.is_none() {
@@ -669,6 +632,11 @@ impl eframe::App for Phone {
         } else {
             None
         };
+        if self.resume_view.is_some()
+            && let Some(host) = &self.active
+        {
+            self.needs_connection(host);
+        }
         match resume {
             // Show local Tasks immediately, even during a VPS rebuild. Each
             // project will recheck its own current grants in the background.
@@ -676,11 +644,6 @@ impl eframe::App for Phone {
                 self.open_phone_tasks()
             }
             Some(ResumeView::Project(page)) => self.open_services(page, true),
-            Some(view @ ResumeView::Terminal { .. }) => {
-                if let Some(host) = self.active.clone() {
-                    self.run(Operation::Resume(host, view));
-                }
-            }
             // The page shows what this phone kept, and stays usable.
             Some(view) => {
                 if let Some(host) = self.active.clone() {
@@ -689,6 +652,7 @@ impl eframe::App for Phone {
             }
             _ => {}
         }
+        self.settle_terminal();
         if let Some(terminal) = &self.terminal
             && (self.terminal_visible || self.contact.is_open())
         {
@@ -707,7 +671,8 @@ impl eframe::App for Phone {
             && self.active.is_some()
             && !self.replacing_group
         {
-            let selected = if self.terminal_visible {
+            let tasks = matches!(self.project, Some(Project::Tasks));
+            let selected = if self.terminal_visible && !tasks {
                 navigation::Tab::Agents
             } else if self.geni.open {
                 navigation::Tab::Geni
@@ -765,53 +730,8 @@ impl eframe::App for Phone {
             if !active {
                 return;
             }
-            if let Some(terminal) = self.terminal.as_mut().filter(|_| self.terminal_visible) {
-                #[cfg(target_os = "android")]
-                let clipboard = clipboard::Clipboard(&self.android);
-                #[cfg(target_os = "ios")]
-                let clipboard = clipboard::Clipboard;
-                let host_name = self.agents.host(terminal.device());
-                let task_action = if self.pending.is_none() || self.refresh_in_background {
-                    terminal.task_action(ctx, self.personal_tasks.as_ref())
-                } else {
-                    None
-                };
-                let from_chat = self.contact.is_open();
-                let pressed = thread_page(ui, |ui| {
-                    terminal.show(ui, clipboard, host_name, from_chat, task_action)
-                });
-                match pressed {
-                    Some(ViewAction::Ended) => {
-                        let (host, task) = terminal.session();
-                        self.leave_terminal();
-                        self.leave_chat();
-                        if self.active.as_ref() == Some(&host) {
-                            let view = if task.can_read {
-                                ResumeView::Chat(task.key)
-                            } else {
-                                ResumeView::Agents
-                            };
-                            self.run(Operation::Resume(host, view));
-                        }
-                    }
-                    Some(ViewAction::Task(action)) => {
-                        let (host, task) = terminal.session();
-                        self.session_task(ctx, host, task, action);
-                    }
-                    Some(ViewAction::Chat) => {
-                        let (host, task) = terminal.session();
-                        self.leave_terminal();
-                        self.open_conversation(&host, &task.key);
-                        ctx.request_repaint();
-                    }
-                    Some(ViewAction::Back) => self.leave_terminal(),
-                    Some(ViewAction::Reconnect) => {
-                        let (host, task) = terminal.session();
-                        let pane = terminal.selected_pane();
-                        self.open_terminal(host, task, pane);
-                    }
-                    None => {}
-                }
+            if self.terminal_visible && self.terminal.is_some() {
+                self.show_terminal(ui);
                 return;
             }
             if first_use {
@@ -1025,7 +945,7 @@ fn android_main(app: AndroidApp) {
             context.egui_ctx.set_theme(egui::Theme::Light);
             togle_native_terminal::theme::apply(&context.egui_ctx);
             crate::android_appearance::register(&context.egui_ctx);
-            Ok(Box::new(Phone::new(app)?))
+            Ok(Box::new(Phone::new(app, &context.egui_ctx)?))
         }),
     ) {
         log::error!("Could not open the native workspace: {error}");

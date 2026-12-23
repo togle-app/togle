@@ -108,6 +108,9 @@ mac_release_index() (
             max[c "Info.plist"] = 65536
             max[c "_CodeSignature/CodeResources"] = max[c "CodeResources"] = 1048576
             if (channel != "dev") max[c "Resources/native-channel"] = 16
+            # Archives from before the app had an icon stay valid for a rollback.
+            icon = c "Resources/Togle.icns"
+            max[icon] = 4194304
         }
         NR == 1 && /^Archive:/ { next }
         NR == 2 && /^Zip file size:/ && $NF ~ /^[0-9]+$/ { entries = $NF; next }
@@ -125,7 +128,7 @@ mac_release_index() (
         }
         { bad = 1 }
         END {
-            for (path in max) if (!(path in seen)) bad = 1
+            for (path in max) if (!(path in seen) && path != icon) bad = 1
             exit (bad || !entries || listed != entries || trailer != 1 || total > 1073741824)
         }
     ' "$output.index" >"$output" ||

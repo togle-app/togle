@@ -309,6 +309,111 @@ fn a_long_conversation_opens_at_its_end_and_pages_back_to_the_start() -> Result<
     Ok(())
 }
 
+/// One message of the agent over two records, with a long one of its work in
+/// between. It reads one token, `cached` old ones, and writes nine.
+fn counted(home: &Home, cached: u64) -> [Value; 3] {
+    let row = |written: u64| {
+        let mut row = home.answered(ONE, &format!("Answer {cached}"));
+        row["message"]["id"] = format!("message-{cached}").into();
+        row["message"]["model"] = "claude-opus-5-6".into();
+        row["message"]["usage"] = json!({"input_tokens": 1, "cache_read_input_tokens": cached,
+            "output_tokens": written});
+        row
+    };
+    let work = json!({"type": "progress", "sessionId": ONE, "data": "x".repeat(20_000)});
+    [row(1), work, row(9)]
+}
+
+#[test]
+fn a_long_claude_conversation_is_counted_once_and_a_part_at_a_time() -> Result<()> {
+    let home = Home::new();
+    let file = home.claude_file(ONE);
+    let mut rows = vec![home.asked(ONE, "Count the tulips")];
+    rows.extend((0..150).flat_map(|turn| counted(&home, turn)));
+    write(&file, &rows);
+    let mut archive = home.look().remove(0).archive(&home.root)?;
+    let mut line = None;
+    archive.follow_found(&mut line)?;
+    // The page does not wait for the count. The model and the context do not
+    // need it.
+    let shown = archive.snapshot().usage;
+    assert_eq!(shown.model.unwrap().line(), "Opus 5.6");
+    let context = shown.context.unwrap();
+    assert_eq!((context.used, context.capacity), (159, 1_000_000));
+    assert_eq!(shown.session_tokens, None);
+    let count = |archive: &mut Archive| -> Result<usize> {
+        let mut reads = 0;
+        while archive.progress.counting() && reads < 1_000 {
+            archive.follow_found(&mut None)?;
+            reads += 1;
+        }
+        Ok(reads)
+    };
+    assert!(count(&mut archive)? > 1);
+    let total: u64 = (0..150).map(|cached| 1 + cached + 9).sum();
+    let tokens = |archive: &Archive| archive.snapshot().usage.session_tokens;
+    assert_eq!(tokens(&archive), Some(total));
+
+    // The agent goes on. Only its new records are read.
+    add(&file, &counted(&home, 150));
+    archive.follow_found(&mut line)?;
+    let total = total + 160;
+    assert_eq!(tokens(&archive), Some(total));
+    assert_eq!(archive.snapshot().usage.context.unwrap().used, 160);
+
+    // An archive keeps the count. One of an earlier version has only its
+    // place in the record.
+    let mut saved = serde_json::to_value(&archive)?;
+    let kept: Archive = serde_json::from_value(saved.clone())?;
+    assert_eq!(tokens(&kept), Some(total));
+    assert!(!kept.progress.counting());
+    let cursor = saved["progress"]["cursor"].as_object_mut().unwrap();
+    assert!(cursor.remove("usage").is_some());
+    let mut old: Archive = serde_json::from_value(saved)?;
+    let cards = old.messages.len();
+    assert_eq!(tokens(&old), None);
+    old.follow_found(&mut line)?;
+    assert_eq!(old.snapshot().usage.context.unwrap().used, 160);
+    assert!(count(&mut old)? > 1);
+    assert_eq!(tokens(&old), Some(total));
+    assert_eq!(old.messages.len(), cards);
+    Ok(())
+}
+
+#[test]
+fn an_open_conversation_is_counted_to_its_start_while_nothing_changes() -> Result<()> {
+    let home = Home::new();
+    let mut rows = vec![home.asked(ONE, "Count the tulips")];
+    rows.extend((0..80).flat_map(|turn| counted(&home, turn)));
+    write(&home.claude_file(ONE), &rows);
+    let rows = home.look();
+    let id = rows[0].id;
+    FINDERS.lock().unwrap().insert(
+        home.root.clone(),
+        Finder {
+            rows: Arc::new(rows),
+            looked: Some(Instant::now()),
+            ..Default::default()
+        },
+    );
+    settle(&home.root, id, Duration::from_secs(20));
+    let limit = Instant::now() + Duration::from_secs(60);
+    let tokens = loop {
+        let view = chat(&home.root, id).unwrap()?;
+        assert_eq!(view.usage.context.unwrap().used, 89);
+        if view.usage.session_tokens.is_some() || Instant::now() > limit {
+            break view.usage.session_tokens;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(tokens, Some((0..80).map(|cached| 1 + cached + 9).sum()));
+    assert_eq!(
+        account(&home.root, id).unwrap().provider,
+        togle_session::Provider::Claude
+    );
+    Ok(())
+}
+
 #[test]
 fn an_external_codex_turn_has_one_live_line_and_verified_user_thumbnails() -> Result<()> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -615,7 +720,7 @@ fn a_session_of_togle_that_goes_on_in_another_window_says_so() {
     let mut rows = home.look();
     rows[0].open = Some(open::Open {
         how: Outside::Terminal,
-        pid: 0,
+        pid: std::process::id(),
         working: true,
         waiting: false,
         #[cfg(feature = "reach-setup")]
@@ -639,6 +744,54 @@ fn a_session_of_togle_that_goes_on_in_another_window_says_so() {
     // While Togle runs it, the open program is Togle's own.
     own.ended = false;
     assert_eq!(shown(&own), (None, false, true, 1));
+}
+
+/// The look that finds them comes only every few seconds.
+#[test]
+fn an_open_conversation_shows_what_its_program_says_now() {
+    let home = Home::new();
+    write(&home.claude_file(ONE), &[home.asked(ONE, "Plant tulips")]);
+    let (account, _) = home.account(Provider::Claude);
+    let note = format!("{}.json", std::process::id());
+    let note = account.join("sessions").join(note);
+    let says = |thread: &str, status: &str| {
+        write(&note, &[json!({"sessionId": thread, "status": status})]);
+    };
+    says(ONE, "busy");
+    let row = home.look().remove(0);
+    let shown = || {
+        let session = row.session();
+        (session.outside, session.working, session.waiting)
+    };
+    let open = Some(Outside::Terminal);
+    assert_eq!(shown(), (open, true, 0));
+    says(ONE, "waiting");
+    assert_eq!(shown(), (open, false, 1));
+    says(ONE, "idle");
+    assert_eq!(shown(), (open, false, 0));
+    // It went on with another conversation.
+    says(TWO, "busy");
+    assert_eq!(shown(), (Some(Outside::Saved), false, 0));
+
+    let (folder, _) = home.account(Provider::Codex);
+    let file = format!("sessions/2026/12/20/rollout-2026-12-20T10-00-00-{TWO}.jsonl");
+    let file = folder.join(file);
+    let event = |kind: &str| {
+        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+        json!({"type": "event_msg", "timestamp": now.to_rfc3339(),
+            "payload": {"type": kind, "message": "Paint the fence"}})
+    };
+    let begin = json!({"type": "session_meta", "payload": {"id": TWO, "source": "cli",
+        "thread_source": "user", "cwd": home.project, "timestamp": "2026-12-20T10:00:00Z"}});
+    write(
+        &file,
+        &[begin, event("user_message"), event("task_started")],
+    );
+    let mut rows = home.look();
+    rows.retain(|row| row.profile.provider == Provider::Codex);
+    assert!(rows[0].session().working);
+    add(&file, &[event("task_complete")]);
+    assert!(!rows[0].session().working);
 }
 
 #[test]

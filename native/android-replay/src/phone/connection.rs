@@ -7,8 +7,8 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use std::{path::PathBuf, time::Duration};
 use togle_native_reach::{
-    Account, DeviceChat, DeviceKind, DeviceReader, JoinedDevice, NotShared, PictureReply, Refused,
-    RelayEndpoint,
+    Account, DeviceChat, DeviceKind, DeviceReader, DeviceUpdateRequired, GaveWay, JoinedDevice,
+    NotShared, Patience, PictureReply, Refused, RelayEndpoint,
 };
 use zeroize::Zeroizing;
 
@@ -203,7 +203,7 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
                             .filter(|item| !item.handled && !item.next.trim().is_empty())
                             .collect(),
                     ),
-                    Err(error) if error.is::<togle_native_reach::DeviceUpdateRequired>() => {
+                    Err(error) if error.is::<DeviceUpdateRequired>() || error.is::<GaveWay>() => {
                         return Err(error);
                     }
                     Err(_) => None,
@@ -283,7 +283,7 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
             let picture = reader.picture(&request.task, &request.picture, request.most(), canceled);
             if picture
                 .as_ref()
-                .is_err_and(|error| error.is::<togle_native_reach::DeviceUpdateRequired>())
+                .is_err_and(|error| error.is::<DeviceUpdateRequired>())
             {
                 return Err(picture.err().expect("a protocol update was required"));
             }
@@ -384,13 +384,13 @@ pub(super) fn reconnect_device(root: PathBuf, host: &str, generation: u32) -> Re
 }
 
 pub(super) fn connect_device(root: PathBuf, peer: String) -> Result<DeviceReader> {
-    connect_device_by(root, peer, None)
+    connect_device_by(root, peer, Patience::default())
 }
 
 pub(super) fn connect_device_by(
     root: PathBuf,
     peer: String,
-    deadline: Option<std::time::Instant>,
+    patience: impl Into<Patience>,
 ) -> Result<DeviceReader> {
     let origin = ACCOUNT.context("This build has no account endpoint")?;
     let relay_url = RELAY.context("This build has no relay endpoint")?;
@@ -424,7 +424,7 @@ pub(super) fn connect_device_by(
         joined,
         peer,
         access,
-        deadline,
+        patience,
         move |identity, joined, at| {
             let payload = joined
                 .store_payload(identity, &scope, at)

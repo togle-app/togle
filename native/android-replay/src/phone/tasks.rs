@@ -775,13 +775,17 @@ impl TaskList {
                             Tab::Suggested => {
                                 shared::suggestions(ui, &visible, &query, personal, save)
                             }
-                            Tab::All => {
-                                if let Some((id, done)) = self.show_tasks(ui, rows, &query)
-                                    && let Some(personal) = personal
-                                {
-                                    personal.set_done(id, done, save);
+                            Tab::All => match self.show_tasks(ui, rows, &query) {
+                                Some(rows::Pressed::Check(id, done)) => {
+                                    if let Some(personal) = personal {
+                                        personal.set_done(id, done, save);
+                                    }
                                 }
-                            }
+                                Some(rows::Pressed::Agent(link)) => {
+                                    navigation = Some(Navigation::OpenSession(link));
+                                }
+                                None => {}
+                            },
                         }
                     });
             });

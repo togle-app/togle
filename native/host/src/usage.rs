@@ -5,10 +5,11 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
-use togle_session::{AgentUsage, ProfileUsage, Provider};
+use togle_session::{AgentProfile, AgentUsage, ProfileUsage, Provider, Usage};
 
+mod plans;
 mod transcripts;
-pub(crate) use transcripts::codex_window;
+pub(crate) use transcripts::{claude_tokens, codex_window};
 
 /// How long a count answers. The next one starts earlier and may still run
 /// when someone confirms what a review showed.
@@ -20,6 +21,7 @@ pub(crate) struct Meter {
     ready: Option<(Instant, Reading)>,
     index: transcripts::Index,
     worker: Option<Receiver<(transcripts::Index, Reading)>>,
+    plans: plans::Plans,
 }
 
 #[derive(Default)]
@@ -86,7 +88,7 @@ impl Reading {
         reading
     }
 
-    fn report(&self) -> AgentUsage {
+    fn report(&self, plans: &plans::Plans) -> AgentUsage {
         let mut report = AgentUsage {
             checked_at: self.checked_at,
             partial: self.partial,
@@ -94,8 +96,11 @@ impl Reading {
             ..Default::default()
         };
         let now = workspace::now() as u64;
-        for (_, profile) in &self.profiles {
+        for (id, profile) in &self.profiles {
             let mut item = profile.clone();
+            if item.provider == Provider::Claude {
+                item.limits = plans.windows(id, now);
+            }
             item.limits
                 .retain(|window| window.resets_at.is_none_or(|at| at > now));
             report.profiles.push(item);
@@ -141,6 +146,27 @@ impl Meter {
 
     pub fn report(&mut self) -> AgentUsage {
         self.report_with_age(Duration::from_secs(60))
+    }
+
+    /// The report for someone who looks at it. Only this and an open Claude
+    /// conversation start the program that knows Claude's limits.
+    pub fn look(&mut self) -> AgentUsage {
+        let asks = self.plans.ask(None);
+        let mut report = self.report();
+        report.pending |= asks;
+        report
+    }
+
+    /// Adds what is left of the account to a conversation that is open. Codex
+    /// says it in the conversation itself.
+    pub fn complete(&mut self, usage: &mut Usage, profile: &AgentProfile) {
+        if profile.provider == Provider::Claude {
+            self.plans.ask(Some(&profile.id));
+            let now = workspace::now() as u64;
+            let mut windows = self.plans.windows(&profile.id, now).into_iter();
+            usage.primary = windows.next();
+            usage.secondary = windows.next();
+        }
     }
 
     /// Whether an answer has to wait for a count.
@@ -218,7 +244,7 @@ impl Meter {
         let mut report = self
             .ready
             .as_ref()
-            .map(|(_, reading)| reading.report())
+            .map(|(_, reading)| reading.report(&self.plans))
             .unwrap_or_default();
         report.pending = self.worker.is_some();
         report

@@ -19,6 +19,7 @@ use super::markdown;
 pub(super) use answer::AgentAnswer;
 pub use bar::{quote_bar, reply_quote};
 pub(super) use latest::latest;
+pub(crate) use latest::to_end;
 pub(crate) use pinned::Pin;
 pub use pinned::draw_chat_header;
 pub use place::Earlier;

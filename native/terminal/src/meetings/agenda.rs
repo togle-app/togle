@@ -754,7 +754,9 @@ mod tests {
             let out = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let rows = browser.prepare(&[], calendars, None);
-                    action = browser.show(ui, &rows, calendars, None).or(action.take());
+                    action = browser
+                        .show(ui, &rows, calendars, None, |_| ())
+                        .or(action.take());
                 });
             });
             (out.platform_output.accesskit_update.unwrap().nodes, action)

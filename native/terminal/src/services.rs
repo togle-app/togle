@@ -1,24 +1,37 @@
+use crate::jobs::removal::{self, Asked};
 use chrono_tz::Tz;
 use eframe::egui;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::{theme, ui::assistant::setup::Suggestion};
+use togle_native_terminal::theme;
+use togle_native_terminal::ui::{
+    Density, InboxHeader, Listed, StartPane,
+    assistant::setup::Suggestion,
+    group::CheckList,
+    inbox_page,
+    page::{SmallStyle, small_button},
+    task_list::ListPane,
+    toast,
+};
 use togle_session::{
     Action, AgentProfile, InboxItem, JobState, Reply, ScheduledJob, ScheduledJobs, Service,
     ServiceReport, ServiceRows,
 };
 
 mod calendar;
+mod connection;
 mod discussion;
 mod group;
 mod review;
 mod shared_inbox;
 #[cfg(test)]
+mod tests;
+#[cfg(test)]
 pub(crate) use calendar::{AgentCalendar, CalendarVisibility, SharedRow};
 pub(crate) use calendar::{Calendars, SharedEvent};
+use connection::{Connect, ConnectionDraft, Form};
 
 pub enum ServiceDestination {
     AskGeni(Suggestion),
@@ -26,12 +39,6 @@ pub enum ServiceDestination {
     Run(u64),
     Task(u64),
     Schedule(u64),
-}
-
-struct ConnectionDraft {
-    service: Service,
-    profile: String,
-    recurring: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,6 +62,8 @@ struct InboxView {
     selected_update: Option<InboxUpdate>,
     summary: Option<shared_inbox::Summary>,
     review_on_narrow: bool,
+    /// A form for a new agent has the page, so no row is marked.
+    adding: bool,
 }
 
 enum InboxNavigation {
@@ -187,7 +196,11 @@ pub struct ServicePanel {
     jobs: Option<ScheduledJobs>,
     selected: Option<u64>,
     refreshed: Option<Instant>,
+    /// The host did not answer the last read, so nothing can change now.
+    offline: bool,
     editor: Option<ConnectionDraft>,
+    /// The agent that someone wants to remove.
+    removing: Option<removal::Question>,
     error: Option<String>,
     inbox: InboxView,
     group: group::Group,
@@ -269,12 +282,62 @@ impl ServicePanel {
         if service == Service::Calendar {
             self.calendar.settings_open = true;
         }
-        self.editor = Some(ConnectionDraft {
-            service,
-            profile: String::new(),
-            recurring: false,
-        });
+        self.editor = Some(ConnectionDraft::new(service));
         self.error = None;
+    }
+
+    /// Lets go of every agent that is gone, also when another page or another
+    /// window removed it.
+    fn forget_removed(&mut self) {
+        let Some(jobs) = &self.jobs else {
+            return;
+        };
+        let exists = |id: u64| jobs.jobs.iter().any(|job| job.id == id);
+        if self.selected.is_some_and(|id| !exists(id)) {
+            self.selected = None;
+            self.inbox.selected_update = None;
+            self.inbox.review_on_narrow = false;
+        }
+        self.inbox.reports.retain(|id, _| exists(*id));
+        self.calendar.keep(exists);
+        self.discussion.keep(exists);
+    }
+
+    /// Asks before an agent goes, with the words that Tasks has.
+    fn ask_removal(&mut self, ctx: &egui::Context, client: &mut Client) {
+        let (Some(question), Some(jobs)) = (self.removing, &self.jobs) else {
+            return;
+        };
+        let answer = question.show(ctx, jobs, !self.offline);
+        if matches!(answer, Asked::Open) {
+            return;
+        }
+        self.removing = None;
+        self.refreshed = None;
+        ctx.request_repaint();
+        self.error = match answer {
+            Asked::Open | Asked::Kept => return,
+            Asked::Changed => Some(removal::CHANGED.into()),
+            Asked::Remove(action) => match client.call(*action) {
+                Ok(Reply::Ok) => {
+                    self.removed(question.job());
+                    None
+                }
+                Ok(Reply::Error(error)) => Some(error),
+                _ => Some(
+                    "Could not confirm the removal. Check the list before you try again.".into(),
+                ),
+            },
+        };
+    }
+
+    /// Nothing of a removed agent stays on the screen until the next report.
+    fn removed(&mut self, job: u64) {
+        if let Some(jobs) = &mut self.jobs {
+            jobs.jobs.retain(|row| row.id != job);
+        }
+        self.forget_removed();
+        self.unread = None;
     }
 
     pub fn show_inbox(
@@ -288,9 +351,12 @@ impl ServicePanel {
         ctx.request_repaint_after(interval);
         if self.refreshed.is_none_or(|last| last.elapsed() >= interval) {
             self.refreshed = Some(Instant::now());
-            if let Ok(Reply::ScheduledJobs(jobs)) = client.call(Action::ScheduledJobs) {
+            let reply = client.call(Action::ScheduledJobs);
+            self.offline = !matches!(reply, Ok(Reply::ScheduledJobs(_)));
+            if let Ok(Reply::ScheduledJobs(jobs)) = reply {
                 self.inbox.refresh(client, &jobs);
                 self.jobs = Some(jobs);
+                self.forget_removed();
             }
         }
 
@@ -305,13 +371,6 @@ impl ServicePanel {
             .as_ref()
             .map_or("UTC", |jobs| jobs.timezone.as_str());
         let zone = timezone.parse::<Tz>().unwrap_or(chrono_tz::UTC);
-        if self
-            .selected
-            .is_some_and(|id| !connections.iter().any(|job| job.id == id))
-        {
-            self.selected = None;
-            self.inbox.selected_update = None;
-        }
         if self
             .inbox
             .selected_update
@@ -334,92 +393,51 @@ impl ServicePanel {
                 InboxNavigation::AddConnection | InboxNavigation::AskGeni(_) => {}
             }
         }
-        let split = ctx.available_rect().width() > 645.0;
-        let margin = egui::Margin {
-            left: 10,
-            right: 10,
-            top: 15,
-            bottom: 0,
-        };
-        let mut navigation = None;
+        let page = ctx.available_rect();
+        let opened = self.selected.is_some() || self.inbox.selected_shared(&self.group);
+        let reads = self.editor.is_some() || self.inbox.review_on_narrow && opened;
+        let mut pane = ListPane::inbox(ctx, reads);
+        let alone = pane.alone();
+        self.inbox.adding = self.editor.is_some();
+        let feed = pane.list(ctx, |ui| {
+            self.inbox.feed(
+                ui,
+                &connections,
+                self.selected,
+                zone,
+                self.jobs.is_none(),
+                &self.group,
+            )
+        });
+        let mut navigation = feed.flatten();
         let mut action = None;
         let mut destination = None;
-        if split {
-            let colors = theme::palette(&ctx.style().visuals);
-            let feed = egui::SidePanel::left("inbox-feed-panel")
-                .default_width(308.0)
-                .width_range(270.0..=340.0)
-                .show_separator_line(false)
-                .frame(egui::Frame::new().fill(colors.surface).inner_margin(margin))
-                .show(ctx, |ui| {
-                    navigation = self.inbox.feed(
-                        ui,
-                        &connections,
-                        self.selected,
-                        zone,
-                        self.jobs.is_none(),
-                        &self.group,
-                    );
-                });
-            let edge = feed.response.rect;
-            ctx.layer_painter(feed.response.layer_id).line_segment(
-                [edge.right_top(), edge.right_bottom()],
-                egui::Stroke::new(1.0_f32, colors.line),
-            );
-        }
-        let page = egui::Frame::NONE.fill(theme::palette(&ctx.style().visuals).surface);
-        egui::CentralPanel::default().frame(page).show(ctx, |ui| {
-            let padded = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(20, 15));
-            if self.editor.is_some() {
-                padded.show(ui, |ui| {
-                    ui.label(egui::RichText::new("Add connection").font(theme::display(22.0)));
-                    if let Some(error) = &self.error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                    (action, destination) =
-                        connection_editor(ui, &mut self.editor, workers, folder, timezone, false);
-                });
+        let mut connect = None;
+        pane.details(ctx, |ui| {
+            if let Some(draft) = &mut self.editor {
+                let form = Form {
+                    workers,
+                    folder,
+                    timezone,
+                };
+                connect = show_connection(ui, draft, form, alone);
                 return;
             }
-            if !split
-                && (!self.inbox.review_on_narrow
-                    || self.selected.is_none() && !self.inbox.selected_shared(&self.group))
-            {
-                egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
-                    navigation = self.inbox.feed(
-                        ui,
-                        &connections,
-                        self.selected,
-                        zone,
-                        self.jobs.is_none(),
-                        &self.group,
-                    );
-                });
-                return;
-            }
-            let errors = [&self.error, &self.group.error];
-            if errors.iter().any(|error| error.is_some()) {
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(20, 8))
-                    .show(ui, |ui| {
-                        for error in errors.into_iter().flatten() {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
-                    });
-            }
-            let mut back = !split
-                && ui
-                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            let mut back = false;
             if self.inbox.selected_shared(&self.group) {
-                back |= self
+                back = self
                     .inbox
-                    .shared_review(ui, &mut self.group, client, zone, !split);
-            } else if let Some(job) = connections.iter().find(|job| Some(job.id) == self.selected) {
+                    .shared_review(ui, &mut self.group, client, zone, alone);
+            } else if let Some(jobs) = &self.jobs
+                && let Some(job) = connections.iter().find(|job| Some(job.id) == self.selected)
+            {
                 let source = review::Source {
                     job,
+                    jobs,
+                    online: !self.offline,
                     workers,
                     zone,
-                    back: !split,
+                    back: alone,
                 };
                 let review = self.inbox.review(ui, source, client, &mut self.discussion);
                 action = review.action;
@@ -428,18 +446,48 @@ impl ServicePanel {
                     .open
                     .map(InboxNavigation::Update)
                     .or(navigation.take());
-                back |= review.back;
+                back = review.back;
+                if review.remove {
+                    self.removing = Some(removal::Question::new(job));
+                    ctx.request_repaint();
+                }
+            } else {
+                let start = StartPane {
+                    listed: Listed::Inbox,
+                    title: "Inbox",
+                    text: "Updates from your background agents open here.",
+                    action: self.jobs.is_some().then_some("Add connection"),
+                };
+                if start.show(ui) {
+                    navigation = Some(InboxNavigation::AddConnection);
+                }
             }
             if back {
                 self.inbox.review_on_narrow = false;
                 ctx.request_repaint();
             }
         });
+        self.show_problem(ctx, page);
 
+        match connect {
+            None => {}
+            Some(Connect::Check(check)) => action = Some(*check),
+            Some(Connect::Profiles) => destination = Some(ServiceDestination::Profiles),
+            Some(Connect::Cancel) => {
+                self.editor = None;
+                ctx.request_repaint();
+            }
+        }
         if let Some(navigation) = navigation {
-            self.inbox.summary = None;
-            self.group.chat.close();
-            self.group.error = None;
+            if !matches!(navigation, InboxNavigation::AskGeni(_)) {
+                self.inbox.summary = None;
+                self.group.chat.close();
+                self.group.error = None;
+                // The form would hide what someone just opened.
+                if !matches!(navigation, InboxNavigation::AddConnection) {
+                    self.editor = None;
+                }
+            }
             match navigation {
                 InboxNavigation::Summary(summary) => {
                     self.inbox.summary = Some(summary);
@@ -475,7 +523,29 @@ impl ServicePanel {
         if let Some(action) = action {
             self.apply(ctx, client, action);
         }
+        self.ask_removal(ctx, client);
         destination
+    }
+
+    /// Stands over the page, so it pushes nothing down. A read that failed
+    /// says so until one works again.
+    fn show_problem(&mut self, ctx: &egui::Context, page: egui::Rect) {
+        let id = egui::Id::new("inbox-message");
+        if let Some(error) = self.error.as_ref().or(self.group.error.as_ref()) {
+            if toast(ctx, id, page, error, Some("Dismiss")) {
+                self.error = None;
+                self.group.error = None;
+            }
+        } else if self.selected.is_some()
+            && self.editor.is_none()
+            && !self.inbox.selected_shared(&self.group)
+            && let Some(problem) = self.discussion.unread()
+        {
+            toast(ctx, id, page, problem, None);
+        } else if self.offline {
+            let text = "Could not read your agents. Trying again.";
+            toast(ctx, id, page, text, None);
+        }
     }
 
     fn apply(&mut self, ctx: &egui::Context, client: &mut Client, action: Action) {
@@ -519,132 +589,66 @@ impl ServicePanel {
     }
 }
 
-fn connection_editor(
-    ui: &mut egui::Ui,
-    editor: &mut Option<ConnectionDraft>,
-    workers: &[&AgentProfile],
-    folder: &str,
-    timezone: &str,
-    calendar: bool,
-) -> (Option<Action>, Option<ServiceDestination>) {
-    let Some(ConnectionDraft {
-        service,
-        profile,
-        recurring,
-    }) = editor
-    else {
-        return (None, None);
-    };
-    if profile.is_empty()
-        && let [worker] = workers
-    {
-        *profile = worker.schedule_key();
-    }
-    let mut action = None;
-    let mut destination = None;
-    let mut cancel = false;
-    let frame = if calendar {
-        egui::Frame::NONE
-    } else {
-        egui::Frame::group(ui.style())
-    };
-    frame.show(ui, |ui| {
-        if !calendar {
-            ui.horizontal_wrapped(|ui| {
-                for kind in Service::INBOX {
-                    ui.selectable_value(service, kind, kind.label());
-                }
-            });
-        }
-        if calendar {
-            ui.label("Use an agent’s calendar");
-            ui.weak("Read the next 7 days through a profile with calendar MCP access. Each check uses that profile’s allowance.");
-        } else {
-            ui.label("Use a profile with an authorized MCP connection.");
-        }
-        if workers.is_empty() && ui.button("Set up an agent profile").clicked() {
-            destination = Some(ServiceDestination::Profiles);
-        }
-        let mut profiles = egui::ComboBox::from_id_salt("service-profile").selected_text(
-            workers
-                .iter()
-                .find(|worker| worker.schedule_key() == *profile)
-                .map_or_else(|| "Choose a profile".into(), |worker| worker.label()),
-        );
-        if calendar {
-            ui.add_space(5.0);
-            profiles = profiles.width(ui.available_width());
-        }
-        ui.scope(|ui| {
-            if calendar {
-                ui.spacing_mut().interact_size.y = 35.0;
-            }
-            profiles.show_ui(ui, |ui| {
-                for worker in workers {
-                    ui.selectable_value(profile, worker.schedule_key(), worker.label());
-                }
-            });
-        });
-        let can_schedule = AgentProfile::supports_recurring_checks(profile);
-        if !can_schedule {
-            *recurring = false;
-        }
-        if can_schedule || profile.is_empty() {
-            ui.add_enabled(can_schedule, egui::Checkbox::new(
-                recurring,
-                if calendar {
-                    "Check every 30 minutes after setup"
-                } else {
-                    "Check at 9:00 on weekdays after setup"
-                },
-            ))
-            .on_hover_text(format!(
-                "{timezone} · Uses the selected profile’s configured model and billing"
-            ));
-        } else {
-            ui.weak("One-time check. Automatic checks need a Codex profile with verified allowance.");
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    workers
-                        .iter()
-                        .any(|worker| worker.schedule_key() == *profile),
-                    egui::Button::new(if calendar { "Check calendar" } else { "Connect and check" }),
-                )
-                .clicked()
-            {
-                action = Some(Action::ConnectService {
-                    service: *service,
-                    profile: profile.clone(),
-                    folder: PathBuf::from(folder),
-                    recurring: *recurring,
-                });
-            }
-            cancel = ui.button("Cancel").clicked();
-        });
+/// When the agents last checked. It is the first line over the rows of Inbox
+/// and Meetings.
+fn check_status(ui: &mut egui::Ui, checks: &CheckList) -> Option<Suggestion> {
+    let inset = egui::Frame::NONE.inner_margin(egui::Margin {
+        left: 7,
+        right: 7,
+        top: 0,
+        bottom: if checks.is_empty() { 0 } else { 8 },
     });
-    if cancel {
-        *editor = None;
-    }
-    (action, destination)
+    inset
+        .show(ui, |ui| checks.show(ui, Density::Desktop, true))
+        .inner
 }
 
+/// A new background agent, in the page beside the list.
+fn show_connection(
+    ui: &mut egui::Ui,
+    draft: &mut ConnectionDraft,
+    form: Form<'_>,
+    alone: bool,
+) -> Option<Connect> {
+    let header = InboxHeader {
+        service: Some(draft.service),
+        title: "Add connection",
+        status: "Reads a service through one of your agents",
+        private: false,
+        paused: None,
+        back: alone,
+    };
+    if header.show(ui, Density::Desktop).is_some() {
+        return Some(Connect::Cancel);
+    }
+    inbox_page(ui, Density::Desktop, |ui| {
+        ui.spacing_mut().item_spacing.y = 10.;
+        draft.show(ui, form)
+    })
+}
+
+/// What someone can do with the checks of one agent, and how the last went.
 fn check_controls(
     ui: &mut egui::Ui,
     job: &ScheduledJob,
     calendar: bool,
 ) -> (Option<Action>, Option<ServiceDestination>) {
-    let busy = job.latest.as_ref().is_some_and(|run| run.state.active());
+    let density = Density::Desktop;
+    let busy = removal::busy(job);
     let mut action = None;
     let mut destination = None;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10., 6.);
+        let quiet = |ui: &mut egui::Ui, text: &str| {
+            let ink = theme::palette(ui.visuals()).muted;
+            ui.label(egui::RichText::new(text).size(12.).color(ink));
+        };
         let check = match (calendar, busy) {
             (true, _) => "Sync now",
             (false, true) => "Checking…",
             (false, false) => "Run now",
         };
-        if ui.add_enabled(!busy, egui::Button::new(check)).clicked() {
+        if small_button(ui, density, check, SmallStyle::Plain, !busy).clicked() {
             action = Some(Action::RunScheduledJob {
                 id: job.id,
                 version: job.version,
@@ -663,8 +667,8 @@ fn check_controls(
             && !job.enable_on_success
             && !AgentProfile::supports_recurring_checks(&job.schedule.profile)
         {
-            ui.weak("Manual checks only");
-        } else if ui.button(cadence).clicked() {
+            quiet(ui, "Manual checks only");
+        } else if small_button(ui, density, cadence, SmallStyle::Plain, true).clicked() {
             action = Some(Action::SetScheduleEnabled {
                 id: job.id,
                 version: job.version,
@@ -680,209 +684,13 @@ fn check_controls(
                 JobState::Interrupted => "Check interrupted",
                 JobState::Skipped => "Check skipped",
             };
-            ui.label(run.notice.as_deref().unwrap_or(status));
+            quiet(ui, run.notice.as_deref().unwrap_or(status));
             if let Some(id) = run.session
-                && ui.button("Open check").clicked()
+                && small_button(ui, density, "Open check", SmallStyle::Quiet, true).clicked()
             {
                 destination = Some(ServiceDestination::Run(id));
             }
         }
     });
     (action, destination)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{review::show_inbox_item, *};
-    use togle_session::{Repeat, Schedule};
-
-    fn source(id: u64, service: Service) -> ScheduledJob {
-        ScheduledJob {
-            id,
-            version: 1,
-            schedule: Schedule {
-                title: service.label().into(),
-                instructions: String::new(),
-                profile: "fixture".into(),
-                folder: PathBuf::from("fixture"),
-                first_day: "2026-12-21".into(),
-                time: "09:00".into(),
-                timezone: "UTC".into(),
-                repeat: Repeat::Weekdays,
-                service: Some(service),
-                meeting: None,
-            },
-            enabled: true,
-            enable_on_success: false,
-            next_at: None,
-            latest: None,
-        }
-    }
-
-    fn report(job: u64, run: u64, at: i64, title: &str) -> CachedReport {
-        CachedReport {
-            run: Some((run, JobState::Finished)),
-            published_run: Some(run),
-            fetched: Instant::now(),
-            report: Some(ServiceReport {
-                job,
-                updated_at: at,
-                published_run: Some(run),
-                rows: ServiceRows::Inbox {
-                    items: vec![InboxItem {
-                        title: title.into(),
-                        sender: None,
-                        due: None,
-                        urgent: false,
-                        next: "Review the result.".into(),
-                        draft: None,
-                        thread: None,
-                        handled: false,
-                        state_version: 0,
-                    }],
-                },
-            }),
-        }
-    }
-
-    #[test]
-    fn inbox_copy_keeps_the_update_and_its_private_draft_separate() {
-        let mut report = report(3, 7, 120, "Email update").report.unwrap();
-        let ServiceRows::Inbox { items } = &mut report.rows else {
-            panic!("expected Inbox fixture");
-        };
-        let item = &mut items[0];
-        item.draft = Some("Private draft text.".into());
-        let update = InboxUpdate {
-            job: 3,
-            checked_at: 120,
-            published_run: Some(7),
-            index: 0,
-        };
-        let ctx = egui::Context::default();
-        theme::apply_desktop(&ctx);
-        ctx.style_mut(|style| style.animation_time = 0.0);
-        let draw = |events| {
-            ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(480.0, 480.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| show_inbox_item(ui, update, item));
-                },
-            )
-        };
-        let find = |output: &egui::FullOutput, label| {
-            output.shapes.iter().find_map(|shape| {
-                let egui::Shape::Text(text) = &shape.shape else {
-                    return None;
-                };
-                (text.galley.text() == label).then(|| text.visual_bounding_rect().center())
-            })
-        };
-        let click = |label| {
-            let pos = find(&draw(Vec::new()), label).expect("visible copy control");
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            draw(vec![egui::Event::PointerMoved(pos), button(true)]);
-            draw(vec![button(false)])
-        };
-        let copied = |output: egui::FullOutput| {
-            output
-                .platform_output
-                .commands
-                .into_iter()
-                .filter_map(|command| match command {
-                    egui::OutputCommand::CopyText(text) => Some(text),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert!(find(&draw(Vec::new()), "Copy draft").is_none());
-        assert_eq!(copied(click("Copy update")), ["Review the result."]);
-        assert!(copied(click("Private draft")).is_empty());
-        assert_eq!(copied(click("Copy draft")), ["Private draft text."]);
-    }
-
-    #[test]
-    fn inbox_opens_a_report_update_without_retargeting_it_after_refresh() {
-        let mut inbox = InboxView::default();
-        let email = source(3, Service::Email);
-        let slack = source(4, Service::Slack);
-        let sources = [&email, &slack];
-        assert!(!inbox_source(&source(5, Service::Calendar)));
-        assert!(inbox_source(&source(6, Service::Github)));
-        inbox
-            .reports
-            .insert(email.id, report(email.id, 6, 120, "Email update"));
-        inbox
-            .reports
-            .insert(slack.id, report(slack.id, 7, 180, "Slack update"));
-        let first = inbox.updates(&sources)[0].1;
-        assert_eq!(first.job, slack.id);
-        let ctx = egui::Context::default();
-        theme::apply_desktop(&ctx);
-        let draw = |events| {
-            let mut navigation = None;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(310.0, 480.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        navigation = inbox.feed(
-                            ui,
-                            &sources,
-                            None,
-                            chrono_tz::UTC,
-                            false,
-                            &Default::default(),
-                        );
-                    });
-                },
-            );
-            (output, navigation)
-        };
-        let position = draw(Vec::new())
-            .0
-            .shapes
-            .iter()
-            .find_map(|shape| {
-                let egui::Shape::Text(text) = &shape.shape else {
-                    return None;
-                };
-                (text.galley.text() == "Slack update").then(|| text.visual_bounding_rect().center())
-            })
-            .expect("visible Slack update");
-        let pointer = |pressed| egui::Event::PointerButton {
-            pos: position,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        draw(vec![egui::Event::PointerMoved(position), pointer(true)]);
-        assert!(
-            matches!(draw(vec![pointer(false)]).1, Some(InboxNavigation::Update(update)) if update == first)
-        );
-
-        inbox
-            .reports
-            .insert(slack.id, report(slack.id, 8, 180, "Replacement"));
-        assert!(inbox.item(first).is_none());
-        assert_eq!(inbox.updates(&sources)[0].2.title, "Replacement");
-    }
 }

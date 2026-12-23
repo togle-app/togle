@@ -2,7 +2,7 @@
 from pathlib import Path
 import time
 
-from linux_ui import ask_geni, open_geni, rpc, runs_on, until, visible
+from linux_ui import activate, ask_geni, open_geni, rpc, runs_on, starting, until, visible
 
 
 def setup_model(model, work, env):
@@ -110,15 +110,14 @@ def check_schedules(relay, press, model):
     until(lambda: office.changes == ["pause", "resume"] and visible(office_row), "resume the newer job")
     assert not lab.changes
     assert lab.reviews == office.reviews == 0
-    press(office_row)
-    press("View history")
-    until(lambda: visible("No runs yet"), "the remote job's history")
+    activate(until(lambda: starting("Office builds, "), "the Office schedule in the list")[0])
+    until(lambda: visible("No runs yet.") and visible("Schedule options"), "the remote job's page")
     with relay.lock:
         office.allowed = False
-    until(lambda: not visible(office_row) and not visible("Close history") and visible(lab_row),
-          "retire the withdrawn schedule and its open history", 20)
+    until(lambda: not visible(office_row) and not visible("Schedule options") and visible(lab_row),
+          "retire the withdrawn schedule and its open page", 20)
     assert not relay.errors, relay.errors
-    print("Desktop group schedules kept identical IDs separate and closed a revoked history.", flush=True)
+    print("Desktop group schedules kept identical IDs separate and closed a revoked page.", flush=True)
     if not model:
         return
     with relay.lock:
@@ -153,7 +152,8 @@ def check_schedules(relay, press, model):
     press("Cancel")
     press(job)
     press("Remove schedule")
-    press("Confirm removal")
+    until(lambda: visible("Remove this schedule?"), "the removal review")
+    press("Remove schedule")
     until(lambda: lab.changes == ["create", "remove"] and not visible(job), "remove the reviewed job")
     with relay.lock:
         office.idle = True

@@ -21,6 +21,7 @@ mod claude;
 mod codex;
 mod hermes;
 mod open;
+pub(in crate::cli) use open::{program, said};
 pub(in crate::cli) mod pictures;
 mod reader;
 mod takeover;
@@ -291,12 +292,25 @@ impl Row {
         session
     }
 
-    /// Somebody has the conversation open outside Togle. The look can be a
-    /// few seconds old, and the program can have ended since.
+    /// What the program does that has it open outside Togle. The look can be
+    /// a few seconds old, and the program can have ended since.
+    fn now(&self) -> (Option<open::Open>, u64) {
+        let Some(open) = &self.open else {
+            return (None, self.updated);
+        };
+        match self.profile.provider {
+            Provider::Claude => (open.again(&self.home, &self.thread), self.updated),
+            Provider::Codex => codex::again(self, open),
+            Provider::Hermes => (Some(open.clone()), self.updated),
+        }
+    }
+
+    /// Somebody has the conversation open outside Togle.
     fn opened(&self, session: &mut Session) {
+        let (open, updated) = self.now();
         // The final answer may have closed the outside program already.
-        session.updated_at = session.updated_at.max(self.updated);
-        if let Some(open) = self.open.as_ref().filter(|open| open.runs()) {
+        session.updated_at = session.updated_at.max(updated);
+        if let Some(open) = open {
             session.outside = Some(open.how);
             session.waiting = u16::from(open.waiting);
             session.working = open.working;
@@ -344,6 +358,11 @@ fn rows(root: &Path) -> Arc<Vec<Row>> {
 
 fn row(root: &Path, id: u64) -> Option<Row> {
     rows(root).iter().find(|row| row.id == id).cloned()
+}
+
+/// The account of a conversation from outside Togle.
+pub(crate) fn account(root: &Path, id: u64) -> Option<AgentProfile> {
+    row(root, id).map(|row| row.profile)
 }
 
 /// The same identities as the Agents list, without reading any transcript.

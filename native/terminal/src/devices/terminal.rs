@@ -6,15 +6,34 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
-use togle_native_terminal::{Terminal, canvas};
-use togle_session::{Action, PairedTerminalRequest, PairedTerminalView, Reply, ScreenView};
+use togle_native_terminal::{Frame, Terminal, ahead::Ahead, canvas};
+use togle_session::{
+    Action, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Reply, ScreenView,
+};
 
+mod live;
 mod panes;
 mod restore;
+mod typed;
 pub(super) use restore::PaneLayout;
 
 const REFRESH: Duration = Duration::from_millis(550);
 const HIDDEN_REFRESH: Duration = Duration::from_secs(4);
+/// An older host answers keys before the program shows them. The window
+/// looks again after these times and then goes on as before.
+const ECHOES: [Duration; 4] = [
+    Duration::from_millis(30),
+    Duration::from_millis(60),
+    Duration::from_millis(120),
+    Duration::from_millis(250),
+];
+/// How often to look for an answer, at first and later.
+const SOON: Duration = Duration::from_millis(16);
+const LATER: Duration = Duration::from_millis(100);
+/// An answer that takes longer than this is slow.
+const SLOW: Duration = Duration::from_secs(1);
+/// The most lines that one can read back.
+const BACK: u64 = 50_000;
 /// The most words that wait for the way to another device.
 const PASTE: usize = 65_536;
 const ATTACH: &str = "Couldn’t attach files.";
@@ -57,14 +76,27 @@ struct Pane {
     focus: bool,
     title: String,
     handle: Option<u64>,
+    live: live::Live,
     ticket: Option<u64>,
+    /// When the window asked for what the ticket brings.
+    asked: Option<Instant>,
+    /// How often it looked for the echo of the last keys.
+    echo: Option<usize>,
     screen: Screen,
     /// The columns and rows that fill the pane.
     size: Option<(u16, u16)>,
     next_poll: Option<Instant>,
     history: u32,
+    /// How many lines the program had printed when these rows were counted.
+    printed: u64,
+    /// How many rows above the live screen can be read.
+    above: u64,
     scroll: Option<u32>,
     input: String,
+    /// What the screen shows of the typed words before the other device does.
+    ahead: Ahead,
+    /// How many bytes of `input` are in there.
+    told: usize,
     writing: bool,
     /// The other device takes files for its programs.
     takes_files: bool,
@@ -123,12 +155,34 @@ impl Terminals {
         for (key, pane) in &mut self.panes {
             if pane.needs_drain() && (pane.handle.is_some() || pane.ticket.is_some()) {
                 pane.scroll = None;
+                if !pane.input.is_empty() {
+                    // The program only takes words at its newest line.
+                    pane.history = 0;
+                }
                 pane.update(ctx, client, &session, key.as_deref());
             }
             if !pane.needs_drain() || (pane.handle.is_none() && pane.ticket.is_none()) {
-                pane.close(client);
+                pane.rest(client);
             }
-            pane.screen.frame = None;
+        }
+    }
+
+    /// Keys that someone just typed do not wait for the next frame.
+    pub(super) fn send_keys(&mut self, client: &mut impl TerminalClient) {
+        for pane in self.panes.values_mut() {
+            pane.send_keys(client);
+        }
+    }
+
+    /// This window still has a way to the programs.
+    pub(super) fn connected(&self) -> bool {
+        self.panes.values().any(|pane| pane.handle.is_some())
+    }
+
+    /// Another agent is in front. A phone can type here now.
+    pub(super) fn rest(&mut self, client: &mut impl TerminalClient) {
+        for pane in self.panes.values_mut() {
+            pane.rest(client);
         }
     }
 
@@ -193,8 +247,10 @@ impl Terminals {
             }
             self.arrange(added);
         }
+        // The terminal of the agent opens before the ones beside it.
+        let open = self.panes[&None].handle.is_some();
         for (id, pane) in &mut self.panes {
-            if id.is_some() {
+            if id.is_some() && (open || pane.handle.is_some() || pane.ticket.is_some()) {
                 pane.update(ctx, client, &session, id.as_deref());
             }
         }
@@ -219,6 +275,9 @@ impl Pane {
             });
         }
         self.ticket = None;
+        self.live.close();
+        self.echo = None;
+        self.screen.progress_over();
         self.screen.frame = None;
         self.edit = None;
         self.token = None;
@@ -228,12 +287,27 @@ impl Pane {
         self.writing = false;
         self.screen.stop_typing();
         self.input.clear();
+        self.ahead = Ahead::default();
+        self.told = 0;
         self.files = None;
         if self.upload.take().is_some() {
             self.screen.note(
                 ATTACH,
                 "The terminal disconnected before the paths could be pasted.",
             );
+        }
+    }
+
+    /// Lets go of the program. What it showed last stays, with the place
+    /// that someone read.
+    fn rest(&mut self, client: &mut impl TerminalClient) {
+        let frame = self.screen.frame.take();
+        self.close(client);
+        self.screen.frame = frame;
+        self.fault = None;
+        self.next_poll = None;
+        if self.history > 0 {
+            self.scroll.get_or_insert(self.history);
         }
     }
 
@@ -256,29 +330,45 @@ impl Pane {
             self.screen.stop_typing();
         }
         self.upload(ctx, client);
+        let found = if self.live.on {
+            self.follow(ctx, client, session)
+        } else {
+            None
+        };
         if let Some(ticket) = self.ticket {
             match client.call(Action::DeviceRead { ticket }) {
                 Ok(Reply::DeviceReadPending) => {
-                    ctx.request_repaint_after(Duration::from_millis(100))
+                    let since = self.asked.map_or(SLOW, |at| at.elapsed());
+                    if since >= SLOW && self.handle.is_none() && self.screen.frame.is_some() {
+                        let text = "You see the last screen that came.";
+                        self.screen.progress("Reconnecting…", text);
+                    }
+                    ctx.request_repaint_after(if since < SLOW { SOON } else { LATER });
                 }
                 Ok(Reply::PairedTerminal(view)) => {
                     self.ticket = None;
                     self.writing = false;
-                    match self.install(session.ghostty, view) {
+                    match self.install(session.ghostty, view, false) {
                         Ok(panes) => {
                             if self.edit.is_some()
                                 || self.scroll.is_some()
+                                || self.live.on
                                 || !self.input.is_empty()
                             {
                                 ctx.request_repaint();
                             } else {
-                                ctx.request_repaint_after(if visible {
-                                    REFRESH
-                                } else {
-                                    HIDDEN_REFRESH
+                                let echo = self.echo.and_then(|echo| ECHOES.get(echo));
+                                if let Some(wait) = echo.filter(|_| visible) {
+                                    self.next_poll = Some(Instant::now() + *wait);
+                                    self.echo = self.echo.map(|echo| echo + 1);
+                                }
+                                ctx.request_repaint_after(match echo {
+                                    _ if !visible => HIDDEN_REFRESH,
+                                    Some(wait) => *wait,
+                                    None => REFRESH,
                                 });
                             }
-                            return panes;
+                            return panes.or(found);
                         }
                         Err(error) => self.fail(client, error.to_string()),
                     }
@@ -286,19 +376,29 @@ impl Pane {
                 Ok(Reply::Error(error)) => self.fail(client, error),
                 _ => self.fail(client, "The paired terminal disconnected.".into()),
             }
-            return None;
+            return found;
         }
         if self.fault.is_some() {
-            return None;
+            return found;
         }
         let action = if let Some(handle) = self.handle {
             let request = if let Some(edit) = self.edit.take() {
                 self.writing = true;
                 edit
             } else if let Some(rows) = self.scroll.take() {
-                PairedTerminalRequest::History { rows }
+                self.back(rows)
+            } else if self.live.on {
+                let later = self.next_poll.is_some_and(|at| at > Instant::now());
+                if self.history == 0 || !self.live.stale || later {
+                    return found;
+                }
+                self.live.stale = false;
+                self.back(self.history)
             } else if self.history == 0 && !self.input.is_empty() {
+                self.foresee();
                 let end = piece(&self.input);
+                self.sent(end);
+                self.echo = Some(0);
                 self.writing = true;
                 PairedTerminalRequest::Input {
                     text: self.input.drain(..end).collect(),
@@ -315,7 +415,7 @@ impl Pane {
                     let size = self.size.filter(|_| visible && !self.read_only);
                     PairedTerminalRequest::Read { size }
                 } else {
-                    PairedTerminalRequest::History { rows: self.history }
+                    self.back(self.history)
                 }
             };
             Action::PairedTerminal { handle, request }
@@ -324,31 +424,62 @@ impl Pane {
                 device: session.device.to_owned(),
                 task: session.task.to_owned(),
                 pane: pane.map(str::to_owned),
+                live: true,
             }
         } else {
-            return None;
+            return found;
         };
         self.next_poll = Some(Instant::now() + if visible { REFRESH } else { HIDDEN_REFRESH });
         match client.call(action) {
             Ok(Reply::DeviceReadTicket(ticket)) => {
                 self.ticket = Some(ticket);
-                ctx.request_repaint_after(Duration::from_millis(100));
+                self.asked = Some(Instant::now());
+                ctx.request_repaint_after(SOON);
             }
             Ok(Reply::Error(error)) => self.fail(client, error),
             _ => self.fail(client, "The paired host could not open Terminal.".into()),
         }
-        None
+        found
     }
 
+    /// Asks for the lines so many rows up from the ones on the screen. New
+    /// lines since then pushed them further.
+    fn back(&mut self, rows: u32) -> PairedTerminalRequest {
+        let shown = self.screen.view.scrolled;
+        let newest = self.live.newest.as_ref().map(|screen| screen.scrolled);
+        self.printed = newest.unwrap_or(shown).max(shown);
+        let more = self.printed - shown;
+        let rows = match rows {
+            0 => 0,
+            rows => u64::from(rows).saturating_add(more).min(BACK) as u32,
+        };
+        PairedTerminalRequest::History { rows }
+    }
+
+    /// `pushed` says that the other device sent it without being asked.
     fn install(
         &mut self,
         ghostty: &Path,
         view: PairedTerminalView,
+        pushed: bool,
     ) -> anyhow::Result<Option<Vec<togle_session::SharedTerminalPane>>> {
         anyhow::ensure!(
             self.handle.is_none_or(|handle| handle == view.handle),
             "The terminal connection changed. Reopen Terminal."
         );
+        // The first screen is the newest one. Someone reads further back.
+        let opens = self.handle.is_none();
+        let returns =
+            opens && self.screen.frame.is_some() && self.scroll.is_some_and(|rows| rows > 0);
+        if opens {
+            self.live.on = view.live;
+            self.ahead = Ahead::default();
+            self.told = 0;
+            if self.upload.is_none() {
+                self.screen.progress_over();
+            }
+        }
+        let skip = !pushed && std::mem::take(&mut self.live.skip);
         self.handle = Some(view.handle);
         self.takes_files = view.files;
         if view.panes.is_some() {
@@ -359,6 +490,7 @@ impl Pane {
                 self.screen.stop_typing();
                 if !self.input.is_empty() {
                     self.input.clear();
+                    self.told = 0;
                     self.screen
                         .told("The agent exited before the last keys could be sent.");
                 }
@@ -378,26 +510,58 @@ impl Pane {
         if let Some(notice) = view.input_notice {
             self.screen.told(&notice);
         }
-        if let Some(screen) = view.screen {
-            // The host owns the authoritative screen and answers terminal queries.
-            let mut decoder = unsafe { Terminal::load(ghostty, screen.cols, screen.rows)? };
-            decoder.write(screen.ansi.as_bytes());
-            let more = screen.scrolled.saturating_sub(self.screen.view.scrolled);
-            if self.history > 0 && screen.history > 0 && self.screen.frame.is_some() && more > 0 {
-                // New lines push the ones a person reads further back.
-                let back = u64::from(screen.history).saturating_add(more);
-                self.scroll.get_or_insert(back.min(50_000) as u32);
-            }
-            let view = ScreenView {
-                pastes: decoder.pastes()?,
-                scrolled: screen.scrolled,
-                marks: screen.marks,
-                packed: None,
-            };
-            self.screen.set(decoder.frame()?, view);
-            self.history = screen.history;
+        let newest = opens || pushed;
+        let read = view.taken > self.live.taken;
+        self.live.taken = view.taken.max(self.live.taken);
+        if read && view.screen.is_none() {
+            self.real();
         }
+        if let Some(screen) = view.screen.filter(|_| !skip) {
+            if pushed && self.history > 0 {
+                // Someone reads further back. The rows there stay in place.
+                self.above = screen.kept.unwrap_or(screen.scrolled);
+                self.live.stale = true;
+            } else if !returns {
+                let more = screen.scrolled.saturating_sub(self.printed);
+                let reads = (self.history > 0 || self.live.on) && screen.history > 0;
+                if reads && self.screen.frame.is_some() && more > 0 {
+                    // New lines push the ones a person reads further back.
+                    let back = u64::from(screen.history).saturating_add(more);
+                    self.scroll.get_or_insert(back.min(BACK) as u32);
+                }
+                self.display(ghostty, &screen)?;
+            }
+            if self.live.on && newest {
+                self.live.newest = Some(screen);
+            }
+        }
+        self.foresee();
         Ok(view.panes)
+    }
+
+    fn display(&mut self, ghostty: &Path, screen: &PairedTerminalScreen) -> anyhow::Result<()> {
+        // The host owns the authoritative screen and answers terminal queries.
+        let mut decoder = unsafe { Terminal::load(ghostty, screen.cols, screen.rows)? };
+        decoder.write(screen.ansi.as_bytes());
+        let view = ScreenView {
+            pastes: decoder.pastes()?,
+            scrolled: screen.scrolled,
+            wheel: screen.wheel,
+            marks: screen.marks.clone(),
+            ..ScreenView::default()
+        };
+        let frame = decoder.frame()?;
+        let size = |frame: &Frame| (frame.rows.first().map_or(0, Vec::len), frame.rows.len());
+        let before = self.screen.frame.as_ref().map(size);
+        if self.history > 0 || before != Some(size(&frame)) {
+            self.ahead.clear();
+        }
+        self.screen.set(frame, view);
+        self.history = screen.history;
+        self.printed = screen.scrolled;
+        self.above = screen.kept.unwrap_or(screen.scrolled);
+        self.real();
+        Ok(())
     }
 
     fn show(&mut self, ui: &mut egui::Ui, input_handled: &mut bool) -> bool {
@@ -424,27 +588,39 @@ impl Pane {
         let look = Look {
             title: &self.title,
             fit: true,
+            follows: true,
             writable: live && !self.read_only,
+            back: self.scroll.unwrap_or(self.history),
+            above: Some(self.above).filter(|rows| *rows > 0),
             focus: std::mem::take(&mut self.focus),
             quiet: *input_handled,
             files: Some(self.takes_files && live && !self.read_only && self.upload.is_none()),
             away: true,
         };
-        let touched = self.screen.show(ui, &look);
+        let (mut row, changes) = self.ahead();
+        let screen = &mut self.screen;
+        row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
+        let touched = screen.show(ui, &look);
+        row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
+        if let Some(time) = changes {
+            ui.ctx().request_repaint_after(time);
+        }
         let response = touched.response;
         if response.clicked() {
             response.request_focus();
         }
-        let grid = egui::UiBuilder::new().max_rect(touched.room);
-        self.size = Some(canvas::fit(&ui.new_child(grid), true));
+        if touched.rests {
+            let grid = egui::UiBuilder::new().max_rect(touched.room);
+            self.size = Some(canvas::fit(&ui.new_child(grid), true));
+        }
         if touched.scroll != 0 && self.input.is_empty() {
             let from = self.scroll.unwrap_or(self.history);
-            let rows = from.saturating_add_signed(touched.scroll).min(50_000);
+            let rows = from.saturating_add_signed(touched.scroll).min(BACK as u32);
             self.scroll = Some(rows).filter(|rows| *rows != self.history);
             ui.ctx().request_repaint();
         }
         *input_handled |= !look.focus && response.has_focus();
-        self.write(ui.ctx(), &touched.words);
+        self.write(ui.ctx(), &(touched.words + &touched.turns));
         if let Some(files) = touched.files {
             self.attach(files);
             response.request_focus();
@@ -533,6 +709,7 @@ impl Pane {
                 // The program only takes words at its newest line.
                 self.scroll = Some(0);
             }
+            self.foresee();
             ctx.request_repaint();
         } else if words.len() > PASTE {
             self.screen
@@ -591,7 +768,8 @@ mod tests {
                     ..egui::RawInput::default()
                 },
                 |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| group.show(ui, None));
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| group.show(ui, None, &mut Default::default()));
                 },
             )
         };
@@ -799,27 +977,24 @@ mod tests {
                 rows: 4,
                 history,
                 scrolled,
+                kept: None,
+                wheel: Default::default(),
                 ansi: "one\r\ntwo\x1b[?2004h".into(),
                 marks: Default::default(),
             }),
-            panes: None,
-            pane_token: None,
-            master_ended: false,
-            pane_error: None,
-            input_notice: None,
-            added_pane: None,
             files: true,
+            ..Default::default()
         };
         let mut pane = open_pane();
         pane.screen.view.pastes = false;
         let library = Path::new(&library);
-        pane.install(library, view(0, 100)).unwrap();
+        pane.install(library, view(0, 100), false).unwrap();
         assert!(pane.screen.view.pastes && pane.takes_files);
         assert_eq!((pane.history, pane.scroll), (0, None));
-        pane.install(library, view(30, 100)).unwrap();
+        pane.install(library, view(30, 100), false).unwrap();
         assert_eq!((pane.history, pane.scroll), (30, None));
         // Twelve new lines came. The same rows are twelve further back now.
-        pane.install(library, view(30, 112)).unwrap();
+        pane.install(library, view(30, 112), false).unwrap();
         assert_eq!(pane.scroll, Some(42));
         // Typed words go to the newest line first.
         pane.write(&egui::Context::default(), "ls\r");

@@ -1,7 +1,9 @@
 //! What stands over the foot of a conversation: what the agent asks, what
 //! waits for it and the reply box.
 use super::{Asked, ChatPanel, DESKTOP, Pressed, Request, Reveal, images, provider, requests};
+use crate::clipboard::Pasting;
 use eframe::egui::{Id, Ui};
+use std::path::PathBuf;
 use togle_native_host::Client;
 use togle_native_terminal::ui::{
     self as shared, Asks, MessageAction, MessageQueue, QueueAction, Reopen, ReplyBox, TalkKey,
@@ -220,6 +222,17 @@ impl Dock<'_> {
         let output = output.inner;
         self.pressed.changed |= output.changed;
         self.pressed.files = dropped(ui, connected && !answers);
+        let refused = if answers {
+            Some("The agent waits for an answer in words. Paste the picture after that.")
+        } else if conflict {
+            Some("Save this draft first. Then paste the picture.")
+        } else {
+            None
+        };
+        match self.pasted(ui, field, refused.filter(|_| connected)) {
+            Ok(files) => self.pressed.files.extend(files),
+            Err(error) => self.panel.error = Some(error.to_string()),
+        }
         match output.action {
             Some(MessageAction::Attach) => self.pressed.files.extend(images::choose()),
             Some(MessageAction::Send) => {
@@ -247,6 +260,30 @@ impl Dock<'_> {
             self.pressed.keep = keep.clicked();
         }
     }
+
+    /// Pictures and files that someone pastes into the reply. `refused` says
+    /// why it takes none now.
+    fn pasted(
+        &mut self,
+        ui: &Ui,
+        field: Id,
+        refused: Option<&str>,
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        if pastes_here(ui, field) {
+            if let Some(refused) = refused {
+                anyhow::bail!("{refused}");
+            }
+            self.panel.pasting.start()?;
+        }
+        self.panel.pasting.poll(ui.ctx()).unwrap_or(Ok(Vec::new()))
+    }
+}
+
+/// A paste without words goes into the reply, also while no field has the
+/// keyboard.
+fn pastes_here(ui: &Ui, field: Id) -> bool {
+    let focused = ui.memory(|memory| memory.focused());
+    focused.is_none_or(|focused| focused == field) && ui.input(Pasting::asked)
 }
 
 #[cfg(windows)]
@@ -255,6 +292,7 @@ impl Dock<'_> {
     /// this window and submit it only to the verified original CLI.
     fn original_reply(&mut self, ui: &mut Ui, field: Id) {
         let agent = self.agent();
+        let pasted = self.pasted(ui, field, None);
         let console = &mut self.panel.console;
         if let Some(error) = &console.message {
             foot_line(ui, Words::Problem, error);
@@ -300,6 +338,10 @@ impl Dock<'_> {
             console.files.remove(index);
         }
         let mut files = dropped(ui, ready);
+        match pasted {
+            Ok(pasted) => files.extend(pasted),
+            Err(error) => console.message = Some(error.to_string()),
+        }
         match result.action {
             Some(MessageAction::Attach) => files.extend(images::choose()),
             Some(MessageAction::Send) if ready => {
@@ -323,7 +365,7 @@ impl Dock<'_> {
 }
 
 /// Pictures that someone dropped on the window.
-fn dropped(ui: &Ui, connected: bool) -> Vec<std::path::PathBuf> {
+fn dropped(ui: &Ui, connected: bool) -> Vec<PathBuf> {
     if !connected {
         return Vec::new();
     }
@@ -340,6 +382,7 @@ fn dropped(ui: &Ui, connected: bool) -> Vec<std::path::PathBuf> {
 mod tests {
     use super::super::tests::{session, working};
     use super::*;
+    use crate::clipboard::Clip;
     use eframe::egui::{self, accesskit};
     use togle_session::{ChatRequest, Prompt, Question, Quote};
 
@@ -353,6 +396,7 @@ mod tests {
     struct Seen {
         nodes: Vec<(accesskit::NodeId, String)>,
         request: Option<Request>,
+        files: Vec<PathBuf>,
     }
 
     impl Seen {
@@ -403,6 +447,7 @@ mod tests {
             Seen {
                 nodes: nodes.collect(),
                 request: pressed.request,
+                files: pressed.files,
             }
         }
 
@@ -446,6 +491,11 @@ mod tests {
         desk.view.queue.holds = true;
         let seen = desk.look();
         assert!(seen.has("Stop") && !seen.has("Attach image"));
+        // The clipboard stays as it is.
+        desk.frame(vec![egui::Event::Paste(String::new())]);
+        assert!(!desk.panel.pasting.busy());
+        let refused = desk.panel.error.take().unwrap();
+        assert!(refused.contains("waits for an answer"), "{refused}");
         desk.write("Both for one release");
         let seen = desk.look();
         assert!(seen.has("Send") && !seen.has("Interrupt"));
@@ -471,5 +521,40 @@ mod tests {
         assert!(desk.look().has("Earlier words"));
         let request = desk.press("Send when it finishes");
         assert!(matches!(request, Some(Request::Send { interrupt: false })));
+
+        let picture = PathBuf::from("paste-1.png");
+        desk.panel.pasting = Pasting::from(Ok(Clip::Files(vec![picture.clone()])));
+        assert_eq!(desk.look().files, [picture]);
+        assert!(desk.look().files.is_empty());
+        desk.panel.pasting = Pasting::from(Err(anyhow::anyhow!("Too big")));
+        assert!(desk.look().files.is_empty());
+        assert_eq!(desk.panel.error.as_deref(), Some("Too big"));
+    }
+
+    #[test]
+    fn a_picture_goes_into_the_reply_unless_another_field_has_the_keyboard() {
+        let (reply, search) = (Id::new("reply"), Id::new("search"));
+        let cases = [
+            (None, "", true),
+            (Some(reply), "", true),
+            (Some(search), "", false),
+            (Some(reply), "words", false),
+        ];
+        for (focused, words, here) in cases {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Paste(words.into())],
+                ..Default::default()
+            };
+            let mut seen = None;
+            let _ = egui::Context::default().run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(id) = focused {
+                        ui.memory_mut(|memory| memory.request_focus(id));
+                    }
+                    seen = Some(pastes_here(ui, reply));
+                });
+            });
+            assert_eq!(seen, Some(here), "{focused:?} {words}");
+        }
     }
 }

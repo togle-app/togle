@@ -247,7 +247,7 @@ fn whole_second_logs_match_only_sends_in_the_same_second_and_once_each() -> Resu
 }
 
 #[test]
-fn claude_keeps_own_visible_words_and_rejects_other_folders_or_threads() -> Result<()> {
+fn claude_keeps_own_visible_words_in_every_folder_and_rejects_other_threads() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut file = tempfile::tempfile()?;
     let mut read = input(root.path(), Provider::Claude, ID)?;
@@ -300,14 +300,16 @@ fn claude_keeps_own_visible_words_and_rejects_other_folders_or_threads() -> Resu
         turn::Update::Line("Answer".into())
     );
     assert_eq!(chat.messages.len(), 1);
-    for (field, value) in [
-        ("cwd", json!(root.path().parent())),
-        ("sessionId", json!(OTHER)),
-    ] {
-        let mut wrong = row("assistant", json!("unrelated"));
-        wrong[field] = value;
-        assert!(claude::record(&wrong, &read.source).is_err());
+    // It works in other folders of the project, and in some that are gone.
+    for folder in [root.path().join("native"), root.path().join("gone")] {
+        let mut moved = row("assistant", json!("Still here"));
+        moved["cwd"] = json!(folder);
+        let kept = claude::record(&moved, &read.source)?;
+        assert_eq!(kept.map(|row| row.text).as_deref(), Some("Still here"));
     }
+    let mut wrong = row("assistant", json!("unrelated"));
+    wrong["sessionId"] = json!(OTHER);
+    assert!(claude::record(&wrong, &read.source).is_err());
     Ok(())
 }
 
@@ -835,6 +837,75 @@ fn a_live_only_read_keeps_the_public_update_and_skips_saving_the_conversation() 
             .live_only(&[activity::codex_event("exec_command_begin").unwrap()])
             .is_none()
     );
+    Ok(())
+}
+
+#[test]
+fn a_conversation_that_togle_runs_has_its_figures_and_saves_them_without_limits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("record.jsonl");
+    let read = |provider: Provider, rows: &[serde_json::Value]| -> Result<Archive> {
+        let mut read = input(root.path(), provider, ID)?;
+        let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        std::fs::write(&path, text)?;
+        jsonl::append(&mut read, &mut std::fs::File::open(&path)?)?;
+        let mut chat = archive()?;
+        chat.progress.cursor = read.cursor;
+        Ok(chat)
+    };
+    let answer = |id: &str, written: u64| {
+        json!({"type":"assistant","sessionId":ID,"effort":"max","message":{"role":"assistant",
+            "id":id,"model":"claude-opus-5-6","content":[],"usage":{"input_tokens":4,
+            "cache_creation_input_tokens":30,"cache_read_input_tokens":200,"output_tokens":written}}})
+    };
+    let claude = read(
+        Provider::Claude,
+        &[answer("a", 1), answer("a", 6), answer("b", 2)],
+    )?;
+    let usage = claude.snapshot().usage;
+    assert_eq!(usage.model.unwrap().line(), "Opus 5.6 · max");
+    assert_eq!(usage.session_tokens, Some(240 + 236));
+    assert_eq!(usage.context.unwrap().used, 236);
+
+    let window = |used: u64, minutes: u64| {
+        let mut window = json!({"used_percent":used,"resets_at":900});
+        window["window_minutes"] = minutes.into();
+        window
+    };
+    let codex = read(
+        Provider::Codex,
+        &[
+            json!({"type":"session_meta","payload":{"id":ID,"source":"cli"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"high"}}),
+            json!({"type":"event_msg","payload":{"type":"token_count","info":{
+                "total_token_usage":{"total_tokens":54321},"last_token_usage":{"total_tokens":700},
+                "model_context_window":2000},"rate_limits":{"limit_id":"codex",
+                "primary":window(12, 300),"secondary":window(34, 10080)}}}),
+        ],
+    )?;
+    let usage = codex.snapshot().usage;
+    assert_eq!(usage.model.unwrap().line(), "GPT 6.3 Astra · high");
+    assert_eq!(usage.session_tokens, Some(54321));
+    assert_eq!(usage.primary.unwrap().used_percent, 12);
+    assert_eq!(usage.secondary.unwrap().used_percent, 34);
+
+    // The account goes on without this conversation, so its limits would be
+    // wrong after a restart. The rest stays right.
+    let text = serde_json::to_string(&codex)?;
+    assert!(!text.contains("used_percent"));
+    let mut kept = serde_json::from_str::<Archive>(&text)?;
+    let usage = kept.snapshot().usage;
+    assert_eq!(usage.session_tokens, Some(54321));
+    assert_eq!(usage.context.unwrap().capacity, 2000);
+    assert!(usage.primary.is_none() && usage.secondary.is_none());
+    // Other agents say their context in another way.
+    kept.progress = Default::default();
+    kept.context_usage = Some(togle_session::ContextUsage {
+        used: 5,
+        capacity: 9,
+        cost: None,
+    });
+    assert_eq!(kept.snapshot().usage.context.unwrap().used, 5);
     Ok(())
 }
 

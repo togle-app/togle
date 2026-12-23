@@ -1,27 +1,45 @@
 //! Pane membership is supplied by the host. Keep UI selection by pane ID,
 //! even when a sibling closes and the positions of later tabs change.
-use super::{DevicePane, Frame, LiveTerminal, Message, TerminalYolo};
+use super::{DevicePane, LiveTerminal, Message, TerminalYolo};
 use eframe::egui::Ui;
-use std::sync::{Arc, Mutex};
+use togle_native_terminal::{Frame, canvas::ScreenPlace};
 use togle_session::PaneOffer;
-
-pub(super) type Screen = Arc<Mutex<Mailbox>>;
 
 #[derive(Default)]
 pub(super) struct Mailbox {
     pub master_closed: bool,
     pub result: Option<Result<Rendered, String>>,
+    /// The host does not show this terminal to this phone any more.
+    pub denied: bool,
+    /// The last keys did not go to the program.
+    pub refused: bool,
+    pub lines: Option<Lines>,
     pub closed: Vec<String>,
     pub added: Option<String>,
     pub edited: bool,
 }
 
+/// The live screen.
 pub(super) struct Rendered {
     pub pane: Option<String>,
     pub frame: Frame,
+    /// None from an older host.
+    pub place: Option<ScreenPlace>,
+    /// How many of the typed bytes the program had time to show, if the host
+    /// says so.
+    pub taken: Option<u64>,
+    /// The host takes keys while others are on their way.
+    pub instant: bool,
+    /// How many rows back an older host shows its terminal.
     pub history: u32,
     pub yolo: Option<TerminalYolo>,
     pub offer: Option<PaneOffer>,
+}
+
+/// Earlier lines, unless the host had none to send.
+pub(super) struct Lines {
+    pub pane: Option<String>,
+    pub page: Option<(Frame, ScreenPlace)>,
 }
 
 fn reconcile(
@@ -49,11 +67,22 @@ impl LiveTerminal {
         self.selected == 0 && self.offer.as_ref().is_some_and(|o| o.master_ended)
     }
 
+    /// Lets go of the last screens of this agent's terminals. `kept` says
+    /// which ones may stay.
+    fn forget_screens(&self, kept: impl Fn(Option<&str>) -> bool) {
+        self.screens.forget(|key| {
+            key.host == self.host && key.task == self.task.key && !kept(key.pane.as_deref())
+        });
+    }
+
+    /// Returns true once the agent and all its terminals are gone.
     pub(super) fn receive_screen(&mut self) -> bool {
-        let mailbox = std::mem::take(&mut *self.latest.lock().unwrap());
+        let mailbox = std::mem::take(&mut *self.shared.mailbox());
         if mailbox.master_closed {
             self.selected = 0;
             self.panes.clear();
+            self.forget_screen();
+            self.forget_screens(|_| false);
             return true;
         }
         for closed in mailbox.closed {
@@ -62,15 +91,8 @@ impl LiveTerminal {
                 if self.selected == index + 1 {
                     self.selected = 0;
                     self.reveal_tab = true;
-                    self.frame = None;
-                    self.history = 0;
-                    self.selection = None;
-                    self.pending_input.clear();
-                    self.input_since = None;
-                    self.keys = Default::default();
-                    self.gesture = None;
-                    self.yolo = None;
-                    self.offer = None;
+                    self.forget_screen();
+                    self.show_pane();
                 } else if self.selected > index + 1 {
                     self.selected -= 1;
                     self.reveal_tab = true;
@@ -86,24 +108,32 @@ impl LiveTerminal {
                     let Some(index) = reconcile(&mut self.panes, render.pane.as_deref(), offer)
                     else {
                         // The selected shell closed while the host was reading the screen.
-                        self.frame = None;
-                        self.offer = None;
+                        self.live = false;
                         return false;
                     };
                     self.reveal_tab |= self.selected != index;
                     self.selected = index;
+                    self.forget_screens(|pane| {
+                        pane.is_none_or(|id| self.panes.iter().any(|pane| pane.id == id))
+                    });
                 }
                 self.offer = render.offer;
                 if self.stopped_master() {
-                    if !self.pending_input.is_empty() {
-                        *self.notice.lock().unwrap() =
-                            Some("The agent exited before the last keys could be sent.".into());
+                    if !self.typed.keys.is_empty() {
+                        self.shared
+                            .say("The agent exited before the last keys could be sent.");
                     }
-                    self.pending_input.clear();
-                    self.input_since = None;
+                    self.drop_typed();
                     self.keys = Default::default();
                 }
-                self.frame = Some(render.frame);
+                self.rows = render.frame.rows.len();
+                self.typed.instant = render.instant;
+                if render.history == 0 {
+                    self.came(render.frame, render.place, render.taken);
+                } else {
+                    self.came_earlier(render.frame);
+                }
+                self.live = true;
                 self.history = render.history;
                 self.yolo = render.yolo;
                 if let Some(added) = mailbox
@@ -114,13 +144,25 @@ impl LiveTerminal {
                 }
             }
             Some(Err(error)) => {
-                self.frame = None;
-                self.offer = None;
-                self.error = Some(error);
-                self.editing = false;
+                if mailbox.denied {
+                    self.forget_screen();
+                    self.forget_screens(|_| false);
+                }
+                self.failed(error);
             }
             // An old lease can still have a final frame in flight after a tap.
             _ => {}
+        }
+        if mailbox.refused {
+            self.drop_typed();
+        }
+        if let Some(lines) = mailbox.lines
+            && lines.pane == self.selected_pane()
+        {
+            match lines.page {
+                Some((frame, place)) => self.screen.add(frame, place),
+                None => self.screen.unanswered(),
+            }
         }
         false
     }
@@ -128,10 +170,11 @@ impl LiveTerminal {
     pub(super) fn change_pane(&mut self, ui: &mut Ui, close: Option<String>) {
         let Some(offer) = &self.offer else { return };
         if !offer.allows(&offer.token, close.as_deref())
+            || !self.live
             || self.editing
             || self.requested_pane.is_some()
-            || !self.pending_input.is_empty()
-            || self.selection.is_some()
+            || !self.typed.keys.is_empty()
+            || self.marking.is_some()
             || self.history != 0
             || !self.worker.idle()
         {
@@ -150,8 +193,8 @@ impl LiveTerminal {
             ui.memory_mut(|m| m.surrender_focus(self.input_id()));
             ui.ctx().request_repaint();
         } else {
-            *self.notice.lock().unwrap() =
-                Some("Check the terminal connection and try again.".into());
+            self.shared
+                .say("Check the terminal connection and try again.");
         }
     }
 }

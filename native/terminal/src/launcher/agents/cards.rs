@@ -276,11 +276,6 @@ impl List<'_, '_> {
             if row.button && take_over(ui, &main) {
                 *self.destination = Some(Destination::TakeOver(id));
             }
-            // The page of a conversation from outside says how it goes on.
-            let stopped = session.can_resume && session.ended && session.outside.is_none();
-            if stopped && ui.small_button("Continue").clicked() {
-                *self.destination = Some(Destination::Resume(id));
-            }
         });
     }
 

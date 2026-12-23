@@ -1,13 +1,13 @@
 //! Whether an agent program has a conversation open right now. The agents say
 //! so themselves: Claude Code keeps a note per running program, Codex holds a
 //! lock file. Nothing here takes a lock or changes a note.
-use crate::cli::legacy_claude::valid_thread;
+use crate::cli::{evidence::Said, legacy_claude::valid_thread};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
 };
 use togle_session::{Outside, Provider};
 
@@ -26,9 +26,16 @@ pub(super) struct Open {
 }
 
 impl Open {
-    /// Whether the program that the last look found still runs.
-    pub fn runs(&self) -> bool {
-        self.pid == 0 || alive(self.pid).is_some()
+    /// What a Claude Code says now. The last look can be a few seconds old.
+    pub fn again(&self, home: &Path, thread: &str) -> Option<Self> {
+        alive(self.pid)?;
+        match read(&note(home, self.pid)) {
+            Some(row) if row["sessionId"] == thread => Some(note_state(&row, self.pid)),
+            // It went on with another conversation.
+            Some(_) => None,
+            // It is writing its note right now.
+            None => Some(self.clone()),
+        }
     }
 }
 
@@ -51,18 +58,36 @@ pub(super) fn claude(home: &Path) -> HashMap<String, Open> {
                 .strip_suffix(".json")?
                 .parse()
                 .ok()?;
-            let mut text = String::new();
-            File::open(&path)
-                .ok()?
-                .take(64 * 1024)
-                .read_to_string(&mut text)
-                .ok()?;
-            let row: Value = serde_json::from_str(&text).ok()?;
+            let row = read(&path)?;
             let thread = row["sessionId"].as_str().filter(|id| valid_thread(id))?;
             let noted = row["startedAt"].as_u64().unwrap_or(u64::MAX);
             running(pid, noted).then(|| (thread.to_owned(), note_state(&row, pid)))
         })
         .collect()
+}
+
+fn read(note: &Path) -> Option<Value> {
+    let mut text = String::new();
+    let file = File::open(note).ok()?;
+    file.take(64 * 1024).read_to_string(&mut text).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// What a Claude Code says about itself that Togle started at `since`. The
+/// note of an earlier program with the same number does not count.
+pub(in crate::cli) fn said(home: &Path, pid: u32, since: u64) -> Option<Said> {
+    let row = read(&note(home, pid))?;
+    let began = row["startedAt"].as_u64()?;
+    Said::note(&row).filter(|_| began.saturating_add(2_000) >= since)
+}
+
+/// The Claude Code that has this conversation open.
+pub(in crate::cli) fn program(home: &Path, thread: &str) -> Option<u32> {
+    claude(home).remove(thread).map(|open| open.pid)
+}
+
+fn note(home: &Path, pid: u32) -> PathBuf {
+    home.join("sessions").join(format!("{pid}.json"))
 }
 
 fn note_state(row: &Value, pid: u32) -> Open {
@@ -86,24 +111,42 @@ fn note_state(row: &Value, pid: u32) -> Open {
 
 /// The conversations that a Codex program writes to.
 pub(super) fn codex(home: &Path) -> HashSet<String> {
-    let folder = home.join("thread-writer-locks");
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let files = std::fs::read_dir(locks(home));
     #[cfg(target_os = "linux")]
     let held = held_files();
     files
+        .into_iter()
+        .flatten()
+        .flatten()
         .filter_map(|file| {
             let path = file.path();
             let thread = path.file_name()?.to_str()?.strip_suffix(".lock")?;
             #[cfg(target_os = "linux")]
-            let locked = held.contains(&{
-                use std::os::unix::fs::MetadataExt;
-                file.metadata().ok()?.ino()
-            });
+            let locked = locked(&path, &held);
             #[cfg(not(target_os = "linux"))]
             let locked = locked(&path);
             (valid_thread(thread) && locked).then(|| thread.to_owned())
         })
         .collect()
+}
+
+/// Whether a Codex program writes to this conversation.
+pub(super) fn codex_writes(home: &Path, thread: &str) -> bool {
+    let path = locks(home).join(format!("{thread}.lock"));
+    #[cfg(target_os = "linux")]
+    return locked(&path, &held_files());
+    #[cfg(not(target_os = "linux"))]
+    locked(&path)
+}
+
+fn locks(home: &Path) -> PathBuf {
+    home.join("thread-writer-locks")
+}
+
+#[cfg(target_os = "linux")]
+fn locked(path: &Path, held: &HashSet<u64>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.metadata().is_ok_and(|data| held.contains(&data.ino()))
 }
 
 /// Windows refuses a read of a file that another program holds.
@@ -277,6 +320,15 @@ mod tests {
         std::fs::write(notes.join("notes.json"), note(other))?;
         let open = claude(home.path());
         assert_eq!(open.keys().collect::<Vec<_>>(), [id]);
+        // Togle started this one itself, so its number is enough.
+        let own = |since| said(home.path(), 12, since);
+        assert_eq!(own(5_000), None, "no note");
+        let row = |status: &str| json!({"status": status, "startedAt": 9_000}).to_string();
+        for (status, expected) in [("busy", Said::Works), ("idle", Said::Rests)] {
+            std::fs::write(notes.join("12.json"), row(status))?;
+            assert_eq!(own(5_000), Some(expected));
+            assert_eq!(own(60_000), None, "an earlier program wrote it");
+        }
         Ok(())
     }
 

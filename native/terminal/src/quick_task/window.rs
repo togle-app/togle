@@ -102,6 +102,7 @@ impl BoxWindow {
     ) -> bool {
         let builder = ViewportBuilder::default()
             .with_title("Quick Task")
+            .with_icon(crate::app_icon::icon())
             .with_inner_size([WIDTH, LOWEST])
             .with_decorations(false)
             .with_resizable(false)

@@ -14,21 +14,20 @@ impl Turns {
         self.active
     }
 
-    pub(super) fn observe(&mut self, state: Prompt) {
-        match state {
-            Prompt::Working => self.active = true,
-            Prompt::Ready if self.active => {
-                self.active = false;
-                self.finished = true;
-            }
-            _ => {}
+    /// `rested` is set when the agent says itself that it has nothing to do.
+    /// One of its pages can cover the prompt then.
+    pub(super) fn observe(&mut self, state: Prompt, rested: bool) {
+        if state == Prompt::Working {
+            self.active = true;
+        } else if state.rests() || rested {
+            self.finished |= std::mem::take(&mut self.active);
         }
     }
 }
 
 impl Journal {
-    /// The host already samples jobs once a second. Use only changed
-    /// screens, and never wait behind an in-progress paste for a badge.
+    /// The host already samples jobs once a second. Never wait behind an
+    /// in-progress paste for a badge.
     pub(crate) fn take_finished_turn(&self) -> bool {
         if self.port.ended() {
             return false;
@@ -36,9 +35,7 @@ impl Journal {
         let Ok(mut state) = self.state.try_lock() else {
             return false;
         };
-        if state.observed != Some(self.port.activity().0) {
-            state.status(&self.port);
-        }
+        state.status(&self.port);
         std::mem::take(&mut state.turns.finished)
     }
 }
@@ -55,7 +52,7 @@ mod tests {
             Prompt::Unknown,
             Prompt::Ready,
         ] {
-            turns.observe(state);
+            turns.observe(state, false);
             assert!(!turns.finished);
         }
         for state in [
@@ -64,12 +61,27 @@ mod tests {
             Prompt::Working,
             Prompt::Waiting,
         ] {
-            turns.observe(state);
+            turns.observe(state, false);
             assert!(!turns.finished);
         }
-        turns.observe(Prompt::Ready);
+        turns.observe(Prompt::Ready, false);
         assert!(std::mem::take(&mut turns.finished));
-        turns.observe(Prompt::Ready);
+        turns.observe(Prompt::Ready, false);
         assert!(!turns.finished);
+    }
+
+    #[test]
+    fn a_turn_also_ends_behind_a_draft_or_a_page() {
+        for (state, rested) in [(Prompt::Typed, false), (Prompt::Unknown, true)] {
+            let mut turns = Turns::default();
+            turns.observe(state, rested);
+            assert!(!turns.finished, "no turn was seen");
+            turns.observe(Prompt::Working, false);
+            assert!(!turns.finished && turns.active());
+            turns.observe(state, rested);
+            assert!(std::mem::take(&mut turns.finished) && !turns.active());
+            turns.observe(state, rested);
+            assert!(!turns.finished);
+        }
     }
 }

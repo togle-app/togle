@@ -125,7 +125,7 @@ impl Journal {
             asset: None,
         };
         let mut state = self.state.lock().unwrap();
-        let interrupt = interrupt && state.status(&self.port).1 != prompt::Prompt::Ready;
+        let interrupt = interrupt && !state.status(&self.port).1.rests();
         let how = if interrupt {
             When::Later
         } else {
@@ -365,7 +365,8 @@ impl Journal {
             }
         })?;
         state.last_sent = Some(revision);
-        state.turns.observe(prompt::Prompt::Working);
+        state.turns.observe(prompt::Prompt::Working, false);
+        state.evidence.begins();
         let message_id = format!(
             "terminal-{}",
             sending.first().context("Choose a message to send")?.id

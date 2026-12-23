@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 context.egui_ctx.set_theme(eframe::egui::Theme::Light);
                 togle_native_terminal::theme::apply(&context.egui_ctx);
                 foreground::register(&context.egui_ctx);
-                Ok(Box::new(phone::Phone::new()?))
+                Ok(Box::new(phone::Phone::new(&context.egui_ctx)?))
             }
             #[cfg(not(feature = "workspace-client"))]
             {

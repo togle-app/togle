@@ -27,8 +27,8 @@ pub use give::{
 pub use list::{AgendaEvent, AgendaGroup, AgendaList, AgendaRow, AgendaState, agenda_width};
 pub use notes::{NotesEvent, NotesView, offer, written_by};
 pub use page::{
-    CallButton, FollowUpRow, MeetingAnswer, MeetingChoice, MeetingEvent, MeetingFoot, MeetingPage,
-    MeetingStage, MeetingState, MeetingTurn,
+    CallButton, FollowUpRow, MeetingAnswer, MeetingChoice, MeetingEvent, MeetingFoot, MeetingHead,
+    MeetingPage, MeetingStage, MeetingState, MeetingTurn, meeting_column,
 };
 pub use parts::Tint;
 pub use recap::{RecapEditor, RecapEvent};

@@ -1,5 +1,5 @@
 //! Tasks, the review pager and the filtered view share one display order.
-use super::{SharedTask, TaskRows, TaskStamp, TaskStatus, TaskTarget, task_time};
+use super::{SharedTask, TaskRows, TaskStamp, TaskStatus, TaskTarget, task_order, task_time};
 use eframe::egui;
 use std::{borrow::Cow, cmp::Reverse, collections::BTreeMap};
 use togle_native_terminal::ui::{
@@ -15,6 +15,7 @@ pub(super) struct FeedRow<'a> {
     sessions: &'a [u64],
     status: TaskStatus,
     updated: u64,
+    order: u64,
     owner: TaskOwner<'a>,
 }
 
@@ -35,11 +36,10 @@ impl FeedRow<'_> {
         devices: bool,
     ) -> Option<Cow<'a, str>> {
         let detail = match self.status {
-            TaskStatus::Working if selected && !self.owner.paired() => progress
-                .filter(|(session, _)| self.sessions.contains(session))
-                .and_then(|(_, text)| text.trim().lines().next())
-                .or(Some("Working…")),
-            TaskStatus::Working if !self.owner.paired() => None,
+            // The ring and its word already say that it works.
+            TaskStatus::Working if !self.owner.paired() => progress
+                .filter(|(session, _)| selected && self.sessions.contains(session))
+                .and_then(|(_, text)| text.trim().lines().next()),
             TaskStatus::Open if !self.sessions.is_empty() => Some("Session unavailable"),
             _ => self.detail,
         };
@@ -104,6 +104,7 @@ pub(super) fn combined<'a>(
         sessions: &task.sessions,
         status,
         updated: task_time(task, stamps.get(&task.id)),
+        order: task_order(task, stamps.get(&task.id)),
         owner: TaskOwner::ThisComputer,
     });
     let shared = shared.into_iter().map(|task| FeedRow {
@@ -113,10 +114,11 @@ pub(super) fn combined<'a>(
         sessions: &[],
         status: task.activity.status,
         updated: task.activity.updated_at,
+        order: task.activity.moved_at,
         owner: task.owner(),
     });
     let mut all: Vec<_> = local.chain(shared).collect();
-    all.sort_by_key(|row| Reverse(row.updated));
+    all.sort_by_key(|row| Reverse(row.order));
     all
 }
 

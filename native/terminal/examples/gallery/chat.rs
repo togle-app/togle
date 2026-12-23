@@ -148,7 +148,9 @@ pub fn draw(studio: &Studio) {
                         title: NAME,
                         alone: size[0] < 500.,
                         account: Some(WHO),
+                        terminal: None,
                         opens_agent: true,
+                        reads: Some(true),
                         done: false,
                         can_mark: true,
                         pager: Some(TaskPager {
@@ -170,7 +172,9 @@ fn design(ui: &mut Ui) {
         title: "Plan the team dinner",
         alone: false,
         account: Some(("Work laptop", "Codex \u{b7} Personal")),
+        terminal: None,
         opens_agent: true,
+        reads: Some(true),
         done: false,
         can_mark: true,
         pager: Some(TaskPager {

@@ -1,0 +1,618 @@
+//! The rows of a terminal's page. It has no height of its own: most lines are
+//! still on the host, and nobody knows yet how many rows they take here. So
+//! the view holds on to a row, and rows are only counted near it.
+use super::{ScreenPlace, lines::Lines};
+use crate::{
+    Frame, Rgb,
+    canvas::reflow::{Part, Reflow},
+};
+use egui::Vec2;
+use std::ops::Range;
+use togle_session::Wheel;
+
+/// A line, or one part of a line that is wider than the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Row {
+    pub line: u64,
+    pub part: usize,
+}
+
+/// Where the top edge of the view is: in this row, and how much of the row
+/// is above it.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub(super) struct Spot {
+    pub row: Row,
+    pub hidden: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Room {
+    pub columns: usize,
+    /// The height of a row and of the view, in points.
+    pub row: f32,
+    pub height: f32,
+}
+
+/// The live screen at the width of the view.
+struct Fitted {
+    page: Reflow,
+    /// The row where each line begins, and the one after the last line.
+    starts: Vec<usize>,
+}
+
+impl Default for Fitted {
+    fn default() -> Self {
+        Self {
+            page: Reflow::empty(Rgb::default()),
+            starts: vec![0],
+        }
+    }
+}
+
+impl Fitted {
+    fn new(live: &Frame, columns: usize) -> Self {
+        let page = Reflow::fit(live, columns);
+        let ends = page.parts.iter().enumerate();
+        let ends = ends.filter(|(_, part)| !part.continued);
+        let starts = [0].into_iter().chain(ends.map(|(row, _)| row + 1));
+        Self {
+            starts: starts.collect(),
+            page,
+        }
+    }
+
+    fn lines(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    fn rows(&self) -> usize {
+        self.page.frame.rows.len()
+    }
+
+    fn parts(&self, line: usize) -> usize {
+        match self.starts.get(line..line + 2) {
+            Some(&[start, end]) => end - start,
+            _ => 0,
+        }
+    }
+}
+
+/// The rows in view, ready to draw.
+struct View {
+    version: u64,
+    count: usize,
+    rows: Vec<Row>,
+    page: Reflow,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            count: 0,
+            rows: Vec::new(),
+            page: Reflow::empty(Rgb::default()),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Page {
+    live: Option<Frame>,
+    place: Option<ScreenPlace>,
+    /// The first line that the host still has.
+    oldest: u64,
+    lines: Lines,
+    room: Room,
+    fitted: Fitted,
+    /// None is the end, and it stays there.
+    stand: Option<Spot>,
+    /// Counts everything that can change the rows in view.
+    version: u64,
+    view: View,
+}
+
+fn columns(frame: &Frame) -> usize {
+    frame.rows.first().map_or(0, Vec::len)
+}
+
+impl Page {
+    pub fn is_empty(&self) -> bool {
+        self.live.is_none()
+    }
+
+    /// The host numbers its lines, so it can send earlier ones by number.
+    pub fn numbered(&self) -> bool {
+        self.place.is_some()
+    }
+
+    pub fn wheel(&self) -> Wheel {
+        self.place.map_or(Wheel::History, |place| place.wheel)
+    }
+
+    pub fn first_live(&self) -> u64 {
+        self.place.map_or(0, |place| place.scrolled)
+    }
+
+    /// Lines that the host can send. They begin at the oldest one it has.
+    pub fn history(&self) -> Range<u64> {
+        self.oldest..self.first_live()
+    }
+
+    pub fn lines(&self) -> &Lines {
+        &self.lines
+    }
+
+    /// How many lines the host sends at once.
+    pub fn screen(&self) -> u64 {
+        self.live.as_ref().map_or(0, |live| live.rows.len() as u64)
+    }
+
+    pub fn at_end(&self) -> bool {
+        self.stand.is_none()
+    }
+
+    pub fn go_to_end(&mut self) {
+        self.stand = None;
+    }
+
+    /// The end is out of view. A program that fills the screen has none.
+    pub fn away(&self) -> bool {
+        self.stand
+            .is_some_and(|spot| self.wheel().is_history() || spot.row.line < self.first_live())
+    }
+
+    /// The live screen as it is now.
+    pub fn live(&mut self, frame: Frame, place: Option<ScreenPlace>) {
+        let before = self.place;
+        let same = self.live.as_ref().is_some_and(|live| {
+            columns(live) == columns(&frame) && before.is_some() == place.is_some()
+        });
+        if !same {
+            // The lines have other numbers now.
+            self.stand = None;
+        }
+        let followed = self.at_end() || self.shows_cursor();
+        self.change(|page| {
+            let old = page.live.replace(frame);
+            page.place = place;
+            let place = place.unwrap_or_default();
+            page.oldest = place.scrolled.saturating_sub(place.kept);
+            if !same || place.kept == 0 {
+                page.lines.clear();
+            } else if let (Some(before), Some(old)) = (before, old)
+                // Another program can have had the screen until now.
+                && (before.kept > 0 || before.scrolled == 0)
+            {
+                let (first, end) = (before.scrolled, place.scrolled);
+                page.lines.add(first, old.rows, old.background, end, false);
+            }
+            page.fitted = page.wrapped();
+        });
+        if followed && !self.wheel().is_history() {
+            // An editor opened, or its cursor went on.
+            self.show_cursor();
+        }
+        self.trim();
+    }
+
+    /// Lines that the host sent. Returns whether one of them is news.
+    pub fn add(&mut self, frame: Frame, place: ScreenPlace) -> bool {
+        let live = self.live.as_ref();
+        if self.place.is_none() || live.is_none_or(|live| columns(live) != columns(&frame)) {
+            return false;
+        }
+        let first = place.scrolled.saturating_sub(place.back.into());
+        let mut news = false;
+        self.change(|page| {
+            let Frame {
+                rows, background, ..
+            } = frame;
+            let end = place.scrolled;
+            news = page.lines.add(first, rows, background, end, true);
+        });
+        self.trim();
+        news
+    }
+
+    fn trim(&mut self) {
+        let around = self.stand.map(|spot| {
+            let near = 2 * self.screen();
+            let end = self.in_view().end.max(spot.row.line);
+            spot.row.line.saturating_sub(near)..end + near
+        });
+        let end = self.first_live();
+        let around = around.unwrap_or(end..end);
+        self.lines.trim(around, self.oldest, end);
+    }
+
+    fn wrapped(&self) -> Fitted {
+        match &self.live {
+            Some(live) if self.room.columns > 0 => Fitted::new(live, self.room.columns),
+            _ => Fitted::default(),
+        }
+    }
+
+    /// Changes the lines or the live screen. The words in view stay where
+    /// they are.
+    fn change(&mut self, change: impl FnOnce(&mut Self)) {
+        let anchor = self.anchor();
+        change(self);
+        self.version += 1;
+        match anchor {
+            Some((row, below)) if self.parts(row.line) > 0 => {
+                let part = row.part.min(self.parts(row.line) - 1);
+                self.stand = Some(Spot {
+                    row: Row { part, ..row },
+                    hidden: 0.,
+                });
+                self.move_by(-below, None);
+            }
+            _ => self.settle(),
+        }
+    }
+
+    /// The first row in view whose words are here, and how far it is below
+    /// the top edge.
+    fn anchor(&self) -> Option<(Row, f32)> {
+        let spot = self.stand?;
+        let (mut row, mut below) = (spot.row, -spot.hidden);
+        while below < self.room.height {
+            if row.line >= self.first_live() || self.lines.has(row.line) {
+                return Some((row, below));
+            }
+            row = self.below(row)?;
+            below += self.room.row;
+        }
+        None
+    }
+
+    /// Takes the size of the view. Rows break at other places when it gets
+    /// wider or its letters do. The first words in view stay.
+    pub fn fit(&mut self, room: Room) {
+        let first = self.stand.map(|spot| self.part(spot.row).start);
+        let before = std::mem::replace(&mut self.room, room);
+        let wraps = before.columns != room.columns;
+        if wraps {
+            self.version += 1;
+            self.fitted = self.wrapped();
+        }
+        if let (Some(mut spot), Some(first)) = (self.stand, first) {
+            if wraps {
+                let parts = self.parts(spot.row.line);
+                let rows = (0..parts).map(|part| Row { part, ..spot.row });
+                let mut rows = rows.take_while(|row| self.part(*row).start <= first);
+                spot.row = rows.by_ref().last().unwrap_or(spot.row);
+            }
+            if before.row > 0. {
+                spot.hidden *= room.row / before.row;
+            }
+            self.stand = Some(spot);
+        }
+        self.settle();
+    }
+
+    /// The row at the top edge can be gone, and the end can be nearer now.
+    fn settle(&mut self) {
+        let Some(mut spot) = self.stand else { return };
+        match self.parts(spot.row.line) {
+            0 => {
+                let Some(row) = self.below(spot.row) else {
+                    self.stand = None;
+                    return;
+                };
+                spot = Spot { row, hidden: 0. };
+            }
+            parts => spot.row.part = spot.row.part.min(parts - 1),
+        }
+        self.stand = Some(spot).filter(|spot| *spot < self.end());
+    }
+
+    /// How many rows a line takes. One that is still on its way takes one,
+    /// and one that the host has forgotten takes none.
+    fn parts(&self, line: u64) -> usize {
+        if let Some(line) = line.checked_sub(self.first_live()) {
+            return self.fitted.parts(line as usize);
+        }
+        let rows = self.lines.rows(line, self.room.columns);
+        rows.unwrap_or(usize::from(line >= self.oldest))
+    }
+
+    /// The cells of a line that a row shows.
+    fn part(&self, row: Row) -> Part {
+        let part = match row.line.checked_sub(self.first_live()) {
+            Some(line) => {
+                let first = self.fitted.starts.get(line as usize);
+                first.and_then(|first| self.fitted.page.parts.get(first + row.part).copied())
+            }
+            None => {
+                let parts = self.lines.parts(row.line, self.room.columns);
+                parts.get(row.part).copied()
+            }
+        };
+        part.unwrap_or_default()
+    }
+
+    fn above(&self, row: Row) -> Option<Row> {
+        if let Some(part) = row.part.checked_sub(1) {
+            return Some(Row { part, ..row });
+        }
+        let mut line = row.line;
+        loop {
+            line = match line.checked_sub(1)? {
+                before if before >= self.oldest => before,
+                _ => self.lines.before(line)?,
+            };
+            if let Some(part) = self.parts(line).checked_sub(1) {
+                return Some(Row { line, part });
+            }
+        }
+    }
+
+    fn below(&self, row: Row) -> Option<Row> {
+        if row.part + 1 < self.parts(row.line) {
+            let part = row.part + 1;
+            return Some(Row { part, ..row });
+        }
+        let end = self.first_live() + self.fitted.lines() as u64;
+        let mut line = row.line;
+        loop {
+            line = if line + 1 >= self.oldest {
+                line + 1
+            } else {
+                let next = self.lines.after(line).unwrap_or(self.oldest);
+                next.min(self.oldest)
+            };
+            if line >= end {
+                return None;
+            }
+            if self.parts(line) > 0 {
+                return Some(Row { line, part: 0 });
+            }
+        }
+    }
+
+    /// The top edge of a view of the end. The live screen fills at least one
+    /// view, so nothing above it shows there.
+    fn end(&self) -> Spot {
+        let over = self.fitted.rows() as f32 * self.room.row - self.room.height;
+        let index = if over > 0. {
+            (over / self.room.row).floor() as usize
+        } else {
+            0
+        };
+        let after = self.fitted.starts.partition_point(|start| *start <= index);
+        let line = after - 1;
+        Spot {
+            row: Row {
+                line: self.first_live() + line as u64,
+                part: index - self.fitted.starts[line],
+            },
+            hidden: (over - index as f32 * self.room.row).max(0.),
+        }
+    }
+
+    /// Moves the view down by so many points, or up below zero. Returns what
+    /// is left of that at the end or at the first row. A program that takes
+    /// the wheel keeps the reader on its own screen.
+    pub fn swipe(&mut self, by: f32, program: bool) -> f32 {
+        let first = Row {
+            line: self.first_live(),
+            part: 0,
+        };
+        self.move_by(by, program.then_some(first))
+    }
+
+    fn move_by(&mut self, by: f32, first: Option<Row>) -> f32 {
+        let (end, high) = (self.end(), self.room.row);
+        if high <= 0. {
+            return by;
+        }
+        let mut spot = self.stand.unwrap_or(end);
+        spot.hidden += by;
+        while spot.hidden < 0. {
+            let above = Some(spot.row).filter(|row| Some(*row) != first);
+            let Some(row) = above.and_then(|row| self.above(row)) else {
+                let left = spot.hidden;
+                spot.hidden = 0.;
+                self.stand = Some(spot).filter(|spot| *spot < end);
+                return left;
+            };
+            spot = Spot {
+                row,
+                hidden: spot.hidden + high,
+            };
+        }
+        while spot < end && spot.hidden >= high {
+            let Some(row) = self.below(spot.row) else {
+                break;
+            };
+            spot = Spot {
+                row,
+                hidden: spot.hidden - high,
+            };
+        }
+        if spot < end {
+            self.stand = Some(spot);
+            return 0.;
+        }
+        self.stand = None;
+        if spot.row == end.row {
+            (spot.hidden - end.hidden).min(by.max(0.))
+        } else {
+            by.max(0.)
+        }
+    }
+
+    /// The rows in view, and how much of the first one is above it.
+    pub fn look(&mut self) -> (&Frame, f32) {
+        let spot = self.stand.unwrap_or_else(|| self.end());
+        let count = (self.room.height / self.room.row).ceil() as usize + 1;
+        let view = &self.view;
+        let same = view.version == self.version && view.count == count;
+        if !same || view.rows.first() != Some(&spot.row) {
+            let (rows, page) = self.rows(spot.row, count);
+            self.view = View {
+                version: self.version,
+                count,
+                rows,
+                page,
+            };
+        }
+        (&self.view.page.frame, spot.hidden)
+    }
+
+    /// The rows from this one on.
+    fn rows(&self, first: Row, count: usize) -> (Vec<Row>, Reflow) {
+        let live = &self.fitted.page;
+        let (columns, background) = (self.room.columns, live.frame.background);
+        let mut rows = Vec::with_capacity(count);
+        let mut page = Reflow::empty(background);
+        let mut line = (None, Vec::new(), Vec::new());
+        let mut next = (self.fitted.rows() > 0).then_some(first);
+        while let Some(row) = next.filter(|_| rows.len() < count) {
+            next = self.below(row);
+            let (cells, part) = match row.line.checked_sub(self.first_live()) {
+                Some(y) => {
+                    let index = self.fitted.starts[y as usize] + row.part;
+                    let cursor = live.frame.cursor;
+                    if let Some((x, _)) = cursor.filter(|(_, y)| usize::from(*y) == index) {
+                        page.frame.cursor = Some((x, rows.len() as u16));
+                    }
+                    (live.frame.rows[index].clone(), live.parts[index])
+                }
+                None => {
+                    if line.0 != Some(row.line) {
+                        let cells = self.lines.cells(row.line).unwrap_or_default();
+                        line = (Some(row.line), cells, self.lines.parts(row.line, columns));
+                    }
+                    let part = line.2.get(row.part).copied().unwrap_or_default();
+                    (part.cells(&line.1, columns, background), part)
+                }
+            };
+            page.frame.rows.push(cells);
+            page.parts.push(part);
+            rows.push(row);
+        }
+        (rows, page)
+    }
+
+    /// The lines that the view shows.
+    pub fn in_view(&self) -> Range<u64> {
+        match (self.view.rows.first(), self.view.rows.last()) {
+            (Some(first), Some(last)) => first.line..last.line + 1,
+            _ => self.first_live()..self.first_live(),
+        }
+    }
+
+    /// The rows in view as they are now, with the ones below them up to this
+    /// height, and how much of the first one is above the view. At the end it
+    /// is the whole live screen.
+    pub fn copy(&self, tallest: f32) -> Option<(Reflow, Option<f32>)> {
+        if self.fitted.rows() == 0 {
+            return None;
+        }
+        Some(match self.stand {
+            Some(spot) => {
+                let count = (tallest / self.room.row).ceil() as usize + 1;
+                (self.rows(spot.row, count).1, Some(spot.hidden))
+            }
+            None => {
+                let first = Row {
+                    line: self.first_live(),
+                    part: 0,
+                };
+                (self.rows(first, self.fitted.rows()).1, None)
+            }
+        })
+    }
+
+    /// The cell of the program's screen at this place in the view.
+    pub fn cell_at(&self, at: Vec2, width: f32) -> (u16, u16) {
+        let hidden = self.stand.unwrap_or_else(|| self.end()).hidden;
+        let index = ((at.y + hidden) / self.room.row).max(0.) as usize;
+        let row = self.view.rows.get(index).or(self.view.rows.last());
+        let row = row.copied().unwrap_or_default();
+        let part = self.part(row);
+        let most = if part.continued {
+            part.shown
+        } else {
+            self.room.columns
+        };
+        let column = part.start + ((at.x / width).max(0.) as usize).min(most.max(1) - 1);
+        let last = self.live.as_ref().map_or(1, columns).max(1) - 1;
+        let line = row.line.saturating_sub(self.first_live());
+        (column.min(last) as u16, line as u16)
+    }
+
+    /// How many rows a line of the live screen takes here on average.
+    pub fn rows_per_line(&self) -> f32 {
+        self.fitted.rows().max(1) as f32 / self.fitted.lines().max(1) as f32
+    }
+
+    /// The row of the live screen at the top edge. None among the lines above.
+    fn live_row(&self, spot: Spot) -> Option<usize> {
+        let line = spot.row.line.checked_sub(self.first_live())?;
+        Some(self.fitted.starts.get(line as usize)? + spot.row.part)
+    }
+
+    /// How many whole rows fit the view.
+    fn shown(&self) -> usize {
+        (self.room.height / self.room.row.max(1.)).max(1.) as usize
+    }
+
+    fn shows_cursor(&self) -> bool {
+        let spot = self.stand.unwrap_or_else(|| self.end());
+        let (Some(top), Some((_, y))) = (self.live_row(spot), self.fitted.page.frame.cursor) else {
+            return false;
+        };
+        let first = top + usize::from(spot.hidden > 0.);
+        (first..top + self.shown()).contains(&y.into())
+    }
+
+    /// Brings the cursor of the program into view, with some rows above it.
+    pub fn show_cursor(&mut self) {
+        let Some((_, y)) = self.fitted.page.frame.cursor else {
+            return;
+        };
+        let end = self.live_row(self.end());
+        if let Some(end) = end.filter(|_| !self.shows_cursor()) {
+            let top = usize::from(y).saturating_sub(self.shown() / 3);
+            self.stand = None;
+            self.move_by(-(end.saturating_sub(top) as f32 * self.room.row), None);
+        }
+    }
+
+    /// The part of all lines that is in view, from 0 to 1.
+    pub fn share(&self) -> (f32, f32) {
+        let end = self.first_live() + self.fitted.lines() as u64;
+        let view = self.in_view();
+        let first = self.oldest.min(view.start);
+        let all = end.saturating_sub(first).max(1) as f32;
+        let from_first = |line: u64| (line - first) as f32 / all;
+        let part = self.view.rows.first().map_or(0., |row| {
+            row.part as f32 / self.parts(row.line).max(1) as f32 / all
+        });
+        (from_first(view.start) + part, from_first(view.end.min(end)))
+    }
+
+    #[cfg(test)]
+    pub fn row_height(&self) -> f32 {
+        self.room.row
+    }
+
+    #[cfg(test)]
+    pub fn columns(&self) -> usize {
+        self.room.columns
+    }
+
+    /// Puts it away. What it shows can be old when someone comes back.
+    pub fn rest(&mut self, lines: usize) {
+        self.stand = None;
+        self.lines.rest(lines);
+        self.room = Room::default();
+        self.fitted = Fitted::default();
+        self.view = View::default();
+        self.version += 1;
+    }
+}

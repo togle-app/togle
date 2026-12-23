@@ -1,5 +1,5 @@
 mod agenda;
-use crate::services::ServicePanel;
+use crate::{jobs::account_name, services::ServicePanel};
 use agenda::Key as CalendarSelection;
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -8,8 +8,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::theme;
-use togle_native_terminal::ui::meetings::{AgendaEvent, agenda_width};
+use togle_native_terminal::ui::{
+    Density, Listed, StartPane,
+    meetings::{AgendaEvent, CallButton, MeetingEvent, MeetingHead, Tint, meeting_column},
+    page::{ButtonStyle, Field, actions, button},
+    task_list::ListPane,
+    toast,
+};
 use togle_session::planner::{PlannerCommand, PlannerResult};
 use togle_session::{
     Action, AgentProfile, JobRun, Meeting, MeetingAudio, MeetingCalendar, MeetingSource,
@@ -36,6 +41,8 @@ pub struct Preparation {
     selected: Option<u64>,
     shared: Option<crate::services::SharedEvent>,
     browser: agenda::Browser,
+    /// The place beside the list, from `header` to `show` of one frame.
+    pane: Option<ListPane>,
     timezone: Option<Tz>,
     new_title: Option<String>,
     sources: Vec<MeetingSource>,
@@ -80,6 +87,7 @@ impl Preparation {
     }
 
     /// Ends the recording. False leaves it running, so the window must stay.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn release_microphone(&mut self, client: &mut Client) -> bool {
         let stopped = matches!(client.call(Action::ReleaseMicrophone), Ok(Reply::Ok));
         if stopped {
@@ -169,70 +177,33 @@ impl Preparation {
         {
             self.shared = None;
         }
-        if let Some(width) = agenda_width(ctx.available_rect().width()) {
-            self.browser.refresh_search(ctx, client);
-            let colors = theme::palette(&ctx.style().visuals);
-            let workspace = ctx.available_rect();
-            let panel = egui::SidePanel::left("meeting-browser")
-                .exact_width(width)
-                .show_separator_line(false)
-                .frame(egui::Frame::new().fill(colors.surface))
-                .show(ctx, |ui| self.agenda(ui, calendar, true));
-            let right = panel.response.rect.right() - 0.5;
-            ctx.layer_painter(panel.response.layer_id)
-                .with_clip_rect(workspace)
-                .line_segment(
-                    [
-                        egui::pos2(right, workspace.top()),
-                        egui::pos2(right, workspace.bottom()),
-                    ],
-                    egui::Stroke::new(1.0_f32, colors.line),
-                );
-            self.open_selection(client, ctx, panel.inner);
-            return self.display_selection(ctx, client, calendar);
+        self.browser.refresh_search(ctx, client);
+        let page = ctx.available_rect();
+        let mut pane = ListPane::meetings(ctx, !self.in_agenda());
+        let alone = pane.alone();
+        let before = self.selected;
+        let list = pane.list(ctx, |ui| self.agenda(ui, calendar, !alone));
+        let listed = list.is_some();
+        self.open_selection(client, ctx, list.flatten());
+        // A meeting that opened just now is read before its page shows.
+        self.refresh(ctx, client);
+        if !listed || self.selected != before {
+            // Only the row of a meeting knows its calendar and its guests.
+            let calendars = calendar.calendars();
+            self.browser
+                .prepare(&self.meetings, &calendars, self.selected);
         }
-
-        if self.in_agenda() {
-            self.browser.refresh_search(ctx, client);
-            let selected = egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| self.agenda(ui, calendar, false))
-                .inner;
-            self.open_selection(client, ctx, selected);
-            return false;
+        self.show_error(ctx, page);
+        let Some(event) = &self.shared else {
+            self.pane = Some(pane);
+            return true;
+        };
+        let back = pane.details(ctx, |ui| calendar.shared_detail(ui, client, event, alone));
+        if back == Some(true) {
+            self.show_agenda();
+            ctx.request_repaint();
         }
-
-        self.browser
-            .prepare(&self.meetings, &calendar.calendars(), self.selected);
-        egui::TopBottomPanel::top("meeting-preparation").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Agenda").clicked() {
-                    self.show_agenda();
-                }
-                if ui.button("New meeting").clicked() {
-                    self.new_meeting();
-                }
-                if ui.button("Calendars").clicked() {
-                    calendar.open_calendar_settings();
-                }
-            });
-            self.show_error(ui);
-        });
-        self.display_selection(ctx, client, calendar)
-    }
-
-    fn display_selection(
-        &self,
-        ctx: &egui::Context,
-        client: &mut Client,
-        calendar: &mut ServicePanel,
-    ) -> bool {
-        if let Some(event) = &self.shared {
-            calendar.shared_detail(ctx, client, event);
-            false
-        } else {
-            true
-        }
+        false
     }
 
     fn open_selection(
@@ -284,8 +255,8 @@ impl Preparation {
         calendar: &mut ServicePanel,
         wide: bool,
     ) -> Option<CalendarSelection> {
-        self.show_error(ui);
-        calendar.agenda_checks(ui, self.shared.is_some(), self.meetings.is_empty());
+        let checks = calendar.agenda_checks(self.shared.is_some(), self.meetings.is_empty());
+        let mut asked = None;
         let calendars = calendar.calendars();
         let rows = self
             .browser
@@ -301,7 +272,13 @@ impl Preparation {
             .selected
             .map(CalendarSelection::Saved)
             .or_else(|| self.shared.clone().map(CalendarSelection::Shared));
-        let chosen = self.browser.show(ui, &rows, &calendars, selection.as_ref());
+        let above = |ui: &mut egui::Ui| asked = checks.show(ui);
+        let chosen = self
+            .browser
+            .show(ui, &rows, &calendars, selection.as_ref(), above);
+        if let Some(prompt) = asked {
+            calendar.ask_geni(prompt);
+        }
         match chosen? {
             AgendaEvent::New => self.new_meeting(),
             AgendaEvent::Calendars => calendar.open_calendar_settings(),
@@ -343,10 +320,31 @@ impl Preparation {
         }
     }
 
-    fn show_error(&self, ui: &mut egui::Ui) {
-        if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+    /// Stands over the page, so it pushes nothing down.
+    fn show_error(&mut self, ctx: &egui::Context, page: egui::Rect) {
+        let id = egui::Id::new("meeting-message");
+        if let Some(error) = &self.error
+            && toast(ctx, id, page, error, Some("Dismiss"))
+        {
+            self.error = None;
         }
+    }
+
+    /// A row comes without its brief, its recap and its chat. The open meeting
+    /// keeps the ones it had until its own read comes back.
+    fn take(&mut self, mut rows: Vec<Meeting>) {
+        let shown = self
+            .meetings
+            .iter_mut()
+            .find(|meeting| Some(meeting.id) == self.selected);
+        if let Some(shown) = shown
+            && let Some(row) = rows.iter_mut().find(|row| row.id == shown.id)
+        {
+            row.geni_history = std::mem::take(&mut shown.geni_history);
+            row.preparation = shown.preparation.take();
+            row.recap = shown.recap.take();
+        }
+        self.meetings = rows;
     }
 
     fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
@@ -355,7 +353,7 @@ impl Preparation {
         if self.refreshed.is_none_or(|last| last.elapsed() >= interval) {
             self.refreshed = Some(Instant::now());
             if let Ok(Reply::Meetings(meetings)) = client.call(Action::Meetings) {
-                self.meetings = meetings;
+                self.take(meetings);
             }
             if let Some(id) = self.selected
                 && let Ok(Reply::Meeting(detail)) = client.call(Action::Meeting { id })
@@ -373,7 +371,9 @@ impl Preparation {
                 .iter()
                 .find(|meeting| Some(meeting.id) == self.selected)
                 .and_then(|meeting| meeting.preparation_job);
-            self.prepared_with = None;
+            if job.is_none() {
+                self.prepared_with = None;
+            }
             if (job.is_some()
                 || (self.timezone.is_none()
                     && self
@@ -384,6 +384,7 @@ impl Preparation {
             {
                 self.timezone = Some(jobs.timezone.parse().unwrap_or(chrono_tz::UTC));
                 if let Some(id) = job {
+                    self.prepared_with = None;
                     let current = jobs
                         .jobs
                         .into_iter()
@@ -411,34 +412,47 @@ impl Preparation {
         let mut action = None;
         let mut audio_action = None;
         let mut open_run = None;
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let pane = self.pane.take()?;
+        let alone = pane.alone();
+        let spacing = ctx.style().spacing.item_spacing;
+        let mut back = false;
+        pane.details(ctx, |ui| {
             if let Some(title) = &mut self.new_title {
-                ui.heading("New meeting");
-                ui.add(egui::TextEdit::singleline(title).hint_text("Meeting title"));
-                if ui
-                    .add_enabled(
-                        !title.trim().is_empty(),
-                        egui::Button::new("Create preparation"),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::SaveMeeting {
-                        id: None,
-                        version: None,
-                        title: title.clone(),
-                        starts_at: None,
-                        calendar: None,
-                    });
-                }
-                if ui.button("Cancel").clicked() {
-                    self.show_agenda();
-                }
+                back = head(ui, "New meeting", "Local meeting", Tint::Togle, alone);
+                action = meeting_column(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 12.;
+                    let field = Field::line("Title", "Meeting title", 180);
+                    field.show(ui, Density::Desktop, title);
+                    let ready = !title.trim().is_empty();
+                    actions(ui, Density::Desktop, |ui| {
+                        let words = "Create preparation";
+                        let style = ButtonStyle::Primary;
+                        let create = button(ui, Density::Desktop, words, style, ready);
+                        let style = ButtonStyle::Secondary;
+                        let cancel = button(ui, Density::Desktop, "Cancel", style, true);
+                        back |= cancel.clicked();
+                        create.clicked().then(|| Action::SaveMeeting {
+                            id: None,
+                            version: None,
+                            title: title.clone(),
+                            starts_at: None,
+                            calendar: None,
+                        })
+                    })
+                });
                 return;
             }
             if self.in_agenda() {
-                ui.centered_and_justified(|ui| {
-                    ui.weak("Select a meeting");
-                });
+                let start = StartPane {
+                    listed: Listed::Meetings,
+                    title: "Meetings",
+                    text: "Select a meeting to read its brief.",
+                    action: Some("New meeting"),
+                };
+                if start.show(ui) {
+                    self.new_meeting();
+                    ctx.request_repaint();
+                }
                 return;
             }
             let Some(meeting) = self
@@ -448,20 +462,14 @@ impl Preparation {
             else {
                 return;
             };
-            ui.label(egui::RichText::new(&meeting.title).font(theme::display(24.0)));
             let zone = self.timezone.unwrap_or(chrono_tz::UTC);
-            let calendar = meeting_origin(meeting);
-            if let Some(summary) = self.browser.summary(meeting.id) {
-                ui.weak(summary);
-            } else if let Some(starts) = meeting.starts_at.and_then(|at| DateTime::from_timestamp(at, 0)) {
-                ui.weak(format!(
-                    "{calendar} · {}",
-                    starts.with_timezone(&zone).format("%b %-d, %Y · %-I:%M %p %Z"),
-                ));
-            } else {
-                ui.weak(calendar);
-            }
-            ui.add_space(6.0);
+            let (detail, tint) = match self.browser.summary(meeting.id) {
+                Some((words, tint)) => (words.to_owned(), tint),
+                None => described(meeting, zone),
+            };
+            back = head(ui, &meeting.title, &detail, tint, alone);
+            meeting_column(ui, |ui| {
+            ui.spacing_mut().item_spacing = spacing;
             let audio = self.audio.as_ref()
                 .filter(|(id, audio)| *id == meeting.id && audio.available)
                 .map(|(_, audio)| audio);
@@ -655,10 +663,10 @@ impl Preparation {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Prepare with");
                 egui::ComboBox::from_id_salt("meeting-prep-agent")
-                    .selected_text(selected.map_or_else(|| "Choose a profile".into(), |profile| profile.label()))
+                    .selected_text(selected.map_or_else(|| "Choose a profile".into(), |profile| account_name(profile)))
                     .show_ui(ui, |ui| {
                         for agent in agents {
-                            ui.selectable_value(&mut self.profile, agent.schedule_key(), agent.label());
+                            ui.selectable_value(&mut self.profile, agent.schedule_key(), account_name(agent));
                         }
                     });
                 let running = self.run.as_ref().is_some_and(|run| run.state.active());
@@ -728,7 +736,12 @@ impl Preparation {
                     ui.label(answer);
                 });
             }
+            });
         });
+        if back {
+            self.show_agenda();
+            ctx.request_repaint();
+        }
         if let Some((id, action)) = audio_action {
             self.audio_action(client, id, action);
             ctx.request_repaint();
@@ -978,12 +991,36 @@ fn show_recap(
     action
 }
 
-fn meeting_origin(meeting: &Meeting) -> &'static str {
-    if meeting.calendar.is_some() {
-        "Calendar event"
+/// The bar over a meeting. Returns whether someone goes back to the list.
+fn head(ui: &mut egui::Ui, title: &str, detail: &str, tint: Tint, alone: bool) -> bool {
+    let head = MeetingHead::<()> {
+        title,
+        detail,
+        tint,
+        alone,
+        can_edit: false,
+        call: CallButton::Nothing,
+        choices: &[],
+    };
+    matches!(head.show(ui), Some(MeetingEvent::Back))
+}
+
+/// What the bar says about a meeting that the list does not show.
+fn described(meeting: &Meeting, zone: Tz) -> (String, Tint) {
+    let (origin, tint) = if meeting.calendar.is_some() {
+        ("Calendar event", Tint::Agent)
     } else {
-        "Local meeting"
-    }
+        ("Local meeting", Tint::Togle)
+    };
+    let starts = meeting
+        .starts_at
+        .and_then(|at| DateTime::from_timestamp(at, 0))
+        .map(|at| at.with_timezone(&zone).format("%b %-d, %Y · %-I:%M %p %Z"));
+    let words = match starts {
+        Some(starts) => format!("{origin} · {starts}"),
+        None => origin.to_owned(),
+    };
+    (words, tint)
 }
 
 #[cfg(test)]
@@ -1053,6 +1090,36 @@ mod tests {
         refused.collect_answer(2, |_| Ok(Reply::Error("Connect an AI model.".into())));
         assert!(!refused.has_unfinished_input());
         assert!(refused.error.unwrap().starts_with("Connect an AI model. "));
+    }
+
+    #[test]
+    fn the_open_meeting_keeps_its_brief_when_only_its_row_was_read() {
+        let rows = || {
+            let row = |id: u64| {
+                serde_json::from_value::<Meeting>(serde_json::json!({
+                    "id": id, "version": 1, "title": "Planning", "sources": []
+                }))
+                .unwrap()
+            };
+            vec![row(7), row(8)]
+        };
+        let mut page = Preparation::default();
+        page.take(rows());
+        page.select(7);
+        for meeting in &mut page.meetings {
+            meeting.preparation = Some("Decide the release date.".into());
+        }
+        page.take(rows());
+        let brief = |page: &Preparation, id: u64| {
+            let meeting = page.meetings.iter().find(|meeting| meeting.id == id);
+            meeting.unwrap().preparation.clone()
+        };
+        assert_eq!(brief(&page, 7).as_deref(), Some("Decide the release date."));
+        assert_eq!(brief(&page, 8), None);
+        // The meeting is gone, and so is its brief.
+        page.take(vec![rows().remove(1)]);
+        page.take(rows());
+        assert_eq!(brief(&page, 7), None);
     }
 
     #[test]

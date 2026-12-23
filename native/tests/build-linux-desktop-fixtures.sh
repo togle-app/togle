@@ -14,7 +14,8 @@ build_fixture() {
     local source=$1 destination=$2
     # Embed the disposable key in private source copies. Keep separate Cargo
     # targets so the second revision cannot reuse the first revision's binaries.
-    git -C "$source" archive HEAD native build/icon.ico src/main/geni/skills \
+    git -C "$source" archive HEAD native build/icon.ico mobile/assets \
+        mobile/android/app/src/main/assets/fonts src/main/geni/skills \
         src/main/release-key.ts src/main/runners/agent-packages.json | tar -x -C "$destination"
     cp "$output/signing/togle-release.pub" "$destination/src/main/release-key.ts"
     (

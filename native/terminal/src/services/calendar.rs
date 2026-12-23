@@ -1,4 +1,6 @@
-use super::{CachedReport, ServiceDestination, ServicePanel, check_controls, connection_editor};
+use super::{
+    CachedReport, Connect, Form, ServiceDestination, ServicePanel, check_controls, removal,
+};
 use chrono::DateTime;
 use chrono_tz::Tz;
 use eframe::egui;
@@ -7,11 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::theme;
-use togle_native_terminal::ui::agenda::scope_color;
+use togle_native_terminal::ui::{
+    Density, Dialog, ToolbarIcon,
+    meetings::{Tint, show_calendar},
+    page::{ButtonStyle, SmallStyle, Words, button, small_button},
+};
 use togle_session::{
-    Action, AgentProfile, CalendarConnectionRef, CalendarEvent, Reply, ScheduledJob, Service,
-    ServiceRows,
+    Action, AgentProfile, CalendarEvent, Reply, ScheduledJob, Service, ServiceRows,
     planner::{Keeper, PlannerCommand, PlannerResult, direct::DirectView},
 };
 
@@ -31,21 +35,19 @@ pub(super) struct CalendarView {
     direct: DirectView,
     direct_unavailable: bool,
     generation: Option<u64>,
-    disconnect: Option<PendingDisconnect>,
     unavailable: bool,
 }
 
-struct PendingDisconnect {
-    connection: CalendarConnectionRef,
-    label: String,
+impl CalendarView {
+    /// Drops what the removed agents read.
+    pub(super) fn keep(&mut self, exists: impl Fn(u64) -> bool) {
+        self.reports.retain(|id, _| exists(*id));
+    }
 }
 
-enum CalendarDialog {
-    Open,
-    Close,
-    CancelDisconnect,
-    ConfirmDisconnect,
-}
+const DESKTOP: Density = Density::Desktop;
+/// The words of a calendar start here, after its box.
+const INDENT: i8 = 25;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -73,6 +75,13 @@ impl CalendarVisibility {
         } else {
             self.direct.remove(&keeper);
         }
+    }
+
+    fn differs(&self, other: &Self) -> bool {
+        self.direct != other.direct
+            || self.hidden != other.hidden
+            || self.shared != other.shared
+            || self.hide_local != other.hide_local
     }
 
     fn path() -> Option<PathBuf> {
@@ -130,17 +139,17 @@ impl ServicePanel {
                 command: PlannerCommand::Calendars,
             })
         });
-        self.calendar.direct_unavailable = planner;
-        self.calendar.direct = match direct {
-            Some(Ok(Reply::Planner(PlannerResult::Calendars(view)))) => {
-                self.calendar.direct_unavailable = false;
-                view
-            }
-            _ => DirectView::default(),
-        };
-        let Ok(Reply::ScheduledJobs(jobs)) = client.call(Action::ScheduledJobs) else {
+        // What a failed read leaves out stays from the last one that worked.
+        self.calendar.direct_unavailable = false;
+        match direct {
+            Some(Ok(Reply::Planner(PlannerResult::Calendars(view)))) => self.calendar.direct = view,
+            Some(_) => self.calendar.direct_unavailable = true,
+            None => self.calendar.direct = DirectView::default(),
+        }
+        let reply = client.call(Action::ScheduledJobs);
+        self.offline = !matches!(reply, Ok(Reply::ScheduledJobs(_)));
+        let Ok(Reply::ScheduledJobs(jobs)) = reply else {
             self.calendar.unavailable = true;
-            self.calendar.reports.clear();
             return;
         };
         self.calendar.unavailable = false;
@@ -157,7 +166,10 @@ impl ServicePanel {
             }
             let report = match client.call(Action::ServiceReports { job: job.id }) {
                 Ok(Reply::ServiceReports(mut reports)) => reports.pop(),
-                _ => None,
+                _ => {
+                    self.calendar.unavailable = true;
+                    continue;
+                }
             };
             self.calendar.reports.insert(
                 job.id,
@@ -183,19 +195,23 @@ impl ServicePanel {
         self.jobs = Some(jobs);
     }
 
+    /// Someone without an agent for calendars gets the form for one.
     pub fn open_calendar_settings(&mut self) {
-        if self.editor.is_none() {
+        let jobs = self.jobs.as_ref();
+        let first = jobs.is_some_and(|jobs| !jobs.jobs.iter().any(calendar_job));
+        if first && self.editor.is_none() {
             self.configure(Service::Calendar);
-        } else {
-            self.calendar.settings_open = true;
         }
+        self.calendar.settings_open = true;
+        self.error = None;
     }
 
     /// Nothing stays behind a closed dialog. A form that nobody sees would keep the window from taking a new version.
     fn close_calendar_settings(&mut self) {
         self.calendar.settings_open = false;
-        self.calendar.disconnect = None;
+        self.removing = None;
         self.editor = None;
+        self.error = None;
     }
 
     pub fn show_calendar_settings(
@@ -212,191 +228,129 @@ impl ServicePanel {
             return None;
         }
         self.refresh_calendar(ctx, client);
+        if self.removing.is_some() {
+            self.ask_removal(ctx, client);
+            return None;
+        }
+        let shared_sources = self.shared_sources();
+        let saved = self.calendar.visibility.clone().unwrap_or_default();
+        let mut visibility = saved.clone();
         let mut action = None;
         let mut destination = None;
-        let shared_sources = self.shared_sources();
-        let initial_visibility = self.calendar.visibility.clone().unwrap_or_default();
-        let mut visibility = initial_visibility.clone();
-        let padding = if ctx.content_rect().width() <= 480.0 {
-            16
-        } else {
-            22
-        };
-        let width = (ctx.content_rect().width() - 26.0).clamp(120.0, 454.0);
-        let frame = egui::Frame::popup(&ctx.style())
-            .corner_radius(16)
-            .inner_margin(egui::Margin {
-                left: padding,
-                right: padding,
-                top: 18,
-                bottom: 20,
-            });
-        let dialog_id = if self.calendar.disconnect.is_some() {
-            "calendar-disconnect"
-        } else {
-            "calendar-connections"
-        };
-        let reply = egui::Modal::new(egui::Id::new(dialog_id))
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_width(width - f32::from(padding) * 2.0);
-                if let Some(target) = &self.calendar.disconnect {
-                    return disconnect_prompt(ui, target);
-                }
-                let close = dialog_title(ui);
-                ui.add_space(12.0);
-                egui::ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 130.0).clamp(100.0, 470.0))
-                    .show(ui, |ui| {
-                        if let Some(error) = &self.error {
-                            ui.colored_label(theme::palette(ui.visuals()).danger, error);
-                        }
-                        for ((scope, id), (color, label)) in &shared_sources {
-                            section_separator(ui);
-                            let hidden = visibility.shared.entry(scope.clone()).or_default();
-                            let mut checked = !hidden.contains(id);
-                            ui.push_id((scope, id), |ui| {
-                                visibility_row(
-                                    ui,
-                                    Some(*color),
-                                    &mut checked,
-                                    label,
-                                    Some("Shared calendar".into()),
-                                )
-                            });
-                            if checked {
-                                hidden.remove(id);
-                            } else {
-                                hidden.insert(*id);
-                            }
-                        }
-                        visibility.shared.retain(|_, ids| !ids.is_empty());
-                        for direct in self
-                            .calendar
-                            .direct
-                            .calendars
-                            .iter()
-                            .filter(|c| c.state.connected())
-                        {
-                            section_separator(ui);
-                            let label = match &direct.account {
-                                Some(account) => format!("{} · {account}", direct.keeper.label()),
-                                None => direct.keeper.label().into(),
-                            };
-                            let mut checked = !visibility.direct.contains(&direct.keeper);
-                            ui.push_id(direct.keeper, |ui| {
-                                visibility_row(
-                                    ui,
-                                    None,
-                                    &mut checked,
-                                    &label,
-                                    direct.problem.clone(),
-                                );
-                            });
-                            visibility.hide_direct(direct.keeper, !checked);
-                        }
-                        if self.calendar.unavailable {
-                            ui.weak("Could not read your calendars.");
-                            return;
-                        }
-                        if self.editor.is_none() && ui.button("Use an agent’s calendar").clicked()
-                        {
-                            self.configure(Service::Calendar);
-                        }
-                        let Some(jobs) = &self.jobs else {
-                            return;
-                        };
-                        (action, destination) = connection_editor(
-                            ui,
-                            &mut self.editor,
-                            workers,
-                            folder,
-                            &jobs.timezone,
-                            true,
-                        );
-                        let zone = jobs.timezone.parse::<Tz>().unwrap_or(chrono_tz::UTC);
-                        for job in jobs.jobs.iter().filter(|job| calendar_job(job)) {
-                            section_separator(ui);
-                            let mut checked = !visibility.hidden.contains(&job.id);
-                            let sync = self
-                                .calendar
-                                .reports
-                                .get(&job.id)
-                                .and_then(|cache| cache.report.as_ref())
-                                .and_then(|report| DateTime::from_timestamp(report.updated_at, 0))
-                                .map(|at| {
-                                    format!(
-                                        "Synced {}",
-                                        at.with_timezone(&zone).format("%-I:%M %p")
-                                    )
-                                });
-                            visibility_row(
-                                ui,
-                                Some(job.id),
-                                &mut checked,
-                                calendar_label(job),
-                                sync,
-                            );
-                            if checked {
-                                visibility.hidden.remove(&job.id);
-                            } else {
-                                visibility.hidden.insert(job.id);
-                            }
-                            ui.indent(("calendar-check", job.id), |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    let (check, run) = check_controls(ui, job, true);
-                                    action = check.or(action.take());
-                                    destination = run.or(destination.take());
-                                    if jobs.calendar_disconnect && disconnect_link(ui, job) {
-                                        self.calendar.disconnect = Some(PendingDisconnect {
-                                            connection: CalendarConnectionRef {
-                                                job: job.id,
-                                                version: job.version,
-                                                profile: job.schedule.profile.clone(),
-                                                folder: job.schedule.folder.clone(),
-                                            },
-                                            label: calendar_label(job).to_owned(),
-                                        });
-                                    }
-                                });
-                            });
-                        }
-                        section_separator(ui);
-                        let mut checked = !visibility.hide_local;
-                        visibility_row(ui, None, &mut checked, "Togle · This device", None);
-                        visibility.hide_local = !checked;
-                        ui.indent("local-calendar-publish", |ui| {
-                            ui.weak("Local meetings have no invitations.");
-                        });
-                    });
-                ui.add_space(20.0);
-                let done = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let colors = theme::palette(ui.visuals());
-                        ui.add(
-                            egui::Button::new(
-                                egui::RichText::new("Done")
-                                    .color(egui::Color32::WHITE)
-                                    .strong(),
-                            )
-                            .fill(colors.accent)
-                            .stroke(egui::Stroke::NONE)
-                            .min_size(egui::vec2(53.0, 28.0)),
-                        )
-                        .clicked()
-                    })
-                    .inner;
-                if close || done {
-                    CalendarDialog::Close
+        let mut connect = None;
+        let dialog = Dialog::new(egui::Id::new("calendar-connections"), DESKTOP).sheet(410.);
+        let shown = dialog.show(ctx, |ui| {
+            let close = dialog_title(ui);
+            for ((scope, id), (_, label)) in &shared_sources {
+                let hidden = visibility.shared.entry(scope.clone()).or_default();
+                let mut checked = !hidden.contains(id);
+                let note = Some("Shared calendar");
+                ui.push_id((scope, id), |ui| {
+                    calendar_row(ui, Tint::Agent, label, note, &mut checked, |_| ());
+                });
+                if checked {
+                    hidden.remove(id);
                 } else {
-                    CalendarDialog::Open
+                    hidden.insert(*id);
                 }
+            }
+            visibility.shared.retain(|_, ids| !ids.is_empty());
+            let direct = self.calendar.direct.calendars.iter();
+            for direct in direct.filter(|calendar| calendar.state.connected()) {
+                let label = match &direct.account {
+                    Some(account) => format!("{} · {account}", direct.keeper.label()),
+                    None => direct.keeper.label().into(),
+                };
+                let mut checked = !visibility.direct.contains(&direct.keeper);
+                ui.push_id(direct.keeper, |ui| {
+                    let (tint, problem) = (direct.keeper.into(), direct.problem.as_deref());
+                    calendar_row(ui, tint, &label, problem, &mut checked, |_| ());
+                });
+                visibility.hide_direct(direct.keeper, !checked);
+            }
+            if let Some(jobs) = &self.jobs {
+                let zone = jobs.timezone.parse::<Tz>().unwrap_or(chrono_tz::UTC);
+                for job in jobs.jobs.iter().filter(|job| calendar_job(job)) {
+                    let mut checked = !visibility.hidden.contains(&job.id);
+                    let cached = self.calendar.reports.get(&job.id);
+                    let synced = cached
+                        .and_then(|cache| cache.report.as_ref())
+                        .and_then(|report| DateTime::from_timestamp(report.updated_at, 0))
+                        .map(|at| {
+                            at.with_timezone(&zone)
+                                .format("Synced %-I:%M %p")
+                                .to_string()
+                        });
+                    let name = calendar_label(job);
+                    let removes = ui.push_id(job.id, |ui| {
+                        let note = synced.as_deref();
+                        calendar_row(ui, Tint::Agent, name, note, &mut checked, |ui| {
+                            let (check, run) = check_controls(ui, job, true);
+                            action = check.or(action.take());
+                            destination = run.or(destination.take());
+                            if removal::request(jobs, job).is_none() {
+                                return false;
+                            }
+                            let able = !self.offline && !removal::busy(job);
+                            let words = removal::label(job);
+                            let button = small_button(ui, DESKTOP, words, SmallStyle::Quiet, able);
+                            button.widget_info(|| {
+                                let label = format!("{words}: {name}");
+                                egui::WidgetInfo::labeled(egui::WidgetType::Button, able, label)
+                            });
+                            button.clicked()
+                        })
+                    });
+                    if removes.inner {
+                        self.removing = Some(removal::Question::new(job));
+                    }
+                    if checked {
+                        visibility.hidden.remove(&job.id);
+                    } else {
+                        visibility.hidden.insert(job.id);
+                    }
+                }
+            }
+            let mut checked = !visibility.hide_local;
+            let note = Some("Local meetings have no invitations.");
+            let name = "Togle · This device";
+            calendar_row(ui, Tint::Togle, name, note, &mut checked, |_| ());
+            visibility.hide_local = !checked;
+            rule(ui);
+            if let Some(draft) = &mut self.editor {
+                let form = Form {
+                    workers,
+                    folder,
+                    timezone: self.jobs.as_ref().map_or("UTC", |jobs| &jobs.timezone),
+                };
+                connect = draft.show(ui, form);
+                rule(ui);
+            }
+            if let Some(error) = &self.error {
+                Words::Problem.show(ui, DESKTOP, error);
+            } else if self.calendar.unavailable {
+                let text = "Could not read your calendars. Trying again.";
+                Words::Note.show(ui, DESKTOP, text);
+            }
+            let ends = egui::Layout::right_to_left(egui::Align::Center);
+            let row = egui::vec2(ui.available_width(), 29.);
+            let done = ui.allocate_ui_with_layout(row, ends, |ui| {
+                let done = button(ui, DESKTOP, "Done", ButtonStyle::Primary, true).clicked();
+                let rest = egui::Layout::left_to_right(egui::Align::Center);
+                ui.with_layout(rest, |ui| {
+                    let words = "Use an agent’s calendar";
+                    if self.editor.is_none()
+                        && small_button(ui, DESKTOP, words, SmallStyle::Plain, !self.offline)
+                            .clicked()
+                    {
+                        self.configure(Service::Calendar);
+                    }
+                });
+                done
             });
-        if visibility.direct != initial_visibility.direct
-            || visibility.hidden != initial_visibility.hidden
-            || visibility.hide_local != initial_visibility.hide_local
-            || visibility.shared != initial_visibility.shared
-        {
+            close || done.inner
+        });
+        if visibility.differs(&saved) {
             if visibility.save() {
                 self.calendar.visibility = Some(visibility);
                 self.error = None;
@@ -405,22 +359,15 @@ impl ServicePanel {
                 self.error = Some("Could not save calendar visibility.".into());
             }
         }
-        match reply.inner {
-            CalendarDialog::ConfirmDisconnect => {
-                if let Some(target) = self.calendar.disconnect.take() {
-                    self.confirm_calendar_disconnect(ctx, client, target);
-                }
-            }
-            CalendarDialog::CancelDisconnect => self.calendar.disconnect = None,
-            CalendarDialog::Close => self.close_calendar_settings(),
-            CalendarDialog::Open if reply.should_close() => {
-                if self.calendar.disconnect.take().is_none() {
-                    self.close_calendar_settings();
-                }
-            }
-            CalendarDialog::Open => {}
+        match connect {
+            None => {}
+            Some(Connect::Check(check)) => action = Some(*check),
+            Some(Connect::Profiles) => destination = Some(ServiceDestination::Profiles),
+            Some(Connect::Cancel) => self.editor = None,
         }
-        if destination.is_some() {
+        if self.removing.is_some() {
+            ctx.request_repaint();
+        } else if shown.inner || destination.is_some() || shown.should_close() {
             self.close_calendar_settings();
         }
         if let Some(action) = action {
@@ -428,148 +375,61 @@ impl ServicePanel {
         }
         destination
     }
-
-    fn confirm_calendar_disconnect(
-        &mut self,
-        ctx: &egui::Context,
-        client: &mut Client,
-        target: PendingDisconnect,
-    ) {
-        if !self
-            .jobs
-            .as_ref()
-            .is_some_and(|jobs| jobs.calendar_disconnect)
-        {
-            self.error = Some("This host does not support disconnecting calendars.".into());
-            return;
-        }
-        let job = target.connection.job;
-        self.error = match client.call(Action::DisconnectCalendar {
-            connection: target.connection,
-        }) {
-            Ok(Reply::Ok) => {
-                self.calendar.reports.remove(&job);
-                if let Some(jobs) = &mut self.jobs {
-                    jobs.jobs.retain(|row| row.id != job);
-                }
-                None
-            }
-            Ok(Reply::Error(error)) => Some(error),
-            _ => Some("Could not disconnect this calendar.".into()),
-        };
-        self.refreshed = None;
-        self.refresh_calendar(ctx, client);
-        ctx.request_repaint();
-    }
 }
 
-fn disconnect_link(ui: &mut egui::Ui, job: &ScheduledJob) -> bool {
-    let enabled = !job.latest.as_ref().is_some_and(|run| run.state.active());
-    let colors = theme::palette(ui.visuals());
-    let link = ui.add_enabled(
-        enabled,
-        egui::Button::new(egui::RichText::new("Disconnect").color(colors.accent)).frame(false),
-    );
-    link.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            enabled,
-            format!("Disconnect {}", calendar_label(job)),
-        )
-    });
-    link.clicked()
-}
-
-fn disconnect_prompt(ui: &mut egui::Ui, target: &PendingDisconnect) -> CalendarDialog {
-    ui.label(egui::RichText::new("Disconnect calendar?").font(theme::semibold(18.0)));
-    ui.add_space(10.0);
-    ui.label(format!(
-        "Togle will stop syncing {} and remove its imported calendar results.",
-        target.label
-    ));
-    ui.weak("Saved meetings and notes stay on this device.");
-    ui.add_space(16.0);
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 30.0),
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            let colors = theme::palette(ui.visuals());
-            if ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new("Disconnect calendar").color(egui::Color32::WHITE),
-                    )
-                    .fill(colors.danger)
-                    .min_size(egui::vec2(110.0, 28.0)),
-                )
-                .clicked()
-            {
-                CalendarDialog::ConfirmDisconnect
-            } else if ui.button("Cancel").clicked() {
-                CalendarDialog::CancelDisconnect
-            } else {
-                CalendarDialog::Open
-            }
-        },
-    )
-    .inner
-}
-
-fn scope_dot(ui: &mut egui::Ui, source: Option<u64>) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 16.0), egui::Sense::hover());
-    ui.painter().circle_filled(
-        rect.center(),
-        3.5,
-        scope_color(theme::palette(ui.visuals()), source),
-    );
-}
-
+/// Returns whether someone closes the dialog.
 fn dialog_title(ui: &mut egui::Ui) -> bool {
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() - 34.0).max(1.0);
-        ui.allocate_ui_with_layout(
-            egui::vec2(width, 28.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_min_width(width);
-                ui.label(egui::RichText::new("Calendars").font(theme::semibold(18.0)));
-            },
-        );
-        let close = ui.add(
-            egui::Button::new(egui::RichText::new("×").size(18.0))
-                .frame(false)
-                .min_size(egui::vec2(24.0, 24.0)),
-        );
-        close.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close calendars")
-        });
-        close.on_hover_text("Close calendars").clicked()
-    })
-    .inner
-}
-
-fn section_separator(ui: &mut egui::Ui) {
-    ui.add_space(15.0);
-    ui.separator();
-    ui.add_space(12.0);
-}
-
-fn visibility_row(
-    ui: &mut egui::Ui,
-    source: Option<u64>,
-    checked: &mut bool,
-    label: &str,
-    sync: Option<String>,
-) {
-    ui.horizontal_wrapped(|ui| {
-        scope_dot(ui, source);
-        ui.checkbox(checked, label);
-        if let Some(sync) = sync {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(sync).small().weak());
-            });
-        }
+    let row = egui::vec2(ui.available_width(), 30.);
+    let ends = egui::Layout::right_to_left(egui::Align::Center);
+    let shown = ui.allocate_ui_with_layout(row, ends, |ui| {
+        let close = ToolbarIcon::Close.show(ui, DESKTOP, false, "Close calendars");
+        let rest = egui::Layout::left_to_right(egui::Align::Center);
+        ui.with_layout(rest, |ui| Words::Heading.show(ui, DESKTOP, "Calendars"));
+        close.clicked()
     });
+    shown.inner
+}
+
+/// A calendar with its box, one quiet line under its name and what else
+/// `more` adds there.
+fn calendar_row<R>(
+    ui: &mut egui::Ui,
+    tint: Tint,
+    label: &str,
+    note: Option<&str>,
+    shown: &mut bool,
+    more: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    rule(ui);
+    let row = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.;
+        show_calendar(ui, tint, label, shown);
+        let inset = egui::Margin {
+            left: INDENT,
+            ..egui::Margin::ZERO
+        };
+        let below = egui::Frame::NONE.inner_margin(inset).show(ui, |ui| {
+            if let Some(note) = note {
+                Words::Small.show(ui, DESKTOP, note);
+                ui.add_space(4.);
+            }
+            more(ui)
+        });
+        below.inner
+    });
+    row.inner
+}
+
+/// A line between two calendars.
+fn rule(ui: &mut egui::Ui) {
+    let size = egui::vec2(ui.available_width(), 1.);
+    let (line, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let ink = togle_native_terminal::theme::palette(ui.visuals()).line;
+    ui.painter().hline(
+        line.x_range(),
+        line.center().y,
+        egui::Stroke::new(1_f32, ink),
+    );
 }
 
 fn calendar_job(job: &ScheduledJob) -> bool {

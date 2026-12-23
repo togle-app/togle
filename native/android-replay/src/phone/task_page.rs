@@ -138,16 +138,7 @@ impl Phone {
                 }
             }
             Some(task_list::Navigation::OpenSession(link)) => {
-                if self.agents.open_task_agent(link.host, link.session) {
-                    self.project = None;
-                    self.new_session = false;
-                    self.geni.close();
-                    ui.ctx().request_repaint();
-                } else {
-                    self.error = Some(
-                        "The linked agent is unavailable. Refresh Tasks and try again.".into(),
-                    );
-                }
+                self.open_task_agent(ui.ctx(), link);
             }
             _ => {}
         }

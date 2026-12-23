@@ -5,6 +5,7 @@ use super::{Client, DeviceAgentRequest, PairedSessions, Scope, SharedSession};
 use crate::agent_group::{
     list::{Counts, Heading, Mark},
     paired::{Intent, Target},
+    places::{Report, aims},
 };
 use eframe::egui::Ui;
 use std::{
@@ -22,6 +23,15 @@ pub(crate) enum Selection {
 
 fn status(row: &SharedSession) -> SessionStatus {
     SessionStatus::from_report(&row.state, row.waiting)
+}
+
+fn standing(row: &SharedSession) -> Report<String> {
+    Report {
+        key: row.key.clone(),
+        status: status(row),
+        answer: None,
+        updated: row.updated_at,
+    }
 }
 
 fn matches(host: &str, row: &SharedSession, names: &SessionNames, query: &str) -> bool {
@@ -123,6 +133,7 @@ impl PairedSessions {
         let now = Instant::now();
         let query = scope.search.trim().to_lowercase();
         let filtering = scope.filtering();
+        let held = aims(ui);
         let mut result = None;
         let mut entries: Vec<_> = self.catalog.entries.iter_mut().collect();
         entries.sort_by_cached_key(|(_, source)| source.host.name.to_lowercase());
@@ -155,11 +166,17 @@ impl PairedSessions {
                     }
                 }
             }
+            let agents = source
+                .current(now)
+                .map(|list| list.rows.iter().map(standing));
+            if let Some(agents) = agents.map(Vec::from_iter) {
+                source.places.follow(agents, held);
+            }
             let snapshot = source.current(now);
             let names = snapshot
                 .map(|list| SessionNames::paired(&list.rows))
                 .unwrap_or_default();
-            let rows: Vec<_> = snapshot
+            let mut rows: Vec<_> = snapshot
                 .into_iter()
                 .flat_map(|list| &list.rows)
                 .filter(|row| {
@@ -168,6 +185,7 @@ impl PairedSessions {
                         && matches(&source.host.name, row, &names, &query)
                 })
                 .collect();
+            rows.sort_by_key(|row| source.places.of(&row.key));
             let history = source
                 .history(now)
                 .filter(|_| scope.filter == SessionFilter::All);

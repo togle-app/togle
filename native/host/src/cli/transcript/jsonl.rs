@@ -11,7 +11,7 @@ use std::{
 };
 
 const SCAN: u64 = 12 * 1024 * 1024;
-const RECORD: usize = 2 * 1024 * 1024;
+pub(super) const RECORD: usize = 2 * 1024 * 1024;
 const ANCHOR: u64 = 128;
 
 pub(super) fn anchor(file: &mut File, offset: u64) -> Result<String> {
@@ -59,6 +59,7 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
     let source = &input.source;
     let size = file.metadata()?.len();
     let cursor = &mut input.cursor;
+    cursor.usage.begin(cursor.offset);
     ensure!(size >= cursor.offset, "The conversation file was shortened");
     if cursor.offset > 0 {
         ensure!(
@@ -106,10 +107,9 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
         if source.binding.provider == Provider::Codex
             && position != 0
             && !line.windows(9).any(|w| w == b"event_msg")
-            && !(source.found
-                && line[..line.len().min(400)]
-                    .windows(12)
-                    .any(|w| w == b"turn_context"))
+            && !line[..line.len().min(400)]
+                .windows(12)
+                .any(|w| w == b"turn_context")
             && !line[..line.len().min(400)]
                 .windows(6)
                 .any(|w| w == b"_call\"")
@@ -124,6 +124,8 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
             Provider::Claude => claude::record(&row, source)?,
             Provider::Hermes => unreachable!(),
         };
+        let provider = source.binding.provider;
+        cursor.usage.record(provider, &source.thread, &row);
         if let Some(mut message) = next {
             if let Some(raw) = row["timestamp"].as_str()
                 && let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(raw)
@@ -184,9 +186,6 @@ fn codex(
         );
         cursor.paginated = p["history_mode"] == "paginated";
         return Ok(None);
-    }
-    if source.found && (p["thread_id"].is_null() || p["thread_id"] == thread) {
-        cursor.usage.record(row);
     }
     if row["type"] == "response_item" && (p["thread_id"].is_null() || p["thread_id"] == thread) {
         return Ok(activity::codex_call(p));

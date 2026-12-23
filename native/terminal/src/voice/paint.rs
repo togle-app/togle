@@ -85,6 +85,7 @@ impl Part {
     }
 
     /// The pixels of a place in points.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn of(rect: Rect, scale: f32) -> Self {
         let number = |value: f32| (value * scale).round().max(0.) as usize;
         Self {

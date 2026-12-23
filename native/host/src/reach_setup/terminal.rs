@@ -1,5 +1,7 @@
+use super::Signal;
 use super::reports::{Peer, in_scope, read_id};
 use crate::cli::{Journal, YoloLease};
+use crate::process::Tell;
 use crate::server::SessionState;
 use crate::terminal_ansi::ansi;
 use anyhow::{Context, Result, ensure};
@@ -9,34 +11,75 @@ use base64::{
 };
 use flate2::{Compression, write::DeflateEncoder};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Write as _, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write as _,
+    path::Path,
+    sync::Arc,
+    time::Instant,
+};
 use togle_native_reach::DeviceKind;
 use togle_session::{Frame, INPUT_BYTES, SharedTerminalPane, TERMINAL_SIDE, TerminalMarks};
 
 mod edit;
+mod live;
 pub(crate) use edit::Edit as PaneEdit;
 
 const LEASE: u64 = 24_000;
+const DISCONNECTED: &str = "The terminal was disconnected.";
 /// What a viewer unpacks, and what fits one message to it.
 const SCREEN: usize = 384 * 1024;
 const MESSAGE: usize = 48_000;
+/// A screen that goes out as it is. A viewer that cannot unpack takes more.
+const SMALL: usize = 1_000;
+const PLAIN: usize = 12_000;
 /// Room for the links of one screen in that message.
 const LINKS: usize = 6_000;
 
-#[derive(Debug)]
-struct ClosedPane;
+/// Why a viewer is turned away, where it has to act on the reason.
+#[derive(Debug, PartialEq)]
+enum Refusal {
+    Closed,
+    /// Someone types in it on this computer. The view goes on.
+    InUse,
+    /// This device may not see it, or not any more.
+    NoAccess(&'static str),
+}
 
-impl std::fmt::Display for ClosedPane {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("This terminal closed")
+impl Refusal {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Closed => "pane-closed",
+            Self::InUse => "in-use",
+            Self::NoAccess(_) => "no-access",
+        }
     }
 }
 
-impl std::error::Error for ClosedPane {}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Closed => "This terminal closed",
+            Self::InUse => "The terminal is in use on the host",
+            Self::NoAccess(reason) => reason,
+        })
+    }
+}
 
-#[derive(Default)]
+impl std::error::Error for Refusal {}
+
 pub struct Terminals {
     leases: BTreeMap<String, Lease>,
+    /// Views that ended here. Their devices do not know it yet.
+    ended: Vec<(View, String)>,
+    tell: Tell,
+}
+
+/// A device over one secure channel.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct View {
+    pub device: String,
+    pub connection: String,
 }
 
 /// What this device may do in a terminal.
@@ -47,11 +90,14 @@ pub(crate) struct TerminalAccess<'a> {
 }
 
 struct Lease {
+    /// The device gets each new screen without asking.
+    live: Option<live::Live>,
+    /// What it knows of all that belongs to the terminal.
+    told: Value,
     review: Option<edit::Review>,
     /// The YOLO that this view switched on. It ends when the view goes.
     yolo: Option<Arc<YoloLease>>,
-    peer: String,
-    connection: String,
+    view: View,
     revision: u64,
     until: u64,
     session: u64,
@@ -69,7 +115,24 @@ impl Drop for Lease {
     }
 }
 
+impl Lease {
+    /// What a followed terminal says when its screen is not asked for.
+    fn word(&self, id: &str, screen: u64) -> Value {
+        json!({"lease": id, "data": "", "next": screen, "end": screen, "live": true,
+            "sequence": self.sequence})
+    }
+}
+
 impl Terminals {
+    pub(super) fn new(signal: &Signal) -> Self {
+        let signal = signal.clone();
+        Self {
+            leases: BTreeMap::new(),
+            ended: Vec::new(),
+            tell: Arc::new(move || signal.changed()),
+        }
+    }
+
     pub(crate) fn has_live_lease(&self, session: u64, now: u64) -> bool {
         self.leases.values().any(|lease| {
             lease.until > now && (lease.session == session || lease.primary == session)
@@ -77,7 +140,194 @@ impl Terminals {
     }
 
     pub fn clear(&mut self, device: &str) {
-        self.leases.retain(|_, lease| lease.peer != device);
+        self.leases.retain(|_, lease| lease.view.device != device);
+    }
+
+    /// The secure channel of this view ended.
+    pub(crate) fn left(&mut self, view: &View) {
+        self.leases.retain(|_, lease| lease.view != *view);
+        self.ended.retain(|(ended, _)| ended != view);
+    }
+
+    /// Everyone who hears of a terminal without asking.
+    pub(crate) fn views(&self) -> BTreeSet<View> {
+        let live = self.leases.values().filter(|lease| lease.live.is_some());
+        let live = live.map(|lease| &lease.view);
+        live.chain(self.ended.iter().map(|(view, _)| view))
+            .cloned()
+            .collect()
+    }
+
+    /// When one of them hears something next.
+    pub(crate) fn due(&self, now: Instant) -> Option<Instant> {
+        if !self.ended.is_empty() {
+            return Some(now);
+        }
+        let live = self.leases.values().filter_map(|lease| lease.live.as_ref());
+        live.map(|live| live.due(now)).min()
+    }
+
+    /// What a device hears now about the terminals that it follows.
+    pub(crate) fn news(
+        &mut self,
+        sessions: &BTreeMap<u64, SessionState>,
+        root: &Path,
+        peer: &Peer<'_>,
+        access: &TerminalAccess<'_>,
+        room: usize,
+    ) -> Vec<Value> {
+        let current =
+            |lease: &Lease| lease.until > peer.now && lease.revision == peer.book.revision();
+        let ended = self.leases.iter().filter(|(_, lease)| {
+            lease.live.is_some() && owns(lease, peer) && !(access.input && current(lease))
+        });
+        let ended: Vec<_> = ended.map(|(id, _)| id.clone()).collect();
+        for id in ended {
+            self.end(&id);
+        }
+        let mut notes = Vec::new();
+        self.ended.retain(|(view, id)| {
+            let told = is(view, peer);
+            if told {
+                let error = if access.input {
+                    anyhow::anyhow!(DISCONNECTED)
+                } else {
+                    Refusal::NoAccess("Terminal access is unavailable.").into()
+                };
+                notes.push(turned_out(id, &error));
+            }
+            !told
+        });
+        let mut own: Vec<_> = self
+            .leases
+            .iter()
+            .filter(|(_, lease)| owns(lease, peer))
+            .filter_map(|(id, lease)| Some((lease.live.as_ref()?.due(Instant::now()), id.clone())))
+            .collect();
+        // The one that waits longest goes first when there is little room.
+        own.sort_unstable();
+        for (_, id) in own {
+            if notes.len() >= room {
+                break;
+            }
+            match self.next(sessions, root, peer, access, &id) {
+                Ok(None) => {}
+                Ok(Some(frame)) => {
+                    notes.push(json!({"kind": "terminal-output", "frame": frame}));
+                }
+                Err(error) => {
+                    self.leases.remove(&id);
+                    notes.push(turned_out(&id, &error));
+                }
+            }
+        }
+        notes
+    }
+
+    /// The next word about one followed terminal, if it is time for one.
+    fn next(
+        &mut self,
+        sessions: &BTreeMap<u64, SessionState>,
+        root: &Path,
+        peer: &Peer<'_>,
+        access: &TerminalAccess<'_>,
+        id: &str,
+    ) -> Result<Option<Value>> {
+        let now = Instant::now();
+        let tell = self.tell.clone();
+        let lease = self.leases.get_mut(id).context(DISCONNECTED)?;
+        let live = lease.live.as_mut().context(DISCONNECTED)?;
+        let state = scoped(sessions, root, lease.primary, lease.session)?;
+        if state.process.changed() {
+            live.changed(now);
+        }
+        let looks = live.looks(now);
+        if looks && let Some(agent) = access.agents.get(&lease.session) {
+            agent.viewed();
+        }
+        let wants = live.wants(now);
+        if !wants && !looks {
+            return Ok(None);
+        }
+        let mut shown = None;
+        if wants {
+            state.process.watch(&tell);
+            match screen(state, id, live.after(), 0, lease.compressed) {
+                Ok(frame) => {
+                    let new = frame["reset"] == true;
+                    live.drawn(frame["next"].as_u64().filter(|_| new), now);
+                    shown = new.then_some(frame);
+                }
+                // A program that draws a lot keeps the screen busy.
+                Err(error) if error.is::<Unfit>() => return Err(error),
+                Err(_) => {
+                    live.later(now);
+                    return Ok(None);
+                }
+            }
+        }
+        let (sent, notice) = (live.sent(), live.notice.take());
+        let taken = wants.then(|| live.tell(now));
+        let mut frame = lease.word(id, sent);
+        if let Some(Value::Object(shown)) = shown {
+            frame.as_object_mut().expect("a frame").extend(shown);
+        }
+        if let Some(taken) = taken {
+            frame["taken"] = json!(taken);
+        }
+        if let Some(notice) = notice {
+            frame["inputNotice"] = json!(notice);
+        }
+        let same = !self.dress(sessions, peer, access, &mut frame)?;
+        Ok((wants || !same).then_some(frame))
+    }
+
+    /// Ends a view that its device still follows.
+    fn end(&mut self, id: &str) {
+        if let Some(lease) = self.leases.remove(id)
+            && lease.live.is_some()
+        {
+            self.ended.push((lease.view.clone(), id.to_owned()));
+        }
+    }
+
+    /// Adds what belongs to the terminal beside its screen. Tells whether
+    /// the device hears something new.
+    fn dress(
+        &mut self,
+        sessions: &BTreeMap<u64, SessionState>,
+        peer: &Peer<'_>,
+        access: &TerminalAccess<'_>,
+        frame: &mut Value,
+    ) -> Result<bool> {
+        let key = frame["lease"].as_str().unwrap_or_default();
+        let Some(lease) = self.leases.get_mut(key) else {
+            return Ok(false);
+        };
+        let mut beside = json!({});
+        if peer.pass.role == DeviceKind::Computer {
+            // Files for this terminal can come here. Their paths go back.
+            beside["files"] = json!(true);
+            if lease.session == lease.primary {
+                beside["desktopPanes"] = json!(panes(sessions, lease.primary));
+            }
+        }
+        lease.offer(sessions, &mut beside)?;
+        if access.yolo
+            && lease.session == lease.primary
+            && let Some(agent) = access.agents.get(&lease.session)
+            && let Some((state, controlled)) = agent.paired_yolo(lease.yolo.as_ref())
+        {
+            beside["nativeYolo"] = json!({"state": state, "controlled": controlled});
+        }
+        let new = lease.told != beside;
+        if new {
+            lease.told = beside.clone();
+        }
+        if let Value::Object(beside) = beside {
+            frame.as_object_mut().expect("a frame").extend(beside);
+        }
+        Ok(new)
     }
 
     pub fn request(
@@ -99,13 +349,11 @@ impl Terminals {
         let operation = request["op"]
             .as_str()
             .context("Missing terminal operation")?;
-        self.leases
-            .retain(|_, lease| lease.until > peer.now && lease.revision == peer.book.revision());
+        self.expire(peer);
         if !access.input || !fresh(at, peer.now) {
             self.clear(&peer.pass.keys.device);
-            return Ok(vec![
-                json!({"kind": "terminal-response", "id": id, "error": "Terminal access is unavailable."}),
-            ]);
+            let refusal = Refusal::NoAccess("Terminal access is unavailable.");
+            return Ok(vec![refused(id, &refusal.into())]);
         }
         if let "close" | "receipt" = operation {
             if operation == "close"
@@ -127,46 +375,23 @@ impl Terminals {
             self.update(sessions, root, peer, operation, request, access)
         };
         let mut frame = match result {
-            Ok(frame) => frame,
+            // A followed terminal says with its next screen that it got them.
+            Ok(None) => return Ok(Vec::new()),
+            Ok(Some(frame)) => frame,
             Err(error) => {
-                let mut response =
-                    json!({"kind": "terminal-response", "id": id, "error": error.to_string()});
-                if error.is::<ClosedPane>() {
-                    response["code"] = json!("pane-closed");
-                    if let Some(lease) = request["lease"].as_str()
-                        && self
-                            .leases
-                            .get(lease)
-                            .is_some_and(|lease| owns(lease, peer))
-                    {
-                        self.leases.remove(lease);
-                    }
+                if error.downcast_ref() == Some(&Refusal::Closed)
+                    && let Some(lease) = request["lease"].as_str()
+                    && self
+                        .leases
+                        .get(lease)
+                        .is_some_and(|lease| owns(lease, peer))
+                {
+                    self.leases.remove(lease);
                 }
-                return Ok(vec![response]);
+                return Ok(vec![refused(id, &error)]);
             }
         };
-        if peer.pass.role == DeviceKind::Computer {
-            // Files for this terminal can come here. Their paths go back.
-            frame["files"] = json!(true);
-            if let Some(lease) = frame["lease"].as_str().and_then(|key| self.leases.get(key))
-                && lease.session == lease.primary
-            {
-                frame["desktopPanes"] = json!(panes(sessions, lease.primary));
-            }
-        }
-        if let Some(lease) = frame["lease"]
-            .as_str()
-            .and_then(|key| self.leases.get_mut(key))
-        {
-            lease.offer(sessions, &mut frame)?;
-            if access.yolo
-                && lease.session == lease.primary
-                && let Some(agent) = access.agents.get(&lease.session)
-                && let Some((state, controlled)) = agent.paired_yolo(lease.yolo.as_ref())
-            {
-                frame["nativeYolo"] = json!({"state": state, "controlled": controlled});
-            }
-        }
+        self.dress(sessions, peer, access, &mut frame)?;
         let mut response = Vec::new();
         if !matches!(operation, "open" | "history") && frame["reset"] == true {
             response.push(json!({"kind": "terminal-output", "frame": frame}));
@@ -181,7 +406,7 @@ impl Terminals {
         root: &Path,
         peer: &Peer<'_>,
         request: &Value,
-    ) -> Result<Value> {
+    ) -> Result<Option<Value>> {
         let primary = read_id(request, "task").context("Invalid primary session")?;
         let session = match request["shell"].as_str() {
             None => primary,
@@ -191,6 +416,10 @@ impl Terminals {
         if peer.pass.role == DeviceKind::Phone {
             self.clear(&peer.pass.keys.device);
         }
+        // Its earlier connection is gone. It cannot come back for these.
+        self.leases.retain(|_, lease| {
+            lease.view.device != peer.pass.keys.device || lease.view.connection == peer.connection
+        });
         ensure!(self.leases.len() < 16, "Too many remote terminals are open");
         ensure!(
             !self.leases.values().any(|lease| lease.session == session),
@@ -202,14 +431,26 @@ impl Terminals {
         let id = URL_SAFE_NO_PAD.encode(random);
         let compressed = request["screenCompression"] == true;
         let size = window(peer, state, request, None);
-        let frame = screen(state, &id, None, 0, compressed)?;
+        let follows = request["live"] == true;
+        if follows {
+            state.process.watch(&self.tell);
+        }
+        let mut frame = screen(state, &id, None, 0, compressed)?;
+        let live = follows.then(|| {
+            frame["live"] = json!(true);
+            live::Live::new(frame["next"].as_u64().unwrap_or_default(), Instant::now())
+        });
         self.leases.insert(
             id,
             Lease {
+                live,
+                told: Value::Null,
                 review: None,
                 yolo: None,
-                peer: peer.pass.keys.device.clone(),
-                connection: peer.connection.to_owned(),
+                view: View {
+                    device: peer.pass.keys.device.clone(),
+                    connection: peer.connection.to_owned(),
+                },
                 revision: peer.book.revision(),
                 until: peer.now.saturating_add(LEASE),
                 session,
@@ -219,7 +460,18 @@ impl Terminals {
                 size,
             },
         );
-        Ok(frame)
+        Ok(Some(frame))
+    }
+
+    fn expire(&mut self, peer: &Peer<'_>) {
+        let over = self
+            .leases
+            .iter()
+            .filter(|(_, lease)| lease.until <= peer.now || lease.revision != peer.book.revision());
+        let over: Vec<_> = over.map(|(id, _)| id.clone()).collect();
+        for id in over {
+            self.end(&id);
+        }
     }
 
     fn update(
@@ -230,7 +482,7 @@ impl Terminals {
         operation: &str,
         request: &Value,
         access: &TerminalAccess<'_>,
-    ) -> Result<Value> {
+    ) -> Result<Option<Value>> {
         let id = request["lease"]
             .as_str()
             .filter(|id| valid_id(id))
@@ -239,8 +491,11 @@ impl Terminals {
             .leases
             .get_mut(id)
             .filter(|lease| owns(lease, peer))
-            .context("The terminal was disconnected.")?;
+            .context(DISCONNECTED)?;
         let state = scoped(sessions, root, lease.primary, lease.session)?;
+        if let Some(agent) = access.agents.get(&lease.session) {
+            agent.viewed();
+        }
         // A stopped master stays visible beside its surviving shells, but it
         // cannot receive keys or be used to authorize any new CLI action.
         if operation == "sync" {
@@ -249,7 +504,7 @@ impl Terminals {
         if operation == "yolo" {
             const NO_ACCESS: &str = "This host has not granted YOLO access to this device.";
             ensure!(access.yolo && lease.session == lease.primary, NO_ACCESS);
-            ensure!(state.owner.is_none(), "The terminal is in use on the host");
+            ensure!(state.owner.is_none(), Refusal::InUse);
             let agent = access.agents.get(&lease.session);
             let agent = agent.context("This terminal has no YOLO setting")?;
             let enabled = request["enabled"]
@@ -268,7 +523,7 @@ impl Terminals {
                 .filter(|rows| *rows <= 50_000)
                 .context("Invalid terminal history position")?;
             lease.until = peer.now.saturating_add(LEASE);
-            return screen(state, id, None, rows as u32, lease.compressed);
+            return screen(state, id, None, rows as u32, lease.compressed).map(Some);
         }
         let after = request["from"]
             .as_u64()
@@ -285,7 +540,7 @@ impl Terminals {
                 next == lease.sequence.saturating_add(1),
                 "Stale terminal input"
             );
-            ensure!(state.owner.is_none(), "The terminal is in use on the host");
+            ensure!(state.owner.is_none(), Refusal::InUse);
             ensure!(
                 !input.is_empty() && input.len() <= INPUT_BYTES && !input.contains('\0'),
                 "Invalid terminal input length"
@@ -293,6 +548,9 @@ impl Terminals {
             // Advance before the delayed screen read. A lost response cannot repeat the keys.
             notice = state.process.send(input.as_bytes().to_vec())?;
             lease.sequence = next;
+            if let Some(live) = &mut lease.live {
+                live.typed(input.len(), Instant::now());
+            }
         } else {
             ensure!(
                 matches!(operation, "watch" | "keep" | "read" | "yolo"),
@@ -301,11 +559,17 @@ impl Terminals {
         }
         lease.until = peer.now.saturating_add(LEASE);
         lease.size = window(peer, state, request, lease.size);
+        if let Some(live) = &mut lease.live {
+            live.confirmed(after);
+            live.notice = notice.or(live.notice.take());
+            let sent = live.sent();
+            return Ok((operation != "sync").then(|| lease.word(id, sent)));
+        }
         let mut frame = screen(state, id, Some(after), 0, lease.compressed)?;
         if let Some(note) = notice {
             frame["inputNotice"] = json!(note);
         }
-        Ok(frame)
+        Ok(Some(frame))
     }
 }
 
@@ -346,12 +610,33 @@ pub(super) fn panes(
         .collect()
 }
 
+fn refused(id: &str, error: &anyhow::Error) -> Value {
+    reasoned(json!({"kind": "terminal-response", "id": id}), error)
+}
+
+/// A device follows this terminal no more.
+fn turned_out(lease: &str, error: &anyhow::Error) -> Value {
+    reasoned(json!({"kind": "terminal-output", "lease": lease}), error)
+}
+
+fn reasoned(mut note: Value, error: &anyhow::Error) -> Value {
+    note["error"] = json!(error.to_string());
+    if let Some(refusal) = error.downcast_ref::<Refusal>() {
+        note["code"] = json!(refusal.code());
+    }
+    note
+}
+
 fn fresh(at: u64, now: u64) -> bool {
     now.saturating_sub(at) <= LEASE && at <= now.saturating_add(10_000)
 }
 
 fn owns(lease: &Lease, peer: &Peer<'_>) -> bool {
-    lease.peer == peer.pass.keys.device && lease.connection == peer.connection
+    is(&lease.view, peer)
+}
+
+fn is(view: &View, peer: &Peer<'_>) -> bool {
+    view.device == peer.pass.keys.device && view.connection == peer.connection
 }
 
 fn scoped<'a>(
@@ -362,17 +647,17 @@ fn scoped<'a>(
 ) -> Result<&'a SessionState> {
     let parent = sessions
         .get(&primary)
-        .context("This session has no open terminal")?;
-    let pane = sessions.get(&session).ok_or(ClosedPane)?;
+        .ok_or(Refusal::NoAccess("This session has no open terminal"))?;
+    let pane = sessions.get(&session).ok_or(Refusal::Closed)?;
     ensure!(
         in_scope(&parent.process.session, root)
             && (primary == session || pane.process.session.shell_of(&parent.process.session)),
-        "This terminal is outside the shared folder"
+        Refusal::NoAccess("This terminal is outside the shared folder")
     );
     if pane.process.ended() {
         ensure!(
             primary == session && retained_master(sessions, &parent.process.session),
-            ClosedPane
+            Refusal::Closed
         );
     }
     Ok(pane)
@@ -421,16 +706,28 @@ fn screen(
     let rows = frame.rows.len();
     ensure!(
         (2..=500).contains(&cols) && (2..=500).contains(&rows),
-        "Invalid terminal size"
+        Unfit("Invalid terminal size")
     );
     let view = screen.view.unwrap_or_default();
     let mut response = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
-        "historyRows": screen.history_rows, "scrolled": view.scrolled,
-        "size": {"cols": cols, "rows": rows}});
+        "historyRows": screen.history_rows, "scrolled": view.scrolled, "kept": screen.kept,
+        "wheel": view.wheel, "size": {"cols": cols, "rows": rows}});
     picture(&mut response, frame, view.pastes, compressed)?;
     links(&mut response, view.marks);
     Ok(response)
 }
+
+/// A screen that no device can show. Another try does not help.
+#[derive(Debug)]
+struct Unfit(&'static str);
+
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Unfit {}
 
 /// A screen full of colors loses them before it is refused.
 fn picture(response: &mut Value, mut frame: Frame, pastes: bool, compressed: bool) -> Result<()> {
@@ -443,11 +740,14 @@ fn picture(response: &mut Value, mut frame: Frame, pastes: bool, compressed: boo
             // The viewer sends a paste the way the program takes it.
             viewport.push_str("\x1b[?2004h");
         }
-        if viewport.len() <= 12_000 {
+        if viewport.len() <= if compressed { SMALL } else { PLAIN } {
             response["data"] = json!(viewport);
             return Ok(());
         }
-        ensure!(compressed, "Update this phone to display the terminal");
+        ensure!(
+            compressed,
+            Unfit("Update this phone to display the terminal")
+        );
         if viewport.len() > SCREEN {
             continue;
         }
@@ -460,7 +760,7 @@ fn picture(response: &mut Value, mut frame: Frame, pastes: bool, compressed: boo
             return Ok(());
         }
     }
-    anyhow::bail!("This terminal screen is too large")
+    anyhow::bail!(Unfit("This terminal screen is too large"))
 }
 
 fn links(response: &mut Value, marks: TerminalMarks) {
@@ -557,6 +857,18 @@ mod tests {
         let mut none = json!({});
         links(&mut none, TerminalMarks::default());
         assert_eq!(none, json!({}));
+    }
+
+    #[test]
+    fn a_viewer_can_tell_why_it_is_turned_away() {
+        let code = |error: anyhow::Error| refused("id", &error)["code"].clone();
+        assert_eq!(code(Refusal::Closed.into()), "pane-closed");
+        assert_eq!(code(Refusal::InUse.into()), "in-use");
+        let gone = scoped(&BTreeMap::new(), Path::new("folder"), 7, 7).err();
+        let gone = refused("id", &gone.unwrap());
+        assert_eq!(gone["code"], "no-access");
+        assert_eq!(gone["error"], "This session has no open terminal");
+        assert_eq!(code(anyhow::anyhow!("Stale terminal input")), Value::Null);
     }
 
     #[test]

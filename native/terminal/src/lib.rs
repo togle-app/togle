@@ -6,9 +6,13 @@ pub use togle_native_ghostty::{Cell, Frame, Rgb, Terminal};
 #[cfg(feature = "canvas")]
 pub mod agent_setup;
 #[cfg(feature = "canvas")]
+pub mod ahead;
+#[cfg(feature = "canvas")]
 pub mod canvas;
 #[cfg(feature = "canvas")]
 pub mod keyboard;
+#[cfg(feature = "canvas")]
+pub mod terminal_look;
 #[cfg(feature = "canvas")]
 pub mod theme;
 #[cfg(feature = "canvas")]

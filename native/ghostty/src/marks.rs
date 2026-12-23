@@ -3,12 +3,17 @@
 use super::{OK, OUT_OF_SPACE, Raw, Terminal, check, read};
 use anyhow::Result;
 use std::{ffi::c_int, ptr};
-use togle_session::{ScreenView, TerminalLink, TerminalMarks};
+use togle_session::{ScreenView, TerminalLink, TerminalMarks, Wheel};
 
 const DATA_ROWS: c_int = 2;
 const DATA_COLS: c_int = 1;
-const DATA_SCROLLBACK_ROWS: c_int = 15;
+const DATA_ACTIVE_SCREEN: c_int = 6;
+const DATA_MOUSE_TRACKING: c_int = 11;
 const DATA_MODE: c_int = 37;
+const ALTERNATE_SCREEN: c_int = 1;
+const CURSOR_KEYS: u16 = 1;
+const MOUSE_IN_DIGITS: u16 = 1006;
+const ALTERNATE_SCROLL: u16 = 1007;
 const BRACKETED_PASTE: u16 = 2004;
 const VIEWPORT: c_int = 1;
 const ROW_WRAPS: c_int = 1;
@@ -26,10 +31,10 @@ struct Mode {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct Place {
+#[derive(Clone, Copy, Default)]
+pub(super) struct Place {
     x: u16,
-    y: u32,
+    pub(super) y: u32,
 }
 
 #[repr(C)]
@@ -44,6 +49,17 @@ pub(super) struct Point {
     value: PointValue,
 }
 
+impl Point {
+    pub(super) fn new(tag: c_int, x: u16, y: u32) -> Self {
+        Self {
+            tag,
+            value: PointValue {
+                place: Place { x, y },
+            },
+        }
+    }
+}
+
 #[repr(C)]
 pub(super) struct GridRef {
     node: Raw,
@@ -52,15 +68,37 @@ pub(super) struct GridRef {
 }
 
 impl Terminal {
-    /// The program takes a paste as one piece.
-    pub fn pastes(&self) -> Result<bool> {
-        let mut mode = Mode {
-            mode: BRACKETED_PASTE,
-            value: false,
-        };
+    fn mode(&self, mode: u16) -> Result<bool> {
+        let mut mode = Mode { mode, value: false };
         let get = self.api.ghostty_terminal_get;
         check(unsafe { get(self.terminal.0, DATA_MODE, (&raw mut mode).cast()) })?;
         Ok(mode.value)
+    }
+
+    /// The program takes a paste as one piece.
+    pub fn pastes(&self) -> Result<bool> {
+        self.mode(BRACKETED_PASTE)
+    }
+
+    /// Who takes the wheel: the program, or the lines above it.
+    pub fn wheel(&self) -> Result<Wheel> {
+        let get = self.api.ghostty_terminal_get;
+        if unsafe { read::<bool>(get, self.terminal.0, DATA_MOUSE_TRACKING, None)? } {
+            return Ok(if self.mode(MOUSE_IN_DIGITS)? {
+                Wheel::Mouse
+            } else {
+                Wheel::MouseBytes
+            });
+        }
+        let screen = unsafe { read::<c_int>(get, self.terminal.0, DATA_ACTIVE_SCREEN, None)? };
+        if screen != ALTERNATE_SCREEN || !self.mode(ALTERNATE_SCROLL)? {
+            return Ok(Wheel::History);
+        }
+        Ok(if self.mode(CURSOR_KEYS)? {
+            Wheel::Keypad
+        } else {
+            Wheel::Arrows
+        })
     }
 
     fn at(&self, x: u16, y: u16) -> Option<GridRef> {
@@ -69,12 +107,7 @@ impl Terminal {
             x: 0,
             y: 0,
         };
-        let point = Point {
-            tag: VIEWPORT,
-            value: PointValue {
-                place: Place { x, y: y.into() },
-            },
-        };
+        let point = Point::new(VIEWPORT, x, y.into());
         let code =
             unsafe { (self.api.ghostty_terminal_grid_ref)(self.terminal.0, point, &mut found) };
         (code == OK).then_some(found)
@@ -116,7 +149,7 @@ impl Terminal {
     }
 
     /// Reads the rows in view. Call it before the view moves again.
-    pub(super) fn view(&self) -> Result<ScreenView> {
+    pub(super) fn view(&mut self) -> Result<ScreenView> {
         let get = self.api.ghostty_terminal_get;
         let size = |field| unsafe { read::<u16>(get, self.terminal.0, field, None) };
         let (cols, rows) = (size(DATA_COLS)?, size(DATA_ROWS)?);
@@ -147,7 +180,9 @@ impl Terminal {
         }
         Ok(ScreenView {
             pastes: self.pastes()?,
-            scrolled: unsafe { read::<u64>(get, self.terminal.0, DATA_SCROLLBACK_ROWS, None)? },
+            scrolled: self.passed()?,
+            wheel: self.wheel()?,
+            cursor: self.cursor_shape()?,
             marks,
             packed: None,
         })

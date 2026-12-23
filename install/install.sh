@@ -254,6 +254,7 @@ desktop_entry() (
   # Desktop Entry quoting escapes special characters twice inside a quoted Exec argument.
   executable=$(printf '%s' "$1" | sed 's/\\/\\\\\\\\/g; s/["$`]/\\\\&/g; s/%/%%/g')
   printf '[Desktop Entry]\nType=Application\nName=%s\nExec="%s"\nTerminal=false\nCategories=Office;\n' "$2" "$executable"
+  if [ "$#" -gt 2 ]; then printf 'Icon=%s\n' "$(printf '%s' "$3" | sed 's/\\/\\\\/g')"; fi
 )
 
 if [ "$mode" = native-desktop ]; then
@@ -264,7 +265,12 @@ if [ "$mode" = native-desktop ]; then
   applications="$data_home/applications"
   mkdir -p "$applications"
   stage=$(mktemp -d "$applications/.togle-native-dev.XXXXXX")
-  desktop_entry "$launcher" 'Togle Native Dev' > "$stage/app.togle.native.dev.desktop"
+  icon="${launcher%/*}/togle.svg"
+  cat >"$stage/togle.svg" <<'TOGLE_NATIVE_LINUX_ICON'
+__TOGLE_RELEASE_NATIVE_ICON__
+TOGLE_NATIVE_LINUX_ICON
+  mv -f "$stage/togle.svg" "$icon"
+  desktop_entry "$launcher" 'Togle Native Dev' "$icon" > "$stage/app.togle.native.dev.desktop"
   mv -f "$stage/app.togle.native.dev.desktop" "$applications/app.togle.native.dev.desktop"
   printf 'Togle Native Desktop is installed. Open it with "%s" or from your applications menu.\n' "$launcher"
   exit 0

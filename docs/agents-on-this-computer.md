@@ -2,9 +2,17 @@
 
 ## Agents in Rust Dev
 
-Choose **Agents → New task**, then choose the computer, CLI profile and project. Togle starts the installed CLI in the agent terminal. Each item keeps one agent session. Its Chat, task links and request notices all point to that session. For questions and approvals, open the agent terminal and answer the CLI directly.
+Choose **Agents → New task**, then choose the computer, CLI profile and project. Togle starts the installed CLI in the agent terminal. Each item keeps one agent session. Its Chat, task links and request notices all point to that session. Answer questions in the agent terminal. A permission request from Claude Code also appears in the conversation with **Approve once** and **Deny**.
+
+Select an agent in **Agents** or a task in **Tasks** and start typing. Its terminal opens with the keyboard. If the agent has stopped, Togle continues its saved conversation first. A finished task with a stopped agent shows the conversation and starts nothing. The speech bubble above a task switches between the terminal and the conversation. Each task keeps your choice while the window is open. After a restart, **Agents** opens the terminal you used last.
+
+**Working**, **Waiting** and **Idle** come from the agent itself where it reports them. Claude Code writes down whether it is busy, idle or waiting. Codex records the start and end of each turn. Togle reads the terminal screen for Codex approvals and for everything Hermes does. A row in **Agents** moves when its agent starts, asks, finishes or stops. Typing and reading leave the order alone.
 
 Split any terminal on the desktop or choose **Add terminal** on the phone to open a regular shell in the project. You can have up to five extra shells. Closing a shell leaves the agent and its other shells running. **Stop agent → Finish session** ends the agent at an idle prompt. A surviving shell stays usable under the same item. The saved conversation stays available even if you close the last shell.
+
+Choose the terminal colors and text size in **Settings → Appearance** or in the menu of a terminal. Togle, GitHub, Solarized, Catppuccin and Gruvbox each have a light and a dark version, and the window's theme decides which one you see. **Ctrl** with **+**, **−** or **0** changes the text size, and so does **Ctrl** with the mouse wheel. The wheel scrolls three rows per notch. Some programs handle the wheel themselves. Hold **Shift** there to scroll through the saved lines.
+
+In a terminal on a paired computer, letters show as you type them, before that computer answers. This works at a shell prompt and in the message box of an agent. In a menu, a password prompt or an editor such as vim, a letter shows once the other computer has drawn it. Each new screen arrives as soon as its program draws it. An older version of Togle on the other computer sends its screens more slowly.
 
 Use **New session** to open a CLI directly. Use **New task** to send the first request and create its checklist entry. On a paired computer, the owner controls whether new agents may add tasks in the shared project. You can read and reply from a linked task when the owner shares Chat. The CLI controls its own permission prompts. For these sessions, **YOLO off** explains where to review a request.
 
@@ -42,7 +50,7 @@ Use the paperclip or drop files into a local Chat, Terminal, or **New task**. Ch
 
 Local file links in an agent’s Chat replies show the full path. Click the label to select the file in your file manager, or select the path to copy it.
 
-**Tasks** opens on **All**. The **Important** group contains your open tasks. A status change moves the task up within its group and keeps the selected conversation open. While an agent works, a single progress line updates in place. The final reply stays in the conversation. **Ready for review** means the agent has finished its turn. Choose **Mark as done** to move the task into **Resolved**. Choose **Undo** or **Reopen task** to bring it back.
+**Tasks** opens on **All**. The **Important** group contains your open tasks. A new question moves the task up within its group and keeps the selected conversation open. A task stays in its place when its agent starts or finishes work. While an agent works, a single progress line updates in place. The final reply stays in the conversation. **Ready for review** means the agent has finished its turn. Choose **Mark as done** to move the task into **Resolved**. Choose **Undo** or **Reopen task** to bring it back.
 
 Use **Filter tasks** to choose a project and a device. Matching folder names can put two projects under the same tag even when they’re unrelated. A project filter never changes where a command runs. For the full device list, session groups and connections, open **Agents**.
 

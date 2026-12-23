@@ -4,6 +4,7 @@ mod editor;
 mod hermes;
 use super::Provider;
 use anyhow::{Context, Result, ensure};
+use editor::works;
 pub(super) use editor::{draft, holds};
 use togle_session::{Frame, TerminalNeed};
 
@@ -11,9 +12,19 @@ use togle_session::{Frame, TerminalNeed};
 pub(super) enum Prompt {
     #[default]
     Unknown,
+    /// At its prompt, with nothing typed.
     Ready,
+    /// At its prompt, with words that nobody has sent yet.
+    Typed,
     Waiting,
     Working,
+}
+
+impl Prompt {
+    /// Whether the program has nothing to do.
+    pub(super) const fn rests(self) -> bool {
+        matches!(self, Self::Ready | Self::Typed)
+    }
 }
 
 pub(crate) fn idle(frame: &Frame, provider: Provider) -> bool {
@@ -30,12 +41,21 @@ pub(super) fn inspect(frame: &Frame, provider: Provider, editing: bool) -> Promp
         provider,
         editing,
     );
+    let typed = draft(frame, provider);
+    // Claude Code and Codex say next to their input box that a turn runs. The
+    // same words further up are a part of the conversation.
+    let elsewhere = typed.is_some() && provider != Provider::Hermes;
+    if works(frame, provider) || prompt == Prompt::Working && !elsewhere {
+        return Prompt::Working;
+    }
     // An agent often ends with a question of its own ("Do you want to…").
     // A question of the program takes the place of its input box.
-    if prompt == Prompt::Waiting && open(frame, provider) {
-        return Prompt::Ready;
+    let misread = matches!(prompt, Prompt::Waiting | Prompt::Working);
+    match typed {
+        Some(words) if !words.is_empty() && prompt != Prompt::Ready => Prompt::Typed,
+        Some(_) if misread || frame.cursor.is_none() => Prompt::Ready,
+        _ => prompt,
     }
-    prompt
 }
 
 /// Whether the program's own input box is on the screen with nothing in it.
@@ -74,11 +94,13 @@ fn markers(provider: Provider) -> &'static [char] {
 /// command at its cursor. A list entry or a line in the transcript cannot
 /// authorize Enter on a new trust, approval or sign-in screen.
 pub(super) fn exit_command(frame: &Frame, provider: Provider) -> bool {
-    let Some((col, row)) = frame.cursor else {
-        return false;
-    };
     let lines = rows(frame);
-    let Some(line) = lines.get(usize::from(row)) else {
+    let (row, col) = match frame.cursor {
+        Some((col, row)) => (Some(usize::from(row)), Some(usize::from(col))),
+        None if provider == Provider::Claude => (editor::claude_line(&lines), None),
+        None => (None, None),
+    };
+    let Some(line) = row.and_then(|row| lines.get(row)) else {
         return false;
     };
     let editor = line.trim_start_matches([' ', '│', '┃', '╎']);
@@ -93,7 +115,7 @@ pub(super) fn exit_command(frame: &Frame, provider: Provider) -> bool {
     let end = column + 1 + command.chars().count();
     command.trim_start() == "/exit"
         && command.chars().count() <= 7
-        && usize::from(col) == end
+        && col.is_none_or(|col| col == end)
         && !matches!(
             inspect(frame, provider, true),
             Prompt::Waiting | Prompt::Working

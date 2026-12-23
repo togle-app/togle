@@ -1,12 +1,15 @@
 //! The screen of one terminal in the window, on this computer or on a paired
 //! one. It draws, marks and scrolls, and collects what a person types, pastes
 //! and drops on it. The pane around it decides where that goes.
+mod motion;
+
 use crate::clipboard::{self, Clip, Reading};
 use anyhow::Result;
 use eframe::egui::{
-    self, Align2, Color32, Event, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder,
-    WidgetInfo, WidgetType, pos2, vec2,
+    self, Align2, Color32, Event, Id, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    Vec2, WidgetInfo, WidgetType, vec2,
 };
+use motion::{Bar, Fitting, HISTORY, TRACK, Turning, size_key, turned};
 use std::{
     path::PathBuf,
     sync::mpsc::TryRecvError,
@@ -14,15 +17,16 @@ use std::{
 };
 use togle_native_terminal::{
     Frame,
-    canvas::{Grid, Selection, draw_selectable_terminal},
+    canvas::{self, Grid, Selection, draw_selectable_terminal},
     keyboard,
-    theme::palette,
+    terminal_look::{self, TerminalLook},
+    theme::{self, palette},
     ui::{
-        Icon, MenuItem, NoteAction, PaneNote,
+        Density, Icon, MenuItem, NoteAction, PaneNote, menu_divider,
         typing::{Takes, takes},
     },
 };
-use togle_session::ScreenView;
+use togle_session::{ScreenView, Wheel};
 
 /// How long a note stays, unless someone puts it away.
 const NOTE: Duration = Duration::from_secs(15);
@@ -45,6 +49,12 @@ pub(crate) struct Screen {
     composing: bool,
     note: Option<Note>,
     clip: Option<Reading>,
+    turning: Turning,
+    fitting: Fitting,
+    /// Where someone holds the handle beside the screen, from its top.
+    grip: Option<f32>,
+    /// The keyboard was here with the last frame.
+    focused: bool,
 }
 
 /// How a screen stands in its pane this time.
@@ -52,8 +62,15 @@ pub(crate) struct Look<'a> {
     pub title: &'a str,
     /// Shrinks a screen that is larger than the pane.
     pub fit: bool,
-    /// The program takes keys from here.
+    /// The program draws its screen for the size of this pane.
+    pub follows: bool,
+    /// The program takes keys and the wheel from here. Without this the wheel
+    /// moves through the lines above, and the program hears nothing.
     pub writable: bool,
+    /// How many rows back this screen is.
+    pub back: u32,
+    /// How many rows above the live screen can be read, where the host says so.
+    pub above: Option<u64>,
     /// Takes the keyboard now. The key that led here belongs to the button.
     pub focus: bool,
     /// Something else takes the keys that came with this frame.
@@ -103,11 +120,16 @@ pub(crate) struct Touched {
     pub response: egui::Response,
     /// Keys and pasted words, in their order.
     pub words: String,
+    /// Turns of the wheel that the program asked for.
+    pub turns: String,
     pub files: Option<Files>,
     /// Rows to look further back, or forward below zero.
     pub scroll: i32,
-    /// The place of the screen without what stands under it.
+    /// The place of the screen without what stands beside and under it.
     pub room: Rect,
+    /// The room and its letters keep their size for now. A program that gets
+    /// its size only then draws its screen anew once.
+    pub rests: bool,
 }
 
 impl Screen {
@@ -162,15 +184,36 @@ impl Screen {
 
     pub fn show(&mut self, ui: &mut Ui, look: &Look<'_>) -> Touched {
         let pane = ui.available_rect_before_wrap();
+        let letters = TerminalLook::of(ui.ctx());
+        // The rows seldom end where the pane does.
+        let ground = letters.palette(ui.visuals()).background;
+        ui.painter().rect_filled(pane, 0, ground);
         let mut foot = look.files.map(|_| FOOT).unwrap_or_default();
         if pane.height() < 90. {
             foot = 0.;
         }
         let mut room = pane;
         room.max.y -= foot;
-        let mut screen = ui.new_child(UiBuilder::new().max_rect(room));
+        let mut track = room;
+        if look.fit {
+            room.max.x -= TRACK;
+        }
+        track.min.x = room.right();
+        let (rests, whole) = self.fit(ui, room, look);
+        let mut place = room;
+        if whole && let Some(frame) = &self.frame {
+            let up = canvas::overflow(ui, frame, room.height());
+            place = place.translate(vec2(0., -up));
+        }
+        let mut screen = ui.new_child(UiBuilder::new().max_rect(place));
         screen.set_clip_rect(room.intersect(ui.clip_rect()));
-        let mut touched = self.grid(&mut screen, look);
+        let mut touched = self.grid(&mut screen, room, look, whole);
+        // Someone can change the letters while this frame is drawn.
+        touched.rests = rests && TerminalLook::of(ui.ctx()) == letters;
+        if look.fit {
+            self.bar(ui, track, look, &mut touched);
+        }
+        self.focused = touched.response.has_focus();
         ui.advance_cursor_after_rect(pane);
         let ctx = ui.ctx().clone();
         // The clipboard and files.
@@ -195,7 +238,26 @@ impl Screen {
         touched
     }
 
-    fn grid(&mut self, ui: &mut Ui, look: &Look<'_>) -> Touched {
+    /// Whether the size of the pane rests, and whether the letters keep
+    /// theirs because the program soon draws its screen for that size.
+    fn fit(&mut self, ui: &mut Ui, room: Rect, look: &Look<'_>) -> (bool, bool) {
+        let place = ui.new_child(UiBuilder::new().max_rect(room));
+        let size = canvas::fit(&place, true);
+        let (now, held) = ui.input(|input| (input.time, input.pointer.any_down()));
+        let rests = self.fitting.rests(size, now, held);
+        if !rests {
+            ui.ctx().request_repaint_after(Fitting::REST);
+        }
+        let rows = self.frame.as_ref().map(|frame| &frame.rows);
+        let drawn = rows.map_or((0, 0), |rows| {
+            let cols = rows.first().map_or(0, Vec::len);
+            (cols as u16, rows.len() as u16)
+        });
+        let follows = look.fit && look.follows && look.writable;
+        (rests, follows && self.fitting.redraws(drawn, now))
+    }
+
+    fn grid(&mut self, ui: &mut Ui, room: Rect, look: &Look<'_>, whole: bool) -> Touched {
         let blank = Frame {
             rows: Vec::new(),
             background: togle_session::Rgb(0, 0, 0),
@@ -204,14 +266,24 @@ impl Screen {
         let grid = Grid {
             frame: self.frame.as_ref().unwrap_or(&blank),
             marks: &self.view.marks,
-            room: look.fit.then(|| ui.available_size()),
+            room: (look.fit && !whole).then(|| ui.available_size()),
             title: look.title,
             typing: look.writable,
+            cursor: self.view.cursor,
         };
+        let cell = grid.cell(ui);
         let mut paste = false;
         let selection = &mut self.selection;
         let mut menu = |ui: &mut Ui| {
             paste |= MenuItem::new("Paste").show(ui, look.writable);
+            menu_divider(ui);
+            let inner = egui::Frame::NONE.inner_margin(Margin::symmetric(4, 6));
+            if inner
+                .show(ui, |ui| terminal_look::controls(ui, Density::Desktop))
+                .inner
+            {
+                theme::keep_terminals(ui.ctx());
+            }
         };
         let (response, link) = if look.fit {
             draw_selectable_terminal(ui, &grid, selection, &mut menu)
@@ -246,24 +318,14 @@ impl Screen {
         takes(ui.ctx(), response.id, spoken);
         let mut touched = Touched {
             words: String::new(),
+            turns: String::new(),
             files: None,
             scroll: 0,
-            room: ui.max_rect(),
+            room,
+            rests: false,
             response,
         };
-        if look.fit && touched.response.hovered() {
-            let delta = ui.input(|input| input.smooth_scroll_delta.y);
-            if delta.abs() >= 1. {
-                ui.input_mut(|input| input.smooth_scroll_delta.y = 0.);
-                let rows = (delta / 15.).round() as i32;
-                touched.scroll = if rows == 0 {
-                    delta.signum() as i32
-                } else {
-                    rows
-                };
-                ui.ctx().request_repaint();
-            }
-        }
+        self.turned(ui, look, cell, &mut touched);
         // A key that pressed a control of the pane must not reach the program.
         let typing = !look.focus && !look.quiet && touched.response.has_focus();
         if typing && look.writable {
@@ -273,10 +335,145 @@ impl Screen {
         } else {
             self.composing = false;
         }
+        if touched.response.has_focus() {
+            // What is left of these keys would change the size of the window.
+            ui.input_mut(|input| input.events.retain(|event| !zooms(event)));
+        }
         if paste {
             self.read_clipboard();
         }
         touched
+    }
+
+    /// The wheel moves through the lines, turns for the program, or changes
+    /// the size of the letters.
+    fn turned(&mut self, ui: &mut Ui, look: &Look<'_>, cell: Vec2, touched: &mut Touched) {
+        let room = touched.room;
+        let over = ui.rect_contains_pointer(room);
+        let mut letters = 0.;
+        if over {
+            let turned = ui.input(|input| turned(&input.events, cell.y, room.height() / cell.y));
+            letters = turned.letters;
+            if look.fit {
+                // Nothing around the terminal scrolls with it.
+                ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+                let at = ui
+                    .input(|input| input.pointer.hover_pos())
+                    .unwrap_or_default();
+                let at = (at - touched.response.rect.min) / cell;
+                let rows = self.frame.as_ref().map_or(&[][..], |frame| &frame.rows);
+                let last = (rows.first().map_or(0, Vec::len), rows.len());
+                let place = |at: f32, count: usize| at.clamp(0., count.max(1) as f32 - 1.) as u16;
+                let at = (place(at.x, last.0), place(at.y, last.1));
+                // Lines that someone looks back at are not the program's.
+                let own = if look.writable && look.back == 0 {
+                    self.view.wheel
+                } else {
+                    Wheel::History
+                };
+                for (wheel, rows) in [(Wheel::History, turned.saved), (own, turned.rows)] {
+                    let steps = self.turning.rows(wheel, rows);
+                    match wheel.keys(steps, at) {
+                        Some(turns) => touched.turns += &turns,
+                        None => touched.scroll += steps,
+                    }
+                }
+            }
+        } else {
+            self.turning = Turning::default();
+        }
+        if touched.scroll != 0 {
+            // No further than the first line and the last one.
+            let most = look.above.unwrap_or(u64::MAX).min(HISTORY.into()) as u32;
+            let most = most.saturating_sub(look.back).cast_signed();
+            touched.scroll = touched.scroll.clamp(-look.back.cast_signed(), most);
+            ui.ctx().request_repaint();
+        }
+        self.letters(ui, touched.response.has_focus(), over, letters);
+    }
+
+    /// Ctrl with plus, minus, zero or the wheel changes the size of the
+    /// letters. The keys are for this terminal when it has the keyboard, or
+    /// when nothing else has it and the pointer is here.
+    fn letters(&mut self, ui: &mut Ui, focused: bool, over: bool, turn: f32) {
+        let ctx = ui.ctx();
+        let mut look = TerminalLook::of(ctx);
+        let mut steps = self.turning.letters(turn);
+        if focused || (over && ctx.memory(|memory| memory.focused().is_none())) {
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    match size_key(event) {
+                        None => return true,
+                        Some(0) => (look.size, steps) = (None, 0),
+                        Some(step) => steps += step,
+                    }
+                    false
+                });
+            });
+        }
+        if steps != 0 {
+            look = look.resized(Density::Desktop, steps);
+        }
+        theme::change_terminals(ctx, look);
+    }
+
+    /// The handle beside the screen moves through the lines above it.
+    fn bar(&mut self, ui: &mut Ui, track: Rect, look: &Look<'_>, touched: &mut Touched) {
+        let bar = Bar {
+            track: track.height(),
+            above: look.above.unwrap_or_default().min(HISTORY.into()) as u32,
+            shown: self.frame.as_ref().map_or(0, |frame| frame.rows.len()) as u32,
+        };
+        if bar.above == 0 || bar.shown == 0 {
+            self.grip = None;
+            return;
+        }
+        let id = ui.id().with("terminal-scroll");
+        // The Tab key passes it, because the keyboard belongs to the program.
+        let hold = ui.interact(track, id, Sense::CLICK | Sense::DRAG);
+        let mut back = look.back.saturating_add_signed(touched.scroll);
+        let held = hold.is_pointer_button_down_on();
+        if let Some(at) = hold.interact_pointer_pos().filter(|_| held) {
+            let at = at.y - track.top();
+            let handle = bar.handle(back);
+            let middle = (handle.end - handle.start) / 2.;
+            let grip = *self.grip.get_or_insert(if handle.contains(&at) {
+                at - handle.start
+            } else {
+                middle
+            });
+            let wanted = bar.back(at - grip);
+            touched.scroll += wanted.cast_signed() - back.cast_signed();
+            back = wanted;
+            ui.ctx().request_repaint();
+        } else {
+            self.grip = None;
+        }
+        if hold.clicked() && self.focused {
+            // The keyboard stays with the program.
+            touched.response.request_focus();
+        }
+        let line = f64::from(bar.above - back.min(bar.above));
+        hold.widget_info(|| WidgetInfo::slider(true, line, "Scroll through the terminal"));
+        let look = TerminalLook::of(ui.ctx());
+        let (wide, share) = match (held, hold.hovered()) {
+            (true, _) => (7., 0.7),
+            (_, true) => (7., 0.55),
+            _ => (5., 0.4),
+        };
+        let handle = bar.handle(back);
+        let place = Rect::from_x_y_ranges(
+            track.right() - wide..=track.right(),
+            track.top() + handle.start..=track.top() + handle.end,
+        );
+        // The words of some palettes are too faint for a thin line.
+        let color = if look.dark(ui.visuals()) {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+        ui.painter()
+            .rect_filled(place, wide / 2., color.gamma_multiply(share));
     }
 
     /// Returns whether a paste came without words. `own` leaves the paste to
@@ -415,6 +612,12 @@ impl Screen {
     }
 }
 
+/// The keys that egui uses to change the size of the whole window.
+fn zooms(event: &Event) -> bool {
+    use egui::Key::{Equals, Minus, Num0, Plus};
+    matches!(event, Event::Key { key: Plus | Equals | Minus | Num0, modifiers, .. } if modifiers.command)
+}
+
 /// A Codex sign-in that returns to a port of the computer it started on.
 fn answers_there(link: &str) -> bool {
     let Ok(link) = url::Url::parse(link) else {
@@ -510,7 +713,7 @@ fn drop_point(ctx: &egui::Context) -> Option<Pos2> {
             && unsafe { GetCursorPos(&mut at) } != 0
         {
             let scale = ctx.pixels_per_point();
-            let at = pos2(at.x as f32 / scale, at.y as f32 / scale);
+            let at = Pos2::new(at.x as f32 / scale, at.y as f32 / scale);
             return Some(at - window.min.to_vec2());
         }
     }
@@ -520,6 +723,7 @@ fn drop_point(ctx: &egui::Context) -> Option<Pos2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::{Modifiers, MouseWheelUnit, pos2};
     use togle_native_terminal::{Cell, Rgb};
 
     fn screen(pastes: bool) -> Screen {
@@ -547,7 +751,10 @@ mod tests {
     const LOOK: Look<'static> = Look {
         title: "Terminal",
         fit: true,
+        follows: true,
         writable: true,
+        back: 0,
+        above: Some(0),
         focus: false,
         quiet: false,
         files: Some(true),
@@ -572,6 +779,294 @@ mod tests {
             });
         }
         touched.unwrap()
+    }
+
+    /// A pane in a window, with the pointer in it and the keyboard on it.
+    struct Stage {
+        ctx: egui::Context,
+        screen: Screen,
+        time: f64,
+        window: Vec2,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        /// The sizes that its program got.
+        told: Vec<(u16, u16)>,
+    }
+
+    impl Stage {
+        fn new(wheel: Wheel) -> Self {
+            let mut stage = Self {
+                ctx: egui::Context::default(),
+                screen: screen(true),
+                time: 0.,
+                window: vec2(500., 300.),
+                shapes: Vec::new(),
+                told: Vec::new(),
+            };
+            stage.screen.view.wheel = wheel;
+            let focus = Look {
+                focus: true,
+                ..LOOK
+            };
+            stage.frame(&focus, vec![Event::PointerMoved(pos2(50., 50.))]);
+            stage.frame(&LOOK, vec![]);
+            stage
+        }
+
+        fn frame(&mut self, look: &Look<'_>, events: Vec<Event>) -> Touched {
+            self.time += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.window)),
+                time: Some(self.time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut touched = None;
+            let output = self.ctx.run(input, |ctx| {
+                let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                page.show(ctx, |ui| {
+                    let shown = self.screen.show(ui, look);
+                    if shown.rests {
+                        let grid = ui.new_child(UiBuilder::new().max_rect(shown.room));
+                        self.told.push(canvas::fit(&grid, true));
+                        self.told.dedup();
+                    }
+                    touched = Some(shown);
+                });
+            });
+            self.shapes = output.shapes;
+            touched.unwrap()
+        }
+
+        fn rest(&mut self) {
+            for _ in 0..12 {
+                self.frame(&LOOK, vec![]);
+            }
+        }
+
+        fn turn(&mut self, look: &Look<'_>, turn: f32, modifiers: Modifiers) -> (i32, String) {
+            let event = Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0., turn),
+                modifiers,
+            };
+            let touched = self.frame(look, vec![event]);
+            (touched.scroll, touched.turns)
+        }
+
+        fn letters(&self) -> f32 {
+            TerminalLook::of(&self.ctx).size(Density::Desktop)
+        }
+    }
+
+    fn button(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn key(key: egui::Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn the_wheel_moves_through_the_lines_unless_the_program_takes_it() {
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+        let long = Look {
+            above: Some(100),
+            ..LOOK
+        };
+        let lines = |rows| (rows, String::new());
+        let mut shell = Stage::new(Wheel::History);
+        assert_eq!(shell.turn(&long, 1., none), lines(3));
+        assert_eq!(shell.turn(&long, -1., none), lines(0));
+        // No further than the last line and the first one.
+        let back = |back| Look { back, ..long };
+        assert_eq!(shell.turn(&back(2), -1., none), lines(-2));
+        assert_eq!(shell.turn(&back(99), 1., none), lines(1));
+        assert_eq!(shell.turn(&LOOK, 1., none), lines(0));
+        let unknown = Look {
+            above: None,
+            ..LOOK
+        };
+        assert_eq!(shell.turn(&unknown, 1., none), lines(3));
+        // Nothing around the terminal moves with it.
+        assert_eq!(shell.ctx.input(|i| i.smooth_scroll_delta), Vec2::ZERO);
+
+        let mut editor = Stage::new(Wheel::Mouse);
+        let turns = |turns: &str| (0, turns.to_owned());
+        // The pointer is at 50 by 50, and a cell has 8 by 15.
+        assert_eq!(editor.turn(&long, 1., none), turns("\x1b[<64;7;4M"));
+        assert_eq!(editor.turn(&long, -1., none), turns("\x1b[<65;7;4M"));
+        assert_eq!(editor.turn(&long, 1., shift), lines(3));
+        // What someone looks back at is not the program's screen.
+        assert_eq!(editor.turn(&back(9), 1., none), lines(3));
+        // Someone else types there.
+        let locked = Look {
+            writable: false,
+            ..long
+        };
+        assert_eq!(editor.turn(&locked, 1., none), lines(3));
+        // Past the last cell of a small screen.
+        editor.frame(&long, vec![Event::PointerMoved(pos2(450., 200.))]);
+        assert_eq!(editor.turn(&long, 1., none), turns("\x1b[<64;20;5M"));
+        // Over the button below, the wheel is not for the terminal.
+        editor.frame(&long, vec![Event::PointerMoved(pos2(450., 290.))]);
+        assert_eq!(editor.turn(&long, 1., none), lines(0));
+    }
+
+    #[test]
+    fn a_touchpad_moves_a_terminal_by_small_steps() {
+        let look = Look {
+            above: Some(100),
+            ..LOOK
+        };
+        let slide = |stage: &mut Stage, up: f32| {
+            let event = Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., up),
+                modifiers: Modifiers::NONE,
+            };
+            stage.frame(&look, vec![event]).scroll
+        };
+        let mut stage = Stage::new(Wheel::History);
+        let rows: Vec<_> = (0..8).map(|_| slide(&mut stage, 4.)).collect();
+        assert_eq!(rows, [0, 0, 0, 1, 0, 0, 0, 1]);
+        assert_eq!(slide(&mut stage, 60.), 4);
+        // The letters are larger, so a row takes more.
+        let mut stage = Stage::new(Wheel::History);
+        TerminalLook::read("togle app 24").set(&stage.ctx);
+        assert_eq!(slide(&mut stage, 60.), 2);
+    }
+
+    #[test]
+    fn someone_can_drag_the_handle_through_the_lines() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        let look = |back| Look {
+            above: Some(95),
+            back,
+            ..LOOK
+        };
+        // Five rows of a hundred leave a handle of the least height, at the
+        // end of a track that is 269 high.
+        let at = |y| pos2(496., y);
+        stage.frame(&look(0), vec![Event::PointerMoved(at(260.))]);
+        let pressed = stage.frame(&look(0), vec![button(at(260.), true)]);
+        assert_eq!(pressed.scroll, 0);
+        let half = stage.frame(&look(0), vec![Event::PointerMoved(at(260. - 120.5))]);
+        assert_eq!(half.scroll, 48);
+        // The pane looks back now, and the handle stays under the pointer.
+        assert_eq!(stage.frame(&look(48), vec![]).scroll, 0);
+        let top = stage.frame(&look(48), vec![Event::PointerMoved(at(-40.))]);
+        assert_eq!(top.scroll, 47);
+        let after = stage.frame(&look(95), vec![button(at(-40.), false)]);
+        assert_eq!((after.scroll, after.turns.as_str()), (0, ""));
+
+        // A press beside the handle brings it there. The keys still go to the
+        // program afterwards.
+        stage.frame(&look(95), vec![Event::PointerMoved(at(134.5))]);
+        let there = stage.frame(&look(95), vec![button(at(134.5), true)]);
+        assert_eq!(there.scroll, -47);
+        stage.frame(&look(48), vec![button(at(134.5), false)]);
+        let typed = stage.frame(&look(48), vec![Event::Text("a".into())]);
+        assert_eq!(typed.words, "a");
+        // Without lines above there is nothing to drag.
+        stage.frame(&LOOK, vec![]);
+        let none = stage.frame(&LOOK, vec![button(at(20.), true)]);
+        assert_eq!(none.scroll, 0);
+    }
+
+    #[test]
+    fn ctrl_changes_the_letters_and_the_program_gets_one_size() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        let first = stage.told.clone();
+        assert_eq!(first.len(), 1);
+        for step in 1..=5 {
+            assert_eq!(
+                stage.turn(&LOOK, 1., Modifiers::COMMAND),
+                (0, String::new())
+            );
+            assert_eq!(stage.letters(), 13. + step as f32);
+        }
+        assert_eq!(stage.told, first);
+        stage.rest();
+        assert_eq!(stage.told.len(), 2, "{:?}", stage.told);
+        assert!(stage.told[1].0 < first[0].0 && stage.told[1].1 < first[0].1);
+
+        // Someone drags the edge of the pane.
+        stage.told.clear();
+        stage.frame(&LOOK, vec![button(pos2(50., 50.), true)]);
+        stage.told.clear();
+        for step in 1..30 {
+            stage.window.x = 500. + step as f32 * 7.;
+            stage.frame(&LOOK, vec![]);
+        }
+        assert_eq!(stage.told, []);
+        stage.frame(&LOOK, vec![button(pos2(50., 50.), false)]);
+        stage.rest();
+        assert_eq!(stage.told.len(), 1, "{:?}", stage.told);
+    }
+
+    #[test]
+    fn ctrl_with_plus_and_minus_is_for_the_terminal_with_the_keyboard() {
+        use egui::Key::{Minus, Num0, Plus};
+        let (ctrl, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        let mut stage = Stage::new(Wheel::History);
+        for (pressed, modifiers, size) in [
+            (Plus, ctrl, 14.),
+            (Plus, ctrl | shift, 15.),
+            (Minus, ctrl, 14.),
+            (Minus, ctrl | shift, 14.),
+            (Num0, ctrl, 13.),
+        ] {
+            let touched = stage.frame(&LOOK, vec![key(pressed, modifiers)]);
+            assert_eq!(touched.words, "", "{pressed:?}");
+            assert_eq!(stage.letters(), size, "{pressed:?} {modifiers:?}");
+        }
+        assert_eq!(TerminalLook::of(&stage.ctx).size, None);
+        stage.frame(&LOOK, vec![]);
+        assert_eq!(stage.ctx.zoom_factor(), 1.);
+
+        // Someone types in another box, so the keys are for the whole app.
+        let other = Id::new("another box");
+        stage.ctx.memory_mut(|memory| memory.request_focus(other));
+        stage.frame(&LOOK, vec![key(Plus, ctrl)]);
+        stage.frame(&LOOK, vec![]);
+        assert_eq!(stage.letters(), 13.);
+        assert!(stage.ctx.zoom_factor() > 1.);
+    }
+
+    #[test]
+    fn a_pane_has_one_background_from_edge_to_edge() {
+        let mut stage = Stage::new(Wheel::History);
+        let pane = Rect::from_min_size(Pos2::ZERO, stage.window);
+        for look in [
+            "togle light",
+            "togle dark",
+            "solarized light",
+            "gruvbox dark",
+        ] {
+            let look = TerminalLook::read(look);
+            look.set(&stage.ctx);
+            stage.frame(&LOOK, vec![]);
+            let ground = look.palette(&stage.ctx.style().visuals).background;
+            let mut large = stage.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(part) if part.rect.width() > 200. => Some(part),
+                _ => None,
+            });
+            assert!(large.clone().any(|part| part.rect.contains_rect(pane)));
+            let other = large.find(|part| part.fill != ground && part.fill.a() > 0);
+            assert!(other.is_none(), "{look:?}: {other:?}");
+        }
     }
 
     fn picture() -> &'static str {

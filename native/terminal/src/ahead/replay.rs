@@ -1,0 +1,488 @@
+//! Plays back what real programs showed for real keys, as if they ran on a
+//! computer far away.
+//!
+//! `recorded/` has only made-up words. Each line is a step: typed keys, or a
+//! screen with the rows that changed. A row is a list of words. A pair also
+//! has the number of their look, and the first line has all the looks.
+use super::{
+    Ahead,
+    keys::{self, Key},
+    spot::Spot,
+    words::Words,
+};
+use serde_json::Value;
+use std::{
+    mem,
+    time::{Duration, Instant},
+};
+use togle_session::{Cell, ColorSource, Frame, Rgb};
+
+/// In milliseconds. A key that is on its way shows up before this.
+const LATEST: f64 = 1500.;
+
+struct Recording {
+    name: String,
+    /// The empty screen.
+    blank: Frame,
+    /// With the milliseconds on the clock of the computer with the program.
+    steps: Vec<(f64, Step)>,
+    /// What the program showed with these screens.
+    real: Vec<Seen>,
+}
+
+enum Step {
+    Keys {
+        text: String,
+        /// The program shows none of it, for example because it asks for a
+        /// password.
+        hidden: bool,
+    },
+    Screen(Change),
+}
+
+struct Change {
+    rows: Vec<(usize, Vec<Cell>)>,
+    cursor: Option<(u16, u16)>,
+}
+
+/// The words in a box or in the row of the cursor.
+#[derive(Clone)]
+struct Seen {
+    at: f64,
+    words: Words,
+    look: Look,
+}
+
+/// The row of the cursor, cell by cell.
+type Look = (Vec<(String, u16, ColorSource)>, Option<usize>);
+
+/// The way to that computer.
+#[derive(Clone, Copy, Debug)]
+struct Way {
+    /// There and back, in milliseconds.
+    delay: f64,
+    /// A screen comes at most this often.
+    every: f64,
+    /// The other computer says how many keys the program has read.
+    counts: bool,
+}
+
+/// What the person who types sees.
+#[derive(Debug, Default)]
+struct Outcome {
+    letters: usize,
+    at_once: usize,
+    /// Letters that the program hides, and how many of them showed.
+    hidden: usize,
+    leaked: usize,
+    /// Pictures that no real screen had after them.
+    wrong: Vec<String>,
+    /// Pictures that took back what the person had seen.
+    back: Vec<String>,
+    /// Pictures with a guess, and how many of them looked different on the
+    /// real screen.
+    guessed: usize,
+    unlike: usize,
+}
+
+impl Change {
+    fn apply(&self, frame: &mut Frame) {
+        for (row, cells) in &self.rows {
+            frame.rows[*row].clone_from(cells);
+        }
+        frame.cursor = self.cursor;
+    }
+}
+
+impl Seen {
+    /// None while the program hides its cursor.
+    fn new(at: f64, spot: &Spot) -> Option<Self> {
+        spot.col?;
+        let look = |cell: &Cell| {
+            let text = cell.text.trim().to_owned();
+            (text, cell.style.flags, cell.style.foreground)
+        };
+        Some(Self {
+            at,
+            look: (spot.cells.iter().map(look).collect(), spot.col),
+            words: spot.bare.as_ref().unwrap_or(&spot.words).clone(),
+        })
+    }
+}
+
+fn recordings(text: &str) -> Vec<Recording> {
+    let mut all: Vec<Recording> = Vec::new();
+    let mut looks: Vec<Cell> = Vec::new();
+    for line in text.lines() {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        if let Some(name) = line["name"].as_str() {
+            let [cols, rows]: [usize; 2] = serde_json::from_value(line["size"].clone()).unwrap();
+            all.push(Recording {
+                name: name.into(),
+                blank: Frame {
+                    rows: vec![Vec::new(); rows],
+                    background: Rgb(0, 0, 0),
+                    cursor: None,
+                },
+                steps: Vec::new(),
+                real: Vec::new(),
+            });
+            looks = serde_json::from_value(line["looks"].take()).unwrap();
+            all.last_mut()
+                .unwrap()
+                .blank
+                .rows
+                .fill(vec![looks[0].clone(); cols]);
+            continue;
+        }
+        let recording = all.last_mut().unwrap();
+        let at = line["t"].as_f64().unwrap();
+        if let Some(text) = line["keys"].as_str() {
+            let hidden = line["hidden"] == true;
+            let text = text.into();
+            // The host said a moment later that it had them.
+            recording.steps.push((at - 4., Step::Keys { text, hidden }));
+            continue;
+        }
+        let cells = |words: &Value| {
+            let look = &looks[words[1].as_u64().unwrap_or(0) as usize];
+            let words = words.as_str().or_else(|| words[0].as_str()).unwrap();
+            let cell = |letter: char| Cell {
+                // The second half of a wide letter.
+                text: String::from(letter).replace('\u{ffff}', ""),
+                ..look.clone()
+            };
+            words.chars().map(cell).collect::<Vec<_>>()
+        };
+        let rows = line["rows"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(row, words)| {
+                let mut cells: Vec<Cell> =
+                    words.as_array().unwrap().iter().flat_map(cells).collect();
+                cells.resize(recording.blank.rows[0].len(), looks[0].clone());
+                (row.parse().unwrap(), cells)
+            });
+        let change = Change {
+            rows: rows.collect(),
+            cursor: serde_json::from_value(line["cursor"].take()).unwrap(),
+        };
+        recording.steps.push((at, Step::Screen(change)));
+    }
+    for recording in &mut all {
+        recording.steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut frame = recording.blank.clone();
+        for (at, step) in &recording.steps {
+            if let Step::Screen(change) = step {
+                change.apply(&mut frame);
+                let spot = Spot::read(&frame);
+                recording
+                    .real
+                    .extend(spot.and_then(|spot| Seen::new(*at, &spot)));
+            }
+        }
+    }
+    all
+}
+
+impl Recording {
+    /// When each step reaches the person who types or leaves there, with its
+    /// number.
+    fn events(&self, way: Way) -> Vec<(f64, usize)> {
+        let mut events = Vec::new();
+        let mut waits: Option<usize> = None;
+        let mut free = f64::MIN;
+        for (number, (at, step)) in self.steps.iter().enumerate() {
+            // Only the newest screen leaves when the way is free again.
+            if let Some(screen) = waits.filter(|_| free <= *at) {
+                events.push((free + way.delay / 2., screen));
+                waits = None;
+                free += way.every;
+            }
+            match step {
+                Step::Keys { .. } => events.push((at - way.delay / 2., number)),
+                Step::Screen(_) if free <= *at => {
+                    events.push((at + way.delay / 2., number));
+                    free = at + way.every;
+                }
+                Step::Screen(_) => waits = Some(number),
+            }
+        }
+        events.extend(waits.map(|screen| (free + way.delay / 2., screen)));
+        events.sort_by(|a, b| a.0.total_cmp(&b.0));
+        events
+    }
+
+    /// How many bytes the program has had for 80 ms at this time.
+    fn taken(&self, at: f64) -> u64 {
+        let sent = self.steps.iter().take_while(|(key, _)| *key <= at - 80.);
+        let bytes = sent.map(|(_, step)| match step {
+            Step::Keys { text, .. } => text.len() as u64,
+            Step::Screen(_) => 0,
+        });
+        bytes.sum()
+    }
+}
+
+/// What the program itself showed, and how much of it the person has seen.
+struct Real {
+    screens: Vec<Seen>,
+    now: usize,
+}
+
+/// These letters without the blanks.
+fn solid<'a>(letters: impl Iterator<Item = &'a char>) -> String {
+    letters.filter(|letter| !letter.is_whitespace()).collect()
+}
+
+fn whole(words: &Words) -> String {
+    solid(words.before.iter().chain(words.after.iter().rev()))
+}
+
+impl Real {
+    /// Goes on to the screen that has these words. None when they lie between
+    /// two screens, because the program showed two letters at once.
+    fn reach(&mut self, shown: &Seen, latest: f64) -> Result<Option<&Look>, &'static str> {
+        let same = |real: &Seen| {
+            shown.words.fit(&real.words, false) && real.words.fit(&shown.words, false)
+        };
+        let letters = solid(shown.words.before.iter());
+        let grows = |from: &Seen, to: &Seen| {
+            let [from, to] = [from, to].map(|seen| solid(seen.words.before.iter()));
+            letters.starts_with(&from) && to.starts_with(&letters)
+        };
+        for at in self.now..self.screens.len() {
+            let real = &self.screens[at];
+            if real.at >= latest && at > self.now {
+                break;
+            }
+            if same(real) {
+                self.now = at;
+                return Ok(Some(&self.screens[at].look));
+            }
+            let Some(next) = self.screens.get(at + 1).filter(|next| !same(next)) else {
+                continue;
+            };
+            if grows(real, next) || grows(next, real) {
+                // From here on it is one of the real ones.
+                let at = at + 1;
+                let next = next.at;
+                self.screens.insert(
+                    at,
+                    Seen {
+                        at: next,
+                        ..shown.clone()
+                    },
+                );
+                self.now = at;
+                return Ok(None);
+            }
+        }
+        let seen = self.screens[..self.now].iter().any(same);
+        Err(if seen { "went back" } else { "wrong" })
+    }
+
+    /// Whether letters go away that the program has not deleted. Its cursor is
+    /// hidden, so only the letters count.
+    fn blinks(&self, before: &Words, shown: &Words, latest: f64) -> bool {
+        let (before, shown) = (whole(before), whole(shown));
+        let mut next = self.screens[self.now..]
+            .iter()
+            .take_while(|real| real.at < latest);
+        let gone = before != shown && before.starts_with(&shown);
+        gone && !next.any(|real| whole(&real.words) == shown)
+    }
+}
+
+fn play(recording: &Recording, way: Way) -> Outcome {
+    let start = Instant::now();
+    let clock = |at: f64| start + Duration::from_secs_f64((at + 5000.) / 1000.);
+    let mut events = recording.events(way).into_iter().peekable();
+    let mut real = Real {
+        screens: recording.real.clone(),
+        now: 0,
+    };
+    let mut outcome = Outcome::default();
+    let mut ahead = Ahead::default();
+    let mut frame = recording.blank.clone();
+    // The steps that the frame has.
+    let mut steps = 0;
+    let mut before: Option<Words> = None;
+    let mut row = 0;
+    let mut wake: Option<f64> = None;
+    loop {
+        // The picture also changes when a guess is given up.
+        let next = events.peek().map(|(at, _)| *at);
+        let (now, step) = match (wake, next) {
+            (Some(at), Some(next)) if at < next => (at, None),
+            (_, Some(next)) => (next, events.next().map(|(_, step)| step)),
+            (_, None) => break,
+        };
+        let mut letters = 0;
+        let mut secret = false;
+        match step.map(|step| (step, &recording.steps[step])) {
+            Some((step, (at, Step::Screen(_)))) => {
+                for (_, step) in &recording.steps[steps..=step] {
+                    if let Step::Screen(change) = step {
+                        change.apply(&mut frame);
+                    }
+                }
+                steps = step + 1;
+                let taken = way.counts.then(|| recording.taken(*at));
+                ahead.came(&frame, taken, clock(now));
+            }
+            Some((_, (_, Step::Keys { text, hidden }))) => {
+                if steps == 0 {
+                    continue;
+                }
+                let keys = keys::read(text).into_iter();
+                letters = keys
+                    .filter(|(key, _)| matches!(key, Key::Letter(_)))
+                    .count();
+                secret = *hidden;
+                ahead.typed(&frame, text, clock(now));
+            }
+            None => {}
+        }
+        let left = ahead.changes_in(clock(now));
+        wake = left.map(|left| now + left.as_secs_f64() * 1000. + 0.01);
+        let line = ahead.line(&frame, clock(now));
+        let mut line = line.map(|line| (line.row, line.cells.to_vec(), line.cursor));
+        let guessed = line.is_some();
+        let mut swap = |frame: &mut Frame| {
+            if let Some((row, cells, cursor)) = &mut line {
+                mem::swap(&mut frame.rows[*row], cells);
+                mem::swap(&mut frame.cursor, cursor);
+            }
+        };
+        swap(&mut frame);
+        let spot = Spot::read(&frame)
+            .or_else(|| Spot::row(&frame.rows, row, None))
+            .unwrap();
+        swap(&mut frame);
+        let latest = now + way.delay + LATEST;
+        let Some(shown) = Seen::new(now, &spot) else {
+            let blinks = |before: &Words| real.blinks(before, &spot.words, latest);
+            if before.as_ref().is_some_and(blinks) {
+                let note = format!("{} {way:?} at {now:.0}: blinks", recording.name);
+                outcome.back.push(note);
+            }
+            continue;
+        };
+        row = spot.row;
+        let changed = before
+            .as_ref()
+            .is_none_or(|before| !before.equal(&shown.words));
+        let (typed, showed) = match secret {
+            true => (&mut outcome.hidden, &mut outcome.leaked),
+            false => (&mut outcome.letters, &mut outcome.at_once),
+        };
+        *typed += letters;
+        *showed += if changed { letters } else { 0 };
+        if !changed {
+            continue;
+        }
+        match real.reach(&shown, latest) {
+            Ok(Some(look)) if guessed => {
+                outcome.guessed += 1;
+                outcome.unlike += usize::from(*look != shown.look);
+            }
+            Ok(_) => {}
+            Err(what) => {
+                let words = |words: &Words| words.before.iter().collect::<String>();
+                let list = match what {
+                    "wrong" => &mut outcome.wrong,
+                    _ => &mut outcome.back,
+                };
+                list.push(format!(
+                    "{} {way:?} at {now:.0}: {:?} after {:?}",
+                    recording.name,
+                    words(&shown.words),
+                    before.as_ref().map(words),
+                ));
+            }
+        }
+        before = Some(shown.words);
+    }
+    outcome
+}
+
+/// Plays each recording over near and far ways, prints what came of it, and
+/// returns the sum.
+fn replay(program: &str, text: &str) -> Outcome {
+    let recordings = recordings(text);
+    let mut all = Outcome::default();
+    for delay in [0., 50., 150., 400.] {
+        let mut sum = Outcome::default();
+        for (every, counts) in [(0., true), (100., false)] {
+            for recording in &recordings {
+                let way = Way {
+                    delay,
+                    every,
+                    counts,
+                };
+                sum.add(play(recording, way));
+            }
+        }
+        println!(
+            "{program}, {delay} ms: {} letters, {} at once, {} later, {} wrong, {} taken back, {} of {} hidden ones shown",
+            sum.letters,
+            sum.at_once,
+            sum.letters - sum.at_once,
+            sum.wrong.len(),
+            sum.back.len(),
+            sum.leaked,
+            sum.hidden,
+        );
+        all.add(sum);
+    }
+    assert_eq!(all.wrong, [""; 0]);
+    assert_eq!(all.back, [""; 0]);
+    assert_eq!(all.leaked, 0);
+    all
+}
+
+impl Outcome {
+    fn add(&mut self, other: Self) {
+        self.letters += other.letters;
+        self.at_once += other.at_once;
+        self.hidden += other.hidden;
+        self.leaked += other.leaked;
+        self.wrong.extend(other.wrong);
+        self.back.extend(other.back);
+        self.guessed += other.guessed;
+        self.unlike += other.unlike;
+    }
+}
+
+/// Most letters show at once, and look the way the program draws them.
+fn assert_quick(seen: &Outcome, share: usize) {
+    assert!(seen.at_once * 100 > seen.letters * share, "{seen:?}");
+    assert!(seen.unlike * 20 < seen.guessed, "{seen:?}");
+}
+
+#[test]
+fn claude_code_never_takes_a_letter_back() {
+    let seen = replay("Claude Code", include_str!("recorded/claude.jsonl"));
+    assert_quick(&seen, 80);
+}
+
+#[test]
+fn codex_never_takes_a_letter_back() {
+    let seen = replay("Codex", include_str!("recorded/codex.jsonl"));
+    assert_quick(&seen, 80);
+}
+
+#[test]
+fn hermes_never_takes_a_letter_back() {
+    let seen = replay("Hermes", include_str!("recorded/hermes.jsonl"));
+    assert_quick(&seen, 80);
+}
+
+#[test]
+fn a_shell_never_shows_a_letter_that_it_hides() {
+    let seen = replay("Shells", include_str!("recorded/shells.jsonl"));
+    assert!(seen.hidden > 500, "{seen:?}");
+    assert!(seen.at_once * 2 > seen.letters, "{seen:?}");
+}

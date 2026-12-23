@@ -8,26 +8,29 @@ use togle_native_terminal::ui::{
 };
 use togle_session::{Outside, Session};
 
-/// The part of the page that shows it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Place {
-    Chat,
-    Terminal,
-}
-
 /// What a person wants done with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Go {
+pub(crate) enum Go {
     /// Opens it here.
     Here,
     /// Shows what a takeover does, or hides that again.
     Ask(bool),
     TakeOver,
+    /// Shows what was said, without the agent.
+    Read,
+}
+
+/// What stands where the terminal of an agent goes while it has none.
+pub(crate) struct Vacancy {
+    pub text: String,
+    pub problem: Option<String>,
+    /// It is on its way.
+    pub busy: bool,
+    pub buttons: Vec<BannerButton<'static, Go>>,
 }
 
 pub(super) struct Banner<'a> {
     pub session: &'a Session,
-    pub place: Place,
     pub continues: bool,
     /// The host can move it here from its terminal.
     pub moves: bool,
@@ -38,10 +41,14 @@ pub(super) struct Banner<'a> {
     pub problem: Option<&'a str>,
 }
 
+const GONE: &str = "The folder of this conversation is gone, so it can’t continue here.";
+const WINDOW: &str = "It runs in its own window, where it is answered.";
+const TERMINAL: &str =
+    "It runs in a terminal. Take over ends it there and opens the same conversation here.";
+
 impl Banner<'_> {
     fn agent(&self) -> &'static str {
-        let cli = self.session.cli.as_ref();
-        cli.map_or("the agent", |cli| cli.provider.label())
+        super::provider(self.session).label()
     }
 
     fn button(
@@ -58,6 +65,13 @@ impl Banner<'_> {
         }
     }
 
+    fn asks(&self) -> String {
+        let agent = self.agent();
+        format!(
+            "This ends the {agent} running in its terminal and opens the same conversation here."
+        )
+    }
+
     fn content(&self) -> Option<(String, Vec<BannerButton<'static, Go>>)> {
         let outside = self.session.outside?;
         let agent = self.agent();
@@ -66,18 +80,7 @@ impl Banner<'_> {
             vec![self.button(label, SmallStyle::Main, Go::Here)]
         };
         Some(match outside {
-            Outside::Saved if !self.continues => (
-                "The folder of this conversation is gone, so it can’t continue here.".into(),
-                Vec::new(),
-            ),
-            Outside::Saved if self.place == Place::Terminal => {
-                let title = self.session.label.as_deref().unwrap_or(agent);
-                let folder = self.session.folder.display();
-                (
-                    format!("Continue {title} in {folder} to open Terminal."),
-                    here("Continue here"),
-                )
-            }
+            Outside::Saved if !self.continues => (GONE.into(), Vec::new()),
             Outside::Saved => (
                 format!(
                     "Togle is not running this task. Continue it here: it opens as {agent}'s own screen, to answer there."
@@ -91,9 +94,7 @@ impl Banner<'_> {
                     "End it and take over"
                 };
                 (
-                    format!(
-                        "This ends the {agent} running in its terminal and opens the same conversation here."
-                    ),
+                    self.asks(),
                     vec![
                         self.button(take, SmallStyle::Main, Go::TakeOver),
                         self.button("Cancel", SmallStyle::Quiet, Go::Ask(false)),
@@ -101,13 +102,10 @@ impl Banner<'_> {
                 )
             }
             Outside::Terminal if self.moves => (
-                "It runs in a terminal. Take over ends it there and opens the same conversation here.".into(),
+                TERMINAL.into(),
                 vec![self.button("Take over", SmallStyle::Plain, Go::Ask(true))],
             ),
-            Outside::Terminal | Outside::Window => (
-                "It runs in its own window, where it is answered.".into(),
-                Vec::new(),
-            ),
+            Outside::Terminal | Outside::Window => (WINDOW.into(), Vec::new()),
             Outside::Background if self.continues => {
                 let waits = if self.session.waiting > 0 {
                     ", and waits for you"
@@ -134,31 +132,94 @@ impl Banner<'_> {
         ui.add_space(9.);
         pressed
     }
+
+    /// The same in the pane of the terminal. The agent opens there by itself
+    /// when someone selects it, so the words are about what keeps it away.
+    pub fn vacancy(&self) -> Vacancy {
+        let agent = self.agent();
+        if self.opening {
+            return Vacancy {
+                text: if self.asked {
+                    format!("Taking over {agent}…")
+                } else {
+                    opening(agent)
+                },
+                problem: None,
+                busy: true,
+                buttons: Vec::new(),
+            };
+        }
+        let main = |label, go| self.button(label, SmallStyle::Main, go);
+        let read = self.button("Read the conversation", SmallStyle::Plain, Go::Read);
+        let (text, first) = match self.session.outside {
+            Some(Outside::Terminal) if self.moves && self.asked => {
+                let cancel = self.button("Cancel", SmallStyle::Plain, Go::Ask(false));
+                return Vacancy {
+                    text: self.asks(),
+                    problem: self.problem.map(str::to_owned),
+                    busy: false,
+                    buttons: vec![main("End it and take over", Go::TakeOver), cancel],
+                };
+            }
+            Some(Outside::Terminal) if self.moves => {
+                (TERMINAL.into(), Some(main("Take over", Go::Ask(true))))
+            }
+            Some(Outside::Terminal | Outside::Window) => (WINDOW.into(), None),
+            Some(Outside::Saved) if !self.continues => (GONE.into(), None),
+            _ if !self.continues => ("This conversation can’t continue here.".into(), None),
+            _ if self.problem.is_some() => (
+                format!("{agent} did not open."),
+                Some(main("Try again", Go::Here)),
+            ),
+            _ => (
+                format!("{agent} is not running."),
+                Some(main("Continue", Go::Here)),
+            ),
+        };
+        Vacancy {
+            text,
+            problem: self.problem.map(str::to_owned),
+            busy: false,
+            buttons: first.into_iter().chain([read]).collect(),
+        }
+    }
+}
+
+/// Stands in the pane until the agent draws its screen.
+pub(crate) fn opening(agent: &str) -> String {
+    format!("Opening {agent}…")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn each_place_has_its_own_words() {
-        let mut session: Session = serde_json::from_value(serde_json::json!({
+    fn session() -> Session {
+        serde_json::from_value(serde_json::json!({
             "id": 7, "pid": 0, "folder": "/work/project", "ended": true, "label": "Fix the menu",
             "cli": {"id": "claude", "name": "Default", "provider": "claude"},
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    fn banner(session: &Session) -> Banner<'_> {
+        Banner {
+            session,
+            continues: true,
+            moves: true,
+            asked: false,
+            opening: false,
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn each_place_has_its_own_words() {
+        let mut session = session();
         let mut shown = |outside, waiting, set: &dyn Fn(&mut Banner<'_>)| {
             session.outside = Some(outside);
             session.waiting = waiting;
-            let mut banner = Banner {
-                session: &session,
-                place: Place::Chat,
-                continues: true,
-                moves: true,
-                asked: false,
-                opening: false,
-                problem: None,
-            };
+            let mut banner = banner(&session);
             set(&mut banner);
             let (text, buttons) = banner.content().unwrap();
             let buttons: Vec<_> = buttons
@@ -174,11 +235,6 @@ mod tests {
             "Togle is not running this task. Continue it here: it opens as Claude Code's own screen, to answer there."
         );
         assert_eq!(buttons, [("Continue here", true, Go::Here)]);
-        let (text, _) = shown(Outside::Saved, 0, &|line| line.place = Place::Terminal);
-        assert_eq!(
-            text,
-            "Continue Fix the menu in /work/project to open Terminal."
-        );
         let (text, buttons) = shown(Outside::Saved, 0, &|line| line.continues = false);
         assert!(text.contains("is gone") && buttons.is_empty());
         let (_, buttons) = shown(Outside::Saved, 0, &|line| line.opening = true);
@@ -213,5 +269,40 @@ mod tests {
         let (text, buttons) = shown(Outside::Background, 0, &|line| line.continues = false);
         assert_eq!(text, "It runs in the background.");
         assert!(buttons.is_empty());
+    }
+
+    #[test]
+    fn the_terminal_says_what_keeps_its_agent_away() {
+        let mut session = session();
+        let mut shown = |outside, set: &dyn Fn(&mut Banner<'_>)| {
+            session.outside = outside;
+            let mut banner = banner(&session);
+            set(&mut banner);
+            let vacancy = banner.vacancy();
+            let buttons: Vec<_> = vacancy.buttons.iter().map(|b| b.action).collect();
+            (vacancy.text, vacancy.busy, buttons)
+        };
+        let plain = |_: &mut Banner<'_>| {};
+        for outside in [None, Some(Outside::Saved), Some(Outside::Background)] {
+            let opening = shown(outside, &|line| line.opening = true);
+            assert_eq!(opening, ("Opening Claude Code…".into(), true, vec![]));
+            let (text, _, buttons) = shown(outside, &plain);
+            assert_eq!(text, "Claude Code is not running.");
+            assert_eq!(buttons, [Go::Here, Go::Read]);
+            let (text, _, buttons) = shown(outside, &|line| line.problem = Some("Sign in first."));
+            assert_eq!(text, "Claude Code did not open.");
+            assert_eq!(buttons, [Go::Here, Go::Read]);
+            // Nothing offers what cannot work.
+            let (_, _, buttons) = shown(outside, &|line| line.continues = false);
+            assert_eq!(buttons, [Go::Read]);
+        }
+        let (_, _, buttons) = shown(Some(Outside::Terminal), &plain);
+        assert_eq!(buttons, [Go::Ask(true), Go::Read]);
+        // Nothing ends a program in someone's terminal without this question.
+        let (text, _, buttons) = shown(Some(Outside::Terminal), &|line| line.asked = true);
+        assert!(text.starts_with("This ends the Claude Code running in its terminal"));
+        assert_eq!(buttons, [Go::TakeOver, Go::Ask(false)]);
+        let (_, _, buttons) = shown(Some(Outside::Window), &plain);
+        assert_eq!(buttons, [Go::Read]);
     }
 }

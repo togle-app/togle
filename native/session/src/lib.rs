@@ -47,6 +47,8 @@ pub use groups::{
     AgentGroup, AgentGroups, GroupAccess, GroupChange, SharedAgentGroup, SharedGroupChange,
     SharedGroupKind, SortedTask, SubjectFold, Subjects, project_folder,
 };
+mod cursor;
+pub use cursor::CursorShape;
 mod packed;
 pub use packed::{
     LARGE_TERMINAL_CELLS, PackedFrame, ScreenView, TERMINAL_SIDE, TerminalLink, TerminalMarks,
@@ -69,6 +71,8 @@ pub use project::{
     PairedProjectTask, ProjectTaskChange, ProjectTaskEdit, ProjectTaskResult, ProjectTaskRevision,
 };
 pub use usage::{AgentUsage, ProfileUsage};
+mod wheel;
+pub use wheel::Wheel;
 
 pub const VERSION: u16 = 1;
 pub const UPDATE_REQUIRED: &str = "Update required";
@@ -186,6 +190,9 @@ pub enum Action {
         device: String,
         task: String,
         pane: Option<String>,
+        /// This window can follow a terminal that sends its screens.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        live: bool,
     },
     PairedTerminal {
         handle: u64,
@@ -1455,6 +1462,9 @@ pub struct ScheduledJobs {
     pub calendar_disconnect: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub schedule_removal: bool,
+    /// This host can also remove an Inbox agent. Older hosts refuse it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_removal: bool,
     /// Titles only. Old runs stay available when the job has been removed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub past_jobs: std::collections::BTreeMap<u64, String>,
@@ -1975,6 +1985,10 @@ pub struct Screen {
     pub frame: Option<Frame>,
     pub exit_code: Option<u32>,
     pub history_rows: u32,
+    /// How many rows above the live screen can still be read. An earlier
+    /// host does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<u64>,
     /// Comes with each new picture. An earlier host sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ScreenView>,
@@ -2077,6 +2091,10 @@ pub enum Reply {
         service_agents: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_usage: bool,
+        /// Agents say themselves whether they work, wait or rest. An older
+        /// host takes that from their screens, where it flickers.
+        #[serde(default, skip_serializing_if = "is_false")]
+        agent_states: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_groups: bool,
         #[serde(default, skip_serializing_if = "is_false")]
@@ -2431,6 +2449,12 @@ pub enum PairedTerminalRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<(u16, u16)>,
     },
+    /// What came since the last time, only for a terminal that is `live`.
+    Follow {
+        /// The columns and rows of this window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<(u16, u16)>,
+    },
     Input {
         text: String,
     },
@@ -2448,7 +2472,7 @@ pub enum PairedTerminalRequest {
     Close,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PairedTerminalView {
     pub handle: u64,
     pub screen: Option<PairedTerminalScreen>,
@@ -2467,6 +2491,12 @@ pub struct PairedTerminalView {
     /// The other device takes files for its programs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// The other device sends each new screen by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
+    /// How many bytes of this window the program had time to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2474,9 +2504,15 @@ pub struct PairedTerminalScreen {
     pub cols: u16,
     pub rows: u16,
     pub history: u32,
-    /// How many rows scrolled out above the live screen.
+    /// How many rows ever scrolled out above the live screen.
     #[serde(default)]
     pub scrolled: u64,
+    /// How many of them can still be read. An earlier host does not say it.
+    #[serde(default)]
+    pub kept: Option<u64>,
+    /// Who takes the wheel over this screen.
+    #[serde(default, skip_serializing_if = "Wheel::is_history")]
+    pub wheel: Wheel,
     pub ansi: String,
     #[serde(flatten)]
     pub marks: TerminalMarks,

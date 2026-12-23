@@ -2,19 +2,32 @@
 //! separate from navigation, pane selection, clipboard and approval controls.
 use super::{
     super::{agents::SessionHost, session_bar::SessionBar},
-    LiveTerminal, Message, SessionAction, TerminalYolo, ViewAction,
+    ABOVE_KEYS, Around, Below, LiveTerminal, Message, SessionAction, TerminalYolo, ViewAction,
 };
 use eframe::egui::{self, Ui};
 use std::time::Duration;
-use togle_native_terminal::ui::{
-    BarTone, CLI_PERMISSIONS, Density, PHONE_PERMISSIONS, STOPPED_PERMISSIONS, SessionStatus,
-    ToolbarIcon, YoloMode, bar_button, bar_button_width, is_agent_report,
-    page::{ButtonStyle, button},
-    provider_for, terminal_tab,
-    thread::{BarAction, SessionFacts, at_row_end},
+use togle_native_terminal::{
+    terminal_look,
+    ui::{
+        BarTone, CLI_PERMISSIONS, Density, PHONE_PERMISSIONS, STOPPED_PERMISSIONS, SessionStatus,
+        ToolbarIcon, YoloMode, bar_button, bar_button_width, is_agent_report,
+        page::{ButtonStyle, Words, button},
+        provider_for, terminal_tab,
+        thread::{BarAction, SessionFacts, at_row_end},
+    },
 };
 
 const TOUCH: Density = Density::Touch;
+/// How long Select says that the words were copied.
+const COPIED: Duration = Duration::from_secs(2);
+/// The room for a button beside the tabs.
+const BUTTON: f32 = 50.;
+/// The side of an icon that a finger presses, and the height of the row below
+/// the name.
+const ICON: f32 = 42.;
+const ROW: f32 = 32.;
+/// The room between two buttons.
+const GAP: f32 = 7.;
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -24,38 +37,83 @@ pub(super) struct Controls {
     pub action: Option<ViewAction>,
 }
 
+impl Below {
+    fn back(self) -> &'static str {
+        match self {
+            Self::Agents => "Back to Agents",
+            Self::Tasks => "Back to Tasks",
+            Self::Conversation => "Back to conversation",
+        }
+    }
+}
+
+/// Something works again in a moment. It looks the same until then, so that
+/// nothing flickers when another terminal opens.
+fn briefly<R>(ui: &mut Ui, works: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        if !works {
+            ui.disable();
+            ui.set_opacity(1.);
+        }
+        add(ui)
+    })
+    .inner
+}
+
+/// An icon in the row below the name. The row stays as high as the other
+/// buttons in it, and a finger can press a little above and below it.
+fn in_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (_, place) = ui.allocate_space(egui::vec2(ICON, ROW));
+    let place = egui::Rect::from_center_size(place.center(), egui::Vec2::splat(ICON));
+    add(&mut ui.new_child(egui::UiBuilder::new().max_rect(place)))
+}
+
+/// Words between the bar and the terminal.
+pub(super) fn note(ui: &mut Ui, words: Words, text: &str) {
+    ui.add_space(6.);
+    words.show(ui, TOUCH, text);
+    ui.add_space(6.);
+}
+
+/// Why the terminal stopped. Returns whether someone connects it again.
+pub(super) fn problem(ui: &mut Ui, text: &str) -> bool {
+    const AGAIN: &str = "Reconnect Terminal";
+    let row = egui::vec2(ui.available_width(), ICON);
+    let middle = egui::Layout::left_to_right(egui::Align::Center);
+    let row = ui.allocate_ui_with_layout(row, middle, |ui| {
+        let button = bar_button_width(ui, AGAIN);
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width() - button - GAP);
+            Words::Problem.show(ui, TOUCH, text);
+        });
+        ui.add_space((ui.available_width() - button).max(0.));
+        bar_button(ui, AGAIN, BarTone::Link, true).clicked()
+    });
+    row.inner
+}
+
 impl LiveTerminal {
-    pub(super) fn header(
-        &mut self,
-        ui: &mut Ui,
-        host: SessionHost<'_>,
-        from_chat: bool,
-        writable: bool,
-        task_action: Option<SessionAction>,
-    ) -> Controls {
+    pub(super) fn header(&mut self, ui: &mut Ui, around: &Around<'_>) -> Controls {
         let mut controls = Controls::default();
-        let back = if from_chat {
-            "Back to conversation"
-        } else {
-            "Back to Agents"
-        };
         let details = !self.keys.pending() && !self.yolo_control.is_open();
         let task = self.task.clone();
-        let linked = task_action == Some(SessionAction::Open);
+        let chat = around.below != Below::Conversation && task.can_read;
+        let linked = around.task == Some(SessionAction::Open);
         let bar = SessionBar {
-            host,
+            host: around.host,
             task: Some(&task),
             linked: linked.then_some("View task"),
         };
-        let pressed = bar.show(ui, back, details, |ui| {
-            let chat = !from_chat && task.can_read;
-            self.tools(ui, host, writable, &mut controls, (chat, linked));
+        let pressed = bar.show(ui, around.below.back(), details, |ui| {
+            self.tools(ui, around, &mut controls, (chat, linked));
         });
         match pressed {
             Some(BarAction::Back) => controls.action = Some(ViewAction::Back),
             Some(BarAction::Details) => self.details = true,
-            Some(BarAction::Task) => controls.action = Some(ViewAction::Task(SessionAction::Open)),
-            None => {}
+            Some(BarAction::Task) if around.ready => {
+                controls.action = Some(ViewAction::Task(SessionAction::Open));
+            }
+            _ => {}
         }
         if self.yolo_control.is_open() {
             self.stop_typing(ui);
@@ -76,24 +134,17 @@ impl LiveTerminal {
                             .unwrap_or_else(|| format!("Terminal {}", self.selected + 1)),
                     );
                 }
-                if let Some(action) = task_action
-                    && action.button(ui, !self.editing)
+                if let Some(action) = around.task
+                    && action.button(ui, around.ready && !self.editing)
                 {
                     controls.action = Some(ViewAction::Task(action));
                 }
-                if !from_chat
-                    && self.task.can_read
-                    && button(
-                        ui,
-                        Density::Touch,
-                        "Chat",
-                        ButtonStyle::Secondary,
-                        !self.editing,
-                    )
-                    .clicked()
-                {
+                let style = ButtonStyle::Secondary;
+                if chat && button(ui, TOUCH, "Chat", style, !self.editing).clicked() {
                     controls.action = Some(ViewAction::Chat);
                 }
+                Words::Title.show(ui, TOUCH, "Terminal colors and text");
+                self.restyled |= terminal_look::controls(ui, TOUCH);
                 controls.action.is_some()
             }) {
                 self.details = false;
@@ -107,12 +158,11 @@ impl LiveTerminal {
     fn tools(
         &mut self,
         ui: &mut Ui,
-        host: SessionHost<'_>,
-        writable: bool,
+        around: &Around<'_>,
         controls: &mut Controls,
         (chat, linked): (bool, bool),
     ) {
-        const GAP: f32 = 7.;
+        let writable = self.writable();
         if self.error.is_none() {
             let status = if self.offer.as_ref().is_some_and(|o| o.master_ended) {
                 SessionStatus::Stopped
@@ -121,35 +171,45 @@ impl LiveTerminal {
             };
             status.pill(ui, TOUCH);
         }
-        if let Some(selection) = &self.selection {
+        if let Some(marking) = &self.marking {
             let labels = ["Copy", "Cancel"];
             let widths = labels.map(|label| bar_button_width(ui, label));
             at_row_end(ui, widths[0] + GAP + widths[1]);
             ui.spacing_mut().item_spacing.x = GAP;
-            let some = !selection.cells.is_empty();
+            let some = !marking.cells.is_empty();
             controls.copy = bar_button(ui, labels[0], BarTone::Link, some).clicked();
             if bar_button(ui, labels[1], BarTone::Plain, true).clicked() {
-                self.selection = None;
+                self.marking = None;
             }
             return;
         }
         ui.spacing_mut().item_spacing.x = 0.;
-        if self.history > 0 && bar_button(ui, "Live", BarTone::Plain, true).clicked() {
-            self.send(Message::History(-(self.history as i32)));
-        }
-        if self.frame.is_some() {
-            let copied = self
-                .copied_at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
-            let (icon, label) = if copied {
+        let said = self.copied_at.map(|at| at.elapsed());
+        let said = said.filter(|since| *since < COPIED);
+        let (icon, label) = match said {
+            Some(since) => {
+                ui.ctx().request_repaint_after(COPIED - since);
                 (ToolbarIcon::MarkDone, "Copied")
-            } else {
-                (ToolbarIcon::TextSelect, "Select")
-            };
-            controls.select = icon.show(ui, TOUCH, copied, label).clicked();
-            controls.paste = writable
-                && !self.keys.active
-                && ToolbarIcon::Paste.show(ui, TOUCH, false, "Paste").clicked();
+            }
+            None => (ToolbarIcon::TextSelect, "Select"),
+        };
+        controls.select = in_row(ui, |ui| {
+            ui.add_enabled_ui(!self.screen.is_empty(), |ui| {
+                icon.show(ui, TOUCH, said.is_some(), label)
+            })
+            .inner
+            .clicked()
+        });
+        if self.task.native_panes.is_some() && !self.stopped_master() {
+            let paste = |ui: &mut Ui| ToolbarIcon::Paste.show(ui, TOUCH, false, "Paste");
+            controls.paste = in_row(ui, |ui| {
+                let paste = if self.error.is_some() {
+                    ui.add_enabled_ui(false, paste).inner
+                } else {
+                    briefly(ui, writable, paste)
+                };
+                paste.clicked()
+            });
         }
         let yolo = is_agent_report(&self.task.agent, self.task.can_read)
             .then(|| self.permissions(writable));
@@ -165,12 +225,12 @@ impl LiveTerminal {
         at_row_end(ui, width);
         ui.spacing_mut().item_spacing.x = GAP;
         if let Some(mode) = yolo {
-            self.permission_control(ui, host, mode);
+            self.permission_control(ui, around.host, mode);
         }
         if chat && bar_button(ui, "Chat", BarTone::Link, true).clicked() {
             controls.action = Some(ViewAction::Chat);
         }
-        if linked && bar_button(ui, "Open task", BarTone::Link, true).clicked() {
+        if linked && bar_button(ui, "Open task", BarTone::Link, around.ready).clicked() {
             controls.action = Some(ViewAction::Task(SessionAction::Open));
         }
     }
@@ -187,6 +247,11 @@ impl LiveTerminal {
                 } else {
                     Ok(yolo)
                 },
+            },
+            // What its computer said last holds until the screen arrives.
+            None if self.waits() || (!self.live && self.error.is_none()) => YoloMode {
+                enabled: self.task.yolo.is_some_and(|yolo| yolo.enabled),
+                control: Err("Open the live agent terminal first."),
             },
             None if self.stopped_master() => YoloMode::unavailable(STOPPED_PERMISSIONS),
             None if self.selected != 0 => YoloMode::unavailable(
@@ -215,7 +280,7 @@ impl LiveTerminal {
     }
 
     pub(super) fn tabs(&mut self, ui: &mut Ui) {
-        if self.panes.is_empty() && self.offer.is_none() {
+        if self.task.native_panes.is_none() {
             return;
         }
         let previous = self.selected;
@@ -230,8 +295,9 @@ impl LiveTerminal {
                 .as_ref()
                 .is_some_and(|o| o.allows(&o.token, Some(id)))
         });
-        let width = (ui.available_width() - 50. * (u8::from(can_add) + u8::from(can_close)) as f32)
-            .max(70.);
+        ui.add_space(ABOVE_KEYS);
+        // The same room for every tab, with or without Close.
+        let width = (ui.available_width() - 2. * BUTTON).max(70.);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             ui.add_enabled_ui(!self.editing, |ui| {
@@ -275,28 +341,35 @@ impl LiveTerminal {
                         });
                     });
             });
-            let enabled = !self.editing
-                && self.selection.is_none()
+            let enabled = self.live
+                && !self.editing
+                && self.marking.is_none()
                 && self.history == 0
-                && self.pending_input.is_empty()
+                && self.typed.keys.is_empty()
                 && self.worker.idle()
                 && self.selected == previous;
-            ui.add_enabled_ui(enabled, |ui| {
-                if can_add
+            let buttons = |ui: &mut Ui| {
+                let add = can_add
                     && ToolbarIcon::Plus
-                        .show(ui, Density::Touch, false, "Add terminal")
-                        .clicked()
-                {
-                    self.change_pane(ui, None);
-                }
-                if can_close
+                        .show(ui, TOUCH, false, "Add terminal")
+                        .clicked();
+                let close = can_close
                     && ToolbarIcon::Close
-                        .show(ui, Density::Touch, false, "Close terminal")
-                        .clicked()
-                {
-                    self.change_pane(ui, selected);
-                }
-            });
+                        .show(ui, TOUCH, false, "Close terminal")
+                        .clicked();
+                (add, close)
+            };
+            let steady = self.error.is_none() && !self.editing && self.marking.is_none();
+            let (add, close) = if steady {
+                briefly(ui, enabled, buttons)
+            } else {
+                ui.add_enabled_ui(false, buttons).inner
+            };
+            if add {
+                self.change_pane(ui, None);
+            } else if close {
+                self.change_pane(ui, selected);
+            }
         });
         if self.selected != previous {
             self.requested_pane = Some(self.selected_pane());

@@ -272,9 +272,10 @@ impl Phone {
         }
     }
 
-    /// A press on "Open terminal" can wait for a request that still runs. Only
-    /// the current rights open a terminal, and only that of this conversation.
-    fn open_waiting_terminal(&mut self, ctx: &Context) -> bool {
+    /// A press on "Open terminal" can wait for a request that still runs. Its
+    /// page is there meanwhile. Only the current rights open a terminal, and
+    /// only that of this conversation.
+    pub(super) fn open_waiting_terminal(&mut self, ctx: &Context) -> bool {
         let Some((host, task, at)) = &self.open_after_chat else {
             return false;
         };
@@ -286,14 +287,15 @@ impl Phone {
             return false;
         };
         let kept = self.terminal.as_ref();
-        if self.pending.is_some() && !kept.is_some_and(|kept| kept.matches(host, task)) {
-            return false;
-        }
+        let waits = self.pending.is_some() && !kept.is_some_and(|kept| kept.matches(host, task));
         let pane = self.agents.selected_pane(host, row);
         let (host, row) = (host.clone(), row.clone());
-        self.open_after_chat = None;
-        self.open_terminal(host, row, pane);
-        ctx.request_repaint();
+        if waits {
+            self.await_terminal(ctx, &host, &row, pane);
+        } else {
+            self.open_after_chat = None;
+            self.open_terminal(ctx, host, row, pane);
+        }
         true
     }
 
@@ -384,6 +386,9 @@ impl Phone {
         let since = self.last_chat_check.map(|last| last.elapsed());
         let left = pause.saturating_sub(since.unwrap_or(pause));
         let touched = ctx.input(|input| input.pointer.any_down() || input.pointer.any_released());
+        if self.chat.is_none() && left.is_zero() {
+            self.needs_connection(host);
+        }
         if self.pending.is_none() && self.resume_view.is_none() && !touched {
             if self.outbox.of(host, task).yolo() == Some(true) {
                 // The computer took it. Its list shows how YOLO stands now.

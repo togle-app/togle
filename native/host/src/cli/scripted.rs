@@ -70,13 +70,27 @@ impl Program {
     pub fn until(&self, done: impl Fn(&Script) -> bool) {
         let start = Instant::now();
         while !self.see(&done) {
-            assert!(start.elapsed().as_secs() < 5, "The program did nothing");
+            let took = start.elapsed().as_secs();
+            assert!(
+                took < 5,
+                "The program did nothing. It got {:?}",
+                self.sent()
+            );
             std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
 
 impl Journal {
+    /// The program goes on like this for some seconds.
+    pub(crate) fn stays(&self) {
+        self.chat();
+        let mut state = self.state.lock().unwrap();
+        state.evidence.age(Duration::from_secs(5));
+        drop(state);
+        self.chat();
+    }
+
     /// The host looks at what waits, now and some seconds later.
     pub(crate) fn later(&self, seconds: u64) {
         self.advance();
@@ -108,6 +122,10 @@ impl Cli {
         Self::with(self.program.root, saved, Mode::Idle)
     }
 
+    pub fn stays(&self) {
+        self.journal.stays();
+    }
+
     fn with(root: tempfile::TempDir, archive: Archive, mode: Mode) -> Self {
         let script = Script {
             mode,
@@ -132,7 +150,8 @@ impl Cli {
             session,
             port,
             state: Mutex::new(State::new(path, archive, requests.clone())),
-            _address: None,
+            requests: requests.clone(),
+            address: None,
         };
         // A turn that Togle never saw is not one that it can stop.
         journal.chat();
@@ -151,7 +170,7 @@ impl Cli {
     /// Changes what the program does. The host sees it at once.
     pub fn act(&self, change: impl FnOnce(&mut Script)) {
         self.program.act(change);
-        self.journal.chat();
+        self.stays();
     }
 
     pub fn see<T>(&self, read: impl FnOnce(&Script) -> T) -> T {
@@ -164,7 +183,7 @@ impl Cli {
 
     pub fn until(&self, done: impl Fn(&Script) -> bool) {
         self.program.until(done);
-        self.journal.chat();
+        self.stays();
     }
 
     pub fn later(&self, seconds: u64) {
@@ -316,6 +335,6 @@ fn the_pretend_program_looks_like_the_real_one() {
         let cli = Cli::new(mode);
         let state = cli.journal.state.lock().unwrap();
         assert_eq!(state.status, status);
-        assert_eq!(state.open, mode == Mode::Working);
+        assert_eq!(state.open, mode != Mode::Asking);
     }
 }

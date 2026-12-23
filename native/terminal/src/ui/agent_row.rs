@@ -3,7 +3,7 @@
 use super::{AgentMark, Density, Icon, SessionStatus};
 use crate::theme::{palette, semibold};
 use egui::{
-    Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo,
+    Color32, FontId, Id, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
 use togle_session::Provider;
@@ -93,7 +93,8 @@ pub fn single_line(ui: &Ui, start: Pos2, width: f32, value: &str, font: FontId, 
         .galley(start - vec2(0., galley.size().y * 0.5), galley, color);
 }
 
-pub(super) fn status_icon(ui: &Ui, center: Pos2, state: SessionStatus) -> Color32 {
+/// `own` stays the same for one agent.
+pub(super) fn status_icon(ui: &Ui, own: Id, center: Pos2, state: SessionStatus) -> Color32 {
     let p = ui.painter();
     let (ink, background) = state.colors(ui);
     p.circle_filled(center, 7., background);
@@ -109,7 +110,7 @@ pub(super) fn status_icon(ui: &Ui, center: Pos2, state: SessionStatus) -> Color3
                 stroke,
             ));
         }
-        SessionStatus::Working => super::activity::working_ring(ui, center, 5.5, ink),
+        SessionStatus::Working => super::activity::working_ring(ui, own, center, 5.5, ink),
         SessionStatus::Watching => {
             for i in 0..9 {
                 let a = i as f32 * std::f32::consts::TAU / 9.;
@@ -195,7 +196,8 @@ impl SessionRow<'_> {
         let y = rect.center().y;
         let mid = if touch { 11. } else { 9. };
         let inset = if touch { 0. } else { 1. };
-        let ink = status_icon(ui, pos2(rect.left() + 11. + inset, y), self.status);
+        let own = ui.id().with(self.title);
+        let ink = status_icon(ui, own, pos2(rect.left() + 11. + inset, y), self.status);
         let left = rect.left() + if touch { 24. } else { 26. };
         let right = rect.right()
             - match (self.button, touch) {

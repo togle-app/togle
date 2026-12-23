@@ -1,6 +1,6 @@
 //! A terminal's screen as runs of cells that look the same. A screen that
 //! fills a large window stays small enough to send many times a second.
-use crate::{Cell, CellStyle, Frame, Rgb, Screen, TERMINAL_CELLS};
+use crate::{Cell, CellStyle, CursorShape, Frame, Rgb, Screen, TERMINAL_CELLS, Wheel};
 use serde::{Deserialize, Serialize};
 use std::{io, iter};
 
@@ -65,9 +65,15 @@ pub struct ScreenView {
     /// The program takes a paste as one piece, line breaks and all.
     #[serde(default)]
     pub pastes: bool,
-    /// How many rows scrolled out above the live screen.
+    /// How many rows ever scrolled out above the live screen. It goes on when
+    /// the host forgets the oldest ones, so each row keeps its number.
     #[serde(default)]
     pub scrolled: u64,
+    /// Who takes the wheel over this screen.
+    #[serde(default, skip_serializing_if = "Wheel::is_history")]
+    pub wheel: Wheel,
+    #[serde(default, skip_serializing_if = "CursorShape::is_block")]
+    pub cursor: CursorShape,
     #[serde(flatten)]
     pub marks: TerminalMarks,
     /// The picture itself, when the viewer asked for it in this form.
@@ -231,7 +237,12 @@ impl Frame {
     /// Only the letters, in the colors of whoever looks at them.
     pub fn plain(&mut self) {
         for cell in self.rows.iter_mut().flatten() {
-            cell.style = CellStyle::default();
+            // Many programs draw their own cursor this way.
+            let cursor = cell.style.flags & CellStyle::INVERSE;
+            cell.style = CellStyle {
+                flags: cursor,
+                ..CellStyle::default()
+            };
             cell.foreground = Rgb::default();
             cell.background = self.background;
         }
@@ -384,8 +395,10 @@ mod tests {
             frame: Some(large.clone()),
             exit_code: None,
             history_rows: 0,
+            kept: Some(0),
             view: Some(ScreenView {
                 pastes: true,
+                wheel: Wheel::Mouse,
                 ..Default::default()
             }),
         };
@@ -395,6 +408,11 @@ mod tests {
         };
         let mut now = sent(true);
         assert!(now.frame.is_none() && now.view.as_ref().unwrap().pastes);
+        // Nothing above is not the same as a host that does not say it.
+        assert_eq!(now.kept, Some(0));
+        let earlier = r#"{"revision":1,"frame":null,"exit_code":null,"history_rows":0}"#;
+        assert_eq!(serde_json::from_str::<Screen>(earlier).unwrap().kept, None);
+        assert_eq!(now.view.as_ref().unwrap().wheel, Wheel::Mouse);
         let picture = now.picture().unwrap().unwrap();
         assert_eq!((picture.rows.len(), picture.rows[0].len()), (40, 200));
         assert!(now.picture().unwrap().is_none());

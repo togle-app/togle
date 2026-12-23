@@ -1,0 +1,934 @@
+//! A phone in someone's hand and a host with made-up lines.
+use super::*;
+use crate::{Cell, Rgb};
+use egui::{
+    CentralPanel, Context, Event, PointerButton, Pos2, RawInput, TouchDeviceId, TouchId,
+    TouchPhase, Vec2,
+};
+use std::collections::BTreeMap;
+
+const TICK: f64 = 1. / 60.;
+const COLUMNS: usize = 100;
+
+/// A terminal whose program prints numbered lines. Some of them are wider
+/// than the phone.
+struct Host {
+    rows: usize,
+    printed: u64,
+    /// How many lines above the live screen it remembers.
+    keeps: u64,
+    wheel: Wheel,
+    /// A row that a program keeps below its output.
+    foot: Option<&'static str>,
+}
+
+fn line(number: u64) -> String {
+    let more = if number.is_multiple_of(5) {
+        "and some words that do not fit the width of a phone at all"
+    } else {
+        ""
+    };
+    format!("{number} {more}").trim_end().to_owned()
+}
+
+fn row(words: &str) -> Vec<Cell> {
+    let cell = |letter: char| Cell {
+        style: Default::default(),
+        text: letter.into(),
+        foreground: Rgb(200, 200, 200),
+        background: Rgb(0, 0, 0),
+        selected: false,
+    };
+    format!("{words:<COLUMNS$}").chars().map(cell).collect()
+}
+
+fn frame(rows: Vec<Vec<Cell>>) -> Frame {
+    Frame {
+        cursor: Some((0, rows.len() as u16 - 1)),
+        background: Rgb(0, 0, 0),
+        rows,
+    }
+}
+
+impl Host {
+    fn new(printed: u64) -> Self {
+        Self {
+            rows: 32,
+            printed,
+            keeps: 5_000,
+            wheel: Wheel::History,
+            foot: None,
+        }
+    }
+
+    fn place(&self, back: u32) -> ScreenPlace {
+        let rows = self.rows - usize::from(self.foot.is_some());
+        let scrolled = self.printed.saturating_sub(rows as u64);
+        let kept = scrolled.min(self.keeps);
+        ScreenPlace {
+            scrolled,
+            kept,
+            back: back.min(kept as u32),
+            wheel: self.wheel,
+        }
+    }
+
+    fn screen(&self, back: u32) -> (Frame, ScreenPlace) {
+        let place = self.place(back);
+        let first = place.scrolled - u64::from(place.back);
+        let mut rows: Vec<_> = (first..self.printed)
+            .take(self.rows)
+            .map(|number| row(&line(number)))
+            .collect();
+        if let Some(foot) = self.foot.filter(|_| rows.len() < self.rows) {
+            rows.push(row(foot));
+        }
+        rows.resize(self.rows, row(""));
+        (frame(rows), place)
+    }
+}
+
+struct Phone {
+    ctx: Context,
+    time: f64,
+    height: f32,
+    screen: Scrollback,
+    viewer: Viewer,
+    /// How long an answer of the host takes, and the one on its way.
+    delay: f64,
+    asked: Option<(f64, u32)>,
+    /// How often each line came.
+    came: BTreeMap<u64, u32>,
+    asks: usize,
+    seen: Viewed,
+}
+
+const MIDDLE: Pos2 = pos2(200., 300.);
+
+impl Phone {
+    fn new() -> Self {
+        let ctx = Context::default();
+        crate::theme::apply(&ctx);
+        Self {
+            ctx,
+            time: 0.,
+            height: 570.,
+            screen: Scrollback::default(),
+            viewer: Viewer {
+                types: true,
+                free: true,
+                loads: true,
+                away: false,
+            },
+            delay: 0.1,
+            asked: None,
+            came: BTreeMap::new(),
+            asks: 0,
+            seen: Viewed::default(),
+        }
+    }
+
+    fn with(host: &Host) -> Self {
+        let mut phone = Self::new();
+        phone.live(host);
+        phone.frame(Vec::new());
+        phone
+    }
+
+    fn live(&mut self, host: &Host) {
+        let (frame, place) = host.screen(0);
+        self.screen.live(frame, Some(place));
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += TICK;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390., 800.))),
+            time: Some(self.time),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let (screen, viewer, height) = (&mut self.screen, self.viewer, self.height);
+        let mut viewed = Viewed::default();
+        let _ = self.ctx.run(input, |ctx| {
+            let page = CentralPanel::default().frame(egui::Frame::NONE);
+            page.show(ctx, |ui| viewed = screen.show(ui, height, viewer));
+        });
+        if let Some(back) = viewed.load {
+            assert!(self.asked.is_none(), "one answer after another");
+            self.asked = Some((self.time + self.delay, back));
+            self.asks += 1;
+        }
+        self.seen.tapped |= viewed.tapped;
+        self.seen.latest |= viewed.latest;
+        self.seen.resized |= viewed.resized;
+        self.seen.turn = viewed.turn.or(self.seen.turn);
+        if let Some(keys) = viewed.keys {
+            self.seen.keys.get_or_insert_default().push_str(&keys);
+        }
+    }
+
+    fn cell(&self) -> Vec2 {
+        let mut cell = Vec2::ZERO;
+        let _ = self.ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                cell = Letters::of(ui, Density::Touch).cell(ui);
+            });
+        });
+        cell
+    }
+
+    /// What happened since the last time.
+    fn seen(&mut self) -> Viewed {
+        std::mem::take(&mut self.seen)
+    }
+
+    /// Lets the host answer.
+    fn answer(&mut self, host: &Host) {
+        if let Some((at, back)) = self.asked.take_if(|(at, _)| *at <= self.time) {
+            let (frame, place) = host.screen(back);
+            let first = place.scrolled - u64::from(place.back);
+            for number in first..(first + host.rows as u64).min(place.scrolled) {
+                *self.came.entry(number).or_default() += 1;
+            }
+            assert!(at > 0.);
+            self.screen.add(frame, place);
+        }
+    }
+
+    fn wait(&mut self, host: &Host, seconds: f64) {
+        let end = self.time + seconds;
+        while self.time < end {
+            self.frame(Vec::new());
+            self.answer(host);
+        }
+    }
+
+    fn press(&mut self, at: Pos2) {
+        self.frame(vec![Event::PointerMoved(at), button(at, true)]);
+    }
+
+    fn lift(&mut self, at: Pos2) {
+        self.frame(vec![button(at, false), Event::PointerGone]);
+    }
+
+    fn tap(&mut self, at: Pos2) {
+        self.press(at);
+        self.lift(at);
+    }
+
+    /// A finger that goes down by so many points, at 1500 points per second,
+    /// and lifts at that speed.
+    fn swipe(&mut self, host: &Host, down: f32) {
+        let step = 25_f32.copysign(down);
+        let mut at = MIDDLE - vec2(0., down / 2.);
+        self.press(at);
+        for _ in 0..(down / step) as usize {
+            at.y += step;
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.answer(host);
+        }
+        self.lift(at);
+    }
+
+    /// The words of each row in view and how far its top is from the edge.
+    fn rows(&mut self) -> Vec<(String, f32)> {
+        let row = self.screen.page.row_height();
+        let (frame, hidden) = self.screen.page.look();
+        let rows = frame.rows.iter().enumerate().map(|(index, cells)| {
+            let words: String = cells.iter().map(|cell| cell.text.as_str()).collect();
+            (words.trim_end().to_owned(), index as f32 * row - hidden)
+        });
+        rows.collect()
+    }
+
+    /// Where the row with these words is.
+    fn finds(&mut self, words: &str) -> Option<f32> {
+        let rows = self.rows();
+        let row = rows.iter().find(|(row, _)| row == words);
+        row.map(|(_, at)| *at)
+    }
+
+    /// The numbers of the lines in view. Every line must be there once.
+    fn numbers(&mut self) -> Vec<u64> {
+        let rows = self.rows();
+        let mut numbers = Vec::new();
+        for (words, _) in &rows {
+            let first = words.split(' ').next().unwrap_or_default();
+            if let Ok(number) = first.parse::<u64>() {
+                numbers.push(number);
+            }
+        }
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] + 1 == pair[1]),
+            "{rows:?}"
+        );
+        numbers
+    }
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+fn touch(id: u64, phase: TouchPhase, pos: Pos2) -> Event {
+    Event::Touch {
+        device_id: TouchDeviceId(1),
+        id: TouchId(id),
+        phase,
+        pos,
+        force: None,
+    }
+}
+
+#[test]
+fn the_text_stays_under_the_finger_and_goes_on_when_it_lifts() {
+    let host = Host::new(400);
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 3.);
+    assert_eq!(phone.numbers().last(), Some(&399), "it opens at the end");
+    let rows = phone.rows();
+    let whole = |(words, at): &&(String, f32)| *at > 0. && words.parse::<u64>().is_ok();
+    let (words, start) = rows.iter().find(whole).unwrap().clone();
+
+    phone.press(MIDDLE);
+    phone.frame(vec![Event::PointerMoved(MIDDLE + vec2(1., 5.))]);
+    assert_eq!(phone.finds(&words), Some(start), "this can be a tap");
+    phone.frame(vec![Event::PointerMoved(MIDDLE + vec2(0., 20.))]);
+    let moved = phone.finds(&words).unwrap() - start;
+    assert!((14. ..=20.).contains(&moved), "{moved}");
+    for step in 2..6 {
+        let finger = 20. * step as f32;
+        phone.frame(vec![Event::PointerMoved(MIDDLE + vec2(0., finger))]);
+        let now = phone.finds(&words).unwrap() - start;
+        assert!((now - moved - (finger - 20.)).abs() < 0.01, "{now}");
+    }
+    let before = phone.finds(&words).unwrap();
+    phone.lift(MIDDLE + vec2(0., 100.));
+    assert!(!phone.seen().tapped);
+    // It slows down and stops without a jump.
+    let mut steps = Vec::new();
+    let mut last = before;
+    while !phone.screen.is_still() {
+        phone.wait(&host, TICK);
+        let Some(now) = phone.finds(&words) else {
+            break;
+        };
+        steps.push(now - last);
+        last = now;
+    }
+    assert!(steps.len() > 20 && steps[1] > 10., "{steps:?}");
+    assert!(steps[1..].windows(2).all(|pair| pair[1] <= pair[0] + 0.01));
+    phone.wait(&host, 3.);
+    assert!(phone.screen.is_still());
+    let stopped = phone.rows();
+    phone.wait(&host, 1.);
+    assert_eq!(phone.rows(), stopped);
+}
+
+#[test]
+fn a_finger_that_stops_the_page_does_not_open_the_keyboard() {
+    let host = Host::new(2_000);
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 3.);
+    phone.swipe(&host, 200.);
+    phone.wait(&host, 0.1);
+    assert!(!phone.screen.is_still());
+    phone.tap(MIDDLE);
+    assert!(phone.screen.is_still() && !phone.seen().tapped);
+    let rows = phone.rows();
+    phone.wait(&host, 0.5);
+    assert_eq!(phone.rows(), rows);
+    phone.tap(MIDDLE);
+    assert!(phone.seen().tapped);
+    assert_eq!(phone.rows(), rows, "a tap moves nothing");
+
+    // Quick swipes one after another go faster.
+    let far = |phone: &mut Phone, swipes: usize| {
+        for _ in 0..swipes {
+            phone.wait(&host, 0.1);
+            phone.swipe(&host, 200.);
+        }
+        let from = phone.numbers()[0];
+        phone.wait(&host, 4.);
+        from - phone.numbers()[0]
+    };
+    let (one, three) = (far(&mut phone, 1), far(&mut phone, 3));
+    assert!(one > 20 && three > one * 5 / 4, "{one} {three}");
+}
+
+#[test]
+fn new_output_does_not_move_someone_who_reads_further_up() {
+    let mut host = Host::new(900);
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 3.);
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 4.);
+    let rows = phone.rows();
+    assert!(phone.numbers()[0] < 880);
+    for lines in [1, 3, 40, 7, 200] {
+        host.printed += lines;
+        phone.live(&host);
+        phone.wait(&host, 0.3);
+        assert_eq!(phone.rows(), rows, "after {lines} more");
+    }
+    phone.wait(&host, 3.);
+    assert_eq!(phone.rows(), rows);
+
+    // The button leads to the end, and the page stays there.
+    phone.tap(pos2(195., 570. - 12. - 24.));
+    assert!(phone.seen().latest);
+    assert_eq!(phone.numbers().last(), Some(&(host.printed - 1)));
+    host.printed += 9;
+    phone.live(&host);
+    phone.wait(&host, 0.1);
+    assert_eq!(phone.numbers().last(), Some(&(host.printed - 1)));
+    phone.tap(pos2(195., 570. - 12. - 24.));
+    assert!(!phone.seen().latest, "the button is gone at the end");
+}
+
+#[test]
+fn a_small_terminal_on_a_high_phone_keeps_the_place_too() {
+    let mut host = Host::new(0);
+    host.rows = 24;
+    let mut phone = Phone::new();
+    phone.height = 676.;
+    for lines in [6, 340, 539] {
+        host.printed += lines;
+        phone.live(&host);
+        phone.wait(&host, 0.2);
+    }
+    // The program works on without a word while someone reads.
+    phone.swipe(&host, 340.);
+    phone.wait(&host, 60.);
+    let rows = phone.rows();
+    assert!(phone.numbers()[0] < 840);
+    host.printed += 61;
+    phone.live(&host);
+    phone.wait(&host, 5.);
+    assert_eq!(phone.rows(), rows);
+}
+
+#[test]
+fn someone_who_reads_the_live_screen_keeps_the_place_when_it_scrolls_out() {
+    let mut host = Host::new(300);
+    host.foot = Some("> a draft");
+    let mut phone = Phone::with(&host);
+    phone.viewer.loads = false;
+    // The live screen is higher than the view. This is still a part of it.
+    phone.press(MIDDLE);
+    phone.frame(vec![Event::PointerMoved(MIDDLE + vec2(0., 12.))]);
+    phone.wait(&host, 0.3);
+    phone.lift(MIDDLE + vec2(0., 12.));
+    assert!(!phone.screen.page.at_end());
+    let words = line(291);
+    let place = phone.finds(&words).unwrap();
+    host.printed += 40;
+    phone.live(&host);
+    phone.wait(&host, 0.1);
+    assert_eq!(phone.finds(&words), Some(place));
+    let rows = phone.rows();
+    // What the live screen said there last was the draft. The host knows
+    // what came in its place.
+    assert!(
+        rows.iter().any(|(words, _)| words == "> a draft"),
+        "{rows:?}"
+    );
+    phone.viewer.loads = true;
+    phone.wait(&host, 3.);
+    assert_eq!(phone.finds(&words), Some(place));
+    phone.numbers();
+    let rows = phone.rows();
+    assert!(
+        !rows.iter().any(|(words, _)| words == "> a draft"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn earlier_lines_come_once_and_before_the_reader() {
+    let host = Host::new(1_200);
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 1.);
+    assert_eq!(phone.asks, 0, "nobody needs them yet");
+    phone.wait(&host, 2.);
+    assert_eq!(phone.asks, 3);
+    phone.wait(&host, 5.);
+    assert_eq!(phone.asks, 3, "these are enough at the end");
+
+    // Up to the very first line. The reader never sees a gap at this speed.
+    let mut swipes = 0;
+    while phone.numbers().first() != Some(&0) {
+        phone.swipe(&host, 300.);
+        for _ in 0..90 {
+            phone.wait(&host, TICK);
+            let rows = phone.rows();
+            assert!(rows.iter().all(|(words, _)| !words.is_empty()), "{rows:?}");
+        }
+        swipes += 1;
+        assert!(swipes < 60);
+    }
+    let (first, top) = phone.rows()[0].clone();
+    assert!(
+        first.starts_with("0 and some words") && top == 0.,
+        "{first}"
+    );
+    phone.wait(&host, 3.);
+    let place = host.place(0);
+    assert_eq!(phone.came.len() as u64, place.scrolled, "all of them");
+    let twice = phone.came.values().filter(|times| **times > 1).count();
+    assert!(twice <= host.rows, "{twice} lines came twice");
+
+    // And back down. The lines are still here.
+    let asks = phone.asks;
+    while !phone.screen.page.at_end() {
+        phone.swipe(&host, -300.);
+        phone.wait(&host, 1.5);
+        phone.numbers();
+    }
+    assert_eq!(phone.asks, asks);
+    assert_eq!(phone.numbers().last(), Some(&1_199));
+}
+
+#[test]
+fn a_program_that_prints_all_the_time_does_not_outrun_the_reader() {
+    let mut host = Host::new(3_000);
+    let mut phone = Phone::with(&host);
+    phone.delay = 0.3;
+    for _ in 0..6 {
+        phone.swipe(&host, 300.);
+        for _ in 0..30 {
+            // Two lines with each picture, 36 until an answer is here.
+            host.printed += 2;
+            phone.live(&host);
+            phone.wait(&host, TICK);
+        }
+    }
+    for _ in 0..240 {
+        host.printed += 2;
+        phone.live(&host);
+        phone.wait(&host, TICK);
+    }
+    let rows = phone.rows();
+    assert!(rows.iter().all(|(words, _)| !words.is_empty()), "{rows:?}");
+    assert!(*phone.numbers().last().unwrap() < 2_990);
+}
+
+#[test]
+fn lines_that_the_host_forgets_stay_as_long_as_someone_reads_them() {
+    let mut host = Host::new(1_000);
+    host.keeps = 300;
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 3.);
+    let oldest = host.place(0).scrolled - 300;
+    while phone.numbers().first() != Some(&oldest) {
+        phone.swipe(&host, 400.);
+        phone.wait(&host, 3.);
+    }
+    let rows = phone.rows();
+    // It drops many at once.
+    host.keeps = 120;
+    host.printed += 60;
+    phone.live(&host);
+    phone.wait(&host, 2.);
+    assert_eq!(phone.rows(), rows);
+    // Back at the end they are gone, and the page begins further down.
+    phone.screen.to_latest();
+    phone.live(&host);
+    let oldest = host.place(0).scrolled - 120;
+    for _ in 0..12 {
+        phone.swipe(&host, 400.);
+        phone.wait(&host, 2.);
+    }
+    assert_eq!(phone.numbers().first(), Some(&oldest));
+}
+
+#[test]
+fn cleared_lines_and_another_width_lead_to_the_end() {
+    let mut host = Host::new(600);
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 3.);
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 3.);
+    assert!(!phone.screen.page.at_end());
+    // The host counts on after `clear`.
+    let mut place = host.place(0);
+    (place.scrolled, place.kept) = (place.scrolled + 40, 0);
+    let mut rows = vec![row("$")];
+    rows.resize(host.rows, row(""));
+    phone.screen.live(frame(rows), Some(place));
+    phone.wait(&host, 0.1);
+    assert_eq!(phone.rows()[0].0, "$");
+    assert_eq!(phone.screen.page.lines().len(), 0);
+
+    // A new width gives all lines new numbers.
+    phone.live(&host);
+    phone.wait(&host, 3.);
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 3.);
+    let (mut narrow, place) = host.screen(0);
+    for row in &mut narrow.rows {
+        row.truncate(60);
+    }
+    host.printed += 1;
+    phone.screen.live(narrow, Some(place));
+    phone.viewer.loads = false;
+    phone.wait(&host, 0.1);
+    assert!(phone.screen.page.at_end());
+    assert_eq!(phone.screen.page.lines().len(), 0);
+}
+
+#[test]
+fn larger_letters_keep_the_first_words_in_view() {
+    let host = Host::new(800);
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 3.);
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 3.);
+    let first = phone.numbers()[0];
+    let columns = phone.screen.page.columns();
+    // Two fingers go apart to twice the distance.
+    let (left, right) = (pos2(150., 300.), pos2(250., 300.));
+    phone.frame(vec![
+        touch(1, TouchPhase::Start, left),
+        Event::PointerMoved(left),
+        button(left, true),
+        touch(2, TouchPhase::Start, right),
+    ]);
+    for step in 1..=10 {
+        let by = vec2(5. * step as f32, 0.);
+        phone.frame(vec![
+            touch(1, TouchPhase::Move, left - by),
+            Event::PointerMoved(left - by),
+            touch(2, TouchPhase::Move, right + by),
+        ]);
+        phone.answer(&host);
+    }
+    assert!(!phone.seen().resized, "the fingers are still there");
+    let last = left - vec2(50., 0.);
+    phone.frame(vec![touch(2, TouchPhase::End, right + vec2(50., 0.))]);
+    // The finger that stays moves nothing.
+    phone.frame(vec![
+        touch(1, TouchPhase::Move, last + vec2(0., 80.)),
+        Event::PointerMoved(last + vec2(0., 80.)),
+    ]);
+    phone.frame(vec![
+        touch(1, TouchPhase::End, last),
+        button(last, false),
+        Event::PointerGone,
+    ]);
+    phone.wait(&host, 0.2);
+    let seen = phone.seen();
+    assert!(seen.resized && !seen.tapped);
+    let size = TerminalLook::of(&phone.ctx).size(Density::Touch);
+    assert_eq!(size, *SIZES.end());
+    assert!(phone.screen.page.columns() < columns);
+    assert!(phone.numbers()[0].abs_diff(first) <= 1);
+}
+
+#[test]
+fn a_swipe_on_a_full_screen_program_goes_to_the_program() {
+    let mut host = Host::new(12);
+    (host.wheel, host.rows) = (Wheel::Mouse, 20);
+    let mut phone = Phone::with(&host);
+    let turned = |keys: &str| (keys.matches("[<64").count(), keys.matches("[<65").count());
+    phone.swipe(&host, 200.);
+    let keys = phone.seen().keys.unwrap();
+    let (up, down) = turned(&keys);
+    assert!(up >= 2 && down == 0, "{keys:?}");
+    // The cell under the finger, counted from 1.
+    let first = keys.split('M').next().unwrap();
+    let cell = first.split(';').skip(1).map(|part| part.parse().unwrap());
+    let cell: Vec<u16> = cell.collect();
+    assert_eq!(cell[0], (200. / phone.cell().x) as u16 + 1);
+    assert!((5..=20).contains(&cell[1]), "{first:?}");
+    // It goes on for a while, like any other page.
+    phone.wait(&host, 1.);
+    assert!(turned(&phone.seen().keys.unwrap()).0 >= 2);
+    phone.wait(&host, 2.);
+    phone.seen();
+    phone.swipe(&host, -200.);
+    let keys = phone.seen().keys.unwrap();
+    assert!(turned(&keys).1 >= 2 && turned(&keys).0 == 0, "{keys:?}");
+    phone.wait(&host, 3.);
+    phone.seen();
+
+    // Steps wait until the program has the ones before.
+    phone.viewer.free = false;
+    phone.swipe(&host, 200.);
+    assert_eq!(phone.seen().keys, None);
+    phone.viewer.free = true;
+    phone.frame(Vec::new());
+    assert!(turned(&phone.seen().keys.unwrap()).0 >= 2);
+    phone.wait(&host, 3.);
+    phone.seen();
+
+    // A phone that may not type sends nothing, also not what still waited.
+    phone.viewer.free = false;
+    phone.swipe(&host, 200.);
+    (phone.viewer.types, phone.viewer.free) = (false, true);
+    phone.swipe(&host, 200.);
+    phone.wait(&host, 3.);
+    let seen = phone.seen();
+    assert_eq!((seen.keys, seen.latest), (None, false));
+    assert!(seen.turn.is_none(), "this host has no pages to turn");
+}
+
+#[test]
+fn a_program_that_is_higher_than_the_view_moves_first() {
+    let mut host = Host::new(12);
+    host.wheel = Wheel::Arrows;
+    // Every row takes three on the phone.
+    let wide = "words ".repeat(16);
+    let mut rows: Vec<_> = (10..30).map(|n| row(&format!("{n} {wide}"))).collect();
+    rows.truncate(host.rows);
+    let mut screen = frame(rows);
+    screen.cursor = Some((0, 2));
+    let mut place = host.place(0);
+    place.kept = 0;
+    let mut phone = Phone::new();
+    phone.screen.live(screen.clone(), Some(place));
+    phone.frame(Vec::new());
+    // An editor opens with its cursor in view.
+    phone.screen.live(screen.clone(), Some(place));
+    phone.frame(Vec::new());
+    assert_eq!(phone.rows()[0].0.split(' ').next(), Some("10"));
+    assert_eq!(phone.rows()[0].1, 0.);
+    // The rest of its screen comes first, then the program gets the swipe.
+    phone.swipe(&host, -300.);
+    assert_eq!(phone.seen().keys, None);
+    phone.wait(&host, 3.);
+    assert!(phone.screen.page.at_end());
+    let keys = phone.seen().keys.unwrap();
+    assert!(
+        keys.starts_with("\x1b[B") && !keys.contains("\x1b[A"),
+        "{keys:?}"
+    );
+    let last = phone.rows();
+    assert!(last.iter().any(|(words, _)| words.starts_with("29")));
+    // No button lies over an editor. What someone types shows its cursor.
+    phone.swipe(&host, 200.);
+    phone.wait(&host, 0.2);
+    phone.tap(pos2(195., 570. - 36.));
+    assert!(!phone.seen().latest);
+    phone.screen.to_latest();
+    phone.screen.typed();
+    phone.frame(Vec::new());
+    assert_eq!(phone.rows()[0].0.split(' ').next(), Some("10"));
+    // It follows the cursor to the last row.
+    screen.cursor = Some((0, 19));
+    phone.screen.live(screen, Some(place));
+    phone.frame(Vec::new());
+    assert!(
+        phone
+            .rows()
+            .iter()
+            .any(|(words, _)| words.starts_with("29"))
+    );
+}
+
+#[test]
+fn an_older_host_shows_other_lines_after_a_swipe_at_the_edge() {
+    let host = Host::new(300);
+    let mut phone = Phone::new();
+    let (live, _) = host.screen(0);
+    phone.screen.live(live, None);
+    phone.wait(&host, 5.);
+    assert_eq!(phone.asks, 0, "it cannot send lines by number");
+    // The live screen is a little higher than the view.
+    phone.swipe(&host, 60.);
+    phone.wait(&host, 3.);
+    assert_eq!(phone.seen().turn, None);
+    assert_eq!(phone.rows()[0], (line(268), 0.));
+    phone.swipe(&host, 40.);
+    phone.wait(&host, 1.);
+    assert_eq!(phone.seen().turn, None, "too short");
+    phone.swipe(&host, 100.);
+    let seen = phone.seen();
+    assert_eq!((seen.turn, seen.keys), (Some(Turn::Earlier), None));
+    // The earlier screen comes in place of the live one.
+    let (earlier, _) = host.screen(6);
+    phone.screen.live(earlier, None);
+    phone.viewer.away = true;
+    phone.wait(&host, 1.);
+    assert_eq!(phone.rows()[0].0, line(262));
+    assert_eq!(phone.seen().turn, None, "once for each swipe");
+    phone.swipe(&host, -400.);
+    phone.wait(&host, 1.);
+    assert_eq!(phone.seen().turn, Some(Turn::Later));
+    phone.tap(pos2(195., 570. - 36.));
+    assert!(phone.seen().latest, "the way back to the live screen");
+}
+
+#[test]
+fn typing_shows_the_end_again() {
+    let host = Host::new(500);
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 3.);
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 0.2);
+    assert!(!phone.screen.is_still());
+    phone.screen.typed();
+    phone.wait(&host, 0.5);
+    assert_eq!(phone.numbers().last(), Some(&499));
+}
+
+#[test]
+fn a_frozen_part_stays_while_the_terminal_goes_on() {
+    let mut host = Host::new(500);
+    let mut phone = Phone::with(&host);
+    phone.wait(&host, 3.);
+    let copy = |phone: &Phone, first: usize, last: usize| {
+        let mut words = String::new();
+        let mut marked = Selection::default();
+        marked.start(first, last);
+        let _ = phone.ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                words = phone.screen.freeze(ui).unwrap().text(&marked);
+            });
+        });
+        words
+    };
+    let width = phone.screen.page.columns();
+    // A line that the phone breaks is still one line.
+    let first = format!("468\n469\n{}\n471", line(470));
+    assert_eq!(copy(&phone, 0, 5 * width - 1), first);
+    phone.frame(Vec::new());
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 3.);
+    host.printed += 30;
+    phone.live(&host);
+    phone.frame(Vec::new());
+    let first = phone.rows()[0].0.clone();
+    assert_eq!(copy(&phone, 0, width - 1), first);
+}
+
+fn key(task: &str, pane: Option<&str>) -> TerminalKey {
+    TerminalKey {
+        host: "vps".into(),
+        task: task.into(),
+        pane: pane.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_terminal_is_there_at_once_when_someone_comes_back() {
+    let kept = KeptScreens::default();
+    let host = Host::new(700);
+    let mut phone = Phone::new();
+    let mut open = kept.open(key("a", None));
+    assert!(open.is_empty(), "the first time there is nothing to show");
+    let (screen, place) = host.screen(0);
+    open.live(screen, Some(place));
+    std::mem::swap(&mut phone.screen, &mut open);
+    phone.wait(&host, 3.);
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 3.);
+    std::mem::swap(&mut phone.screen, &mut open);
+    let lines = open.page.lines().len();
+    assert!(lines > 60);
+
+    // Another tab, and back.
+    open.turn(key("a", Some("pane/b")));
+    assert!(open.is_empty());
+    open.turn(key("a", None));
+    assert!(!open.is_empty());
+    // The same one again, after a lost connection.
+    open.turn(key("a", None));
+    assert!(!open.is_empty());
+    phone.screen = std::mem::take(&mut *open);
+    phone.viewer.loads = false;
+    phone.wait(&host, 0.1);
+    assert_eq!(phone.numbers().last(), Some(&699), "it begins at the end");
+    assert_eq!(phone.screen.page.lines().len(), lines);
+    // The host answers, and the page goes on from there.
+    let later = Host::new(705);
+    phone.live(&later);
+    phone.viewer.loads = true;
+    phone.wait(&later, 3.);
+    assert_eq!(phone.numbers().last(), Some(&704));
+}
+
+#[test]
+fn someone_who_reads_stays_there_while_the_terminal_connects_again() {
+    let kept = KeptScreens::default();
+    let mut host = Host::new(700);
+    let mut phone = Phone::new();
+    let mut open = kept.open(key("a", None));
+    let (screen, place) = host.screen(0);
+    open.live(screen, Some(place));
+    std::mem::swap(&mut phone.screen, &mut open);
+    phone.wait(&host, 3.);
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 3.);
+    let before = phone.rows();
+    assert!(!before.iter().any(|(words, _)| words.starts_with("699")));
+    std::mem::swap(&mut phone.screen, &mut open);
+
+    open.stay();
+    drop(open);
+    let mut open = kept.open(key("a", None));
+    std::mem::swap(&mut phone.screen, &mut open);
+    phone.viewer.loads = false;
+    phone.wait(&host, 1.);
+    assert_eq!(phone.rows(), before, "before the host answers");
+    // It printed more meanwhile, and sends its newest screen first.
+    host.printed += 90;
+    phone.live(&host);
+    phone.viewer.loads = true;
+    phone.wait(&host, 3.);
+    assert_eq!(phone.rows(), before);
+    std::mem::swap(&mut phone.screen, &mut open);
+
+    // Whoever leaves the page finds its end the next time.
+    drop(open);
+    let mut open = kept.open(key("a", None));
+    std::mem::swap(&mut phone.screen, &mut open);
+    phone.wait(&host, 1.);
+    assert_eq!(phone.numbers().last(), Some(&789));
+}
+
+#[test]
+fn a_terminal_that_may_not_be_shown_is_forgotten_for_good() {
+    let kept = KeptScreens::default();
+    let shown = |key: TerminalKey| {
+        let mut open = kept.open(key);
+        let was = !open.is_empty();
+        let (screen, place) = Host::new(50).screen(0);
+        open.live(screen, Some(place));
+        was
+    };
+    for task in ["a", "b"] {
+        assert!(!shown(key(task, None)) && !shown(key(task, Some("pane/x"))));
+    }
+    // The host does not grant one agent any more.
+    kept.forget(|key| key.task == "a");
+    assert!(!shown(key("a", None)) && !shown(key("a", Some("pane/x"))));
+    assert!(shown(key("b", None)) && shown(key("b", Some("pane/x"))));
+    // The terminal is open while its access ends. It does not come back.
+    let mut open = kept.open(key("b", None));
+    let (screen, place) = Host::new(50).screen(0);
+    open.live(screen.clone(), Some(place));
+    kept.forget(|key| key.host == "vps");
+    drop(open);
+    assert!(!shown(key("b", None)));
+    // It closed while someone looked at it.
+    let mut open = kept.open(key("b", None));
+    open.live(screen, Some(place));
+    open.forget();
+    assert!(open.is_empty());
+    drop(open);
+    assert!(!shown(key("b", None)));
+    // Only the last ones stay.
+    for index in 0..20 {
+        shown(key(&format!("task {index}"), None));
+    }
+    assert!(!shown(key("b", None)) && !shown(key("task 3", None)));
+    assert!(shown(key("task 19", None)));
+}

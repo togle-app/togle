@@ -1,14 +1,15 @@
 //! A shared event has no local meeting ID, recording controls or editable
 //! private sources. Only the present host grant can authorize preparation.
-use super::ServicePanel;
+use super::{DESKTOP, ServicePanel};
 use chrono::TimeZone;
 use chrono_tz::Tz;
 use eframe::egui;
 use std::{collections::BTreeMap, time::Instant};
 use togle_native_host::Client;
-use togle_native_terminal::{
-    theme,
-    ui::group::{Calendar, EventKey},
+use togle_native_terminal::ui::{
+    group::{Calendar, EventKey, prepare_event},
+    meetings::{CallButton, MeetingEvent, MeetingHead, Tint, meeting_column},
+    page::Words,
 };
 use togle_session::group_reports::Request;
 
@@ -116,19 +117,21 @@ impl ServicePanel {
                 })
     }
 
+    /// Fills the pane beside the list. Returns whether someone goes back.
     pub fn shared_detail(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
         client: &mut Client,
         selection: &SharedEvent,
-    ) {
+        alone: bool,
+    ) -> bool {
         let report = Calendar::collect(self.group.feed.calendars(Instant::now()));
         let Some(row) = selection
             .key
             .resolve(&report)
             .filter(|_| self.group.scope(selection.key.device()) == Some(selection.scope.as_str()))
         else {
-            return;
+            return false;
         };
         let mut send = None;
         let item = &row.data;
@@ -137,38 +140,41 @@ impl ServicePanel {
             .as_ref()
             .and_then(|jobs| jobs.timezone.parse::<Tz>().ok())
             .unwrap_or(chrono_tz::UTC);
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let when = item
+            .start
+            .and_then(|start| zone.timestamp_opt(start, 0).single())
+            .map(|day| day.format("%b %-d, %Y · %-I:%M %p %Z").to_string())
+            .unwrap_or_else(|| item.when.clone());
+        let head = MeetingHead::<()> {
+            title: &item.title,
+            detail: &format!("{when} · {} · {}", item.source, row.host.name),
+            tint: Tint::Agent,
+            alone,
+            can_edit: false,
+            call: CallButton::Nothing,
+            choices: &[],
+        };
+        let back = matches!(head.show(ui), Some(MeetingEvent::Back));
+        meeting_column(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(("shared-brief", selection))
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new(&item.title).font(theme::display(24.0)));
-                    let when = item
-                        .start
-                        .and_then(|s| zone.timestamp_opt(s, 0).single())
-                        .map(|d| d.format("%b %-d, %Y · %-I:%M %p %Z").to_string())
-                        .unwrap_or_else(|| item.when.clone());
-                    ui.weak(when);
-                    ui.weak(format!("{} · {}", item.source, row.host.name));
-                    ui.add_space(12.);
-                    ui.separator();
+                    ui.spacing_mut().item_spacing.y = 6.;
                     if let Some(text) = &item.preparation {
-                        ui.label(egui::RichText::new("Preparation").font(theme::semibold(16.0)));
-                        ui.label(text);
+                        Words::Title.show(ui, DESKTOP, "Preparation");
+                        Words::Body.show(ui, DESKTOP, text);
                     } else {
-                        ui.weak("No preparation has been shared for this meeting.");
+                        let text = "No preparation has been shared for this meeting.";
+                        Words::Note.show(ui, DESKTOP, text);
                     }
-                    if let Some(err) = &self.group.error {
-                        ui.colored_label(ui.visuals().error_fg_color, err);
+                    if let Some(error) = &self.group.error {
+                        Words::Problem.show(ui, DESKTOP, error);
                     }
+                    let ready = self.group.ready();
                     if row.host.preparation
-                        && let Some(target) = togle_native_terminal::ui::group::prepare_event(
-                            ui,
-                            togle_native_terminal::ui::Density::Desktop,
-                            row.host.name,
-                            item,
-                            self.group.ready(),
-                            false,
-                        )
+                        && let Some(target) =
+                            prepare_event(ui, DESKTOP, row.host.name, item, ready, false)
                     {
                         send = Some((row.host.id.to_owned(), Request::Prepare(target)));
                     }
@@ -176,7 +182,8 @@ impl ServicePanel {
         });
         if let Some((device, request)) = send {
             self.group.submit(client, &device, request);
-            ctx.request_repaint();
+            ui.ctx().request_repaint();
         }
+        back
     }
 }

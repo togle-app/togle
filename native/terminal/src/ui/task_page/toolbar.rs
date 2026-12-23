@@ -1,12 +1,15 @@
 //! The bar over the page of a task.
-use super::{TaskPage, intro::who, rule, scrolled, soft};
+use super::{BarLead, PageBar, TaskPage, bar::surface, rule};
 use crate::{
-    theme::{palette, semibold},
-    ui::{Density, Icon, ReviewAction, completion_icon, glyph::Glyph, lines::Passage, single_line},
+    theme::palette,
+    ui::{
+        Density, ReviewAction, TaskStatus, ToolbarIcon, completion_icon, glyph::Glyph,
+        lines::Passage,
+    },
 };
 use egui::{
-    Align, FontId, Key, Layout, Modifiers, Rect, Response, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    FontId, Key, Modifiers, Rect, Response, Sense, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
+    vec2,
 };
 
 /// The place of a task in its list, from one.
@@ -22,6 +25,8 @@ pub enum ToolbarEvent {
     Previous,
     Next,
     OpenAgent,
+    /// Turns to the conversation, or back to the terminal.
+    Read(bool),
     Toggle,
 }
 
@@ -31,7 +36,13 @@ pub struct TaskToolbar<'a> {
     pub alone: bool,
     /// The computer and the account that work on it.
     pub account: Option<(&'a str, &'a str)>,
+    /// How the task stands while the agent's terminal fills the page. The bar
+    /// then has the name of the task too.
+    pub terminal: Option<TaskStatus>,
     pub opens_agent: bool,
+    /// Whether the page has the conversation of an agent that has a terminal
+    /// too. None when there is nothing to choose.
+    pub reads: Option<bool>,
     pub done: bool,
     /// Someone can mark it as done or reopen it now.
     pub can_mark: bool,
@@ -40,50 +51,34 @@ pub struct TaskToolbar<'a> {
 
 impl TaskToolbar<'_> {
     pub fn show(self, ui: &mut Ui) -> Option<ToolbarEvent> {
-        let colors = palette(ui.visuals());
-        let width = ui.available_width();
-        let page = TaskPage::of(width);
-        let height = page.pick([56., 50., 50.]);
-        let (bar, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        ui.painter()
-            .hline(bar.x_range(), bar.bottom() - 0.5, rule(colors));
-        let (left, right, gap) = page.pick([(24., 20., 10.), (13., 13., 6.), (10., 10., 4.)]);
-        let mut place = bar;
-        place.min.x += left;
-        place.max.x -= right;
-        let builder = UiBuilder::new()
-            .max_rect(place)
-            .layout(Layout::right_to_left(Align::Center));
-        let mut end = ui.new_child(builder);
-        end.spacing_mut().item_spacing.x = gap;
-        let mut event = self.end(&mut end, page);
-        place.max.x = end.min_rect().left() - gap;
-        // The name shows here while it is out of sight on the page.
-        let away = ui.data(|data| data.get_temp::<bool>(scrolled())) == Some(true);
-        if self.alone {
-            let title = if away { self.title } else { "Tasks" };
-            if back(ui, place, title).clicked() {
-                event = Some(ToolbarEvent::Back);
-            }
-        } else if away {
-            let ink = colors.ink;
-            single_line(
-                ui,
-                place.left_center(),
-                place.width(),
-                self.title,
-                semibold(13.),
-                ink,
-            );
-        } else if let Some((device, account)) = self.account.filter(|_| page == TaskPage::Wide) {
-            let id = ui.id().with("toolbar-account");
-            who(ui, place, 12.5, device, account, id);
+        self.show_with(ui, |_| ())
+    }
+
+    /// `more` draws what else someone can do, beside the pager.
+    pub fn show_with(self, ui: &mut Ui, more: impl FnOnce(&mut Ui)) -> Option<ToolbarEvent> {
+        let names = match self.account {
+            Some((device, account)) => format!("{device}  ·  {account}"),
+            None => String::new(),
+        };
+        let account = self.account;
+        let bar = PageBar {
+            title: self.title,
+            alone: self.alone,
+            lead: match self.terminal {
+                Some(status) => Some(BarLead::Task(status, &names)),
+                None => account.map(|(device, account)| BarLead::Account(device, account)),
+            },
+        };
+        let (back, event) = bar.show(ui, |ui, page| self.end(ui, page, more));
+        if back {
+            Some(ToolbarEvent::Back)
+        } else {
+            event
         }
-        event
     }
 
     /// From the right: done, the agent and the other tasks.
-    fn end(&self, ui: &mut Ui, page: TaskPage) -> Option<ToolbarEvent> {
+    fn end(&self, ui: &mut Ui, page: TaskPage, more: impl FnOnce(&mut Ui)) -> Option<ToolbarEvent> {
         let mut event = None;
         let keys = (Modifiers::CTRL | Modifiers::ALT, Key::Enter);
         let pressed = self.can_mark && ui.input_mut(|input| input.consume_key(keys.0, keys.1));
@@ -97,6 +92,18 @@ impl TaskToolbar<'_> {
         {
             event = Some(ToolbarEvent::OpenAgent);
         }
+        if let Some(reads) = self.reads {
+            let label = if reads {
+                "Back to terminal"
+            } else {
+                "Read the conversation"
+            };
+            let turn = ToolbarIcon::Chat.show(ui, Density::Desktop, reads, label);
+            if turn.clicked() {
+                event = Some(ToolbarEvent::Read(!reads));
+            }
+        }
+        more(ui);
         let Some(pager) = self.pager.filter(|pager| pager.count > 1 && !self.alone) else {
             return event;
         };
@@ -145,39 +152,54 @@ fn turn(ui: &mut Ui, arrow: Glyph, label: &str, enabled: bool) -> Response {
     response.on_hover_text(label)
 }
 
-/// Leads to the list. Its words give way first.
-fn back(ui: &mut Ui, place: Rect, title: &str) -> Response {
-    let font = semibold(13.);
-    let ink = palette(ui.visuals()).ink;
-    let words = Passage::clamped(ui, title, font, ink, 18.2, (place.width() - 30.).max(1.), 1);
-    let size = vec2(words.width() + 30., 38.);
-    let corner = pos2(place.left() - 4., place.center().y - size.y / 2.);
-    let rect = Rect::from_min_size(corner, size);
-    let response = ui.interact(rect, ui.id().with("back-to-tasks"), Sense::click());
-    response
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Back to Tasks"));
-    surface(ui, rect, &response);
-    let icon = Rect::from_center_size(rect.left_center() + vec2(12.5, 0.), Vec2::splat(17.));
-    Icon::Left.paint(ui, icon, ink);
-    let top = rect.center().y - words.height() / 2.;
-    words.paint(ui, pos2(rect.left() + 26., top));
-    response
-}
-
-fn surface(ui: &Ui, rect: Rect, response: &Response) {
-    let colors = palette(ui.visuals());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 8, soft(colors));
-    }
-    if response.has_focus() {
-        let ring = Stroke::new(1_f32, colors.accent);
-        ui.painter().rect_stroke(rect, 8, ring, StrokeKind::Inside);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "terminal-accessibility")]
+    #[test]
+    fn every_button_keeps_its_place_while_the_agent_works_and_waits() {
+        use crate::ui::stage::Stage;
+        let names = [
+            "Mark as done",
+            "Open agent",
+            "Linked sessions",
+            "Next task",
+            "Previous task",
+        ];
+        for width in [360., 620., 980.] {
+            let stage = Stage::new(width);
+            let places = |status| {
+                let shown = stage.show(|ui| {
+                    let bar = TaskToolbar {
+                        title: "Fix the export",
+                        alone: false,
+                        account: Some(("This computer", "Claude Code · Work")),
+                        terminal: status,
+                        opens_agent: true,
+                        reads: Some(status.is_none()),
+                        done: false,
+                        can_mark: true,
+                        pager: Some(TaskPager {
+                            position: 2,
+                            count: 4,
+                        }),
+                    };
+                    bar.show_with(ui, |ui| {
+                        let more = crate::ui::ToolbarIcon::More;
+                        more.show(ui, Density::Desktop, false, "Linked sessions");
+                    });
+                    ui.min_rect().height()
+                });
+                (names.map(|name| shown.at(name)), shown.answer)
+            };
+            let first = places(Some(TaskStatus::Working));
+            assert_eq!(first, places(Some(TaskStatus::NeedsInput)));
+            assert_eq!(first, places(Some(TaskStatus::Ready)));
+            // The conversation has the same bar as the terminal.
+            assert_eq!(first, places(None));
+        }
+    }
 
     #[test]
     fn completion_shortcut_respects_the_review_state() {
@@ -203,7 +225,9 @@ mod tests {
                         title: "Fix the export",
                         alone: false,
                         account: None,
+                        terminal: None,
                         opens_agent: false,
+                        reads: None,
                         done: false,
                         can_mark,
                         pager: None,

@@ -9,14 +9,18 @@ use togle_session::{Action, AgentDirectory, LocalSetup, Provider, Reply, Session
 mod agent_settings;
 mod agents;
 mod chrome;
+mod desk;
 mod dev_reload;
 mod geni;
 mod install_lines;
 mod new_session;
 mod previous;
 mod shortcuts;
+pub(crate) mod steady;
+mod task_agent;
 mod unseen;
 mod usage;
+use desk::Desk;
 pub(crate) use unseen::raise_open_window;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -59,12 +63,12 @@ fn settings_card(ui: &egui::Ui) -> egui::Frame {
 }
 
 pub struct Launcher {
-    ghostty: PathBuf,
-    endpoint: PathBuf,
     client: Client,
     generation: u64,
     sessions: Vec<Session>,
-    active: Option<(u64, Window)>,
+    desk: Desk,
+    /// The agent that was in front when the app closed.
+    last: desk::Last,
     filter: SessionFilter,
     session_search: String,
     agents: agents::AgentList,
@@ -96,6 +100,9 @@ pub struct Launcher {
     reload_after: Option<Instant>,
     geometry: Option<dev_reload::Geometry>,
     refreshed: Option<Instant>,
+    /// Smooths what an older host says about its agents.
+    steady: steady::Steady,
+    looks: task_agent::Looks,
     /// What the window keeps while nobody sees it.
     sight: unseen::Sight,
     /// When it last looked for a request of another program.
@@ -133,12 +140,11 @@ impl Launcher {
         let mut geni = crate::geni::Geni::default();
         geni.set_host_update_record(update_record);
         let mut window = Self {
-            ghostty,
-            endpoint,
             client,
             generation: 0,
             sessions: Vec::new(),
-            active: None,
+            desk: Desk::new(ghostty, endpoint),
+            last: desk::Last::load(),
             filter: SessionFilter::All,
             session_search: String::new(),
             agents: agents::AgentList::load(),
@@ -170,6 +176,8 @@ impl Launcher {
             reload_after: None,
             geometry: None,
             refreshed: None,
+            steady: steady::Steady::default(),
+            looks: Default::default(),
             sight: unseen::Sight::default(),
             looked: None,
             checked_compatibility: None,
@@ -193,13 +201,15 @@ impl Launcher {
     }
 
     fn refresh(&mut self) -> Result<()> {
-        let Reply::Sessions(sessions) = self.client.call(Action::List)? else {
+        let Reply::Sessions(mut sessions) = self.client.call(Action::List)? else {
             bail!("Could not read running sessions")
         };
-        if let Some((_, window)) = &mut self.active {
-            window.follow_shells(&sessions);
+        if !self.client.knows_agent_states() {
+            self.steady.settle(&mut sessions, Instant::now());
         }
+        self.desk.follow(&sessions);
         self.sessions = sessions;
+        self.see();
         // Tasks, Quick Task and Geni use the same renamed session titles as Agents.
         self.agents.refresh(&mut self.client, &self.sessions);
         self.refreshed = Some(Instant::now());
@@ -226,7 +236,7 @@ impl Launcher {
             self.checked_compatibility = Some(Instant::now());
             if self.client.call(Action::HostInfo).is_ok() && !self.client.update_required() {
                 self.checked_compatibility = None;
-                self.active = None;
+                self.desk.clear();
                 self.refreshed = None;
                 self.error = self.reload_setup().err().map(|error| error.to_string());
                 ctx.request_repaint();
@@ -254,59 +264,23 @@ impl Launcher {
     }
 
     fn suspend_local(&mut self) {
-        if let Some((_, window)) = &mut self.active {
-            window.suspend_input();
-        }
+        self.desk.suspend();
     }
 
-    fn open(&mut self, requested: u64) -> Result<()> {
-        let (session, pane) = crate::pane_sync::requested_pane(&self.sessions, requested)?;
-        let id = session.id;
+    fn open(&mut self, requested: u64) -> Result<&mut Window> {
+        crate::pane_sync::requested_pane(&self.sessions, requested)?;
         self.paired.show_local();
-        if let Some((active, window)) = &mut self.active
-            && *active == id
-        {
-            if let crate::PaneId::Shell(shell) = pane {
-                window.reveal_shell(shell)?;
-            }
-            return Ok(());
-        }
-        let window = Window::open(&self.ghostty, &self.endpoint, &self.sessions, session, pane)?;
-        self.active = Some((id, window));
+        self.desk.open(&self.sessions, requested)
+    }
+
+    /// Someone chose this agent. Its terminal opens and takes the keyboard.
+    fn enter(&mut self, ctx: &egui::Context, requested: u64) -> Result<()> {
+        self.open(requested)?.enter(ctx, true);
+        self.last.keep(self.desk.shown());
         Ok(())
     }
 
-    fn continue_agent(&mut self, id: u64) -> Result<()> {
-        let Some(original) = self
-            .sessions
-            .iter()
-            .find(|row| row.id == id && row.agent_item())
-        else {
-            bail!("This agent is no longer available.");
-        };
-        let started = crate::pane_sync::continue_agent(&mut self.client, original)?;
-        self.open_resumed(&started)
-    }
-
-    fn open_resumed(&mut self, confirmed: &Session) -> Result<()> {
-        // Refresh already updates an open window's master. Dropping that
-        // window here would also drop its project shells' leases and drafts.
-        self.refresh()?;
-        if !self
-            .sessions
-            .iter()
-            .any(|row| crate::pane_sync::same_process(confirmed, row))
-        {
-            bail!("The agent terminal changed. Reopen it from Agents.");
-        }
-        self.open(confirmed.id)?;
-        let Some((_, window)) = &mut self.active else {
-            bail!("Could not open the original agent terminal.");
-        };
-        window.focus_resumed(confirmed)
-    }
-
-    fn open_task_terminal(&mut self, id: u64) -> Result<()> {
+    fn open_task_terminal(&mut self, ctx: &egui::Context, id: u64) -> Result<()> {
         self.refresh()?;
         if !self
             .sessions
@@ -315,11 +289,7 @@ impl Launcher {
         {
             bail!("The linked agent is no longer available.");
         }
-        self.open(id)?;
-        if let Some((_, window)) = &mut self.active {
-            window.open_linked_agent()?;
-        }
-        Ok(())
+        self.enter(ctx, id)
     }
 
     fn open_scheduled_session(&mut self, link: crate::jobs::RunSession) -> Result<()> {
@@ -327,10 +297,7 @@ impl Launcher {
         if !self.sessions.iter().any(|row| link.matches(row)) {
             bail!("This scheduled session is no longer available.");
         }
-        self.open(link.session)?;
-        if let Some((_, window)) = &mut self.active
-            && let Some(workspace) = &mut window.workspace
-        {
+        if let Some(workspace) = &mut self.open(link.session)?.workspace {
             workspace.show_chat = true;
         }
         Ok(())
@@ -439,8 +406,9 @@ impl Launcher {
             let window = Some(());
             #[cfg(not(windows))]
             let _ = frame;
-            self.voice = window
-                .and_then(|window| crate::voice::Voice::start(ctx, self.endpoint.clone(), window));
+            self.voice = window.and_then(|window| {
+                crate::voice::Voice::start(ctx, self.desk.endpoint.clone(), window)
+            });
         }
         let Some(voice) = &mut self.voice else {
             return;
@@ -516,7 +484,7 @@ impl Launcher {
             ui.set_min_width(ui.available_width());
             self.local_terminals(ui, show_program);
             if let Some(selection) = self.paired.standalone_terminals(ui) {
-                self.paired.choose(&mut self.client, selection);
+                self.paired.enter(ui.ctx(), &mut self.client, selection);
                 if self.paired.in_use() {
                     self.suspend_local();
                     self.page = Page::Agents;
@@ -540,13 +508,11 @@ impl Launcher {
         {
             bail!("The session changed. Check Agents before opening it again.")
         }
-        self.open(id)?;
-        if focus_cli
-            && let Some((_, window)) = &mut self.active
-            && window.master_process() == Some((pid, false))
-        {
+        let window = self.open(id)?;
+        if focus_cli && window.master_process() == Some((pid, false)) {
             window.focus_cli();
         }
+        self.last.keep(self.desk.shown());
         Ok(())
     }
 
@@ -601,6 +567,9 @@ impl eframe::App for Launcher {
         if let Some(geometry) = self.geometry.take() {
             geometry.apply(ctx);
         }
+        self.desk.next_frame();
+        self.paired.next_frame();
+        self.looks.next_frame();
         #[cfg(any(windows, target_os = "macos"))]
         crate::desktop_motion::refresh(ctx);
         #[cfg(windows)]
@@ -609,7 +578,7 @@ impl eframe::App for Launcher {
             self.geni.refresh(ctx, &mut self.client);
             if self.page != Page::Agents || self.covered() {
                 self.paired
-                    .finish_pending(ctx, &mut self.client, &self.ghostty);
+                    .finish_pending(ctx, &mut self.client, &self.desk.ghostty);
             }
         }
         // An answer that waits must not depend on the page that shows.
@@ -679,7 +648,7 @@ impl eframe::App for Launcher {
         }
         if self.generation != self.client.generation() {
             self.generation = self.client.generation();
-            self.active = None;
+            self.desk.clear();
             self.refreshed = None;
             self.agents.reconnected();
             self.geni.host_reconnected();
@@ -787,6 +756,10 @@ impl eframe::App for Launcher {
         );
         if self.page != previous {
             self.geni.reveal_destination(ctx);
+            match self.page {
+                Page::Agents => self.show_agents(),
+                _ => self.turned_page(),
+            }
         }
         self.show_geni(ctx, chosen);
         self.tasks.sync_schedules(
@@ -846,7 +819,7 @@ impl eframe::App for Launcher {
                 }
                 Some(crate::services::ServiceDestination::Profiles) => {
                     self.page = Page::Agents;
-                    self.active = None;
+                    self.desk.put_back();
                     self.local = true;
                     self.paired.show_local();
                 }
@@ -862,7 +835,7 @@ impl eframe::App for Launcher {
                     self.page = Page::Agents;
                     self.error = self
                         .refresh()
-                        .and_then(|()| self.open(id))
+                        .and_then(|()| self.open(id).map(drop))
                         .err()
                         .map(|error| error.to_string());
                 }
@@ -877,7 +850,11 @@ impl eframe::App for Launcher {
             {
                 self.error = self.refresh().err().map(|error| error.to_string());
             }
-            if let Some(target) = self.tasks.show(
+            let before = self
+                .desk
+                .window()
+                .and_then(|window| window.master_process());
+            let target = self.tasks.show(
                 ctx,
                 &mut self.client,
                 &self.setup.background_profiles(),
@@ -888,7 +865,18 @@ impl eframe::App for Launcher {
                     paired: &mut self.paired,
                 },
                 self.geni.attention(),
-            ) {
+                &mut task_agent::TaskAgent {
+                    desk: &mut self.desk,
+                    sessions: &self.sessions,
+                },
+            );
+            let reads = self.tasks.in_sight().and_then(|id| {
+                let row = self.sessions.iter().find(|row| row.id == id)?;
+                Some((id, row.pid))
+            });
+            self.mark_seen(ctx, self.in_sight().or(reads));
+            self.follow_process(ctx, before);
+            if let Some(target) = target {
                 self.geni.reveal_destination(ctx);
                 self.error = match target {
                     crate::tasks::AgentTarget::NewTask(prompt) => {
@@ -901,16 +889,13 @@ impl eframe::App for Launcher {
                         .err()
                         .map(|error| error.to_string()),
                     crate::tasks::AgentTarget::Local(id) => self
-                        .open_task_terminal(id)
-                        .err()
-                        .map(|error| error.to_string()),
-                    crate::tasks::AgentTarget::Resumed(started) => self
-                        .open_resumed(&started)
+                        .open_task_terminal(ctx, id)
                         .err()
                         .map(|error| error.to_string()),
                     crate::tasks::AgentTarget::Shared(selection) => {
                         self.suspend_local();
-                        self.paired.open_task_agent(&mut self.client, selection);
+                        self.paired
+                            .open_task_agent(ctx, &mut self.client, selection);
                         None
                     }
                 };
@@ -955,7 +940,7 @@ impl eframe::App for Launcher {
                         rows: &self.sessions,
                         can_start: !self.setup.background_profiles().is_empty(),
                         paired: &mut self.paired,
-                        active: self.active.as_ref().map(|(id, _)| *id),
+                        active: self.desk.shown(),
                         filter: &mut self.filter,
                         search: &mut self.session_search,
                         usage: &mut self.usage,
@@ -984,14 +969,15 @@ impl eframe::App for Launcher {
                     return;
                 }
                 Destination::Paired(selection) => {
-                    self.paired.choose(&mut self.client, selection);
+                    self.paired.enter(ctx, &mut self.client, selection);
                     if self.paired.in_use() {
                         self.suspend_local();
                     }
                 }
                 Destination::New => {
                     self.paired.show_local();
-                    self.active = None;
+                    self.desk.put_back();
+                    self.last.keep(None);
                     self.local = true;
                     self.error = None;
                 }
@@ -1001,17 +987,15 @@ impl eframe::App for Launcher {
                     self.quick_task.open_from_tasks(String::new(), &self.setup);
                 }
                 Destination::Session(id) => {
-                    self.error = self.open(id).err().map(|e| e.to_string());
-                }
-                Destination::Resume(id) => {
-                    self.error = self.continue_agent(id).err().map(|e| e.to_string())
+                    self.error = self.enter(ctx, id).err().map(|e| e.to_string());
                 }
                 Destination::TakeOver(id) => {
-                    self.error = self.open(id).err().map(|e| e.to_string());
-                    let window = self.active.as_mut().map(|(_, window)| window);
-                    if let Some(chat) = window.and_then(Window::chat) {
-                        chat.ask_take_over();
-                    }
+                    let opened = self.open(id).map(|window| {
+                        if let Some(chat) = window.chat() {
+                            chat.ask_take_over();
+                        }
+                    });
+                    self.error = opened.err().map(|e| e.to_string());
                 }
             }
         }
@@ -1023,7 +1007,7 @@ impl eframe::App for Launcher {
         match self.paired.show(
             ctx,
             &mut self.client,
-            &self.ghostty,
+            &self.desk.ghostty,
             self.tasks.paired_tasks(),
         ) {
             crate::devices::PairedPage::Local => {}
@@ -1035,46 +1019,32 @@ impl eframe::App for Launcher {
                 return;
             }
         }
-        if let Some((_, window)) = &mut self.active {
+        // The agent that was open when the app closed comes back as it was.
+        if self.desk.active.is_none()
+            && !self.sessions.is_empty()
+            && let Some(id) = self.last.take()
+            && self
+                .sessions
+                .iter()
+                .any(|row| row.id == id && row.agent_item())
+        {
+            self.error = self.enter(ctx, id).err().map(|error| error.to_string());
+        }
+        self.desk.stay();
+        self.desk.draw();
+        self.mark_seen(ctx, self.in_sight());
+        if let Some((_, window)) = &mut self.desk.active {
             if let Some(workspace) = &mut window.workspace
                 && let Some(session) = self
                     .sessions
-                    .iter_mut()
+                    .iter()
                     .find(|session| session.id == workspace.master.id)
             {
-                // Only a foreground view of the current master can mark its
-                // latest turn read. A maximized extra shell hides the master.
-                if let Some(version) = session.new_turn
-                    && session.pid == workspace.master.pid
-                    && (workspace.show_chat
-                        || !matches!(
-                            window.maximized,
-                            Some(crate::terminal_layout::PaneId::Shell(_))
-                        ))
-                    && ctx.input(|input| input.focused)
-                    && !self.quick_task.is_open()
-                    && !self.geni.open
-                    && !self.agents.editing()
-                {
-                    session.new_turn = None;
-                    let _ = self.client.call(Action::AgentTurnSeen {
-                        session: session.id,
-                        pid: session.pid,
-                        version,
-                    });
-                    ctx.request_repaint();
-                }
                 workspace.heading = self.agents.heading(session);
                 workspace.heading.tasks = self.tasks.linked_to(session.id);
             }
-            let previous = window.master_process();
+            let before = window.master_process();
             window.update(ctx, frame);
-            // Immediately reconcile the sidebar and Continue controls when
-            // this frame observes an exit or attaches a resumed process.
-            if previous != window.master_process() {
-                self.refreshed = None;
-                ctx.request_repaint();
-            }
             if let Some(workspace) = &mut window.workspace
                 && let Some(archived) = workspace.archive_session.take()
             {
@@ -1092,6 +1062,7 @@ impl eframe::App for Launcher {
                 self.page = Page::Tasks;
                 ctx.request_repaint();
             }
+            self.follow_process(ctx, before);
         } else if let Some(action) = egui::CentralPanel::default()
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()

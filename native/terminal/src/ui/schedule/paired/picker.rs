@@ -1,9 +1,9 @@
 //! Choose the execution host independently from the computer answering Geni.
 //! This stage can open a draft. It never submits or moves work.
-use super::super::form::{ButtonStyle, button, heading};
+use super::super::form::Look;
 use super::{Local, Report, Status};
-use crate::ui;
-use egui::Ui;
+use crate::ui::Density;
+use egui::{Context, Id};
 use togle_session::{
     checks::Worker,
     geni_workspace::HostPreference,
@@ -162,7 +162,7 @@ pub(super) enum Decision<'a> {
 }
 
 pub(super) fn choose<'a>(
-    ui: &mut Ui,
+    ctx: &Context,
     reports: &[Report<'a>],
     feeds: &Status<'_>,
     selected: Option<&str>,
@@ -187,39 +187,41 @@ pub(super) fn choose<'a>(
             return Decision::Local;
         }
     }
-    let dialog = ui::touch_sheet(
-        ui.ctx(),
-        ui.id().with((
-            "schedule-host",
-            selected,
-            requested.map(HostPreference::label),
-        )),
+    let look = Look(feeds.density());
+    let id = Id::new((
+        "schedule-host",
+        selected,
+        requested.map(HostPreference::label),
+    ));
+    let dialog = look.sheet(
+        ctx,
+        id,
         |ui| {
-            heading(ui, "Choose a computer");
+            look.heading(ui, "Choose a computer");
             if let Some(origin) = job.origin {
-                ui.weak(format!(
+                let text = format!(
                     "Geni runs on {}. Choose where the job runs.",
                     origin.name
-                ));
+                );
+                look.note(ui, text);
                 ui.add_space(6.);
             }
             if let Some(host) = requested {
-                ui.label(format!("Requested host · {}", host.label()));
+                look.text(ui, format!("Requested host · {}", host.label()));
             }
             if checking {
-                ui.weak("Checking the group for available computers and servers…");
+                look.note(ui, "Checking the group for available computers and servers…");
             } else if offers.is_empty() && (requested.is_none() || local.is_none()) {
-                if named {
-                    ui.label(
-                        "No available computer has that agent. Check its name in Agents or cancel.",
-                    );
+                look.text(ui, if named {
+                    "No available computer has that agent. Check its name in Agents or cancel."
                 } else if requested.is_some() {
-                    ui.label("The requested host isn’t available for scheduling. Check the name and connection or cancel to choose another device.");
+                    "The requested host isn’t available for scheduling. Check the name and connection or cancel to choose another device."
                 } else {
-                    ui.label("Waiting for a computer that allows scheduling.");
-                }
-                ui.weak("Open Devices in Settings on the computer. Share Tasks, schedule controls and new schedules with this device.");
+                    "Waiting for a computer that allows scheduling."
+                });
+                look.note(ui, "Open Devices in Settings on the computer. Share Tasks, schedule controls and new schedules with this device.");
             }
+            let touch = feeds.density() == Density::Touch;
             let missing = offers
                 .iter()
                 .any(|option| !option.ready && !option.offer.reading && !option.offer.can_refresh);
@@ -230,31 +232,33 @@ pub(super) fn choose<'a>(
                     offer,
                     ..
                 } = choice;
-                ui.weak(format!("{} · {}", choice.caption(), offer.timezone));
+                let detail = format!("{} · {}", choice.caption(), offer.timezone);
+                if touch {
+                    look.note(ui, &detail);
+                }
                 let title = format!("{name} · {}", offer.folder);
-                if ui::sheet_choice(ui, (device, &offer.grant), &title, false).clicked() {
+                let key = (device, &offer.grant);
+                if look.choice(ui, key, (&title, &detail), None, true) {
                     return Decision::Remote(device, offer);
                 }
             }
             if let Some(local) = local {
-                ui.weak(format!("Local · {}", local.timezone));
-                if ui
-                    .add_enabled_ui(local.ready, |ui| {
-                        ui::sheet_choice(ui, "local-computer", "This computer", false)
-                    })
-                    .inner
-                    .clicked()
-                {
+                let detail = format!("Local · {}", local.timezone);
+                if touch {
+                    look.note(ui, &detail);
+                }
+                let words = ("This computer", detail.as_str());
+                if look.choice(ui, "local-computer", words, None, local.ready) {
                     return Decision::Local;
                 }
                 if !local.ready {
-                    ui.weak("Connect an agent on this computer to schedule here.");
+                    look.note(ui, "Connect an agent on this computer to schedule here.");
                 }
             }
             if missing {
-                ui.weak("Scheduling needs an idle subscription profile with available allowance. Service checks reserve their own profiles.");
+                look.note(ui, "Scheduling needs an idle subscription profile with available allowance. Service checks reserve their own profiles.");
             }
-            if button(ui, "Cancel", ButtonStyle::Link, true) {
+            if look.cancel(ui) {
                 Decision::Cancel
             } else {
                 Decision::Pending

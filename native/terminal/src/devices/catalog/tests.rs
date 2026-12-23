@@ -75,12 +75,12 @@ fn shared_review_needs_one_current_readable_agent_on_the_same_pairing() {
         tasks.activity("one", &task, &directory).status,
         TaskStatus::Working
     );
+    assert_eq!(
+        tasks.agent("one", &task, &directory),
+        Some((7, "Claude Code · Research".into()))
+    );
     {
         let linked = tasks.conversation("one", 8, &directory, true).unwrap();
-        assert_eq!(
-            linked.identity(),
-            (7, "Server one", "Claude Code · Research")
-        );
         assert!(!linked.can_mark());
         assert!(linked.can_open(&directory));
         directory.chat.sending = true;
@@ -411,14 +411,11 @@ fn paired_layouts_clear_on_permission_and_pairing_changes() {
         paired.selected = Some(("same".into(), "Same title".into()));
         paired.terminals.restore_layout(Some(view));
         paired.leave_terminal_view();
-        assert!(
-            paired
-                .layouts
-                .contains_key(&(id.into(), scope.into(), "same".into()))
-        );
+        let key = (id.to_owned(), scope.to_owned(), "same".to_owned());
+        assert!(paired.kept.keys().contains(&&key));
     }
-    paired.prune_layouts(now);
-    assert_eq!(paired.layouts.len(), 2);
+    paired.prune_terminals(now);
+    assert_eq!(paired.kept.keys().len(), 2);
     let mut denied = row("same");
     denied.terminal = false;
     report(
@@ -426,10 +423,10 @@ fn paired_layouts_clear_on_permission_and_pairing_changes() {
         now,
         vec![denied],
     );
-    paired.prune_layouts(now);
-    assert_eq!(paired.layouts.len(), 1);
+    paired.prune_terminals(now);
+    assert_eq!(paired.kept.keys().len(), 1);
     paired.replace_hosts(vec![host("one", "replacement"), host("two", "second")]);
-    assert!(paired.layouts.is_empty());
+    assert!(paired.kept.keys().is_empty());
 }
 
 #[test]

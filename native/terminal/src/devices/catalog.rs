@@ -35,6 +35,7 @@ pub(super) struct Entry {
     pub folds_restored: bool,
     pub revealed: Option<String>,
     pub folded_groups: BTreeSet<String>,
+    pub places: crate::agent_group::places::Places<String>,
     pub failed: bool,
     pub update: bool,
     requested: Option<Instant>,
@@ -61,6 +62,7 @@ impl Entry {
             folds_restored: false,
             revealed: None,
             folded_groups: BTreeSet::new(),
+            places: Default::default(),
             failed: false,
             update: false,
             requested: None,
@@ -380,7 +382,7 @@ impl PairedSessions {
 
     fn replace_hosts(&mut self, hosts: Vec<PairedHost>) {
         let retired = self.catalog.replace(hosts);
-        self.layouts.retain(|(id, _, _), _| !retired.contains(id));
+        self.kept.forget(&retired);
         if self
             .device
             .as_ref()
@@ -460,11 +462,11 @@ impl PairedSessions {
             };
             // Tickets and terminal handles belong to the old IPC connection.
             self.terminals = Default::default();
-            self.departing = None;
+            self.departing.clear();
             self.checked = None;
             self.show_local();
             self.drafts.clear();
-            self.layouts.clear();
+            self.kept.clear();
         }
         if self
             .checked
@@ -491,7 +493,7 @@ impl PairedSessions {
             .and_then(|(device, (key, _))| Some((device.clone(), key.parse().ok()?)))
             .or_else(|| self.restore_focus());
         self.catalog.refresh(ctx, client, now, focused);
-        self.prune_layouts(now);
+        self.prune_terminals(now);
         self.sync_selection(now);
         self.resume_selection(client);
         self.switch_terminal_view(client);

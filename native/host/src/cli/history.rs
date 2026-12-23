@@ -80,6 +80,7 @@ impl Archive {
         let recent = crate::chat_history::recent_visible(&self.messages, |row| {
             !(working && self.progress.tentative(&row.id)) && !queued.contains(&row.id.as_str())
         });
+        let usage = self.progress.usage();
         Chat {
             progress: None,
             ready: false,
@@ -104,8 +105,8 @@ impl Archive {
             queued: self.queue.clone(),
             delivered_replies: self.delivered_replies.clone(),
             usage: Usage {
-                context: self.context_usage.clone(),
-                ..Usage::default()
+                context: usage.context.or_else(|| self.context_usage.clone()),
+                ..usage
             },
             yolo: Default::default(),
             can_interrupt: false,

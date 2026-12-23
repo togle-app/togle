@@ -5,10 +5,17 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use togle_session::{OUTPUT_BYTES, Output, Provider, Screen, Session};
+
+/// A program starts with these columns and rows.
+const SIZE: (u16, u16) = (80, 24);
 
 #[derive(Default)]
 struct Transcript {
@@ -21,6 +28,8 @@ struct Transcript {
     /// How often a person pressed Escape or Ctrl+C.
     interrupts: u64,
     interrupted: Option<std::time::SystemTime>,
+    /// Someone typed, or the agent got a message.
+    used: bool,
     exit_code: Option<u32>,
 }
 
@@ -58,6 +67,25 @@ impl Transcript {
     }
 }
 
+pub(crate) type Tell = Arc<dyn Fn() + Send + Sync>;
+
+/// Tells someone once that the screen is not the one that they saw.
+#[derive(Default)]
+struct Watch {
+    waits: AtomicBool,
+    tell: Mutex<Option<Tell>>,
+}
+
+impl Watch {
+    fn changed(&self) {
+        if self.waits.swap(false, Ordering::AcqRel)
+            && let Some(tell) = &*self.tell.lock().unwrap()
+        {
+            tell();
+        }
+    }
+}
+
 pub struct Process {
     pub session: Session,
     pub profile_home: Option<PathBuf>,
@@ -66,6 +94,11 @@ pub struct Process {
     live: Arc<Mutex<Option<LiveProcess>>>,
     input: Option<mpsc::SyncSender<Vec<u8>>>,
     renderer: Option<Renderer>,
+    /// The columns and rows that the program has.
+    size: Mutex<(u16, u16)>,
+    /// When a window or a device last asked for its screen.
+    seen: Mutex<Instant>,
+    watch: Arc<Watch>,
     stopped: bool,
 }
 
@@ -155,6 +188,7 @@ impl AgentPort {
         self.input.try_send(bytes).map_err(|_| {
             anyhow::anyhow!("Terminal input is busy. Check the session and try again.")
         })?;
+        output.used = true;
         output.pending_input = true;
         Ok(true)
     }
@@ -305,6 +339,59 @@ fn inherit_windows_environment(command: &mut CommandBuilder) {
     }
 }
 
+/// The host can start from an agent's own shell or a build script. Those turn
+/// colors and pagers off for output that no person reads, and every terminal
+/// of the host would keep that.
+fn show_colors(command: &mut CommandBuilder) {
+    const PAGERS: [&str; 3] = ["PAGER", "GIT_PAGER", "GH_PAGER"];
+    for name in ["NO_COLOR", "FORCE_COLOR", "NODE_DISABLE_COLORS", "CLICOLOR"] {
+        command.env_remove(name);
+    }
+    // A person who wants no pager sets one of them, not all three.
+    let plain = |name: &&str| command.get_env(name).is_some_and(|value| value == "cat");
+    if PAGERS.iter().all(plain) {
+        for name in PAGERS {
+            command.env_remove(name);
+        }
+    }
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+}
+
+#[cfg(test)]
+#[test]
+fn a_terminal_has_colors_even_when_the_host_started_without_them() {
+    let mut command = CommandBuilder::new("unused");
+    command.env_clear();
+    for (name, value) in [
+        ("NO_COLOR", "1"),
+        ("FORCE_COLOR", "0"),
+        ("COLORTERM", ""),
+        ("TERM", "dumb"),
+        ("PAGER", "cat"),
+        ("GIT_PAGER", "cat"),
+        ("GH_PAGER", "cat"),
+        ("EDITOR", "vim"),
+    ] {
+        command.env(name, value);
+    }
+    show_colors(&mut command);
+    let left = |command: &CommandBuilder, name: &str| {
+        let value = command.get_env(name)?;
+        Some(value.to_string_lossy().into_owned())
+    };
+    for gone in ["NO_COLOR", "FORCE_COLOR", "PAGER", "GIT_PAGER", "GH_PAGER"] {
+        assert_eq!(left(&command, gone), None, "{gone}");
+    }
+    assert_eq!(left(&command, "TERM").as_deref(), Some("xterm-256color"));
+    assert_eq!(left(&command, "COLORTERM").as_deref(), Some("truecolor"));
+    assert_eq!(left(&command, "EDITOR").as_deref(), Some("vim"));
+
+    command.env("GIT_PAGER", "cat");
+    show_colors(&mut command);
+    assert_eq!(left(&command, "GIT_PAGER").as_deref(), Some("cat"));
+}
+
 #[cfg(all(windows, test))]
 #[test]
 fn a_terminal_does_not_restore_overrides_missing_from_the_parent() {
@@ -343,7 +430,7 @@ impl Process {
             .map(PathBuf::from)
             .map(|path| Renderer::start(path, input.clone()))
             .transpose()?;
-        let pair = native_pty_system().openpty(grid(80, 24))?;
+        let pair = native_pty_system().openpty(grid(SIZE.0, SIZE.1))?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
         let mut command = CommandBuilder::new(program);
@@ -360,7 +447,7 @@ impl Process {
                 None => command.env_remove(name),
             }
         }
-        command.env("TERM", "xterm-256color");
+        show_colors(&mut command);
         let mut child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
         let Some(pid) = child.process_id() else {
@@ -394,6 +481,8 @@ impl Process {
         }));
         let output = Arc::clone(&transcript);
         let screen = renderer.clone();
+        let watch = Arc::<Watch>::default();
+        let watched = watch.clone();
         #[cfg(windows)]
         let (cursor_request, starting) = mpsc::channel();
         let read = thread::spawn(move || {
@@ -418,6 +507,7 @@ impl Process {
                             .lock()
                             .unwrap()
                             .append(&bytes[..count], screen.as_ref());
+                        watched.changed();
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -446,6 +536,7 @@ impl Process {
         });
         let active = Arc::clone(&live);
         let output = Arc::clone(&transcript);
+        let watched = watch.clone();
         thread::spawn(move || {
             let code = loop {
                 {
@@ -470,6 +561,8 @@ impl Process {
             let mut output = output.lock().unwrap();
             output.exit_code = Some(code);
             output.updated = Some(std::time::SystemTime::now());
+            drop(output);
+            watched.changed();
         });
         Ok(Self {
             session: Session {
@@ -500,8 +593,31 @@ impl Process {
             live,
             input: Some(input),
             renderer,
+            size: Mutex::new(SIZE),
+            seen: Mutex::new(Instant::now()),
+            watch,
             stopped: false,
         })
+    }
+
+    /// `tell` hears of the next change of the screen, once.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn watch(&self, tell: &Tell) {
+        *self.watch.tell.lock().unwrap() = Some(tell.clone());
+        self.watch.waits.store(true, Ordering::Release);
+    }
+
+    /// Whether anything happened on the screen since `watch`.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn changed(&self) -> bool {
+        !self.watch.waits.load(Ordering::Acquire)
+    }
+
+    /// How long nobody looked at a program that nobody typed into.
+    pub(crate) fn unused_for(&self) -> Option<Duration> {
+        let transcript = self.transcript.lock().unwrap();
+        let unused = !transcript.used && transcript.exit_code.is_none();
+        unused.then(|| self.seen.lock().unwrap().elapsed())
     }
 
     pub(crate) fn updated_millis(&self) -> u64 {
@@ -535,6 +651,7 @@ impl Process {
         let Some(renderer) = &self.renderer else {
             return Ok(None);
         };
+        *self.seen.lock().unwrap() = Instant::now();
         let exit_code = self.transcript.lock().unwrap().exit_code;
         let mut screen = renderer.snapshot(revision, history_rows)?;
         screen.exit_code = exit_code;
@@ -582,6 +699,7 @@ impl Process {
                 }
             })?;
         output.revision = output.revision.wrapping_add(1);
+        output.used = true;
         output.pending_input = true;
         if interrupts {
             output.interrupts = output.interrupts.wrapping_add(1);
@@ -597,6 +715,11 @@ impl Process {
         anyhow::ensure!(self.input.is_some(), "Session is stopping");
         let live = self.live.lock().unwrap();
         let live = live.as_ref().context("Session ended")?;
+        let mut size = self.size.lock().unwrap();
+        if *size == (cols, rows) {
+            // A program draws everything again when it gets a size.
+            return Ok(());
+        }
         if let Some(renderer) = &self.renderer {
             anyhow::ensure!(
                 u32::from(cols) * u32::from(rows) <= togle_session::LARGE_TERMINAL_CELLS,
@@ -606,7 +729,10 @@ impl Process {
             renderer.resize(cols, rows)?;
             output.revision = output.revision.wrapping_add(1);
         }
-        live.master.resize(grid(cols, rows))
+        live.master.resize(grid(cols, rows))?;
+        *size = (cols, rows);
+        self.watch.changed();
+        Ok(())
     }
 
     pub fn stop(&mut self) -> Result<()> {

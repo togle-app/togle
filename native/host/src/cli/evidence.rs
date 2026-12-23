@@ -1,0 +1,609 @@
+//! What an agent does right now. Claude Code and Codex write that down as it
+//! changes, and their word counts. A screen is drawn piece by piece, so the
+//! line about a turn is often gone for a moment. The screen still says what
+//! the programs leave out: an approval that Codex asks for, the pages before
+//! a conversation, and all about Hermes.
+use super::{Archive, prompt::Prompt};
+use serde_json::Value;
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::PathBuf,
+    time::{Duration, Instant, SystemTime},
+};
+use togle_session::Provider;
+
+/// How often the program's own record is read.
+const LOOK: Duration = Duration::from_millis(120);
+/// How often to look for the note of a program that a script started.
+const SEARCH: Duration = Duration::from_secs(2);
+/// How long the screen has to show the end of a turn when nothing else tells.
+const SETTLE: Duration = Duration::from_secs(1);
+/// The same for a question that the program does not write down.
+const SOON: Duration = Duration::from_millis(300);
+/// An earlier Claude Code says only that it works while it asks.
+const LATE: Duration = Duration::from_secs(3);
+/// How long a message may take to begin a turn.
+const BEGINS: Duration = Duration::from_secs(2);
+/// The most of a record that is read at once.
+const MOST: u64 = 4 * 1024 * 1024;
+
+/// What the program itself says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Said {
+    Works,
+    Asks,
+    /// One of its own pages is open, such as its settings.
+    Page,
+    Rests,
+    /// Its turn is over, and a command that it started still runs.
+    Commands,
+}
+
+impl Said {
+    /// The status in the note of a running Claude Code.
+    pub(super) fn note(row: &Value) -> Option<Self> {
+        Some(match row["status"].as_str()? {
+            "busy" => Self::Works,
+            "waiting" if row["waitingFor"] == "dialog open" => Self::Page,
+            "waiting" => Self::Asks,
+            "shell" => Self::Commands,
+            "idle" => Self::Rests,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn rests(self) -> bool {
+        matches!(self, Self::Rests | Self::Commands)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Evidence {
+    /// When Togle started the program, in milliseconds since 1970.
+    since: u64,
+    said: Option<Said>,
+    /// When its first turn began. What it started before that, such as a tool
+    /// server, is not a command of a turn.
+    first: Option<SystemTime>,
+    looked: Option<Instant>,
+    /// Where Claude Code keeps its files.
+    home: Option<PathBuf>,
+    /// The Claude Code that a script started.
+    behind: Option<u32>,
+    searched: Option<Instant>,
+    turns: Option<Turns>,
+    /// What counted last.
+    state: Prompt,
+    /// What does not count yet, and since when it is there.
+    next: Option<(Prompt, Instant)>,
+    /// A message went in then, and the program has not said yet that it
+    /// works on it.
+    began: Option<Instant>,
+}
+
+impl Evidence {
+    pub(super) fn starting() -> Self {
+        Self {
+            since: super::transcript::now(),
+            ..Self::default()
+        }
+    }
+
+    /// Since when it can have started the command that it says still runs.
+    pub(super) fn commands_since(&self) -> Option<SystemTime> {
+        self.first.filter(|_| self.said == Some(Said::Commands))
+    }
+
+    /// Whether the program itself says that it has nothing to do.
+    pub(super) fn rests(&self) -> bool {
+        self.said.is_some_and(Said::rests)
+    }
+
+    /// Reads what the program says.
+    pub(super) fn look(&mut self, archive: &Archive) {
+        if self.looked.is_some_and(|at| at.elapsed() < LOOK) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        self.said = match &archive.session.cli {
+            Some(cli) if cli.provider == Provider::Claude => self.claude(&cli.id, archive),
+            Some(cli) if cli.provider == Provider::Codex => self.codex(archive),
+            _ => None,
+        };
+        if self.said == Some(Said::Works) {
+            self.first.get_or_insert_with(SystemTime::now);
+        }
+    }
+
+    fn claude(&mut self, profile: &str, archive: &Archive) -> Option<Said> {
+        if self.home.is_none() {
+            self.home = crate::local::home(Provider::Claude, profile).ok();
+        }
+        let home = self.home.as_deref()?;
+        let pid = self.behind.unwrap_or(archive.session.pid);
+        let said = super::found::said(home, pid, self.since);
+        // A script can stand in between, such as claude.cmd.
+        if said.is_none()
+            && let Some(source) = &archive.resume
+            && self.searched.is_none_or(|at| at.elapsed() >= SEARCH)
+        {
+            self.searched = Some(Instant::now());
+            self.behind = super::found::program(home, &source.thread);
+        }
+        said
+    }
+
+    fn codex(&mut self, archive: &Archive) -> Option<Said> {
+        let source = archive.resume.as_ref()?;
+        let same = |turns: &Turns| turns.thread == source.thread;
+        if !self.turns.as_ref().is_some_and(same) {
+            self.turns = Some(Turns::new(source.file().ok()?, &source.thread));
+        }
+        let works = self.turns.as_mut()?.look(self.since)?;
+        Some(if works { Said::Works } else { Said::Rests })
+    }
+
+    /// Togle sent a message.
+    pub(super) fn begins(&mut self) {
+        self.began = Some(Instant::now());
+    }
+
+    /// Everything stays like it is for this long.
+    #[cfg(test)]
+    pub(super) fn age(&mut self, by: Duration) {
+        let earlier = |at: Instant| at.checked_sub(by).unwrap_or(at);
+        self.looked = self.looked.map(earlier);
+        self.began = self.began.map(earlier);
+        self.next = self.next.map(|(state, since)| (state, earlier(since)));
+    }
+
+    /// What counts now. `sees_request` is set while the screen shows all of a
+    /// request, which no half-drawn screen does.
+    pub(super) fn settle(
+        &mut self,
+        provider: Option<Provider>,
+        screen: Prompt,
+        sees_request: bool,
+        now: Instant,
+    ) -> Prompt {
+        self.began = self.began.filter(|began| {
+            self.said != Some(Said::Works)
+                && screen != Prompt::Waiting
+                && now.saturating_duration_since(*began) < BEGINS
+        });
+        let (meanwhile, then, after) = if self.began.is_some() {
+            (Prompt::Working, Prompt::Working, Duration::ZERO)
+        } else {
+            self.weigh(provider, screen, sees_request)
+        };
+        self.state = if meanwhile == then {
+            self.next = None;
+            then
+        } else {
+            let since = match self.next {
+                Some((next, since)) if next == then => since,
+                _ => now,
+            };
+            self.next = Some((then, since));
+            if now.saturating_duration_since(since) >= after {
+                then
+            } else {
+                meanwhile
+            }
+        };
+        self.state
+    }
+
+    /// What counts in the meantime, what counts later, and how long that has
+    /// to stay.
+    fn weigh(
+        &self,
+        provider: Option<Provider>,
+        screen: Prompt,
+        sees_request: bool,
+    ) -> (Prompt, Prompt, Duration) {
+        use Prompt::{Ready, Typed, Unknown, Waiting, Working};
+        let sure = |state| (state, state, Duration::ZERO);
+        let asked = self.state == Waiting;
+        match self.said {
+            Some(Said::Works) => match screen {
+                Waiting if provider == Some(Provider::Claude) => (Working, Waiting, LATE),
+                Waiting if sees_request || asked => sure(Waiting),
+                Waiting => (Working, Waiting, SOON),
+                _ if asked && provider != Some(Provider::Claude) => (Waiting, Working, SOON),
+                _ => sure(Working),
+            },
+            Some(Said::Asks) => sure(Waiting),
+            // Someone can open one of its pages for a moment.
+            Some(Said::Page) if asked => sure(Waiting),
+            Some(Said::Page) => (Unknown, Waiting, SETTLE),
+            Some(Said::Rests | Said::Commands) => match screen {
+                Ready | Typed => sure(screen),
+                Waiting if sees_request || asked => sure(Waiting),
+                Waiting => (Unknown, Waiting, SETTLE),
+                // Words in the conversation, or a screen that is not redrawn.
+                Working | Unknown => sure(Unknown),
+            },
+            None => match screen {
+                Working => sure(Working),
+                Waiting if sees_request || self.state != Working => sure(Waiting),
+                Waiting => (Working, Waiting, SOON),
+                _ if self.state == Working => (Working, screen, SETTLE),
+                _ if asked => (Waiting, screen, SOON),
+                _ => sure(screen),
+            },
+        }
+    }
+}
+
+/// The turns in the record that Codex keeps of a conversation. It writes a
+/// line when a turn begins and when it ends.
+struct Turns {
+    path: PathBuf,
+    thread: String,
+    at: u64,
+    works: Option<bool>,
+}
+
+impl Turns {
+    fn new(path: PathBuf, thread: &str) -> Self {
+        Self {
+            path,
+            thread: thread.to_owned(),
+            at: 0,
+            works: None,
+        }
+    }
+
+    /// Whether a turn runs. None until this program has begun one.
+    fn look(&mut self, since: u64) -> Option<bool> {
+        if self.follow(since).is_err() {
+            // Another program holds the file for a moment, or it moved.
+            self.at = 0;
+        }
+        self.works
+    }
+
+    fn follow(&mut self, since: u64) -> std::io::Result<()> {
+        let mut file = File::open(&self.path)?;
+        let size = file.seek(SeekFrom::End(0))?;
+        if size < self.at {
+            (self.at, self.works) = (0, None);
+        }
+        let from = self.at.max(size.saturating_sub(MOST));
+        if from == size {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.take(size - from).read_to_end(&mut bytes)?;
+        // The last line can still be on its way.
+        let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else {
+            return Ok(());
+        };
+        let mut lines = bytes[..end].split(|byte| *byte == b'\n');
+        if from > self.at {
+            lines.next();
+        }
+        self.at = from + end as u64 + 1;
+        if let Some(works) = lines.rev().find_map(|line| turn(line, &self.thread, since)) {
+            self.works = works;
+        }
+        Ok(())
+    }
+}
+
+/// Whether this line begins a turn or ends one. The turns of an earlier
+/// program are over, however its record ends.
+fn turn(line: &[u8], thread: &str, since: u64) -> Option<Option<bool>> {
+    let names = |word: &[u8]| line.windows(word.len()).any(|part| part == word);
+    if !names(b"\"event_msg\"") || !(names(b"\"task_") || names(b"\"turn_")) {
+        return None;
+    }
+    let row: Value = serde_json::from_slice(line).ok()?;
+    let other = &row["payload"]["thread_id"];
+    if row["type"] != "event_msg" || !other.is_null() && other != thread {
+        return None;
+    }
+    let ended = super::transcript::codex_ends(&row)?;
+    let at = chrono::DateTime::parse_from_rfc3339(row["timestamp"].as_str()?).ok()?;
+    let at = u64::try_from(at.timestamp_millis()).ok()?;
+    Some((at.saturating_add(2_000) >= since).then_some(!ended))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Prompt::{Ready, Typed, Unknown, Waiting, Working};
+    use serde_json::json;
+    use std::io::Write;
+
+    const CLAUDE: Option<Provider> = Some(Provider::Claude);
+    const CODEX: Option<Provider> = Some(Provider::Codex);
+    const HERMES: Option<Provider> = Some(Provider::Hermes);
+
+    /// Goes through what an agent said and showed, with the milliseconds
+    /// since the start, and returns what counted each time.
+    fn play(
+        provider: Option<Provider>,
+        steps: &[(u64, Option<Said>, Prompt)],
+    ) -> Vec<(u64, Prompt)> {
+        let start = Instant::now();
+        let mut evidence = Evidence::default();
+        let mut seen: Vec<(u64, Prompt)> = Vec::new();
+        for (at, said, screen) in steps {
+            evidence.said = *said;
+            let now = start + Duration::from_millis(*at);
+            let state = evidence.settle(provider, *screen, false, now);
+            if seen.last().is_none_or(|(_, last)| *last != state) {
+                seen.push((*at, state));
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_turn_does_not_flicker_while_the_screen_is_drawn() {
+        let works = Some(Said::Works);
+        let rests = Some(Said::Rests);
+        for provider in [CLAUDE, CODEX] {
+            let steps = [
+                (0, rests, Ready),
+                (100, works, Ready),
+                (200, works, Working),
+                (300, works, Ready),
+                (400, works, Unknown),
+                (500, works, Typed),
+                (600, works, Working),
+                // It is over before its line leaves the screen.
+                (700, rests, Working),
+                (800, rests, Ready),
+            ];
+            assert_eq!(
+                play(provider, &steps),
+                [(0, Ready), (100, Working), (700, Unknown), (800, Ready)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_counts_as_work_until_the_program_says_so() {
+        let start = Instant::now();
+        let mut evidence = Evidence {
+            said: Some(Said::Rests),
+            began: Some(start),
+            ..Evidence::default()
+        };
+        let mut at = |ms: u64, said: Said, screen: Prompt| {
+            evidence.said = Some(said);
+            evidence.settle(CLAUDE, screen, false, start + Duration::from_millis(ms))
+        };
+        assert_eq!(at(10, Said::Rests, Typed), Working);
+        assert_eq!(at(60, Said::Rests, Ready), Working);
+        assert_eq!(at(120, Said::Works, Ready), Working);
+        assert_eq!(at(400, Said::Rests, Ready), Ready, "a short answer");
+        // Nothing came of it.
+        evidence.began = Some(start);
+        let mut at = |ms: u64| {
+            let now = start + Duration::from_millis(ms);
+            evidence.settle(CLAUDE, Ready, false, now)
+        };
+        assert_eq!((at(1_900), at(2_000)), (Working, Ready));
+    }
+
+    #[test]
+    fn without_a_record_the_screen_has_to_stay_the_same() {
+        let steps = [
+            (0, None, Ready),
+            (100, None, Working),
+            (200, None, Ready),
+            (300, None, Working),
+            (400, None, Waiting),
+            (500, None, Unknown),
+            (600, None, Ready),
+            (1_500, None, Ready),
+            (1_600, None, Ready),
+            (1_700, None, Waiting),
+            (1_800, None, Unknown),
+            (1_900, None, Waiting),
+            (2_000, None, Ready),
+            (2_300, None, Ready),
+        ];
+        assert_eq!(
+            play(HERMES, &steps),
+            [
+                (0, Ready),
+                (100, Working),
+                (1_600, Ready),
+                (1_700, Waiting),
+                (2_300, Ready)
+            ]
+        );
+    }
+
+    #[test]
+    fn claude_says_itself_that_it_asks() {
+        let steps = [
+            (0, Some(Said::Works), Working),
+            (100, Some(Said::Asks), Working),
+            (200, Some(Said::Asks), Unknown),
+            // The answer went in. Its question leaves the screen later.
+            (300, Some(Said::Works), Waiting),
+            (400, Some(Said::Works), Working),
+        ];
+        assert_eq!(
+            play(CLAUDE, &steps),
+            [(0, Working), (100, Waiting), (300, Working)]
+        );
+        // An earlier version goes on saying that it works.
+        let steps = [0, 100, 2_900, 3_100].map(|at| (at, Some(Said::Works), Waiting));
+        assert_eq!(play(CLAUDE, &steps), [(0, Working), (3_100, Waiting)]);
+    }
+
+    #[test]
+    fn codex_shows_its_questions_only_on_the_screen() {
+        let works = Some(Said::Works);
+        let steps = [
+            (0, works, Working),
+            (100, works, Waiting),
+            (200, works, Working),
+            (300, works, Waiting),
+            (600, works, Waiting),
+            // The screen is drawn again. The question is still there.
+            (700, works, Unknown),
+            (800, works, Waiting),
+            (900, works, Working),
+            (1_200, works, Working),
+        ];
+        assert_eq!(
+            play(CODEX, &steps),
+            [(0, Working), (600, Waiting), (1_200, Working)]
+        );
+        // A request that is there in full needs no second look.
+        let mut evidence = Evidence {
+            said: works,
+            ..Evidence::default()
+        };
+        let state = evidence.settle(CODEX, Waiting, true, Instant::now());
+        assert_eq!(state, Waiting);
+    }
+
+    #[test]
+    fn a_page_of_the_program_counts_when_it_stays_open() {
+        let page = Some(Said::Page);
+        let steps = [
+            (0, Some(Said::Rests), Ready),
+            (100, page, Unknown),
+            (900, page, Unknown),
+            (1_000, Some(Said::Rests), Ready),
+            (1_100, page, Unknown),
+            (2_100, page, Unknown),
+            (2_200, page, Working),
+        ];
+        assert_eq!(
+            play(CLAUDE, &steps),
+            [
+                (0, Ready),
+                (100, Unknown),
+                (1_000, Ready),
+                (1_100, Unknown),
+                (2_100, Waiting)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_running_claude_says_what_it_does() -> anyhow::Result<()> {
+        use crate::cli::scripted::{Cli, Mode};
+        let cli = Cli::new(Mode::Idle);
+        let home = cli.program.root.path().to_owned();
+        std::fs::create_dir(home.join("sessions"))?;
+        let note = home.join("sessions").join("21.json");
+        let started = super::super::transcript::now();
+        cli.journal.state.lock().unwrap().evidence.home = Some(home);
+        // What a list shows right after the program wrote its note.
+        let says = |status: &str| {
+            let row = json!({"pid": 21, "status": status, "startedAt": started});
+            std::fs::write(&note, row.to_string()).unwrap();
+            cli.journal.state.lock().unwrap().evidence.looked = None;
+            let session = cli.journal.live();
+            (session.working, session.waiting, session.commands_running)
+        };
+        let (works, waits, rests) = ((true, 0, false), (false, 1, false), (false, 0, false));
+        let show = |mode| cli.program.act(|script| script.mode = mode);
+        assert_eq!(says("idle"), rests);
+        assert!(!cli.journal.take_finished_turn(), "nothing ran yet");
+        assert_eq!(says("busy"), works);
+        for mode in [Mode::Working, Mode::Idle, Mode::Working, Mode::Idle] {
+            show(mode);
+            assert_eq!(says("busy"), works);
+            assert!(!cli.journal.take_finished_turn());
+        }
+        show(Mode::Asking);
+        assert_eq!(says("waiting"), waits);
+        show(Mode::Working);
+        assert_eq!(says("waiting"), waits);
+        // The answer went in. The question leaves the screen later.
+        show(Mode::Asking);
+        assert_eq!(says("busy"), works);
+        assert!(!cli.journal.take_finished_turn());
+        show(Mode::Working);
+        assert_eq!(says("idle"), rests);
+        show(Mode::Idle);
+        assert_eq!(says("shell"), (false, 0, true), "a command still runs");
+        assert_eq!(says("idle"), rests);
+        assert!(cli.journal.take_finished_turn());
+        assert!(!cli.journal.take_finished_turn(), "one turn, one notice");
+        Ok(())
+    }
+
+    #[test]
+    fn a_note_says_what_claude_does() {
+        let said = |note: Value| Said::note(&note);
+        assert_eq!(said(json!({"status": "busy"})), Some(Said::Works));
+        assert_eq!(said(json!({"status": "idle"})), Some(Said::Rests));
+        assert_eq!(said(json!({"status": "shell"})), Some(Said::Commands));
+        for (reason, expected) in [
+            ("permission prompt", Said::Asks),
+            ("input needed", Said::Asks),
+            ("dialog open", Said::Page),
+        ] {
+            let note = json!({"status": "waiting", "waitingFor": reason});
+            assert_eq!(said(note), Some(expected));
+        }
+        assert_eq!(said(json!({"status": "waiting"})), Some(Said::Asks));
+        assert_eq!(said(json!({"status": "new"})), None);
+        assert_eq!(said(json!({"pid": 1})), None);
+    }
+
+    #[test]
+    fn the_record_of_codex_tells_when_its_turn_runs() -> anyhow::Result<()> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        let mut turns = Turns::new(file.path().to_owned(), "main");
+        let started = 1_000_000_000_000;
+        let time = |after: i64| {
+            let at = i64::try_from(started).unwrap() + after;
+            chrono::DateTime::from_timestamp_millis(at)
+                .unwrap()
+                .to_rfc3339()
+        };
+        let line = |after: i64, payload: Value| {
+            json!({"timestamp": time(after), "type": "event_msg", "payload": payload}).to_string()
+        };
+        // The program before this one ended in the middle of a turn.
+        writeln!(file, "{}", line(-60_000, json!({"type": "task_started"})))?;
+        assert_eq!(turns.look(started), None);
+        writeln!(file, "{}", line(10, json!({"type": "task_started"})))?;
+        assert_eq!(turns.look(started), Some(true));
+        let long = "x".repeat(200_000);
+        writeln!(
+            file,
+            "{}",
+            line(20, json!({"type": "agent_message", "message": long}))
+        )?;
+        let words = r#"It printed "task_complete" and "turn_aborted"."#;
+        writeln!(
+            file,
+            "{}",
+            line(30, json!({"type": "agent_message", "message": words}))
+        )?;
+        let other = json!({"type": "task_complete", "thread_id": "other"});
+        writeln!(file, "{}", line(40, other))?;
+        assert_eq!(turns.look(started), Some(true));
+        // Half a line does not count yet.
+        let end = line(50, json!({"type": "turn_aborted"}));
+        write!(file, "{}", &end[..40])?;
+        assert_eq!(turns.look(started), Some(true));
+        writeln!(file, "{}", &end[40..])?;
+        assert_eq!(turns.look(started), Some(false));
+        writeln!(file, "{}", line(60, json!({"type": "turn_started"})))?;
+        writeln!(file, "{}", line(70, json!({"type": "task_complete"})))?;
+        writeln!(file, "{}", line(80, json!({"type": "task_started"})))?;
+        assert_eq!(turns.look(started), Some(true));
+        // A shorter file is another one.
+        file.as_file().set_len(0)?;
+        assert_eq!(turns.look(started), None);
+        Ok(())
+    }
+}

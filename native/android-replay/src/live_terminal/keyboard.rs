@@ -1,6 +1,6 @@
 //! The phone terminal's alternate bottom bar. Tapping a key keeps the
 //! editor focused. Changing pane or leaving Terminal releases every modifier.
-use super::{Clipboard, LiveTerminal, MAX_TERMINAL_WRITE};
+use super::{ABOVE_KEYS, Clipboard, LiveTerminal, MAX_TERMINAL_WRITE};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use togle_native_terminal::{
     keyboard::{self, Held},
@@ -65,6 +65,7 @@ fn key(ui: &mut Ui, label: &str, name: &str, held: bool) -> bool {
 
 fn row(ui: &mut Ui, held: Held) -> Option<Action> {
     let mut result = None;
+    ui.add_space(ABOVE_KEYS);
     let width = (ui.available_width() - 46.).max(50.);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.;
@@ -100,9 +101,6 @@ fn row(ui: &mut Ui, held: Held) -> Option<Action> {
                         if key(ui, text, text, false) {
                             result = Some(Action::Text(text));
                         }
-                    }
-                    if key(ui, "Paste", "Paste", false) {
-                        result = Some(Action::Paste);
                     }
                 });
             });
@@ -166,14 +164,11 @@ impl LiveTerminal {
             });
             match captured {
                 Ok(text) => self.queue_input(&text),
-                Err(error) => *self.notice.lock().unwrap() = Some(error.to_string()),
+                Err(error) => self.shared.say(error.to_string()),
             }
         }
-        let action = if paste {
-            Some(Action::Paste)
-        } else {
-            row(ui, self.keys.held)
-        };
+        let pressed = row(ui, self.keys.held);
+        let action = if paste { Some(Action::Paste) } else { pressed };
         if self.keys.paste.is_some() {
             self.confirm_paste(ui);
         } else if let Some(action) = action {
@@ -208,10 +203,7 @@ impl LiveTerminal {
                                 self.queue_input(&text);
                             }
                         }
-                        _ => {
-                            *self.notice.lock().unwrap() =
-                                Some("Paste up to 4 KB of plain text.".into())
-                        }
+                        _ => self.shared.say("Paste up to 4 KB of plain text."),
                     }
                 }
             }

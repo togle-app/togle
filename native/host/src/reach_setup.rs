@@ -10,7 +10,7 @@ mod reports;
 mod terminal;
 pub(crate) mod vault;
 pub(crate) use access::{Permission, TaskAccess};
-pub(crate) use broker::{Broker, shares, shares_everything};
+pub(crate) use broker::{Broker, News, Service, shares, shares_everything};
 pub(crate) use paired_geni::{Assistant, PairedGeni};
 #[cfg(feature = "geni-api")]
 pub(crate) use reads::goals::{Computer as GoalComputer, GoalRead};
@@ -20,16 +20,17 @@ pub(crate) use reports::{
     change_task, in_scope, project_report, project_request_id, read_id, redacted, response,
     scope_sessions, shared_schedule, shared_tasks,
 };
-pub(crate) use terminal::{PaneEdit, TerminalAccess, Terminals, pane_key};
+pub(crate) use terminal::{PaneEdit, TerminalAccess, Terminals, View, pane_key};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use togle_native_reach::{
     Account, DeviceKind, GroupDraft, Identity, Invitation, JoinExchange, JoinProgress,
-    JoinedDevice, RelayEndpoint,
+    JoinedDevice, RelayEndpoint, Waker,
 };
 use togle_session::{
     DeviceSetup, ManageDevices, PairedDraftEdit, PairedDraftReply, PairedDraftRequest, PairedHost,
@@ -135,7 +136,40 @@ pub enum Operation {
     },
 }
 
+/// Ends the wait of the device connection. There is something to send.
+#[derive(Clone, Default)]
+pub(crate) struct Signal(Arc<Called>);
+
+#[derive(Default)]
+struct Called {
+    connection: Mutex<Option<Waker>>,
+    screens: AtomicBool,
+}
+
+impl Signal {
+    pub fn raise(&self) {
+        if let Some(waker) = &*self.0.connection.lock().unwrap() {
+            waker.wake();
+        }
+    }
+
+    /// A terminal that a paired device follows is not the same any more.
+    pub fn changed(&self) {
+        self.0.screens.store(true, Ordering::Release);
+        self.raise();
+    }
+
+    fn take_changed(&self) -> bool {
+        self.0.screens.swap(false, Ordering::AcqRel)
+    }
+
+    fn attach(&self, connection: Option<Waker>) {
+        *self.0.connection.lock().unwrap() = connection;
+    }
+}
+
 pub struct Setup {
+    signal: Signal,
     root: PathBuf,
     worker: Option<Receiver<Result<String>>>,
     notice: Option<String>,
@@ -160,14 +194,21 @@ fn service_host(role: DeviceKind) -> bool {
 
 impl Setup {
     pub fn new(root: PathBuf) -> Self {
+        let signal = Signal::default();
         Self {
             access: access::Access::new(&root),
-            reads: reads::Reads::default(),
+            reads: reads::Reads::new(signal.clone()),
+            signal,
             root,
             worker: None,
             notice: None,
             manager: Arc::default(),
         }
+    }
+
+    /// The terminals of this host that paired devices show.
+    pub(crate) fn terminals(&self) -> Terminals {
+        Terminals::new(&self.signal)
     }
 
     pub fn busy(&mut self) -> bool {
@@ -971,9 +1012,10 @@ impl Setup {
         device: String,
         task: String,
         pane: Option<String>,
+        live: bool,
     ) -> Result<Reply> {
         let binding = self.paired_peer(&device)?;
-        self.reads.open_terminal(client, binding, task, pane)
+        self.reads.open_terminal(client, binding, task, pane, live)
     }
 
     pub fn terminal(
@@ -982,7 +1024,16 @@ impl Setup {
         handle: u64,
         request: PairedTerminalRequest,
     ) -> Result<Reply> {
-        if !matches!(request, PairedTerminalRequest::Close) {
+        let known = match request {
+            PairedTerminalRequest::Close => true,
+            // A window asks for these many times in a second. The device
+            // connection checks the pairing with every message as well.
+            PairedTerminalRequest::Follow { .. } | PairedTerminalRequest::Input { .. } => {
+                self.reads.checked_lately(handle)
+            }
+            _ => false,
+        };
+        if !known {
             self.check_terminal_binding(client, handle)?;
         }
         self.reads.terminal(client, handle, request)

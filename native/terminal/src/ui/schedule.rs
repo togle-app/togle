@@ -72,7 +72,7 @@ pub fn timing(repeat: Repeat, value: &str) -> String {
 
 use super::{
     Density,
-    page::{SmallStyle, actions, small_button},
+    page::{Field, Select, SmallStyle, Words, actions, small_button},
 };
 use chrono::{Datelike, NaiveDate, NaiveTime, TimeZone, Weekday};
 use egui::{TextEdit, Ui};
@@ -129,7 +129,7 @@ fn date_input(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
     field.labelled_by(name.id);
 }
 
-/// Shared by both job editors. Desktop retains its compact recurrence picker.
+/// Shared by both job editors. A wide desktop form has them in one row.
 pub fn time_fields(
     ui: &mut Ui,
     density: Density,
@@ -141,27 +141,7 @@ pub fn time_fields(
     let choices =
         [Repeat::Once, Repeat::Weekdays, Repeat::Daily].map(|rule| (rule, repeat_label(rule)));
     if density == Density::Desktop {
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                TextEdit::singleline(day)
-                    .hint_text("YYYY-MM-DD")
-                    .desired_width(100.),
-            );
-            ui.add(
-                TextEdit::singleline(time)
-                    .hint_text("HH:MM")
-                    .desired_width(60.),
-            );
-            egui::ComboBox::from_id_salt("job-repeat")
-                .selected_text(repeat_label(*repeat))
-                .show_ui(ui, |ui| {
-                    for (rule, label) in choices {
-                        ui.selectable_value(repeat, rule, label);
-                    }
-                });
-            ui.small(zone);
-        });
-        return;
+        return desktop_time(ui, &choices, day, time, zone, repeat);
     }
     ui.label(egui::RichText::new("When").font(crate::theme::semibold(15.)));
     ui.horizontal_wrapped(|ui| {
@@ -209,6 +189,58 @@ pub fn time_fields(
             crate::theme::palette(ui.visuals()).danger,
             format!("Use YYYY-MM-DD and HH:MM in {zone}."),
         );
+    }
+}
+
+fn desktop_time(
+    ui: &mut Ui,
+    choices: &[(Repeat, &str)],
+    day: &mut String,
+    time: &mut String,
+    zone: &str,
+    repeat: &mut Repeat,
+) {
+    let density = Density::Desktop;
+    // Only a background agent runs this often, and nobody loses it here.
+    let mut choices = choices.to_vec();
+    if *repeat == Repeat::Every30Minutes {
+        choices.push((*repeat, repeat_label(*repeat)));
+    }
+    let rule = |ui: &mut Ui, repeat: &mut Repeat| {
+        let choices = &choices;
+        let label = "Repeats";
+        Select { label, choices }.show(ui, density, repeat);
+    };
+    let start = |columns: &mut [Ui], day: &mut String, time: &mut String| {
+        Field::line("First day", "YYYY-MM-DD", 10).show(&mut columns[0], density, day);
+        Field::line("Time", "HH:MM", 5).show(&mut columns[1], density, time);
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10., 10.);
+        if ui.available_width() > 430. {
+            ui.columns(3, |columns| {
+                rule(&mut columns[0], repeat);
+                start(&mut columns[1..], day, time);
+            });
+        } else {
+            rule(ui, repeat);
+            ui.columns(2, |columns| start(columns, day, time));
+        }
+    });
+    ui.add_space(6.);
+    let first = wall_time(day, time, zone).and_then(|local| first_run(local, *repeat));
+    if let Some(first) = first {
+        let at = first.format("%a, %b %-d at %-I:%M %p");
+        let past = first.timestamp() <= chrono::Utc::now().timestamp();
+        let text = match (*repeat, past) {
+            (Repeat::Once, _) => format!("{at} · {zone}"),
+            (_, false) => format!("Starts {at} · {zone}"),
+            (_, true) => format!("Started {at} · {zone}"),
+        };
+        Words::Note.show(ui, density, text);
+    } else {
+        let text = format!("Use YYYY-MM-DD and HH:MM in {zone}.");
+        Words::Problem.show(ui, density, text);
     }
 }
 

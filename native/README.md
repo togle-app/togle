@@ -38,6 +38,8 @@ A task created on the phone from **Session details → Make task** points to tha
 
 On desktop, the terminal icon in a pane’s header lets you take or release input. Click a pane to focus it. On a phone, tap the screen to type and use **Stop typing** to return to the tabs. Scroll the shortcut row for more keys. A held Ctrl or Alt applies to one key and clears when you leave that terminal.
 
+On a phone, swipe to read earlier output and tap **Jump to latest** to return to the end. The host keeps the last 5,000 lines of each terminal. In a full-screen program such as an editor, a swipe moves the text of that program. Pinch to change the text size, or open **Session details → Terminal colors and text** to choose the colors and the size. The phone remembers both. When you switch to another agent or tab, you see its last screen until the live one arrives.
+
 On the computer running the agent, choose **Hand back → Copy command** from the master terminal. Run the command in PowerShell on Windows or a shell on Linux or macOS. You can type into the same running CLI while the other panes stay open. Press **Ctrl+]** to detach, then click the master in Togle to take input again.
 
 The host keeps commands such as `/resume` and `/exit` from switching or closing an attached CLI. Choose a different item in **Agents** to work on a different session. To finish cleanly, use **Manage session → Stop agent → Finish session** on the host at an empty prompt. **Force stop** can lose unsaved work. If the CLI exits while another shell is open, you can keep using the shell under the same item.
@@ -138,7 +140,7 @@ On a disposable X11 display, run `python3 native/tests/linux-desktop-release.py 
 
 ## Open the Ghostty window
 
-Use the Ghostty 1.1.0 shared library for your platform. The Windows x64 archive is `ghostty-vt-1.1.0-x86_64-windows-gnu.zip`. The SHA-256 of the archive used for this Dev build is `60682358c929102311e06f73581359bbf2f14deb6aa146ceb56d013755a2d7c`. Point `TOGLE_GHOSTTY_VT` at the extracted `bin/ghostty-vt.dll`. [Ghostty installation guide](https://lib.ghostty.org/vt/installing.html)
+Use the Ghostty 1.1.0 shared library for your platform. The Windows x64 archive is `ghostty-vt-1.1.0-x86_64-windows-gnu.zip`. The SHA-256 of the archive used for this Dev build is `60682358c929102311e06f73581359bbf2f14deeb6aa146ceb56d013755a2d7c`. Point `TOGLE_GHOSTTY_VT` at the extracted `bin/ghostty-vt.dll`. [Ghostty installation guide](https://lib.ghostty.org/vt/installing.html)
 
 ```powershell
 cargo run --locked -p togle-native-terminal --features window -- $env:TOGLE_GHOSTTY_VT replay ../mobile/modules/terminal/recordings/terminal/agent-64.json allow

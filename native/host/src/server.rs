@@ -18,6 +18,8 @@ use togle_session::{
 mod calls;
 #[cfg(feature = "geni-api")]
 mod checks;
+#[cfg(feature = "reach-setup")]
+mod connected;
 mod continuation;
 mod conversations;
 mod pictures;
@@ -53,6 +55,7 @@ mod subjects;
 #[cfg(all(feature = "geni-api", feature = "reach-setup"))]
 mod task_launch;
 mod turns;
+mod unused;
 mod window;
 
 const MAX_SESSIONS: usize = 24;
@@ -65,6 +68,8 @@ pub(crate) struct SessionState {
     #[cfg(feature = "reach-setup")]
     pub(crate) pane_key: Option<String>,
     next_input: u64,
+    /// The agent went on from a saved conversation.
+    resumed: bool,
 }
 
 use jobs::JobDispatch;
@@ -175,6 +180,8 @@ impl Host {
         let mut instance = [0; 16];
         getrandom::fill(&mut instance)
             .map_err(|_| anyhow::anyhow!("Could not identify this Native Dev host"))?;
+        #[cfg(feature = "reach-setup")]
+        let reach_setup = crate::reach_setup::Setup::new(root.clone());
         Ok(Self {
             #[cfg(feature = "geni-api")]
             me: std::sync::Weak::new(),
@@ -189,11 +196,11 @@ impl Host {
             cli_ids: session_ids::CliIds::new(&root, saved.iter().map(|session| session.id)),
             instance,
             #[cfg(feature = "reach-setup")]
-            reach_setup: crate::reach_setup::Setup::new(root.clone()),
+            device_terminals: reach_setup.terminals(),
+            #[cfg(feature = "reach-setup")]
+            reach_setup,
             #[cfg(feature = "reach-setup")]
             device_control: crate::reach_setup::Control::default(),
-            #[cfg(feature = "reach-setup")]
-            device_terminals: crate::reach_setup::Terminals::default(),
             #[cfg(feature = "reach-setup")]
             task_starts: Default::default(),
             #[cfg(feature = "reach-setup")]
@@ -269,6 +276,7 @@ impl Host {
                 paired_schedules: cfg!(feature = "reach-setup"),
                 service_agents: cfg!(feature = "geni-api"),
                 agent_usage: true,
+                agent_states: true,
                 agent_groups: true,
                 linked_agent_tasks: true,
                 hand_back: true,
@@ -602,14 +610,20 @@ impl Host {
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
-            Action::OpenPairedTerminal { device, task, pane } => {
+            Action::OpenPairedTerminal {
+                device,
+                task,
+                pane,
+                live,
+            } => {
                 #[cfg(feature = "reach-setup")]
                 {
-                    self.reach_setup.open_terminal(client, device, task, pane)
+                    self.reach_setup
+                        .open_terminal(client, device, task, pane, live)
                 }
                 #[cfg(not(feature = "reach-setup"))]
                 {
-                    let _ = (device, task, pane);
+                    let _ = (device, task, pane, live);
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
@@ -1289,7 +1303,7 @@ impl Host {
                 }
                 Ok(Reply::AgentGroups(updated))
             }
-            Action::AgentUsage => Ok(Reply::AgentUsage(self.meter.report())),
+            Action::AgentUsage => Ok(Reply::AgentUsage(self.meter.look())),
             Action::LocalSetup => Ok(Reply::LocalSetup(self.local_setup()?)),
             action @ (Action::AgentDirectory
             | Action::SaveAgentProgram { .. }
@@ -1389,7 +1403,7 @@ impl Host {
                 anyhow::bail!("Continue the saved conversation from this computer")
             }
             Action::CodexChat { session } => {
-                Ok(Reply::Chat(if let Some(agent) = self.cli.get(&session) {
+                let mut chat = if let Some(agent) = self.cli.get(&session) {
                     agent.chat()
                 } else if let Some(batch) = self.jobs.values().find_map(|job| {
                     job.batch
@@ -1406,7 +1420,11 @@ impl Host {
                     crate::cli::saved_chat(&crate::codex::dev_home()?, session)?
                 } else {
                     crate::codex::saved_chat(session)?
-                }))
+                };
+                if let Some(account) = self.account_of(session) {
+                    self.meter.complete(&mut chat.usage, &account);
+                }
+                Ok(Reply::Chat(chat))
             }
             Action::EarlierChat { session, before } => {
                 let page = if let Some(agent) = self.cli.get(&session) {
@@ -1562,16 +1580,19 @@ impl Host {
                 revision,
                 history_rows,
                 packed,
-            } => Ok(
-                match self
+            } => {
+                let screen = self
                     .session(session)?
                     .process
-                    .screen(revision, history_rows)?
-                {
+                    .screen(revision, history_rows)?;
+                if let Some(agent) = self.cli.get(&session) {
+                    agent.viewed();
+                }
+                Ok(match screen {
                     Some(screen) => Reply::Screen(screen.sent(packed)),
                     None => Reply::ScreenUnavailable,
-                },
-            ),
+                })
+            }
             Action::HandBackAgent { session, pid } => {
                 let program = std::env::current_exe()?;
                 anyhow::ensure!(
@@ -3037,7 +3058,9 @@ impl Host {
                 self.ensure_thread_free(home, profile, thread)
             })?;
         self.cli.insert(id, journal);
-        self.insert(process)
+        let started = self.insert(process)?;
+        self.session(id)?.resumed = true;
+        Ok(started)
     }
 
     fn start_profile_terminal(
@@ -3142,6 +3165,7 @@ impl Host {
                     });
                     (session.process.ended() && !has_open_split).then_some(id)
                 })
+                .or_else(|| self.end_longest_unused())
                 .ok_or_else(|| anyhow::anyhow!("Stop a session before opening another"))?;
             self.sessions.remove(&id);
             if let Some(journal) = self.cli.remove(&id) {
@@ -3175,6 +3199,7 @@ impl Host {
                 process,
                 next_input: 0,
                 owner: None,
+                resumed: false,
             },
         );
         Ok(Reply::Started(session))
@@ -3280,39 +3305,10 @@ pub fn serve(path: &Path) -> io::Result<()> {
     }
     #[cfg(feature = "reach-setup")]
     let _broker = {
-        let local = Arc::downgrade(&host);
-        let (reads, manager) = {
-            let mut state = host.lock().unwrap();
-            let reads = state
-                .reach_setup
-                .reads
-                .take()
-                .ok_or_else(|| io::Error::other("Device connection already started"))?;
-            (reads, state.reach_setup.manager.clone())
-        };
-        crate::reach_setup::Broker::start(
-            root,
-            reads,
-            manager,
-            move |folder, book, device, connection, request| {
-                let Some(host) = local.upgrade() else {
-                    return Ok(Vec::new());
-                };
-                conversations::prepare_paired(&host, &request);
-                let from = crate::reach_setup::Caller {
-                    book,
-                    device,
-                    connection,
-                };
-                if let Some(refusal) = conversations::end_for_device(&host, folder, &from, &request)
-                {
-                    return Ok(vec![refusal]);
-                }
-                host.lock()
-                    .unwrap()
-                    .device_request(folder, book, device, connection, request)
-            },
-        )
+        let service = connected::Paired::new(&host);
+        let mut state = host.lock().unwrap();
+        crate::reach_setup::Broker::start(root, &mut state.reach_setup, service)
+            .map_err(io::Error::other)?
     };
     // The connection that acknowledges shutdown flushes its reply before the listener leaves.
     let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3323,6 +3319,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
             let mut host = host.lock().unwrap();
             if !gate_closed(host.update_gate.as_deref()) && host.recover_workspace().is_ok() {
                 host.tick_jobs();
+                host.end_unused();
                 let Host {
                     checklist,
                     workspace,

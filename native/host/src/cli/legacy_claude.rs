@@ -463,16 +463,19 @@ fn read_transcript(
         {
             continue;
         }
-        let cwd = row["cwd"]
-            .as_str()
-            .map(Path::new)
-            .and_then(|path| path.canonicalize().ok());
         ensure!(
-            row["sessionId"] == thread && cwd.as_deref() == Some(folder),
-            "The copied Claude transcript belongs to another conversation or directory"
+            row["sessionId"] == thread,
+            "The copied Claude transcript belongs to another conversation"
         );
+        // Claude Code moves to other folders while it works. The message that
+        // proves the match was written in the folder of this conversation.
         if row["type"] == "user"
             && row["isMeta"] != true
+            && row["cwd"]
+                .as_str()
+                .and_then(|path| Path::new(path).canonicalize().ok())
+                .as_deref()
+                == Some(folder)
             && let Some(id) = row["uuid"].as_str()
             && let Some(message) = saved
                 .iter()

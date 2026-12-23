@@ -7,6 +7,11 @@ use egui::{FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, Widget
 
 /// Stands at the foot of a conversation while its end is out of view.
 pub(in crate::ui) fn latest(ui: &mut Ui, density: Density, pane: Rect) -> bool {
+    to_end(ui, density, pane, "Latest", "Go to the latest")
+}
+
+/// The same button with these words. A screen reader says the name.
+pub(crate) fn to_end(ui: &mut Ui, density: Density, pane: Rect, words: &str, name: &str) -> bool {
     let colors = palette(ui.visuals());
     let desktop = density == Density::Desktop;
     let (font, ink, arrow, side, gap, height) = if desktop {
@@ -14,16 +19,14 @@ pub(in crate::ui) fn latest(ui: &mut Ui, density: Density, pane: Rect) -> bool {
     } else {
         (semibold(13.), colors.accent, 14., 16., 6., 48.)
     };
-    let words = ui.painter().layout_no_wrap("Latest".into(), font, ink);
+    let words = ui.painter().layout_no_wrap(words.into(), font, ink);
     let after = if desktop { 12. } else { side };
     let size = vec2(side + arrow + gap + words.size().x + after, height);
     let corner = pos2(pane.center().x - size.x / 2., pane.bottom() - 12. - size.y);
     let place = Rect::from_min_size(corner, size);
     let id = ui.id().with("latest-message");
     let response = ui.interact(place, id, Sense::click());
-    response.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Go to the latest")
-    });
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     let edge = if response.has_focus() {
         colors.accent
     } else if response.hovered() && desktop {

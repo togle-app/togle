@@ -2,12 +2,18 @@
 //! sends and the size it asks for.
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{Frame, Terminal};
 use togle_session::{Action, Reply, ScreenView, Session};
 
 /// The furthest that a pane looks back.
 const HISTORY: u32 = 50_000;
+/// A phone or another window can type here once nobody did in this one for
+/// this long. The next key takes the input back.
+const REST: Duration = Duration::from_secs(15);
+/// The same while another app is in front.
+const REST_BEHIND: Duration = Duration::from_secs(2);
 
 pub(crate) struct Live {
     pub(crate) client: Client,
@@ -18,8 +24,18 @@ pub(crate) struct Live {
     pub(super) revision: Option<u64>,
     pub(crate) host_screen: bool,
     pub(super) history_rows: u32,
+    /// How many rows above the live screen the host still has. An earlier
+    /// host does not say it.
+    kept: Option<u64>,
+    /// The size that this pane asked for.
     pub(crate) grid: Option<(u16, u16)>,
+    /// The size of the last screen.
+    shown: Option<(u16, u16)>,
     pub(crate) input: Option<u64>,
+    /// When someone last typed here.
+    typed: Option<Instant>,
+    /// Someone goes on with the agent in a terminal of their own.
+    pub(crate) handed_back: bool,
     /// Typed words that the program did not take yet.
     outbox: String,
     pub(crate) ended: bool,
@@ -39,8 +55,12 @@ impl Live {
             revision: None,
             host_screen: true,
             history_rows: 0,
+            kept: None,
             grid: None,
+            shown: None,
             input: None,
+            typed: None,
+            handed_back: false,
             outbox: String::new(),
             ended: false,
             view: None,
@@ -107,8 +127,13 @@ impl Live {
         };
         self.revision = Some(screen.revision);
         self.history_rows = screen.history_rows;
+        self.kept = screen.kept;
         self.end(screen.exit_code.is_some());
         let frame = screen.picture()?;
+        if let Some(frame) = &frame {
+            let columns = frame.rows.first().map_or(0, Vec::len);
+            self.shown = Some((columns as u16, frame.rows.len() as u16));
+        }
         let before = self.view.as_ref().map(|view| view.scrolled);
         if let Some(view) = screen.view {
             // New lines push the ones a person reads further back.
@@ -156,12 +181,34 @@ impl Live {
         !self.outbox.is_empty()
     }
 
+    /// Someone types here now. Another window or a terminal can be first.
+    pub(super) fn take_keyboard(&mut self) -> Result<()> {
+        if self.input.is_none() {
+            self.take_input()?;
+        }
+        self.typed = Some(Instant::now());
+        Ok(())
+    }
+
     /// Adds words for the program. Returns a note of the host about them.
     pub(super) fn send(&mut self, words: &str) -> Result<Option<String>> {
-        if self.input.is_some() {
-            self.outbox.push_str(words);
-        }
+        self.outbox.push_str(words);
         self.flush()
+    }
+
+    /// Lets others type once nobody does here. `front` says that this app has
+    /// the keyboard.
+    pub(super) fn rest(&mut self, front: bool) {
+        let quiet = if front { REST } else { REST_BEHIND };
+        if self.input.is_some()
+            && self.outbox.is_empty()
+            && self.typed.is_none_or(|at| at.elapsed() >= quiet)
+        {
+            // The program keeps the size that it has from here.
+            let grid = self.grid;
+            let _ = self.release();
+            self.grid = grid;
+        }
     }
 
     /// Long words go in pieces, as fast as the program takes them.
@@ -227,8 +274,20 @@ impl Live {
         }
     }
 
+    /// Asks once for each size. Another window can choose its own afterwards,
+    /// until someone types here again.
     pub(super) fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
-        if self.input.is_none() || self.grid == Some((cols, rows)) {
+        if self.handed_back || self.grid == Some((cols, rows)) {
+            return Ok(());
+        }
+        let first = self.input.is_none();
+        self.grid = Some((cols, rows));
+        if self.shown == self.grid {
+            return Ok(());
+        }
+        // Someone else types there now, and keeps their size.
+        if first && self.take_input().is_err() {
+            self.grid = Some((cols, rows));
             return Ok(());
         }
         self.grid = Some((cols, rows));
@@ -241,6 +300,13 @@ impl Live {
             Reply::Error(error) => bail!("{error}"),
             _ => bail!("Could not resize the terminal"),
         }
+    }
+
+    /// How many rows above the live screen can be read. For an earlier host
+    /// these are all that scrolled out.
+    pub(super) fn above(&self) -> Option<u64> {
+        let scrolled = self.view.as_ref()?.scrolled;
+        Some(self.kept.unwrap_or(scrolled))
     }
 
     pub(super) fn history(&mut self, rows: u32) {

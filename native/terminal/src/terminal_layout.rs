@@ -1,8 +1,10 @@
-use eframe::egui::{self, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{
+    self, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Theme, Ui, pos2, vec2,
+};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use togle_native_terminal::theme;
+use togle_native_terminal::{terminal_look::TerminalLook, theme};
 
 pub const MAX_PANES: usize = togle_session::MAX_TERMINAL_PANES;
 const GUTTER: f32 = 6.0;
@@ -343,7 +345,8 @@ pub struct Controls {
     pub close: bool,
 }
 
-/// Use the same pane chrome and controls for local and paired terminals.
+/// Use the same pane chrome and controls for local and paired terminals. The
+/// whole pane has the background of its screen, from edge to edge.
 pub fn pane_ui(
     parent: &mut Ui,
     id: impl std::hash::Hash,
@@ -351,21 +354,30 @@ pub fn pane_ui(
     active: Option<bool>,
 ) -> Ui {
     let palette = theme::palette(parent.visuals());
+    let look = TerminalLook::of(parent.ctx());
+    let ground = look.palette(parent.visuals()).background;
     let content = if let Some(active) = active {
         let outline = if active { palette.accent } else { palette.line };
         parent.painter().rect(
             bounds,
             8,
-            palette.surface,
+            ground,
             Stroke::new(1.0_f32, outline),
             StrokeKind::Inside,
         );
         bounds.shrink2(vec2(6.0, 4.0).min(bounds.size() / 2.0))
     } else {
+        parent.painter().rect_filled(bounds, 0, ground);
         bounds
     };
     let mut child = parent.new_child(egui::UiBuilder::new().id(id).max_rect(content));
     child.set_clip_rect(content.intersect(parent.clip_rect()));
+    let dark = look.dark(parent.visuals());
+    if dark != parent.visuals().dark_mode {
+        // The title and the notes have to stand out from this background.
+        let theme = if dark { Theme::Dark } else { Theme::Light };
+        child.set_style(parent.ctx().style_of(theme));
+    }
     child
 }
 
@@ -568,6 +580,36 @@ fn mark(ui: &mut Ui, input: Option<bool>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_has_the_background_of_its_screen_and_words_that_show_on_it() {
+        for (app, look) in [
+            (Theme::Light, "togle dark"),
+            (Theme::Dark, "gruvbox light"),
+            (Theme::Dark, "togle app"),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.set_theme(app);
+            let look = TerminalLook::read(look);
+            look.set(&ctx);
+            let bounds = Rect::from_min_size(pos2(10., 10.), vec2(300., 200.));
+            for active in [None, Some(false), Some(true)] {
+                let output = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let pane = pane_ui(ui, "pane", bounds, active);
+                        assert_eq!(pane.visuals().dark_mode, look.dark(ui.visuals()));
+                    });
+                });
+                let visuals = &ctx.style().visuals;
+                let ground = look.palette(visuals).background;
+                let filled = output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Rect(part)
+                        if part.rect == bounds && part.fill == ground)
+                });
+                assert!(filled, "{look:?} {active:?}");
+            }
+        }
+    }
 
     #[test]
     fn restores_live_shell_geometry_and_collapses_closed_branches() {

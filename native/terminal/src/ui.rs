@@ -38,6 +38,8 @@ pub use toast::toast;
 mod pane_note;
 #[cfg(feature = "window")]
 pub use pane_note::{NoteAction, PaneNote};
+mod vacant;
+pub use vacant::Vacant;
 mod icon;
 #[cfg(feature = "window")]
 pub mod keys;
@@ -73,11 +75,12 @@ pub use file_tag::{FileAction, FileTag};
 mod talk;
 #[cfg(feature = "window")]
 pub mod task_box;
+pub(crate) use replies::to_end;
 pub use replies::{Earlier, draw_chat_header, quote_bar, reply_quote};
 #[cfg(feature = "window")]
 pub use replies::{ReplyAction, Uncertain, YouCard, unconfirmed_note};
 #[cfg(feature = "window")]
-pub use talk::{Said, Talk, agent_pane, chat_band, chat_foot, foot_line};
+pub use talk::{PANE_MARGIN, Said, Talk, agent_pane, chat_band, chat_foot, foot_line};
 pub mod agenda;
 #[cfg(feature = "window")]
 mod agent_line;
@@ -115,7 +118,7 @@ pub use reply_notice::{
 };
 #[cfg(feature = "window")]
 pub mod request;
-pub use usage::{UsagePanel, UsageReading, UsageSource};
+pub use usage::{UsagePanel, UsageReading, UsageSource, usage_line};
 mod inbox;
 pub use inbox::rows as inbox_rows;
 pub use inbox::{
@@ -125,6 +128,8 @@ pub use inbox::{
 mod project_task;
 mod task_devices;
 mod task_feed;
+#[cfg(feature = "window")]
+pub mod task_list;
 mod task_page;
 mod task_row;
 mod task_status;
@@ -137,8 +142,11 @@ pub use project_task::ProjectTaskEditor;
 pub use task_devices::{OwnedTask, TaskDevices, TaskOwner, sort_tasks};
 pub use task_feed::{TaskActivity, TaskFolds, TaskHistory, task_age, task_project};
 pub use task_page::{
-    TaskIntro, TaskPage, TaskPager, TaskToolbar, ToolbarEvent, task_column, task_details,
+    BarLead, PageBar, TaskIntro, TaskPage, TaskPager, TaskToolbar, ToolbarEvent, task_column,
+    task_details,
 };
+#[cfg(feature = "window")]
+pub use task_page::{EntryIntro, entry_text};
 pub use task_row::{TaskControls, TaskRow, TaskRowAction};
 pub use task_status::TaskStatus;
 
@@ -181,15 +189,30 @@ pub fn tabs<T: Copy + Eq>(
     tabs: &[(T, &str)],
     selected: T,
 ) -> Option<T> {
+    tab_row(ui, tabs, selected, |ui, index, active| {
+        let label = tabs[index].1;
+        match density {
+            Density::Desktop => ui.selectable_label(active, label),
+            Density::Touch => touch_tab(ui, label, active),
+        }
+    })
+}
+
+/// The tabs that `draw` puts beside each other. The arrows, Home and End go
+/// through them.
+fn tab_row<T: Copy + Eq>(
+    ui: &mut Ui,
+    tabs: &[(T, &str)],
+    selected: T,
+    mut draw: impl FnMut(&mut Ui, usize, bool) -> Response,
+) -> Option<T> {
     let mut selection = None;
     let buttons: Vec<_> = tabs
         .iter()
-        .map(|&(tab, label)| {
+        .enumerate()
+        .map(|(index, &(tab, _))| {
             let active = selected == tab;
-            let button = match density {
-                Density::Desktop => ui.selectable_label(active, label),
-                Density::Touch => touch_tab(ui, label, active),
-            };
+            let button = draw(ui, index, active);
             if button.clicked() && !active {
                 selection = Some(tab);
             }

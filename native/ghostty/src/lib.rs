@@ -1,6 +1,8 @@
 //! Owns a terminal through the libghostty-vt 1.1.0 C interface.
 
+mod cursor;
 mod marks;
+mod passed;
 mod style;
 use anyhow::{Context, Result, ensure};
 use libloading::Library;
@@ -20,10 +22,17 @@ const OUT_OF_SPACE: c_int = -3;
 const NO_VALUE: c_int = -4;
 const OPT_USERDATA: c_int = 1;
 const OPT_WRITE_PTY: c_int = 2;
+const OPT_SCROLLBACK_BYTES: c_int = 28;
+const OPT_SCROLLBACK_LINES: c_int = 29;
 const DATA_SCROLLBAR: c_int = 9;
 const SCROLL_BOTTOM: c_int = 1;
 const SCROLL_DELTA: c_int = 2;
 const MAX_REPLY_BYTES: usize = 16 * 1024;
+/// How many lines stay above the live screen, as in the Electron app. Ghostty
+/// keeps only a few hundred when nobody asks for more.
+const LINES: usize = 5_000;
+/// Enough for so many lines of a very wide terminal.
+const LINE_BYTES: usize = 24 * 1024 * 1024;
 
 const STATE_ROW_ITERATOR: c_int = 4;
 const STATE_BACKGROUND: c_int = 5;
@@ -78,6 +87,9 @@ ghostty_api! {
     ghostty_render_state_row_cells_next: unsafe extern "C" fn(Raw) -> bool,
     ghostty_render_state_row_cells_get: Get,
     ghostty_terminal_grid_ref: unsafe extern "C" fn(Raw, marks::Point, *mut marks::GridRef) -> c_int,
+    ghostty_terminal_grid_ref_track: unsafe extern "C" fn(Raw, marks::Point, *mut Raw) -> c_int,
+    ghostty_tracked_grid_ref_free: Free,
+    ghostty_tracked_grid_ref_point: unsafe extern "C" fn(Raw, c_int, *mut marks::Place) -> c_int,
     ghostty_grid_ref_row: unsafe extern "C" fn(*const marks::GridRef, *mut u64) -> c_int,
     ghostty_grid_ref_cell: unsafe extern "C" fn(*const marks::GridRef, *mut u64) -> c_int,
     ghostty_grid_ref_hyperlink_uri: unsafe extern "C" fn(*const marks::GridRef, *mut u8, usize, *mut usize) -> c_int,
@@ -109,6 +121,7 @@ struct GhosttyBuffer {
 }
 
 pub struct Terminal {
+    passed: passed::Passed,
     cells: Handle,
     rows: Handle,
     state: Handle,
@@ -179,6 +192,14 @@ impl Terminal {
         let mut raw = ptr::null_mut();
         check(unsafe { (api.ghostty_terminal_new)(ptr::null(), &mut raw, cols, rows) })?;
         let terminal = Handle(raw, api.ghostty_terminal_free);
+        for (option, most) in [
+            (OPT_SCROLLBACK_BYTES, LINE_BYTES),
+            (OPT_SCROLLBACK_LINES, LINES),
+        ] {
+            check(unsafe {
+                (api.ghostty_terminal_set)(terminal.0, option, (&raw const most).cast())
+            })?;
+        }
         let state = Handle::new(api.ghostty_render_state_new, api.ghostty_render_state_free)?;
         let rows = Handle::new(
             api.ghostty_render_state_row_iterator_new,
@@ -189,6 +210,7 @@ impl Terminal {
             api.ghostty_render_state_row_cells_free,
         )?;
         Ok(Self {
+            passed: Default::default(),
             cells,
             rows,
             state,

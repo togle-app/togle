@@ -22,8 +22,8 @@ pub(super) enum Tab {
 
 impl Phone {
     pub(super) fn tab_input(&self, ctx: &egui::Context) -> InputMode {
-        if self.open_after_chat.is_some() || self.picture_upload.is_some() || self.picker.is_some()
-        {
+        let opens = self.open_after_chat.is_some() && !self.terminal_visible;
+        if opens || self.picture_upload.is_some() || self.picker.is_some() {
             return InputMode::Disabled;
         }
         // The tab strip is drawn before the terminal and composer. Let a
@@ -47,9 +47,10 @@ impl Phone {
             return InputMode::Deferred;
         }
         // A request in flight belongs to this page. The tab opens after it. A
-        // conversation or a list that reads its next report has nothing to
-        // wait for.
-        let reads = self.chat_request.is_some() || self.agents.reading();
+        // conversation, a terminal that opens again or a list that reads its
+        // next report has nothing to wait for.
+        let reads =
+            self.chat_request.is_some() || self.agents.reading() || self.returns_to_terminal();
         let quiet = self.refresh_in_background && reads;
         if self.pending.is_none() || quiet {
             InputMode::Ready

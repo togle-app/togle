@@ -73,10 +73,12 @@ pub(super) fn exit_text(tail: &[u8]) -> String {
     let mut parts = output.split("\x1b[");
     let mut text = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        if let Some(rest) = ["K", "0m", "m", "?25h", "?25l"]
-            .iter()
-            .find_map(|code| part.strip_prefix(code))
-        {
+        // At the end an earlier ConPTY takes back its own input modes, also in
+        // the middle of the summary.
+        let nothing = [
+            "K", "0m", "m", "?25h", "?25l", "?9001h", "?9001l", "?1004h", "?1004l",
+        ];
+        if let Some(rest) = nothing.iter().find_map(|code| part.strip_prefix(code)) {
             text.push_str(rest);
         } else if let Some((row, rest)) = part.split_once(";1H")
             && row.parse::<u16>().is_ok_and(|row| (1..=500).contains(&row))

@@ -1,3 +1,4 @@
+use crate::clipboard::Pasting;
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -576,9 +577,7 @@ impl QuickTask {
             let (dropped, pasted) = ui.input(|input| {
                 let dropped = input.raw.dropped_files.iter();
                 let dropped: Vec<_> = dropped.filter_map(|file| file.path.clone()).collect();
-                // Something without words is in the clipboard.
-                let pasted = |event: &egui::Event| matches!(event, egui::Event::Paste(words) if words.is_empty());
-                (dropped, input.events.iter().any(pasted))
+                (dropped, Pasting::asked(input))
             });
             problems.extend(self.draft.files.add_all(dropped).err());
             if pasted {

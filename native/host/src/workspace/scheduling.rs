@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, TimeZone, Weekday};
 use chrono_tz::Tz;
 use std::time::{SystemTime, UNIX_EPOCH};
-use togle_session::{JobRun, JobState, Repeat, Schedule, ScheduledJob, ScheduledJobs};
+use togle_session::{JobRun, JobState, Repeat, Schedule, ScheduledJob, ScheduledJobs, Service};
 
 const MAX_JOBS: usize = 40;
 const MAX_ARCHIVED_RUNS: usize = 100;
@@ -38,6 +38,7 @@ impl Workspace {
             phone_jobs: self.records.phone_jobs.keys().copied().collect(),
             calendar_disconnect: true,
             schedule_removal: true,
+            agent_removal: true,
             past_jobs: self.records.past_jobs.clone(),
             today,
             timezone: zone.name().into(),
@@ -172,7 +173,8 @@ impl Workspace {
     }
 
     /// Keep the same run and session identifiers. Retain no launch configuration
-    /// for a removed job, even when a previous report is still available.
+    /// for a removed job, even when a previous report is still available. An
+    /// Inbox agent also takes its updates and its chat with it.
     pub fn remove_job(&mut self, id: u64, version: u64) -> Result<()> {
         let mut records = self.records.clone();
         let index = records
@@ -187,13 +189,22 @@ impl Workspace {
             "The schedule changed in another window"
         );
         ensure!(
-            job.schedule.service.is_none() && job.schedule.meeting.is_none(),
-            "Manage service checks and meetings from their own settings"
+            job.schedule.meeting.is_none(),
+            "Manage a meeting job from Meetings"
+        );
+        // Its meetings must let go of it first.
+        ensure!(
+            job.schedule.service != Some(Service::Calendar),
+            "Remove this agent in Tasks → Scheduled"
         );
         ensure!(
             !job.latest.as_ref().is_some_and(|run| run.state.active()),
             "Wait for the current run to finish"
         );
+        if job.schedule.service.is_some() {
+            super::services::forget_agent(&mut records, id);
+            return self.replace(records);
+        }
         if let Some(last) = job.latest {
             archive_run(&mut records, id, last);
         }
@@ -510,12 +521,12 @@ mod tests {
         );
         let new_job = workspace.save_job(None, None, schedule, at)?;
         assert!(new_job.id > other.id);
-        // A service assignment or a meeting must use its own disconnect flow.
+        // A meeting and its calendar must use their own disconnect flow.
         let row = &mut workspace.records.jobs[0];
         row.schedule.meeting = Some(1);
         assert!(workspace.remove_job(new_job.id, new_job.version).is_err());
         workspace.records.jobs[0].schedule.meeting = None;
-        workspace.records.jobs[0].schedule.service = Some(togle_session::Service::Email);
+        workspace.records.jobs[0].schedule.service = Some(Service::Calendar);
         assert!(workspace.remove_job(new_job.id, new_job.version).is_err());
         for i in 0..MAX_ARCHIVED_RUNS {
             run.id = (i + 2) as u64;

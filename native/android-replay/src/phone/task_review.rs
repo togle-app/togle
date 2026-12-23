@@ -1,5 +1,5 @@
 //! The page of a task that one agent works on: the task, and below it the
-//! conversation with that agent. Its terminal stays under Agents.
+//! conversation with that agent. Its terminal opens over this page.
 use super::{
     DeviceTask, Phone, Project, Record, Vault, agents,
     chat::{Host, unread},
@@ -212,15 +212,11 @@ impl Phone {
         let link = &pane.task.link;
         match pane.event {
             Some(Event::Agent) => {
-                if self
-                    .agents
-                    .open_task_agent(link.host.clone(), link.session.clone())
-                {
+                self.open_task_agent(ui.ctx(), link.clone());
+                // Back from its conversation leads to the agents, not here.
+                if self.project.is_none() {
                     pane.task
                         .leave(ui.ctx(), self.personal_tasks.as_ref(), false);
-                    self.leave_chat();
-                    self.project = None;
-                    self.new_session = false;
                 }
             }
             Some(Event::Back | Event::Options) => {

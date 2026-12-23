@@ -15,6 +15,7 @@ mod chat;
 mod directory;
 pub(crate) use directory::Selection as PairedSelection;
 mod dev_reload;
+mod entry;
 mod invitation;
 mod project_tasks;
 pub(crate) use dev_reload::PairedView;
@@ -26,6 +27,7 @@ pub(crate) use setup::Devices;
 mod terminal;
 mod terminal_views;
 
+use crate::enter::Wish;
 use chat::{ChatControls, LocalChat};
 pub(crate) use project_tasks::{News, PairedTasks, TaskReference};
 
@@ -50,10 +52,18 @@ pub struct PairedSessions {
     selected: Option<(String, String)>,
     chat: ChatControls,
     terminals: terminal::Terminals,
-    layouts: terminal_views::Layouts,
-    departing: Option<terminal_views::Departing>,
+    /// The terminals of the agents that were in front before.
+    kept: terminal_views::Kept,
+    departing: Vec<terminal_views::Departing>,
     show_terminal: bool,
     reset_terminal: bool,
+    entry: entry::Entry,
+    /// What the Agents page shows, while a task has its own agent here. None
+    /// inside is this computer.
+    home: Option<Option<PairedSelection>>,
+    /// This frame has the agent in it, and the last one had it.
+    drawn: bool,
+    shown: bool,
     drafts: BTreeMap<(String, String), LocalChat>,
     chat_requested: Option<Instant>,
     chat_confirmed: Option<Instant>,
@@ -92,7 +102,7 @@ impl PairedSessions {
     }
 
     fn finishing_input(&self) -> bool {
-        self.departing.is_some() || self.terminals.input_pending() || self.chat.sending
+        !self.departing.is_empty() || self.terminals.input_pending() || self.chat.sending
     }
 
     pub fn has_unfinished_input(&self) -> bool {
@@ -106,7 +116,7 @@ impl PairedSessions {
     /// A hidden draft belongs only to its original device and conversation.
     /// Never request terminal input or send a draft just to reveal it.
     pub(crate) fn reveal_edit(&mut self, client: &mut Client) {
-        if self.departing.is_some()
+        if !self.departing.is_empty()
             || self.terminals.input_pending()
             || self.new_session
             || self.chat.sending
@@ -114,7 +124,7 @@ impl PairedSessions {
             return;
         }
         if self.chat.local.unsaved() {
-            self.show_terminal = false;
+            self.read_chat();
             return;
         }
         if self.ticket.is_some() {
@@ -127,7 +137,7 @@ impl PairedSessions {
         if self.device.as_ref() == Some(&device)
             && self.selected.as_ref().is_some_and(|row| row.0 == key)
         {
-            self.show_terminal = false;
+            self.read_chat();
         }
     }
 
@@ -183,6 +193,7 @@ impl PairedSessions {
         self.notice = None;
         self.reset_terminal = true;
         self.show_terminal = false;
+        self.entry = entry::Entry::default();
     }
 
     fn select(&mut self, selection: (String, String)) {
@@ -479,14 +490,12 @@ impl PairedSessions {
                     {
                         let terminal = row.terminal && goal.unwrap_or(true);
                         if goal.is_some() && terminal {
-                            for ((device, _, task), layout) in &mut self.layouts {
-                                if self.device.as_ref() == Some(device) && task == &id {
-                                    layout.focus_master();
-                                }
-                            }
+                            let device = self.device.as_deref().unwrap_or_default();
+                            self.kept.focus_master(device, &id);
                         }
                         self.select((row.key.clone(), row.title.clone()));
                         self.show_terminal = terminal;
+                        self.entry.keys = terminal.then(Wish::new).unwrap_or_default();
                         if !terminal {
                             self.read(client);
                         }
@@ -640,13 +649,46 @@ impl PairedSessions {
         pressed.terminal
     }
 
+    /// Runs before each frame.
+    pub fn next_frame(&mut self) {
+        self.shown = std::mem::take(&mut self.drawn);
+    }
+
+    /// The agent is on the screen in this frame. After a time out of sight it
+    /// takes the keys again, unless someone types elsewhere.
+    fn draw(&mut self) {
+        self.drawn = true;
+        if !self.shown {
+            self.entry.keys.want();
+        }
+    }
+
+    /// Another page shows now, see `Desk::wake`.
+    pub(crate) fn wake(&mut self) {
+        self.shown = false;
+    }
+
+    /// What the agent in front asked of its device.
+    fn settle(&mut self, ctx: &egui::Context, client: &mut Client) {
+        self.poll_request(ctx, client);
+        if self.selected.as_ref().is_some_and(|(task, _)| {
+            self.sessions
+                .iter()
+                .any(|row| row.key == *task && row.can_read)
+        }) {
+            self.refresh_chat(ctx, client);
+        }
+        self.switch_terminal_view(client);
+    }
+
     /// A request made on Agents can still be in flight after navigation.
     /// Complete it and drain committed keys without opening another terminal.
     pub fn finish_pending(&mut self, ctx: &egui::Context, client: &mut Client, ghostty: &Path) {
-        if !self.reset_terminal
-            && self.departing.is_none()
-            && self.ticket.is_none()
-            && !self.terminals.input_pending()
+        if self.shown
+            || !self.reset_terminal
+                && self.departing.is_empty()
+                && self.ticket.is_none()
+                && !self.terminals.input_pending()
         {
             return;
         }
@@ -669,24 +711,18 @@ impl PairedSessions {
         ghostty: &Path,
         tasks: &mut PairedTasks,
     ) -> PairedPage {
+        self.home = None;
         self.switch_terminal_view(client);
         self.finish_departure(ctx, client, ghostty);
         if self.device.is_none() {
             return PairedPage::Local;
         }
+        self.draw();
         let mut destination = PairedPage::Shared;
         if self.selected.is_some() {
             tasks.refresh(ctx, client);
         }
-        self.poll_request(ctx, client);
-        if self.selected.as_ref().is_some_and(|(task, _)| {
-            self.sessions
-                .iter()
-                .any(|row| row.key == *task && row.can_read)
-        }) {
-            self.refresh_chat(ctx, client);
-        }
-        self.switch_terminal_view(client);
+        self.settle(ctx, client);
         shared::agent_pane(ctx).show(ctx, |ui| {
             if self.new_session
                 && let Some(setup) = &self.setup
@@ -698,65 +734,25 @@ impl PairedSessions {
                     self.setup_request(client, request);
                 }
             }
-            if let Some((task, _)) = &self.selected {
-                let row = self.sessions.iter().find(|row| row.key == *task);
-                if let Some(row) = row
-                    && let Some(entry) = self
-                        .device
-                        .as_ref()
-                        .and_then(|id| self.catalog.entries.get(id))
-                {
-                    let mut heading = crate::session_header::Heading::paired(
-                        row,
-                        &entry.host,
-                        &togle_native_terminal::ui::SessionNames::paired(&self.sessions),
-                    );
-                    heading.tasks = tasks.linked_to(&entry.host, &row.key);
-                    if let Some(id) = heading.show(ui) {
-                        destination = PairedPage::Task(entry.host.device.clone(), id);
-                    }
+            if let Some((task, _)) = &self.selected
+                && let Some(row) = self.sessions.iter().find(|row| row.key == *task)
+                && let Some(entry) = self
+                    .device
+                    .as_ref()
+                    .and_then(|id| self.catalog.entries.get(id))
+            {
+                let mut heading = crate::session_header::Heading::paired(
+                    row,
+                    &entry.host,
+                    &togle_native_terminal::ui::SessionNames::paired(&self.sessions),
+                );
+                heading.tasks = tasks.linked_to(&entry.host, &row.key);
+                if let Some(id) = heading.show(ui) {
+                    destination = PairedPage::Task(entry.host.device.clone(), id);
                 }
-                let can_read = row.is_some_and(|row| row.can_read);
-                let can_open_terminal = row.is_some_and(|row| row.terminal);
-                if self.show_terminal && !can_open_terminal {
-                    self.terminals.close(client);
-                    self.show_terminal = false;
-                    self.notice = Some("Terminal is no longer available on this device.".into());
-                }
-                // Tasks renders the conversation separately. An old checkpoint
-                // or a task review must not hide a newly available agent PTY.
-                // Keep an unsaved edit visible when explicitly revealed.
-                if can_open_terminal && (!can_read || !self.chat.local.unsaved()) {
-                    self.show_terminal = true;
-                }
-                if self.show_terminal && self.departing.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Finishing the previous terminal request…");
-                    });
-                    return;
-                }
-                if can_open_terminal
-                    && self.departing.is_none()
-                    && let Some(device) = &self.device
-                {
-                    self.terminals
-                        .update(ctx, client, ghostty, device, task, self.show_terminal);
-                }
-                if self.show_terminal {
-                    self.terminals.show(
-                        ui,
-                        row.and_then(|r| togle_native_terminal::ui::provider_for(&r.agent)),
-                    );
-                    return;
-                }
-                if can_read {
-                    if self.chat_body(ui, client, None) && can_open_terminal {
-                        self.show_terminal = true;
-                        ui.ctx().request_repaint();
-                    }
-                    return;
-                }
+            }
+            if self.agent(ui, client, ghostty) {
+                return;
             }
             if let Some(notice) = &self.notice {
                 ui.colored_label(ui.visuals().error_fg_color, notice);

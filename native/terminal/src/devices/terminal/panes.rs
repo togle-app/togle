@@ -2,6 +2,7 @@
 //! IDs in the tree are view-only. Mutations use the opaque pane IDs and
 //! the latest review token on the master lease.
 use super::{Pane, Terminals};
+use crate::enter::Wish;
 use crate::terminal_layout::{self as layout, Axis, Command, Controls, PaneId, Tree};
 use eframe::egui::{Key, Modifiers, Ui};
 use togle_session::PairedTerminalRequest;
@@ -90,7 +91,14 @@ impl Terminals {
         master.edit = Some(PairedTerminalRequest::ChangePane { token, close });
     }
 
-    pub fn show(&mut self, ui: &mut Ui, provider: Option<togle_session::Provider>) {
+    /// `enters` says that someone chose this agent. The keys go into its
+    /// terminal as soon as that has a screen.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        provider: Option<togle_session::Provider>,
+        enters: &mut Wish,
+    ) {
         if self.panes.is_empty() {
             return;
         }
@@ -118,6 +126,9 @@ impl Terminals {
             press.and_then(|p| geometry.iter().find(|(_, rect)| rect.contains(p)))
         {
             self.layout.current = *id;
+        }
+        if press.is_some() {
+            *enters = Wish::default();
         }
         let mut input_handled = press.is_some();
         let mut focused = None;
@@ -155,6 +166,7 @@ impl Terminals {
                 pane.focus = false;
             }
             pane.focus |= clicked;
+            pane.focus |= active && pane.takes_keys() && enters.come(ui.ctx());
             input_handled |= command.is_some();
             if pane.show(&mut pane_ui, &mut input_handled) {
                 focused = Some(id);
@@ -177,6 +189,10 @@ impl Terminals {
 impl Pane {
     fn view_id(&self) -> PaneId {
         self.number.map(PaneId::Shell).unwrap_or_default()
+    }
+
+    fn takes_keys(&self) -> bool {
+        self.screen.frame.is_some() && self.fault.is_none() && !self.read_only
     }
 }
 

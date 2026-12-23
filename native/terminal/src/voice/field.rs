@@ -27,6 +27,7 @@ pub enum Role {
     Document,
     /// Something to press or choose.
     Control,
+    #[cfg_attr(not(windows), allow(dead_code))]
     Other,
 }
 

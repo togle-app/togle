@@ -195,9 +195,12 @@ impl Stopped {
         left
     }
 
-    /// Ends them and says how many there were.
-    pub fn end(&mut self, agent: u32) -> usize {
-        let Some((from, to)) = self.stopped.take() else {
+    /// Ends them and says how many there were. With `since`, the agent said
+    /// itself that a command of any turn from then on still runs.
+    pub fn end(&mut self, agent: u32, since: Option<SystemTime>) -> usize {
+        let stopped = self.stopped.take();
+        let turn = since.map(|since| (since, SystemTime::now())).or(stopped);
+        let Some((from, to)) = turn else {
             return 0;
         };
         let all = system::list();

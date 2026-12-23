@@ -1,0 +1,1842 @@
+{"name":"bash","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":[0,0],"rows":{}}
+{"t":77,"cursor":[0,0],"rows":{}}
+{"t":87,"cursor":[10,0],"rows":{"0":["me@far:~$"]}}
+{"t":716,"keys":"e"}
+{"t":724,"cursor":[11,0],"rows":{"0":["me@far:~$ e"]}}
+{"t":803,"keys":"c"}
+{"t":807,"cursor":[12,0],"rows":{"0":["me@far:~$ ec"]}}
+{"t":859,"keys":"h"}
+{"t":867,"cursor":[13,0],"rows":{"0":["me@far:~$ ech"]}}
+{"t":1001,"keys":"o"}
+{"t":1004,"cursor":[14,0],"rows":{"0":["me@far:~$ echo"]}}
+{"t":1044,"keys":" "}
+{"t":1050,"cursor":[15,0],"rows":{}}
+{"t":1166,"keys":"h"}
+{"t":1172,"cursor":[16,0],"rows":{"0":["me@far:~$ echo h"]}}
+{"t":1258,"keys":"e"}
+{"t":1266,"cursor":[17,0],"rows":{"0":["me@far:~$ echo he"]}}
+{"t":1299,"keys":"l"}
+{"t":1304,"cursor":[18,0],"rows":{"0":["me@far:~$ echo hel"]}}
+{"t":1416,"keys":"l"}
+{"t":1423,"cursor":[19,0],"rows":{"0":["me@far:~$ echo hell"]}}
+{"t":1453,"keys":"o"}
+{"t":1457,"cursor":[20,0],"rows":{"0":["me@far:~$ echo hello"]}}
+{"t":1858,"keys":"\r"}
+{"t":1858,"keys":"l"}
+{"t":1870,"cursor":[0,1],"rows":{}}
+{"t":1873,"cursor":[0,1],"rows":{}}
+{"t":1880,"cursor":[11,2],"rows":{"1":["hello"],"2":["me@far:~$ l"]}}
+{"t":1901,"keys":"s"}
+{"t":1905,"cursor":[12,2],"rows":{"2":["me@far:~$ ls"]}}
+{"t":1947,"keys":" "}
+{"t":1949,"cursor":[13,2],"rows":{}}
+{"t":2050,"keys":"-"}
+{"t":2055,"cursor":[14,2],"rows":{"2":["me@far:~$ ls -"]}}
+{"t":2221,"keys":"l"}
+{"t":2227,"cursor":[15,2],"rows":{"2":["me@far:~$ ls -l"]}}
+{"t":2272,"keys":"a"}
+{"t":2276,"cursor":[16,2],"rows":{"2":["me@far:~$ ls -la"]}}
+{"t":2341,"keys":" "}
+{"t":2347,"cursor":[17,2],"rows":{}}
+{"t":2478,"keys":"/"}
+{"t":2482,"cursor":[18,2],"rows":{"2":["me@far:~$ ls -la /"]}}
+{"t":2670,"keys":"u"}
+{"t":2673,"cursor":[19,2],"rows":{"2":["me@far:~$ ls -la /u"]}}
+{"t":2799,"keys":"s"}
+{"t":2803,"cursor":[20,2],"rows":{"2":["me@far:~$ ls -la /us"]}}
+{"t":2896,"keys":"r"}
+{"t":2902,"cursor":[21,2],"rows":{"2":["me@far:~$ ls -la /usr"]}}
+{"t":3093,"keys":"/"}
+{"t":3099,"cursor":[22,2],"rows":{"2":["me@far:~$ ls -la /usr/"]}}
+{"t":3132,"keys":"b"}
+{"t":3136,"cursor":[23,2],"rows":{"2":["me@far:~$ ls -la /usr/b"]}}
+{"t":3308,"keys":"i"}
+{"t":3313,"cursor":[24,2],"rows":{"2":["me@far:~$ ls -la /usr/bi"]}}
+{"t":3389,"keys":"n"}
+{"t":3392,"cursor":[25,2],"rows":{"2":["me@far:~$ ls -la /usr/bin"]}}
+{"t":3444,"keys":" "}
+{"t":3452,"cursor":[26,2],"rows":{}}
+{"t":3494,"keys":"|"}
+{"t":3499,"cursor":[27,2],"rows":{"2":["me@far:~$ ls -la /usr/bin |"]}}
+{"t":3578,"keys":" "}
+{"t":3582,"cursor":[28,2],"rows":{}}
+{"t":3747,"keys":"h"}
+{"t":3756,"cursor":[29,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | h"]}}
+{"t":3808,"keys":"e"}
+{"t":3814,"cursor":[30,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | he"]}}
+{"t":3938,"keys":"a"}
+{"t":3946,"cursor":[31,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | hea"]}}
+{"t":4077,"keys":"d"}
+{"t":4087,"cursor":[32,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | head"]}}
+{"t":4170,"keys":" "}
+{"t":4176,"cursor":[33,2],"rows":{}}
+{"t":4294,"keys":"-"}
+{"t":4300,"cursor":[34,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | head -"]}}
+{"t":4337,"keys":"5"}
+{"t":4342,"cursor":[35,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | head -5"]}}
+{"t":4378,"keys":""}
+{"t":4383,"cursor":[34,2],"rows":{}}
+{"t":4392,"cursor":[34,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | head -"]}}
+{"t":4443,"keys":""}
+{"t":4447,"cursor":[33,2],"rows":{}}
+{"t":4458,"cursor":[33,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | head"]}}
+{"t":4589,"keys":"-"}
+{"t":4595,"cursor":[34,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | head -"]}}
+{"t":4693,"keys":"3"}
+{"t":4697,"cursor":[35,2],"rows":{"2":["me@far:~$ ls -la /usr/bin | head -3"]}}
+{"t":4977,"keys":"\r"}
+{"t":4987,"cursor":[0,3],"rows":{}}
+{"t":5478,"keys":"e"}
+{"t":5608,"keys":"c"}
+{"t":5716,"keys":"h"}
+{"t":5797,"keys":"o"}
+{"t":5963,"keys":" "}
+{"t":6113,"keys":"o"}
+{"t":6186,"keys":"n"}
+{"t":6314,"keys":"e"}
+{"t":6433,"keys":" "}
+{"t":6533,"cursor":[0,4],"rows":{"3":["total 91586"]}}
+{"t":6540,"cursor":[0,4],"rows":{}}
+{"t":6544,"cursor":[10,6],"rows":{"4":["drwxr-xr-x 1 user 197121       0 Dec  9  2025 ."],"5":["drwxr-xr-x 1 user 197121       0 Dec  9  2025 .."],"6":["me@far:~$"]}}
+{"t":6551,"cursor":[19,6],"rows":{"6":["me@far:~$ echo one"]}}
+{"t":6613,"keys":"t"}
+{"t":6618,"cursor":[20,6],"rows":{"6":["me@far:~$ echo one t"]}}
+{"t":6767,"keys":"h"}
+{"t":6772,"cursor":[21,6],"rows":{"6":["me@far:~$ echo one th"]}}
+{"t":6847,"keys":"r"}
+{"t":6853,"cursor":[22,6],"rows":{"6":["me@far:~$ echo one thr"]}}
+{"t":7044,"keys":"e"}
+{"t":7052,"cursor":[23,6],"rows":{"6":["me@far:~$ echo one thre"]}}
+{"t":7095,"keys":"e"}
+{"t":7099,"cursor":[24,6],"rows":{"6":["me@far:~$ echo one three"]}}
+{"t":7197,"keys":"\u001b[D"}
+{"t":7203,"cursor":[23,6],"rows":{}}
+{"t":7283,"keys":"\u001b[D"}
+{"t":7288,"cursor":[22,6],"rows":{}}
+{"t":7333,"keys":"\u001b[D"}
+{"t":7344,"cursor":[21,6],"rows":{}}
+{"t":7402,"keys":"\u001b[D"}
+{"t":7411,"cursor":[20,6],"rows":{}}
+{"t":7446,"keys":"\u001b[D"}
+{"t":7453,"cursor":[19,6],"rows":{}}
+{"t":7527,"keys":"t"}
+{"t":7530,"cursor":[20,6],"rows":{}}
+{"t":7540,"cursor":[20,6],"rows":{"6":["me@far:~$ echo one tthree"]}}
+{"t":7687,"keys":"w"}
+{"t":7696,"cursor":[21,6],"rows":{"6":["me@far:~$ echo one twthree"]}}
+{"t":7815,"keys":"o"}
+{"t":7819,"cursor":[22,6],"rows":{"6":["me@far:~$ echo one twothree"]}}
+{"t":7994,"keys":" "}
+{"t":8003,"cursor":[23,6],"rows":{"6":["me@far:~$ echo one two three"]}}
+{"t":8279,"keys":"\u0001"}
+{"t":8290,"cursor":[0,6],"rows":{}}
+{"t":8299,"cursor":[10,6],"rows":{}}
+{"t":8479,"keys":"t"}
+{"t":8483,"cursor":[10,6],"rows":{"6":["me@far:~$  echo one two three"]}}
+{"t":8494,"cursor":[11,6],"rows":{"6":["me@far:~$ techo one two three"]}}
+{"t":8628,"keys":"i"}
+{"t":8632,"cursor":[11,6],"rows":{"6":["me@far:~$ t echo one two three"]}}
+{"t":8640,"cursor":[12,6],"rows":{"6":["me@far:~$ tiecho one two three"]}}
+{"t":8760,"keys":"m"}
+{"t":8768,"cursor":[12,6],"rows":{"6":["me@far:~$ ti echo one two three"]}}
+{"t":8775,"cursor":[13,6],"rows":{"6":["me@far:~$ timecho one two three"]}}
+{"t":8888,"keys":"e"}
+{"t":8897,"cursor":[14,6],"rows":{}}
+{"t":8905,"cursor":[14,6],"rows":{"6":["me@far:~$ timeecho one two three"]}}
+{"t":8996,"keys":" "}
+{"t":9003,"cursor":[14,6],"rows":{"6":["me@far:~$ time echo one two three"]}}
+{"t":9013,"cursor":[15,6],"rows":{}}
+{"t":9370,"keys":"\u0005"}
+{"t":9377,"cursor":[16,6],"rows":{}}
+{"t":9386,"cursor":[33,6],"rows":{}}
+{"t":9571,"keys":" "}
+{"t":9578,"cursor":[34,6],"rows":{}}
+{"t":9762,"keys":"f"}
+{"t":9770,"cursor":[35,6],"rows":{"6":["me@far:~$ time echo one two three f"]}}
+{"t":9874,"keys":"o"}
+{"t":9879,"cursor":[36,6],"rows":{"6":["me@far:~$ time echo one two three fo"]}}
+{"t":10018,"keys":"u"}
+{"t":10025,"cursor":[37,6],"rows":{"6":["me@far:~$ time echo one two three fou"]}}
+{"t":10059,"keys":"r"}
+{"t":10065,"cursor":[38,6],"rows":{"6":["me@far:~$ time echo one two three four"]}}
+{"t":10409,"keys":"\r"}
+{"t":10416,"cursor":[0,7],"rows":{}}
+{"t":10421,"cursor":[0,7],"rows":{}}
+{"t":10426,"cursor":[10,12],"rows":{"7":["one two three four"],"9":["real    0m0.001s"],"10":["user    0m0.000s"],"11":["sys     0m0.015s"],"12":["me@far:~$"]}}
+{"t":10910,"keys":"s"}
+{"t":10923,"cursor":[11,12],"rows":{"12":["me@far:~$ s"]}}
+{"t":10973,"keys":"l"}
+{"t":10977,"cursor":[12,12],"rows":{"12":["me@far:~$ sl"]}}
+{"t":11053,"keys":"e"}
+{"t":11060,"cursor":[13,12],"rows":{"12":["me@far:~$ sle"]}}
+{"t":11125,"keys":"e"}
+{"t":11134,"cursor":[14,12],"rows":{"12":["me@far:~$ slee"]}}
+{"t":11170,"keys":"p"}
+{"t":11176,"cursor":[15,12],"rows":{"12":["me@far:~$ sleep"]}}
+{"t":11220,"keys":" "}
+{"t":11226,"cursor":[16,12],"rows":{}}
+{"t":11284,"keys":"2"}
+{"t":11293,"cursor":[17,12],"rows":{"12":["me@far:~$ sleep 2"]}}
+{"t":11316,"keys":"\r"}
+{"t":11321,"cursor":[0,13],"rows":{}}
+{"t":11617,"keys":"e"}
+{"t":11714,"keys":"c"}
+{"t":11788,"keys":"h"}
+{"t":11858,"keys":"o"}
+{"t":11923,"keys":" "}
+{"t":12046,"keys":"t"}
+{"t":12116,"keys":"y"}
+{"t":12197,"keys":"p"}
+{"t":12288,"keys":"e"}
+{"t":12419,"keys":"d"}
+{"t":12486,"keys":" "}
+{"t":12582,"keys":"e"}
+{"t":12687,"keys":"a"}
+{"t":12818,"keys":"r"}
+{"t":12945,"keys":"l"}
+{"t":13074,"keys":"y"}
+{"t":13349,"cursor":[0,13],"rows":{}}
+{"t":13359,"cursor":[10,13],"rows":{"13":["me@far:~$"]}}
+{"t":13366,"cursor":[26,13],"rows":{"13":["me@far:~$ echo typed early"]}}
+{"t":14658,"keys":"\r"}
+{"t":14666,"cursor":[0,14],"rows":{}}
+{"t":14671,"cursor":[0,14],"rows":{}}
+{"t":14675,"cursor":[10,15],"rows":{"14":["typed early"],"15":["me@far:~$"]}}
+{"t":15158,"keys":"l"}
+{"t":15168,"cursor":[11,15],"rows":{"15":["me@far:~$ l"]}}
+{"t":15259,"keys":"s"}
+{"t":15269,"cursor":[12,15],"rows":{"15":["me@far:~$ ls"]}}
+{"t":15351,"keys":" "}
+{"t":15358,"cursor":[13,15],"rows":{}}
+{"t":15532,"keys":"/"}
+{"t":15538,"cursor":[14,15],"rows":{"15":["me@far:~$ ls /"]}}
+{"t":15726,"keys":"u"}
+{"t":15736,"cursor":[15,15],"rows":{"15":["me@far:~$ ls /u"]}}
+{"t":15782,"keys":"s"}
+{"t":15790,"cursor":[16,15],"rows":{"15":["me@far:~$ ls /us"]}}
+{"t":15842,"keys":"r"}
+{"t":15847,"cursor":[17,15],"rows":{"15":["me@far:~$ ls /usr"]}}
+{"t":15913,"keys":"/"}
+{"t":15920,"cursor":[18,15],"rows":{"15":["me@far:~$ ls /usr/"]}}
+{"t":15983,"keys":"b"}
+{"t":15991,"cursor":[19,15],"rows":{"15":["me@far:~$ ls /usr/b"]}}
+{"t":16096,"keys":"i"}
+{"t":16103,"cursor":[20,15],"rows":{"15":["me@far:~$ ls /usr/bi"]}}
+{"t":16227,"keys":"\t"}
+{"t":16246,"cursor":[22,15],"rows":{"15":["me@far:~$ ls /usr/bin/"]}}
+{"t":16628,"keys":"l"}
+{"t":16642,"cursor":[23,15],"rows":{"15":["me@far:~$ ls /usr/bin/l"]}}
+{"t":16703,"keys":"e"}
+{"t":16708,"cursor":[24,15],"rows":{"15":["me@far:~$ ls /usr/bin/le"]}}
+{"t":16735,"keys":"s"}
+{"t":16741,"cursor":[25,15],"rows":{"15":["me@far:~$ ls /usr/bin/les"]}}
+{"t":16837,"keys":"\t"}
+{"t":16953,"cursor":[26,15],"rows":{"15":["me@far:~$ ls /usr/bin/less"]}}
+{"t":17338,"keys":"\u0003"}
+{"t":17346,"cursor":[28,15],"rows":{"15":["me@far:~$ ls /usr/bin/less^C"]}}
+{"t":17350,"cursor":[28,15],"rows":{}}
+{"t":17354,"cursor":[10,16],"rows":{"16":["me@far:~$"]}}
+{"t":17639,"keys":"r"}
+{"t":17648,"cursor":[11,16],"rows":{"16":["me@far:~$ r"]}}
+{"t":17667,"keys":"e"}
+{"t":17672,"cursor":[12,16],"rows":{"16":["me@far:~$ re"]}}
+{"t":17699,"keys":"a"}
+{"t":17704,"cursor":[13,16],"rows":{"16":["me@far:~$ rea"]}}
+{"t":17738,"keys":"d"}
+{"t":17746,"cursor":[14,16],"rows":{"16":["me@far:~$ read"]}}
+{"t":17773,"keys":" "}
+{"t":17780,"cursor":[15,16],"rows":{}}
+{"t":17804,"keys":"-"}
+{"t":17808,"cursor":[16,16],"rows":{"16":["me@far:~$ read -"]}}
+{"t":17837,"keys":"n"}
+{"t":17841,"cursor":[17,16],"rows":{"16":["me@far:~$ read -n"]}}
+{"t":17872,"keys":" "}
+{"t":17875,"cursor":[18,16],"rows":{}}
+{"t":17893,"keys":"1"}
+{"t":17899,"cursor":[19,16],"rows":{"16":["me@far:~$ read -n 1"]}}
+{"t":17932,"keys":" "}
+{"t":17939,"cursor":[20,16],"rows":{}}
+{"t":17969,"keys":"-"}
+{"t":17974,"cursor":[21,16],"rows":{"16":["me@far:~$ read -n 1 -"]}}
+{"t":18008,"keys":"p"}
+{"t":18012,"cursor":[22,16],"rows":{"16":["me@far:~$ read -n 1 -p"]}}
+{"t":18044,"keys":" "}
+{"t":18049,"cursor":[23,16],"rows":{}}
+{"t":18072,"keys":"\""}
+{"t":18077,"cursor":[24,16],"rows":{"16":["me@far:~$ read -n 1 -p \""]}}
+{"t":18101,"keys":"S"}
+{"t":18106,"cursor":[25,16],"rows":{"16":["me@far:~$ read -n 1 -p \"S"]}}
+{"t":18124,"keys":"u"}
+{"t":18129,"cursor":[26,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Su"]}}
+{"t":18157,"keys":"r"}
+{"t":18163,"cursor":[27,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sur"]}}
+{"t":18179,"keys":"e"}
+{"t":18185,"cursor":[28,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure"]}}
+{"t":18202,"keys":" "}
+{"t":18207,"cursor":[29,16],"rows":{}}
+{"t":18227,"keys":"("}
+{"t":18234,"cursor":[30,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure ("]}}
+{"t":18251,"keys":"y"}
+{"t":18255,"cursor":[31,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure (y"]}}
+{"t":18278,"keys":"/"}
+{"t":18283,"cursor":[32,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure (y/"]}}
+{"t":18299,"keys":"n"}
+{"t":18305,"cursor":[33,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure (y/n"]}}
+{"t":18320,"keys":")"}
+{"t":18324,"cursor":[34,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure (y/n)"]}}
+{"t":18344,"keys":"?"}
+{"t":18349,"cursor":[35,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure (y/n)?"]}}
+{"t":18366,"keys":" "}
+{"t":18370,"cursor":[36,16],"rows":{}}
+{"t":18394,"keys":"\""}
+{"t":18399,"cursor":[37,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure (y/n)? \""]}}
+{"t":18415,"keys":" "}
+{"t":18419,"cursor":[38,16],"rows":{}}
+{"t":18453,"keys":"a"}
+{"t":18459,"cursor":[39,16],"rows":{"16":["me@far:~$ read -n 1 -p \"Sure (y/n)? \" a"]}}
+{"t":18486,"keys":"\r"}
+{"t":18488,"cursor":[0,17],"rows":{}}
+{"t":18493,"cursor":[0,17],"rows":{}}
+{"t":18498,"cursor":[12,17],"rows":{"17":["Sure (y/n)?"]}}
+{"t":18886,"keys":"y"}
+{"t":18891,"cursor":[13,17],"rows":{"17":["Sure (y/n)? y"]}}
+{"t":18898,"cursor":[23,17],"rows":{"17":["Sure (y/n)? yme@far:~$"]}}
+{"t":19343,"keys":"c"}
+{"t":19354,"cursor":[24,17],"rows":{"17":["Sure (y/n)? yme@far:~$ c"]}}
+{"t":19396,"keys":"a"}
+{"t":19402,"cursor":[25,17],"rows":{"17":["Sure (y/n)? yme@far:~$ ca"]}}
+{"t":19455,"keys":"t"}
+{"t":19459,"cursor":[26,17],"rows":{"17":["Sure (y/n)? yme@far:~$ cat"]}}
+{"t":19514,"keys":"\r"}
+{"t":19518,"cursor":[0,18],"rows":{}}
+{"t":19914,"keys":"w"}
+{"t":19915,"cursor":[1,18],"rows":{"18":["w"]}}
+{"t":19966,"keys":"o"}
+{"t":19967,"cursor":[2,18],"rows":{"18":["wo"]}}
+{"t":20140,"keys":"r"}
+{"t":20142,"cursor":[3,18],"rows":{"18":["wor"]}}
+{"t":20340,"keys":"d"}
+{"t":20342,"cursor":[4,18],"rows":{"18":["word"]}}
+{"t":20450,"keys":"s"}
+{"t":20452,"cursor":[5,18],"rows":{"18":["words"]}}
+{"t":20563,"keys":" "}
+{"t":20566,"cursor":[6,18],"rows":{}}
+{"t":20608,"keys":"f"}
+{"t":20610,"cursor":[7,18],"rows":{"18":["words f"]}}
+{"t":20656,"keys":"o"}
+{"t":20658,"cursor":[8,18],"rows":{"18":["words fo"]}}
+{"t":20746,"keys":"r"}
+{"t":20748,"cursor":[9,18],"rows":{"18":["words for"]}}
+{"t":20821,"keys":" "}
+{"t":20825,"cursor":[10,18],"rows":{}}
+{"t":20993,"keys":"c"}
+{"t":20994,"cursor":[11,18],"rows":{"18":["words for c"]}}
+{"t":21051,"keys":"a"}
+{"t":21054,"cursor":[12,18],"rows":{"18":["words for ca"]}}
+{"t":21086,"keys":"t"}
+{"t":21087,"cursor":[13,18],"rows":{"18":["words for cat"]}}
+{"t":21479,"keys":"\r"}
+{"t":21482,"cursor":[0,19],"rows":{}}
+{"t":21490,"cursor":[0,20],"rows":{"19":["words for cat"]}}
+{"t":21780,"keys":"\u0003"}
+{"t":21792,"cursor":[0,21],"rows":{}}
+{"t":21796,"cursor":[0,21],"rows":{}}
+{"t":21801,"cursor":[10,21],"rows":{"21":["me@far:~$"]}}
+{"name":"password","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":[0,0],"rows":{}}
+{"t":51,"cursor":[0,0],"rows":{}}
+{"t":58,"cursor":[10,0],"rows":{"0":["me@far:~$"]}}
+{"t":682,"keys":"r"}
+{"t":691,"cursor":[11,0],"rows":{"0":["me@far:~$ r"]}}
+{"t":716,"keys":"e"}
+{"t":724,"cursor":[12,0],"rows":{"0":["me@far:~$ re"]}}
+{"t":743,"keys":"a"}
+{"t":748,"cursor":[13,0],"rows":{"0":["me@far:~$ rea"]}}
+{"t":790,"keys":"d"}
+{"t":796,"cursor":[14,0],"rows":{"0":["me@far:~$ read"]}}
+{"t":814,"keys":" "}
+{"t":820,"cursor":[15,0],"rows":{}}
+{"t":856,"keys":"-"}
+{"t":861,"cursor":[16,0],"rows":{"0":["me@far:~$ read -"]}}
+{"t":892,"keys":"s"}
+{"t":895,"cursor":[17,0],"rows":{"0":["me@far:~$ read -s"]}}
+{"t":914,"keys":" "}
+{"t":919,"cursor":[18,0],"rows":{}}
+{"t":956,"keys":"-"}
+{"t":958,"cursor":[19,0],"rows":{"0":["me@far:~$ read -s -"]}}
+{"t":978,"keys":"p"}
+{"t":984,"cursor":[20,0],"rows":{"0":["me@far:~$ read -s -p"]}}
+{"t":1017,"keys":" "}
+{"t":1024,"cursor":[21,0],"rows":{}}
+{"t":1041,"keys":"\""}
+{"t":1047,"cursor":[22,0],"rows":{"0":["me@far:~$ read -s -p \""]}}
+{"t":1065,"keys":"P"}
+{"t":1069,"cursor":[23,0],"rows":{"0":["me@far:~$ read -s -p \"P"]}}
+{"t":1106,"keys":"a"}
+{"t":1110,"cursor":[24,0],"rows":{"0":["me@far:~$ read -s -p \"Pa"]}}
+{"t":1160,"keys":"s"}
+{"t":1164,"cursor":[25,0],"rows":{"0":["me@far:~$ read -s -p \"Pas"]}}
+{"t":1186,"keys":"s"}
+{"t":1190,"cursor":[26,0],"rows":{"0":["me@far:~$ read -s -p \"Pass"]}}
+{"t":1215,"keys":"w"}
+{"t":1220,"cursor":[27,0],"rows":{"0":["me@far:~$ read -s -p \"Passw"]}}
+{"t":1262,"keys":"o"}
+{"t":1266,"cursor":[28,0],"rows":{"0":["me@far:~$ read -s -p \"Passwo"]}}
+{"t":1320,"keys":"r"}
+{"t":1324,"cursor":[29,0],"rows":{"0":["me@far:~$ read -s -p \"Passwor"]}}
+{"t":1364,"keys":"d"}
+{"t":1370,"cursor":[30,0],"rows":{"0":["me@far:~$ read -s -p \"Password"]}}
+{"t":1401,"keys":":"}
+{"t":1404,"cursor":[31,0],"rows":{"0":["me@far:~$ read -s -p \"Password:"]}}
+{"t":1461,"keys":" "}
+{"t":1464,"cursor":[32,0],"rows":{}}
+{"t":1483,"keys":"\""}
+{"t":1490,"cursor":[33,0],"rows":{"0":["me@far:~$ read -s -p \"Password: \""]}}
+{"t":1538,"keys":" "}
+{"t":1541,"cursor":[34,0],"rows":{}}
+{"t":1570,"keys":"p"}
+{"t":1574,"cursor":[35,0],"rows":{"0":["me@far:~$ read -s -p \"Password: \" p"]}}
+{"t":1597,"keys":"\r"}
+{"t":1599,"cursor":[0,1],"rows":{}}
+{"t":1608,"cursor":[10,1],"rows":{"1":["Password:"]}}
+{"t":1898,"keys":"h","hidden":true}
+{"t":1948,"keys":"u","hidden":true}
+{"t":2031,"keys":"n","hidden":true}
+{"t":2201,"keys":"t","hidden":true}
+{"t":2263,"keys":"e","hidden":true}
+{"t":2392,"keys":"r","hidden":true}
+{"t":2532,"keys":"2","hidden":true}
+{"t":2626,"keys":" ","hidden":true}
+{"t":2749,"keys":":","hidden":true}
+{"t":2790,"keys":"x","hidden":true}
+{"t":2832,"keys":"y","hidden":true}
+{"t":2898,"keys":"z","hidden":true}
+{"t":3044,"keys":" ","hidden":true}
+{"t":3148,"keys":"p","hidden":true}
+{"t":3232,"keys":"a","hidden":true}
+{"t":3362,"keys":"s","hidden":true}
+{"t":3469,"keys":"s","hidden":true}
+{"t":3852,"keys":"\r"}
+{"t":3859,"cursor":[10,1],"rows":{}}
+{"t":3866,"cursor":[20,1],"rows":{"1":["Password: me@far:~$"]}}
+{"t":4252,"keys":"r"}
+{"t":4257,"cursor":[21,1],"rows":{"1":["Password: me@far:~$ r"]}}
+{"t":4306,"keys":"e"}
+{"t":4309,"cursor":[22,1],"rows":{"1":["Password: me@far:~$ re"]}}
+{"t":4354,"keys":"a"}
+{"t":4358,"cursor":[23,1],"rows":{"1":["Password: me@far:~$ rea"]}}
+{"t":4385,"keys":"d"}
+{"t":4392,"cursor":[24,1],"rows":{"1":["Password: me@far:~$ read"]}}
+{"t":4429,"keys":" "}
+{"t":4435,"cursor":[25,1],"rows":{}}
+{"t":4470,"keys":"-"}
+{"t":4477,"cursor":[26,1],"rows":{"1":["Password: me@far:~$ read -"]}}
+{"t":4526,"keys":"s"}
+{"t":4531,"cursor":[27,1],"rows":{"1":["Password: me@far:~$ read -s"]}}
+{"t":4575,"keys":" "}
+{"t":4579,"cursor":[28,1],"rows":{}}
+{"t":4607,"keys":"p"}
+{"t":4611,"cursor":[29,1],"rows":{"1":["Password: me@far:~$ read -s p"]}}
+{"t":4667,"keys":"\r"}
+{"t":4670,"cursor":[0,2],"rows":{}}
+{"t":4968,"keys":"h","hidden":true}
+{"t":5018,"keys":"u","hidden":true}
+{"t":5120,"keys":"n","hidden":true}
+{"t":5280,"keys":"t","hidden":true}
+{"t":5336,"keys":"e","hidden":true}
+{"t":5450,"keys":"r","hidden":true}
+{"t":5487,"keys":"2","hidden":true}
+{"t":5632,"keys":" ","hidden":true}
+{"t":5792,"keys":":","hidden":true}
+{"t":5921,"keys":"x","hidden":true}
+{"t":6100,"keys":"y","hidden":true}
+{"t":6185,"keys":"z","hidden":true}
+{"t":6334,"keys":" ","hidden":true}
+{"t":6466,"keys":"p","hidden":true}
+{"t":6595,"keys":"a","hidden":true}
+{"t":6704,"keys":"s","hidden":true}
+{"t":6878,"keys":"s","hidden":true}
+{"t":7370,"keys":"\r"}
+{"t":7376,"cursor":[0,2],"rows":{}}
+{"t":7384,"cursor":[10,2],"rows":{"2":["me@far:~$"]}}
+{"t":7771,"keys":"p"}
+{"t":7777,"cursor":[11,2],"rows":{"2":["me@far:~$ p"]}}
+{"t":7810,"keys":"r"}
+{"t":7817,"cursor":[12,2],"rows":{"2":["me@far:~$ pr"]}}
+{"t":7858,"keys":"i"}
+{"t":7864,"cursor":[13,2],"rows":{"2":["me@far:~$ pri"]}}
+{"t":7881,"keys":"n"}
+{"t":7884,"cursor":[14,2],"rows":{"2":["me@far:~$ prin"]}}
+{"t":7930,"keys":"t"}
+{"t":7936,"cursor":[15,2],"rows":{"2":["me@far:~$ print"]}}
+{"t":7976,"keys":"f"}
+{"t":7984,"cursor":[16,2],"rows":{"2":["me@far:~$ printf"]}}
+{"t":8036,"keys":" "}
+{"t":8044,"cursor":[17,2],"rows":{}}
+{"t":8090,"keys":"\""}
+{"t":8095,"cursor":[18,2],"rows":{"2":["me@far:~$ printf \""]}}
+{"t":8122,"keys":"P"}
+{"t":8128,"cursor":[19,2],"rows":{"2":["me@far:~$ printf \"P"]}}
+{"t":8158,"keys":"a"}
+{"t":8162,"cursor":[20,2],"rows":{"2":["me@far:~$ printf \"Pa"]}}
+{"t":8206,"keys":"s"}
+{"t":8211,"cursor":[21,2],"rows":{"2":["me@far:~$ printf \"Pas"]}}
+{"t":8227,"keys":"s"}
+{"t":8231,"cursor":[22,2],"rows":{"2":["me@far:~$ printf \"Pass"]}}
+{"t":8267,"keys":"w"}
+{"t":8272,"cursor":[23,2],"rows":{"2":["me@far:~$ printf \"Passw"]}}
+{"t":8294,"keys":"o"}
+{"t":8298,"cursor":[24,2],"rows":{"2":["me@far:~$ printf \"Passwo"]}}
+{"t":8320,"keys":"r"}
+{"t":8324,"cursor":[25,2],"rows":{"2":["me@far:~$ printf \"Passwor"]}}
+{"t":8343,"keys":"d"}
+{"t":8349,"cursor":[26,2],"rows":{"2":["me@far:~$ printf \"Password"]}}
+{"t":8395,"keys":":"}
+{"t":8398,"cursor":[27,2],"rows":{"2":["me@far:~$ printf \"Password:"]}}
+{"t":8421,"keys":"\""}
+{"t":8425,"cursor":[28,2],"rows":{"2":["me@far:~$ printf \"Password:\""]}}
+{"t":8451,"keys":";"}
+{"t":8458,"cursor":[29,2],"rows":{"2":["me@far:~$ printf \"Password:\";"]}}
+{"t":8488,"keys":" "}
+{"t":8493,"cursor":[30,2],"rows":{}}
+{"t":8543,"keys":"r"}
+{"t":8550,"cursor":[31,2],"rows":{"2":["me@far:~$ printf \"Password:\"; r"]}}
+{"t":8567,"keys":"e"}
+{"t":8572,"cursor":[32,2],"rows":{"2":["me@far:~$ printf \"Password:\"; re"]}}
+{"t":8606,"keys":"a"}
+{"t":8611,"cursor":[33,2],"rows":{"2":["me@far:~$ printf \"Password:\"; rea"]}}
+{"t":8648,"keys":"d"}
+{"t":8653,"cursor":[34,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read"]}}
+{"t":8704,"keys":" "}
+{"t":8708,"cursor":[35,2],"rows":{}}
+{"t":8758,"keys":"-"}
+{"t":8763,"cursor":[36,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read -"]}}
+{"t":8813,"keys":"s"}
+{"t":8817,"cursor":[37,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read -s"]}}
+{"t":8844,"keys":" "}
+{"t":8850,"cursor":[38,2],"rows":{}}
+{"t":8882,"keys":"p"}
+{"t":8887,"cursor":[39,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read -s p"]}}
+{"t":8916,"keys":";"}
+{"t":8924,"cursor":[40,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read -s p;"]}}
+{"t":8973,"keys":" "}
+{"t":8977,"cursor":[41,2],"rows":{}}
+{"t":9032,"keys":"e"}
+{"t":9040,"cursor":[42,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read -s p; e"]}}
+{"t":9058,"keys":"c"}
+{"t":9063,"cursor":[43,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read -s p; ec"]}}
+{"t":9086,"keys":"h"}
+{"t":9092,"cursor":[44,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read -s p; ech"]}}
+{"t":9116,"keys":"o"}
+{"t":9122,"cursor":[45,2],"rows":{"2":["me@far:~$ printf \"Password:\"; read -s p; echo"]}}
+{"t":9146,"keys":"\r"}
+{"t":9150,"cursor":[0,3],"rows":{}}
+{"t":9160,"cursor":[9,3],"rows":{"3":["Password:"]}}
+{"t":9446,"keys":"h","hidden":true}
+{"t":9559,"keys":"u","hidden":true}
+{"t":9690,"keys":"n","hidden":true}
+{"t":9765,"keys":"t","hidden":true}
+{"t":9796,"keys":"e","hidden":true}
+{"t":9898,"keys":"r","hidden":true}
+{"t":9992,"keys":"2","hidden":true}
+{"t":10119,"keys":" ","hidden":true}
+{"t":10312,"keys":":","hidden":true}
+{"t":10460,"keys":"x","hidden":true}
+{"t":10578,"keys":"y","hidden":true}
+{"t":10714,"keys":"z","hidden":true}
+{"t":10859,"keys":" ","hidden":true}
+{"t":10899,"keys":"p","hidden":true}
+{"t":11082,"keys":"a","hidden":true}
+{"t":11245,"keys":"s","hidden":true}
+{"t":11424,"keys":"s","hidden":true}
+{"t":11892,"keys":"\r"}
+{"t":11896,"cursor":[0,4],"rows":{}}
+{"t":11900,"cursor":[0,4],"rows":{}}
+{"t":11905,"cursor":[10,4],"rows":{"4":["me@far:~$"]}}
+{"t":12292,"keys":"s"}
+{"t":12303,"cursor":[11,4],"rows":{"4":["me@far:~$ s"]}}
+{"t":12329,"keys":"t"}
+{"t":12334,"cursor":[12,4],"rows":{"4":["me@far:~$ st"]}}
+{"t":12366,"keys":"t"}
+{"t":12371,"cursor":[13,4],"rows":{"4":["me@far:~$ stt"]}}
+{"t":12390,"keys":"y"}
+{"t":12394,"cursor":[14,4],"rows":{"4":["me@far:~$ stty"]}}
+{"t":12436,"keys":" "}
+{"t":12440,"cursor":[15,4],"rows":{}}
+{"t":12460,"keys":"-"}
+{"t":12466,"cursor":[16,4],"rows":{"4":["me@far:~$ stty -"]}}
+{"t":12483,"keys":"e"}
+{"t":12489,"cursor":[17,4],"rows":{"4":["me@far:~$ stty -e"]}}
+{"t":12512,"keys":"c"}
+{"t":12516,"cursor":[18,4],"rows":{"4":["me@far:~$ stty -ec"]}}
+{"t":12539,"keys":"h"}
+{"t":12544,"cursor":[19,4],"rows":{"4":["me@far:~$ stty -ech"]}}
+{"t":12574,"keys":"o"}
+{"t":12580,"cursor":[20,4],"rows":{"4":["me@far:~$ stty -echo"]}}
+{"t":12596,"keys":";"}
+{"t":12601,"cursor":[21,4],"rows":{"4":["me@far:~$ stty -echo;"]}}
+{"t":12617,"keys":" "}
+{"t":12622,"cursor":[22,4],"rows":{}}
+{"t":12643,"keys":"r"}
+{"t":12648,"cursor":[23,4],"rows":{"4":["me@far:~$ stty -echo; r"]}}
+{"t":12668,"keys":"e"}
+{"t":12674,"cursor":[24,4],"rows":{"4":["me@far:~$ stty -echo; re"]}}
+{"t":12703,"keys":"a"}
+{"t":12711,"cursor":[25,4],"rows":{"4":["me@far:~$ stty -echo; rea"]}}
+{"t":12725,"keys":"d"}
+{"t":12731,"cursor":[26,4],"rows":{"4":["me@far:~$ stty -echo; read"]}}
+{"t":12781,"keys":" "}
+{"t":12786,"cursor":[27,4],"rows":{}}
+{"t":12826,"keys":"-"}
+{"t":12834,"cursor":[28,4],"rows":{"4":["me@far:~$ stty -echo; read -"]}}
+{"t":12853,"keys":"p"}
+{"t":12858,"cursor":[29,4],"rows":{"4":["me@far:~$ stty -echo; read -p"]}}
+{"t":12883,"keys":" "}
+{"t":12889,"cursor":[30,4],"rows":{}}
+{"t":12918,"keys":"\""}
+{"t":12921,"cursor":[31,4],"rows":{"4":["me@far:~$ stty -echo; read -p \""]}}
+{"t":12953,"keys":"K"}
+{"t":12957,"cursor":[32,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"K"]}}
+{"t":12978,"keys":"e"}
+{"t":12986,"cursor":[33,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Ke"]}}
+{"t":13032,"keys":"y"}
+{"t":13039,"cursor":[34,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key"]}}
+{"t":13093,"keys":":"}
+{"t":13097,"cursor":[35,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key:"]}}
+{"t":13132,"keys":" "}
+{"t":13139,"cursor":[36,4],"rows":{}}
+{"t":13172,"keys":"\""}
+{"t":13180,"cursor":[37,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \""]}}
+{"t":13196,"keys":" "}
+{"t":13202,"cursor":[38,4],"rows":{}}
+{"t":13220,"keys":"p"}
+{"t":13223,"cursor":[39,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p"]}}
+{"t":13255,"keys":";"}
+{"t":13262,"cursor":[40,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p;"]}}
+{"t":13286,"keys":" "}
+{"t":13290,"cursor":[41,4],"rows":{}}
+{"t":13340,"keys":"s"}
+{"t":13345,"cursor":[42,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; s"]}}
+{"t":13367,"keys":"t"}
+{"t":13373,"cursor":[43,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; st"]}}
+{"t":13388,"keys":"t"}
+{"t":13395,"cursor":[44,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stt"]}}
+{"t":13447,"keys":"y"}
+{"t":13454,"cursor":[45,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty"]}}
+{"t":13489,"keys":" "}
+{"t":13493,"cursor":[46,4],"rows":{}}
+{"t":13515,"keys":"e"}
+{"t":13520,"cursor":[47,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty e"]}}
+{"t":13558,"keys":"c"}
+{"t":13563,"cursor":[48,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty ec"]}}
+{"t":13579,"keys":"h"}
+{"t":13584,"cursor":[49,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty ech"]}}
+{"t":13621,"keys":"o"}
+{"t":13626,"cursor":[50,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty echo"]}}
+{"t":13681,"keys":";"}
+{"t":13684,"cursor":[51,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty echo;"]}}
+{"t":13736,"keys":" "}
+{"t":13745,"cursor":[52,4],"rows":{}}
+{"t":13785,"keys":"e"}
+{"t":13789,"cursor":[53,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty echo; e"]}}
+{"t":13816,"keys":"c"}
+{"t":13823,"cursor":[54,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty echo; ec"]}}
+{"t":13851,"keys":"h"}
+{"t":13856,"cursor":[55,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty echo; ech"]}}
+{"t":13879,"keys":"o"}
+{"t":13883,"cursor":[56,4],"rows":{"4":["me@far:~$ stty -echo; read -p \"Key: \" p; stty echo; echo"]}}
+{"t":13930,"keys":"\r"}
+{"t":13936,"cursor":[0,5],"rows":{}}
+{"t":14057,"cursor":[5,5],"rows":{"5":["Key:"]}}
+{"t":14231,"keys":"h","hidden":true}
+{"t":14352,"keys":"u","hidden":true}
+{"t":14515,"keys":"n","hidden":true}
+{"t":14601,"keys":"t","hidden":true}
+{"t":14670,"keys":"e","hidden":true}
+{"t":14840,"keys":"r","hidden":true}
+{"t":15039,"keys":"2","hidden":true}
+{"t":15215,"keys":" ","hidden":true}
+{"t":15382,"keys":":","hidden":true}
+{"t":15552,"keys":"x","hidden":true}
+{"t":15708,"keys":"y","hidden":true}
+{"t":15779,"keys":"z","hidden":true}
+{"t":15898,"keys":" ","hidden":true}
+{"t":15989,"keys":"p","hidden":true}
+{"t":16024,"keys":"a","hidden":true}
+{"t":16060,"keys":"s","hidden":true}
+{"t":16138,"keys":"s","hidden":true}
+{"t":16513,"keys":"\r"}
+{"t":16545,"cursor":[0,6],"rows":{}}
+{"t":16549,"cursor":[0,6],"rows":{}}
+{"t":16554,"cursor":[10,6],"rows":{"6":["me@far:~$"]}}
+{"t":16914,"keys":"r"}
+{"t":16921,"cursor":[11,6],"rows":{"6":["me@far:~$ r"]}}
+{"t":16963,"keys":"e"}
+{"t":16966,"cursor":[12,6],"rows":{"6":["me@far:~$ re"]}}
+{"t":17022,"keys":"a"}
+{"t":17028,"cursor":[13,6],"rows":{"6":["me@far:~$ rea"]}}
+{"t":17061,"keys":"d"}
+{"t":17065,"cursor":[14,6],"rows":{"6":["me@far:~$ read"]}}
+{"t":17119,"keys":" "}
+{"t":17125,"cursor":[15,6],"rows":{}}
+{"t":17179,"keys":"-"}
+{"t":17185,"cursor":[16,6],"rows":{"6":["me@far:~$ read -"]}}
+{"t":17238,"keys":"s"}
+{"t":17242,"cursor":[17,6],"rows":{"6":["me@far:~$ read -s"]}}
+{"t":17273,"keys":" "}
+{"t":17279,"cursor":[18,6],"rows":{}}
+{"t":17303,"keys":"-"}
+{"t":17309,"cursor":[19,6],"rows":{"6":["me@far:~$ read -s -"]}}
+{"t":17333,"keys":"p"}
+{"t":17338,"cursor":[20,6],"rows":{"6":["me@far:~$ read -s -p"]}}
+{"t":17361,"keys":" "}
+{"t":17367,"cursor":[21,6],"rows":{}}
+{"t":17390,"keys":"\""}
+{"t":17394,"cursor":[22,6],"rows":{"6":["me@far:~$ read -s -p \""]}}
+{"t":17436,"keys":"P"}
+{"t":17442,"cursor":[23,6],"rows":{"6":["me@far:~$ read -s -p \"P"]}}
+{"t":17492,"keys":"a"}
+{"t":17497,"cursor":[24,6],"rows":{"6":["me@far:~$ read -s -p \"Pa"]}}
+{"t":17547,"keys":"s"}
+{"t":17554,"cursor":[25,6],"rows":{"6":["me@far:~$ read -s -p \"Pas"]}}
+{"t":17587,"keys":"s"}
+{"t":17592,"cursor":[26,6],"rows":{"6":["me@far:~$ read -s -p \"Pass"]}}
+{"t":17634,"keys":"w"}
+{"t":17637,"cursor":[27,6],"rows":{"6":["me@far:~$ read -s -p \"Passw"]}}
+{"t":17687,"keys":"o"}
+{"t":17692,"cursor":[28,6],"rows":{"6":["me@far:~$ read -s -p \"Passwo"]}}
+{"t":17712,"keys":"r"}
+{"t":17717,"cursor":[29,6],"rows":{"6":["me@far:~$ read -s -p \"Passwor"]}}
+{"t":17759,"keys":"d"}
+{"t":17762,"cursor":[30,6],"rows":{"6":["me@far:~$ read -s -p \"Password"]}}
+{"t":17816,"keys":":"}
+{"t":17823,"cursor":[31,6],"rows":{"6":["me@far:~$ read -s -p \"Password:"]}}
+{"t":17868,"keys":" "}
+{"t":17872,"cursor":[32,6],"rows":{}}
+{"t":17918,"keys":"\""}
+{"t":17926,"cursor":[33,6],"rows":{"6":["me@far:~$ read -s -p \"Password: \""]}}
+{"t":17958,"keys":" "}
+{"t":17962,"cursor":[34,6],"rows":{}}
+{"t":17986,"keys":"p"}
+{"t":17991,"cursor":[35,6],"rows":{"6":["me@far:~$ read -s -p \"Password: \" p"]}}
+{"t":18038,"keys":"\r"}
+{"t":18038,"keys":"h","hidden":true}
+{"t":18045,"cursor":[0,7],"rows":{}}
+{"t":18052,"cursor":[10,7],"rows":{"7":["Password:"]}}
+{"t":18088,"keys":"u","hidden":true}
+{"t":18168,"keys":"n","hidden":true}
+{"t":18256,"keys":"t","hidden":true}
+{"t":18311,"keys":"e","hidden":true}
+{"t":18366,"keys":"r","hidden":true}
+{"t":18454,"keys":"2","hidden":true}
+{"t":18528,"keys":"x","hidden":true}
+{"t":18568,"keys":"y","hidden":true}
+{"t":18606,"keys":"z","hidden":true}
+{"t":18646,"keys":"\r"}
+{"t":18646,"keys":"e"}
+{"t":18653,"cursor":[10,7],"rows":{}}
+{"t":18660,"cursor":[21,7],"rows":{"7":["Password: me@far:~$ e"]}}
+{"t":18731,"keys":"c"}
+{"t":18734,"cursor":[22,7],"rows":{"7":["Password: me@far:~$ ec"]}}
+{"t":18811,"keys":"h"}
+{"t":18820,"cursor":[23,7],"rows":{"7":["Password: me@far:~$ ech"]}}
+{"t":18851,"keys":"o"}
+{"t":18856,"cursor":[24,7],"rows":{"7":["Password: me@far:~$ echo"]}}
+{"t":18931,"keys":" "}
+{"t":18936,"cursor":[25,7],"rows":{}}
+{"t":19020,"keys":"d"}
+{"t":19026,"cursor":[26,7],"rows":{"7":["Password: me@far:~$ echo d"]}}
+{"t":19090,"keys":"o"}
+{"t":19095,"cursor":[27,7],"rows":{"7":["Password: me@far:~$ echo do"]}}
+{"t":19142,"keys":"n"}
+{"t":19148,"cursor":[28,7],"rows":{"7":["Password: me@far:~$ echo don"]}}
+{"t":19206,"keys":"e"}
+{"t":19214,"cursor":[29,7],"rows":{"7":["Password: me@far:~$ echo done"]}}
+{"t":19244,"keys":"\r"}
+{"t":19249,"cursor":[0,8],"rows":{}}
+{"t":19254,"cursor":[0,8],"rows":{}}
+{"t":19259,"cursor":[10,9],"rows":{"8":["done"],"9":["me@far:~$"]}}
+{"name":"powershell","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":{"Palette":11},"background":"Default","flags":0},"text":"","foreground":[231,197,71],"background":[0,0,0],"selected":false},{"style":{"foreground":{"Palette":7},"background":"Default","flags":0},"text":"","foreground":[197,200,198],"background":[0,0,0],"selected":false},{"style":{"foreground":{"Palette":8},"background":"Default","flags":0},"text":"","foreground":[102,102,102],"background":[0,0,0],"selected":false},{"style":{"foreground":{"Palette":9},"background":"Default","flags":0},"text":"","foreground":[213,78,83],"background":[0,0,0],"selected":false},{"style":{"foreground":{"Palette":6},"background":"Default","flags":0},"text":"","foreground":[138,190,183],"background":[0,0,0],"selected":false},{"style":{"foreground":{"Palette":15},"background":"Default","flags":0},"text":"","foreground":[234,234,234],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":[12,0],"rows":{"0":["PS C:\\work>"]}}
+{"t":607,"keys":"e"}
+{"t":626,"cursor":null,"rows":{}}
+{"t":635,"cursor":[13,0],"rows":{"0":["PS C:\\work> ",["e",1]]}}
+{"t":693,"keys":"c"}
+{"t":695,"cursor":null,"rows":{}}
+{"t":702,"cursor":[14,0],"rows":{"0":["PS C:\\work> ",["ec",1]]}}
+{"t":749,"keys":"h"}
+{"t":752,"cursor":null,"rows":{}}
+{"t":761,"cursor":[15,0],"rows":{"0":["PS C:\\work> ",["ech",1]]}}
+{"t":891,"keys":"o"}
+{"t":891,"cursor":null,"rows":{}}
+{"t":901,"cursor":[16,0],"rows":{"0":["PS C:\\work> ",["echo",1]]}}
+{"t":933,"keys":" "}
+{"t":941,"cursor":null,"rows":{}}
+{"t":948,"cursor":[17,0],"rows":{"0":["PS C:\\work> ",["echo ",1]]}}
+{"t":1055,"keys":"h"}
+{"t":1057,"cursor":null,"rows":{}}
+{"t":1064,"cursor":[18,0],"rows":{"0":["PS C:\\work> ",["echo ",1],["h",2]]}}
+{"t":1149,"keys":"e"}
+{"t":1152,"cursor":null,"rows":{}}
+{"t":1158,"cursor":[19,0],"rows":{"0":["PS C:\\work> ",["echo ",1],["he",2]]}}
+{"t":1189,"keys":"l"}
+{"t":1190,"cursor":null,"rows":{}}
+{"t":1198,"cursor":[20,0],"rows":{"0":["PS C:\\work> ",["echo ",1],["hel",2]]}}
+{"t":1306,"keys":"l"}
+{"t":1307,"cursor":null,"rows":{}}
+{"t":1317,"cursor":[21,0],"rows":{"0":["PS C:\\work> ",["echo ",1],["hell",2]]}}
+{"t":1343,"keys":"o"}
+{"t":1345,"cursor":null,"rows":{}}
+{"t":1353,"cursor":[22,0],"rows":{"0":["PS C:\\work> ",["echo ",1],["hello",2]]}}
+{"t":1749,"keys":"\r"}
+{"t":1749,"keys":"G"}
+{"t":1759,"cursor":[0,1],"rows":{}}
+{"t":1792,"keys":"e"}
+{"t":1839,"keys":"t"}
+{"t":1846,"cursor":[5,1],"rows":{"1":["hello"]}}
+{"t":1853,"cursor":[15,2],"rows":{"2":["PS C:\\work> ",["Get",1]]}}
+{"t":1942,"keys":"-"}
+{"t":1944,"cursor":null,"rows":{}}
+{"t":1952,"cursor":[16,2],"rows":{"2":["PS C:\\work> ",["Get-",1]]}}
+{"t":2114,"keys":"C"}
+{"t":2116,"cursor":null,"rows":{}}
+{"t":2123,"cursor":[17,2],"rows":{"2":["PS C:\\work> ",["Get-C",1]]}}
+{"t":2165,"keys":"h"}
+{"t":2166,"cursor":null,"rows":{}}
+{"t":2175,"cursor":[18,2],"rows":{"2":["PS C:\\work> ",["Get-Ch",1]]}}
+{"t":2234,"keys":"i"}
+{"t":2236,"cursor":null,"rows":{}}
+{"t":2245,"cursor":[19,2],"rows":{"2":["PS C:\\work> ",["Get-Chi",1]]}}
+{"t":2372,"keys":"l"}
+{"t":2372,"cursor":null,"rows":{}}
+{"t":2382,"cursor":[20,2],"rows":{"2":["PS C:\\work> ",["Get-Chil",1]]}}
+{"t":2563,"keys":"d"}
+{"t":2565,"cursor":null,"rows":{}}
+{"t":2575,"cursor":[21,2],"rows":{"2":["PS C:\\work> ",["Get-Child",1]]}}
+{"t":2692,"keys":"I"}
+{"t":2695,"cursor":null,"rows":{}}
+{"t":2702,"cursor":[22,2],"rows":{"2":["PS C:\\work> ",["Get-ChildI",1]]}}
+{"t":2790,"keys":"t"}
+{"t":2791,"cursor":null,"rows":{}}
+{"t":2800,"cursor":[23,2],"rows":{"2":["PS C:\\work> ",["Get-ChildIt",1]]}}
+{"t":2987,"keys":"e"}
+{"t":2990,"cursor":null,"rows":{}}
+{"t":2998,"cursor":[24,2],"rows":{"2":["PS C:\\work> ",["Get-ChildIte",1]]}}
+{"t":3026,"keys":"m"}
+{"t":3028,"cursor":null,"rows":{}}
+{"t":3035,"cursor":[25,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem",1]]}}
+{"t":3203,"keys":" "}
+{"t":3204,"cursor":null,"rows":{}}
+{"t":3213,"cursor":[26,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1]]}}
+{"t":3282,"keys":"-"}
+{"t":3284,"cursor":null,"rows":{}}
+{"t":3294,"cursor":[27,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-",2]]}}
+{"t":3338,"keys":"P"}
+{"t":3340,"cursor":null,"rows":{}}
+{"t":3348,"cursor":[28,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-P",3]]}}
+{"t":3388,"keys":"a"}
+{"t":3391,"cursor":null,"rows":{}}
+{"t":3398,"cursor":[29,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Pa",3]]}}
+{"t":3471,"keys":"t"}
+{"t":3472,"cursor":null,"rows":{}}
+{"t":3481,"cursor":[30,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Pat",3]]}}
+{"t":3640,"keys":"h"}
+{"t":3642,"cursor":null,"rows":{}}
+{"t":3650,"cursor":[31,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path",3]]}}
+{"t":3702,"keys":" "}
+{"t":3704,"cursor":null,"rows":{}}
+{"t":3711,"cursor":[32,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3]]}}
+{"t":3831,"keys":"\""}
+{"t":3837,"cursor":null,"rows":{}}
+{"t":3846,"cursor":[33,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"",5]]}}
+{"t":3971,"keys":"s"}
+{"t":3973,"cursor":null,"rows":{}}
+{"t":3981,"cursor":[34,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"s",5]]}}
+{"t":4065,"keys":"o"}
+{"t":4068,"cursor":null,"rows":{}}
+{"t":4075,"cursor":[35,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"so",5]]}}
+{"t":4188,"keys":"m"}
+{"t":4192,"cursor":null,"rows":{}}
+{"t":4200,"cursor":[36,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"som",5]]}}
+{"t":4230,"keys":"e"}
+{"t":4231,"cursor":null,"rows":{}}
+{"t":4242,"cursor":[37,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some",5]]}}
+{"t":4270,"keys":" "}
+{"t":4272,"cursor":null,"rows":{}}
+{"t":4279,"cursor":[38,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some ",5]]}}
+{"t":4336,"keys":"f"}
+{"t":4336,"cursor":null,"rows":{}}
+{"t":4346,"cursor":[39,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some f",5]]}}
+{"t":4482,"keys":"o"}
+{"t":4483,"cursor":null,"rows":{}}
+{"t":4492,"cursor":[40,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some fo",5]]}}
+{"t":4586,"keys":"l"}
+{"t":4589,"cursor":null,"rows":{}}
+{"t":4596,"cursor":[41,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some fol",5]]}}
+{"t":4669,"keys":"d"}
+{"t":4672,"cursor":null,"rows":{}}
+{"t":4679,"cursor":[42,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some fold",5]]}}
+{"t":4799,"keys":"e"}
+{"t":4801,"cursor":null,"rows":{}}
+{"t":4811,"cursor":[43,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some folde",5]]}}
+{"t":4907,"keys":"r"}
+{"t":4910,"cursor":null,"rows":{}}
+{"t":4917,"cursor":[44,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some folder",5]]}}
+{"t":4988,"keys":"\""}
+{"t":4992,"cursor":null,"rows":{}}
+{"t":4998,"cursor":[45,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\"",5]]}}
+{"t":5154,"keys":" "}
+{"t":5156,"cursor":null,"rows":{}}
+{"t":5166,"cursor":[46,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5]]}}
+{"t":5303,"keys":"|"}
+{"t":5305,"cursor":null,"rows":{}}
+{"t":5315,"cursor":[47,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["|",2]]}}
+{"t":5375,"keys":" "}
+{"t":5377,"cursor":null,"rows":{}}
+{"t":5385,"cursor":[48,2],"rows":{"2":["PS C:\\work",["> ",4],["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2]]}}
+{"t":5504,"keys":"S"}
+{"t":5506,"cursor":null,"rows":{}}
+{"t":5513,"cursor":[49,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["S",1]]}}
+{"t":5624,"keys":"e"}
+{"t":5625,"cursor":null,"rows":{}}
+{"t":5634,"cursor":[50,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Se",1]]}}
+{"t":5803,"keys":"l"}
+{"t":5806,"cursor":null,"rows":{}}
+{"t":5813,"cursor":[51,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Sel",1]]}}
+{"t":5958,"keys":"e"}
+{"t":5959,"cursor":null,"rows":{}}
+{"t":5968,"cursor":[52,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Sele",1]]}}
+{"t":6038,"keys":"c"}
+{"t":6040,"cursor":null,"rows":{}}
+{"t":6047,"cursor":[53,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Selec",1]]}}
+{"t":6235,"keys":"t"}
+{"t":6236,"cursor":null,"rows":{}}
+{"t":6245,"cursor":[54,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select",1]]}}
+{"t":6286,"keys":"-"}
+{"t":6286,"cursor":null,"rows":{}}
+{"t":6296,"cursor":[55,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-",1]]}}
+{"t":6387,"keys":"O"}
+{"t":6389,"cursor":null,"rows":{}}
+{"t":6398,"cursor":[56,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-O",1]]}}
+{"t":6546,"keys":"b"}
+{"t":6549,"cursor":null,"rows":{}}
+{"t":6558,"cursor":[57,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Ob",1]]}}
+{"t":6603,"keys":"j"}
+{"t":6606,"cursor":null,"rows":{}}
+{"t":6614,"cursor":[58,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Obj",1]]}}
+{"t":6716,"keys":"e"}
+{"t":6718,"cursor":null,"rows":{}}
+{"t":6725,"cursor":[59,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Obje",1]]}}
+{"t":6754,"keys":"c"}
+{"t":6756,"cursor":null,"rows":{}}
+{"t":6763,"cursor":[60,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Objec",1]]}}
+{"t":6898,"keys":"t"}
+{"t":6900,"cursor":null,"rows":{}}
+{"t":6908,"cursor":[61,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object",1]]}}
+{"t":7058,"keys":" "}
+{"t":7061,"cursor":null,"rows":{}}
+{"t":7068,"cursor":[62,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object ",1]]}}
+{"t":7186,"keys":"N"}
+{"t":7188,"cursor":null,"rows":{}}
+{"t":7196,"cursor":[63,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object ",1],["N",2]]}}
+{"t":7366,"keys":"a"}
+{"t":7367,"cursor":null,"rows":{}}
+{"t":7377,"cursor":[64,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object ",1],["Na",2]]}}
+{"t":7450,"keys":"m"}
+{"t":7453,"cursor":null,"rows":{}}
+{"t":7460,"cursor":[65,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object ",1],["Nam",2]]}}
+{"t":7598,"keys":"e"}
+{"t":7600,"cursor":null,"rows":{}}
+{"t":7610,"cursor":[66,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object ",1],["Name",2]]}}
+{"t":8030,"keys":""}
+{"t":8036,"cursor":null,"rows":{}}
+{"t":8043,"cursor":[65,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object ",1],["Nam ",2]]}}
+{"t":8117,"keys":""}
+{"t":8119,"cursor":null,"rows":{}}
+{"t":8128,"cursor":[64,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object ",1],["Na  ",2]]}}
+{"t":8194,"keys":""}
+{"t":8196,"cursor":null,"rows":{}}
+{"t":8204,"cursor":[63,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object ",1],["N   ",2]]}}
+{"t":8302,"keys":""}
+{"t":8305,"cursor":null,"rows":{}}
+{"t":8312,"cursor":[62,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Object  ",1],["   ",2]]}}
+{"t":8419,"keys":""}
+{"t":8420,"cursor":null,"rows":{}}
+{"t":8430,"cursor":[61,2],"rows":{}}
+{"t":8498,"keys":""}
+{"t":8500,"cursor":null,"rows":{}}
+{"t":8508,"cursor":[60,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Objec   ",1],["   ",2]]}}
+{"t":8592,"keys":" "}
+{"t":8593,"cursor":null,"rows":{}}
+{"t":8603,"cursor":[61,2],"rows":{}}
+{"t":8633,"keys":"L"}
+{"t":8636,"cursor":null,"rows":{}}
+{"t":8643,"cursor":[62,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Objec ",1],["L",2],[" ",1],["   ",2]]}}
+{"t":8783,"keys":"e"}
+{"t":8784,"cursor":null,"rows":{}}
+{"t":8795,"cursor":[63,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Objec ",1],["Le   ",2]]}}
+{"t":8924,"keys":"n"}
+{"t":8925,"cursor":null,"rows":{}}
+{"t":8933,"cursor":[64,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Objec ",1],["Len  ",2]]}}
+{"t":9123,"keys":"g"}
+{"t":9126,"cursor":null,"rows":{}}
+{"t":9133,"cursor":[65,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Objec ",1],["Leng ",2]]}}
+{"t":9293,"keys":"t"}
+{"t":9295,"cursor":null,"rows":{}}
+{"t":9305,"cursor":[66,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Objec ",1],["Lengt",2]]}}
+{"t":9372,"keys":"h"}
+{"t":9374,"cursor":null,"rows":{}}
+{"t":9384,"cursor":[67,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-Objec ",1],["Length",2]]}}
+{"t":9769,"keys":"\u001b[D"}
+{"t":9771,"cursor":[66,2],"rows":{}}
+{"t":9850,"keys":"\u001b[D"}
+{"t":9853,"cursor":[65,2],"rows":{}}
+{"t":9892,"keys":"\u001b[D"}
+{"t":9894,"cursor":[64,2],"rows":{}}
+{"t":9961,"keys":"\u001b[D"}
+{"t":9962,"cursor":[63,2],"rows":{}}
+{"t":10011,"keys":"\u001b[D"}
+{"t":10012,"cursor":[62,2],"rows":{}}
+{"t":10059,"keys":"\u001b[D"}
+{"t":10060,"cursor":[61,2],"rows":{}}
+{"t":10104,"keys":"\u001b[D"}
+{"t":10106,"cursor":[60,2],"rows":{}}
+{"t":10190,"keys":"F"}
+{"t":10192,"cursor":null,"rows":{}}
+{"t":10200,"cursor":[61,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-ObjecF ",1],["Length",2]]}}
+{"t":10243,"keys":"i"}
+{"t":10244,"cursor":null,"rows":{}}
+{"t":10254,"cursor":[62,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-ObjecFi ",1],["Length",2]]}}
+{"t":10315,"keys":"r"}
+{"t":10317,"cursor":null,"rows":{}}
+{"t":10324,"cursor":[63,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-ObjecFir ",1],["Length",2]]}}
+{"t":10412,"keys":"s"}
+{"t":10415,"cursor":null,"rows":{}}
+{"t":10422,"cursor":[64,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-ObjecFirs ",1],["Length",2]]}}
+{"t":10591,"keys":"t"}
+{"t":10594,"cursor":null,"rows":{}}
+{"t":10601,"cursor":[65,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-ObjecFirst ",1],["Length",2]]}}
+{"t":10636,"keys":" "}
+{"t":10637,"cursor":null,"rows":{}}
+{"t":10647,"cursor":[66,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-ObjecFirst  ",1],["Length",2]]}}
+{"t":10743,"keys":""}
+{"t":10746,"cursor":null,"rows":{}}
+{"t":10753,"cursor":[65,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-ObjecFirst ",1],["Length ",2]]}}
+{"t":10825,"keys":""}
+{"t":10827,"cursor":null,"rows":{}}
+{"t":10835,"cursor":[64,2],"rows":{"2":["PS C:\\work> ",["Get-ChildItem ",1],["-Path ",3],["\"some folder\" ",5],["| ",2],["Select-ObjecFirs ",1],["Length  ",2]]}}
+{"t":11222,"keys":"\u001b"}
+{"t":11224,"cursor":null,"rows":{}}
+{"t":11234,"cursor":[12,2],"rows":{"2":["PS C:\\work>                                                            ",["  ",2]]}}
+{"t":11622,"keys":"e"}
+{"t":11624,"cursor":null,"rows":{}}
+{"t":11634,"cursor":[13,2],"rows":{"2":["PS C:\\work> ",["e",1],"                                                          ",["  ",2]]}}
+{"t":11792,"keys":"c"}
+{"t":11795,"cursor":null,"rows":{}}
+{"t":11802,"cursor":[14,2],"rows":{"2":["PS C:\\work> ",["ec",1],"                                                         ",["  ",2]]}}
+{"t":11970,"keys":"h"}
+{"t":11971,"cursor":null,"rows":{}}
+{"t":11981,"cursor":[15,2],"rows":{"2":["PS C:\\work> ",["ech",1],"                                                        ",["  ",2]]}}
+{"t":12048,"keys":"o"}
+{"t":12050,"cursor":null,"rows":{}}
+{"t":12060,"cursor":[16,2],"rows":{"2":["PS C:\\work> ",["echo",1],"                                                       ",["  ",2]]}}
+{"t":12149,"keys":" "}
+{"t":12150,"cursor":null,"rows":{}}
+{"t":12160,"cursor":[17,2],"rows":{"2":["PS C:\\work> ",["echo ",1],"                                                      ",["  ",2]]}}
+{"t":12240,"keys":"h"}
+{"t":12241,"cursor":null,"rows":{}}
+{"t":12251,"cursor":[18,2],"rows":{"2":["PS C:\\work> ",["echo ",1],["h",2],"                                                     ",["  ",2]]}}
+{"t":12421,"keys":"e"}
+{"t":12423,"cursor":null,"rows":{}}
+{"t":12431,"cursor":[19,2],"rows":{"2":["PS C:\\work> ",["echo ",1],["he",2],"                                                    ",["  ",2]]}}
+{"t":13216,"keys":"\u001b[A"}
+{"t":13222,"cursor":null,"rows":{}}
+{"t":13231,"cursor":[22,2],"rows":{"2":["PS C:\\work> ",["echo ",1],["hello",2],"                                                 ",["  ",2]]}}
+{"t":13616,"keys":"x"}
+{"t":13617,"cursor":null,"rows":{}}
+{"t":13627,"cursor":[23,2],"rows":{"2":["PS C:\\work> ",["echo ",1],["hellox",2],"                                                ",["  ",2]]}}
+{"t":13973,"keys":"\u0003"}
+{"t":13979,"cursor":null,"rows":{}}
+{"t":13986,"cursor":[12,3],"rows":{"2":["PS C:\\work> ",["echo ",1],["hellox",2],["^C",4],"                                              ",["  ",2]],"3":["PS C:\\work>"]}}
+{"t":14474,"keys":"p"}
+{"t":14476,"cursor":null,"rows":{}}
+{"t":14483,"cursor":[13,3],"rows":{"3":["PS C:\\work> ",["p",1]]}}
+{"t":14514,"keys":"i"}
+{"t":14515,"cursor":null,"rows":{}}
+{"t":14525,"cursor":[14,3],"rows":{"3":["PS C:\\work> ",["pi",1]]}}
+{"t":14556,"keys":"n"}
+{"t":14558,"cursor":null,"rows":{}}
+{"t":14566,"cursor":[15,3],"rows":{"3":["PS C:\\work> ",["pin",1]]}}
+{"t":14598,"keys":"g"}
+{"t":14600,"cursor":null,"rows":{}}
+{"t":14608,"cursor":[16,3],"rows":{"3":["PS C:\\work> ",["ping",1]]}}
+{"t":14653,"keys":" "}
+{"t":14656,"cursor":null,"rows":{}}
+{"t":14663,"cursor":[17,3],"rows":{"3":["PS C:\\work> ",["ping ",1]]}}
+{"t":14714,"keys":"-"}
+{"t":14717,"cursor":null,"rows":{}}
+{"t":14725,"cursor":[18,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-",2]]}}
+{"t":14757,"keys":"n"}
+{"t":14759,"cursor":null,"rows":{}}
+{"t":14766,"cursor":[19,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n",3]]}}
+{"t":14788,"keys":" "}
+{"t":14790,"cursor":null,"rows":{}}
+{"t":14797,"cursor":[20,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3]]}}
+{"t":14840,"keys":"3"}
+{"t":14842,"cursor":null,"rows":{}}
+{"t":14850,"cursor":[21,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3",6]]}}
+{"t":14890,"keys":" "}
+{"t":14892,"cursor":null,"rows":{}}
+{"t":14899,"cursor":[22,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 ",6]]}}
+{"t":14949,"keys":"1"}
+{"t":14950,"cursor":null,"rows":{}}
+{"t":14958,"cursor":[23,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 1",6]]}}
+{"t":15027,"keys":"2"}
+{"t":15028,"cursor":null,"rows":{}}
+{"t":15036,"cursor":[24,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 12",6]]}}
+{"t":15092,"keys":"7"}
+{"t":15094,"cursor":null,"rows":{}}
+{"t":15102,"cursor":[25,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 127",6]]}}
+{"t":15149,"keys":"."}
+{"t":15150,"cursor":null,"rows":{}}
+{"t":15159,"cursor":[26,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 127.",6]]}}
+{"t":15210,"keys":"0"}
+{"t":15212,"cursor":null,"rows":{}}
+{"t":15220,"cursor":[27,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 127.0",6]]}}
+{"t":15276,"keys":"."}
+{"t":15278,"cursor":null,"rows":{}}
+{"t":15286,"cursor":[28,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 ",6],["127.0.",2]]}}
+{"t":15309,"keys":"0"}
+{"t":15310,"cursor":null,"rows":{}}
+{"t":15318,"cursor":[29,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 ",6],["127.0.0",2]]}}
+{"t":15385,"keys":"."}
+{"t":15387,"cursor":null,"rows":{}}
+{"t":15395,"cursor":[30,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 ",6],["127.0.0.",2]]}}
+{"t":15454,"keys":"1"}
+{"t":15456,"cursor":null,"rows":{}}
+{"t":15465,"cursor":[31,3],"rows":{"3":["PS C:\\work> ",["ping ",1],["-n ",3],["3 ",6],["127.0.0.1",2]]}}
+{"t":15528,"keys":"\r"}
+{"t":15540,"cursor":[0,4],"rows":{}}
+{"t":15596,"cursor":[0,7],"rows":{"5":["Pinging 127.0.0.1 with 32 bytes of data:"],"6":["Reply from 127.0.0.1: bytes=32 time<1ms TTL=128"]}}
+{"t":15829,"keys":"e"}
+{"t":15954,"keys":"c"}
+{"t":16046,"keys":"h"}
+{"t":16139,"keys":"o"}
+{"t":16207,"keys":" "}
+{"t":16319,"keys":"t"}
+{"t":16385,"keys":"y"}
+{"t":16451,"keys":"p"}
+{"t":16529,"keys":"e"}
+{"t":16595,"cursor":[1,7],"rows":{"7":["R"]}}
+{"t":16602,"keys":"d"}
+{"t":16605,"cursor":[0,8],"rows":{"7":["Reply from 127.0.0.1: bytes=32 time<1ms TTL=128"]}}
+{"t":16690,"keys":" "}
+{"t":16755,"keys":"e"}
+{"t":16816,"keys":"a"}
+{"t":16888,"keys":"r"}
+{"t":16957,"keys":"l"}
+{"t":17047,"keys":"y"}
+{"t":17600,"cursor":[1,8],"rows":{"8":["R"]}}
+{"t":17611,"cursor":[15,12],"rows":{"8":["Reply from 127.0.0.1: bytes=32 time<1ms TTL=128"],"10":["Ping statistics for 127.0.0.1:"],"11":["    Packets: Sent = 3, Received = 3, Lost = 0 (0% loss),"],"12":["Approximate rou"]}}
+{"t":17619,"cursor":[0,14],"rows":{"12":["Approximate round trip times in milli-seconds:"],"13":["    Minimum = 0ms, Maximum = 0ms, Average = 0ms"]}}
+{"t":17625,"cursor":[12,14],"rows":{"14":["PS C:\\work>"]}}
+{"t":17635,"cursor":null,"rows":{"14":["PS C:\\work> ",["echo ",1],["typed",2]]}}
+{"t":17643,"cursor":null,"rows":{"14":["PS C:\\work> ",["echo ",1],["typed earl",2]]}}
+{"t":17651,"cursor":[28,14],"rows":{"14":["PS C:\\work> ",["echo ",1],["typed early",2]]}}
+{"t":20310,"keys":"\r"}
+{"t":20321,"cursor":[0,15],"rows":{}}
+{"t":20339,"cursor":[5,15],"rows":{"15":["typed"]}}
+{"t":20347,"cursor":[12,17],"rows":{"16":["early"],"17":["PS C:\\work>"]}}
+{"t":20911,"keys":"R"}
+{"t":20913,"cursor":null,"rows":{}}
+{"t":20922,"cursor":[13,17],"rows":{"17":["PS C:\\work> ",["R",1]]}}
+{"t":20967,"keys":"e"}
+{"t":20969,"cursor":null,"rows":{}}
+{"t":20977,"cursor":[14,17],"rows":{"17":["PS C:\\work> ",["Re",1]]}}
+{"t":21016,"keys":"a"}
+{"t":21019,"cursor":null,"rows":{}}
+{"t":21026,"cursor":[15,17],"rows":{"17":["PS C:\\work> ",["Rea",1]]}}
+{"t":21052,"keys":"d"}
+{"t":21054,"cursor":null,"rows":{}}
+{"t":21061,"cursor":[16,17],"rows":{"17":["PS C:\\work> ",["Read",1]]}}
+{"t":21090,"keys":"-"}
+{"t":21093,"cursor":null,"rows":{}}
+{"t":21100,"cursor":[17,17],"rows":{"17":["PS C:\\work> ",["Read-",1]]}}
+{"t":21131,"keys":"H"}
+{"t":21134,"cursor":null,"rows":{}}
+{"t":21142,"cursor":[18,17],"rows":{"17":["PS C:\\work> ",["Read-H",1]]}}
+{"t":21172,"keys":"o"}
+{"t":21174,"cursor":null,"rows":{}}
+{"t":21183,"cursor":[19,17],"rows":{"17":["PS C:\\work> ",["Read-Ho",1]]}}
+{"t":21207,"keys":"s"}
+{"t":21209,"cursor":null,"rows":{}}
+{"t":21216,"cursor":[20,17],"rows":{"17":["PS C:\\work> ",["Read-Hos",1]]}}
+{"t":21263,"keys":"t"}
+{"t":21264,"cursor":null,"rows":{}}
+{"t":21271,"cursor":[21,17],"rows":{"17":["PS C:\\work> ",["Read-Host",1]]}}
+{"t":21323,"keys":" "}
+{"t":21325,"cursor":null,"rows":{}}
+{"t":21332,"cursor":[22,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1]]}}
+{"t":21368,"keys":"\""}
+{"t":21368,"cursor":null,"rows":{}}
+{"t":21378,"cursor":[23,17],"rows":{"17":["PS C:\\work",["> ",4],["Read-Host ",1],["\"",5]]}}
+{"t":21413,"keys":"S"}
+{"t":21416,"cursor":null,"rows":{}}
+{"t":21424,"cursor":[24,17],"rows":{"17":["PS C:\\work",["> ",4],["Read-Host ",1],["\"S",5]]}}
+{"t":21446,"keys":"e"}
+{"t":21449,"cursor":null,"rows":{}}
+{"t":21456,"cursor":[25,17],"rows":{"17":["PS C:\\work",["> ",4],["Read-Host ",1],["\"Se",5]]}}
+{"t":21480,"keys":"c"}
+{"t":21483,"cursor":null,"rows":{}}
+{"t":21491,"cursor":[26,17],"rows":{"17":["PS C:\\work",["> ",4],["Read-Host ",1],["\"Sec",5]]}}
+{"t":21521,"keys":"r"}
+{"t":21522,"cursor":null,"rows":{}}
+{"t":21531,"cursor":[27,17],"rows":{"17":["PS C:\\work",["> ",4],["Read-Host ",1],["\"Secr",5]]}}
+{"t":21560,"keys":"e"}
+{"t":21563,"cursor":null,"rows":{}}
+{"t":21570,"cursor":[28,17],"rows":{"17":["PS C:\\work",["> ",4],["Read-Host ",1],["\"Secre",5]]}}
+{"t":21615,"keys":"t"}
+{"t":21617,"cursor":null,"rows":{}}
+{"t":21628,"cursor":[29,17],"rows":{"17":["PS C:\\work",["> ",4],["Read-Host ",1],["\"Secret",5]]}}
+{"t":21651,"keys":"\""}
+{"t":21652,"cursor":null,"rows":{}}
+{"t":21663,"cursor":[30,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\"",5]]}}
+{"t":21682,"keys":" "}
+{"t":21684,"cursor":null,"rows":{}}
+{"t":21694,"cursor":[31,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5]]}}
+{"t":21742,"keys":"-"}
+{"t":21743,"cursor":null,"rows":{}}
+{"t":21753,"cursor":[32,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-",2]]}}
+{"t":21788,"keys":"A"}
+{"t":21789,"cursor":null,"rows":{}}
+{"t":21799,"cursor":[33,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-A",3]]}}
+{"t":21823,"keys":"s"}
+{"t":21825,"cursor":null,"rows":{}}
+{"t":21832,"cursor":[34,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-As",3]]}}
+{"t":21871,"keys":"S"}
+{"t":21874,"cursor":null,"rows":{}}
+{"t":21881,"cursor":[35,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsS",3]]}}
+{"t":21902,"keys":"e"}
+{"t":21905,"cursor":null,"rows":{}}
+{"t":21912,"cursor":[36,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSe",3]]}}
+{"t":21949,"keys":"c"}
+{"t":21950,"cursor":null,"rows":{}}
+{"t":21960,"cursor":[37,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSec",3]]}}
+{"t":22008,"keys":"u"}
+{"t":22011,"cursor":null,"rows":{}}
+{"t":22019,"cursor":[38,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecu",3]]}}
+{"t":22065,"keys":"r"}
+{"t":22067,"cursor":null,"rows":{}}
+{"t":22074,"cursor":[39,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecur",3]]}}
+{"t":22116,"keys":"e"}
+{"t":22120,"cursor":null,"rows":{}}
+{"t":22127,"cursor":[40,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecure",3]]}}
+{"t":22155,"keys":"S"}
+{"t":22158,"cursor":null,"rows":{}}
+{"t":22165,"cursor":[41,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecureS",3]]}}
+{"t":22197,"keys":"t"}
+{"t":22200,"cursor":null,"rows":{}}
+{"t":22207,"cursor":[42,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecureSt",3]]}}
+{"t":22233,"keys":"r"}
+{"t":22234,"cursor":null,"rows":{}}
+{"t":22244,"cursor":[43,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecureStr",3]]}}
+{"t":22286,"keys":"i"}
+{"t":22288,"cursor":null,"rows":{}}
+{"t":22296,"cursor":[44,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecureStri",3]]}}
+{"t":22333,"keys":"n"}
+{"t":22336,"cursor":null,"rows":{}}
+{"t":22344,"cursor":[45,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecureStrin",3]]}}
+{"t":22387,"keys":"g"}
+{"t":22389,"cursor":null,"rows":{}}
+{"t":22396,"cursor":[46,17],"rows":{"17":["PS C:\\work> ",["Read-Host ",1],["\"Secret\" ",5],["-AsSecureString",3]]}}
+{"t":22428,"keys":"\r"}
+{"t":22438,"cursor":[0,18],"rows":{}}
+{"t":22464,"cursor":[8,18],"rows":{"18":["Secret:"]}}
+{"t":22829,"keys":"h","hidden":true}
+{"t":22830,"cursor":[9,18],"rows":{"18":["Secret: *"]}}
+{"t":22897,"keys":"u","hidden":true}
+{"t":22899,"cursor":[10,18],"rows":{"18":["Secret: **"]}}
+{"t":23066,"keys":"n","hidden":true}
+{"t":23067,"cursor":[11,18],"rows":{"18":["Secret: ***"]}}
+{"t":23264,"keys":"t","hidden":true}
+{"t":23266,"cursor":[12,18],"rows":{"18":["Secret: ****"]}}
+{"t":23440,"keys":"e","hidden":true}
+{"t":23442,"cursor":[13,18],"rows":{"18":["Secret: *****"]}}
+{"t":23607,"keys":"r","hidden":true}
+{"t":23609,"cursor":[14,18],"rows":{"18":["Secret: ******"]}}
+{"t":23777,"keys":"2","hidden":true}
+{"t":23795,"cursor":[15,18],"rows":{"18":["Secret: *******"]}}
+{"t":23934,"keys":"x","hidden":true}
+{"t":23934,"cursor":[16,18],"rows":{"18":["Secret: ********"]}}
+{"t":24003,"keys":"y","hidden":true}
+{"t":24006,"cursor":[17,18],"rows":{"18":["Secret: *********"]}}
+{"t":24123,"keys":"z","hidden":true}
+{"t":24136,"cursor":[18,18],"rows":{"18":["Secret: **********"]}}
+{"t":24516,"keys":"\r"}
+{"t":24520,"cursor":[0,19],"rows":{}}
+{"t":24528,"cursor":[0,20],"rows":{"19":["System.Security.SecureString"]}}
+{"t":24536,"cursor":[12,20],"rows":{"20":["PS C:\\work>"]}}
+{"name":"less","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":16},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":[0,0],"rows":{}}
+{"t":58,"cursor":[0,0],"rows":{}}
+{"t":68,"cursor":[10,0],"rows":{"0":["me@far:~$"]}}
+{"t":684,"keys":"f"}
+{"t":692,"cursor":[11,0],"rows":{"0":["me@far:~$ f"]}}
+{"t":702,"keys":"o"}
+{"t":708,"cursor":[12,0],"rows":{"0":["me@far:~$ fo"]}}
+{"t":716,"keys":"r"}
+{"t":721,"cursor":[13,0],"rows":{"0":["me@far:~$ for"]}}
+{"t":740,"keys":" "}
+{"t":745,"cursor":[14,0],"rows":{}}
+{"t":752,"keys":"i"}
+{"t":755,"cursor":[15,0],"rows":{"0":["me@far:~$ for i"]}}
+{"t":773,"keys":" "}
+{"t":779,"cursor":[16,0],"rows":{}}
+{"t":792,"keys":"i"}
+{"t":798,"cursor":[17,0],"rows":{"0":["me@far:~$ for i i"]}}
+{"t":803,"keys":"n"}
+{"t":808,"cursor":[18,0],"rows":{"0":["me@far:~$ for i in"]}}
+{"t":824,"keys":" "}
+{"t":829,"cursor":[19,0],"rows":{}}
+{"t":835,"keys":"$"}
+{"t":839,"cursor":[20,0],"rows":{"0":["me@far:~$ for i in $"]}}
+{"t":855,"keys":"("}
+{"t":858,"cursor":[21,0],"rows":{"0":["me@far:~$ for i in $("]}}
+{"t":867,"keys":"s"}
+{"t":872,"cursor":[22,0],"rows":{"0":["me@far:~$ for i in $(s"]}}
+{"t":881,"keys":"e"}
+{"t":884,"cursor":[23,0],"rows":{"0":["me@far:~$ for i in $(se"]}}
+{"t":900,"keys":"q"}
+{"t":903,"cursor":[24,0],"rows":{"0":["me@far:~$ for i in $(seq"]}}
+{"t":927,"keys":" "}
+{"t":930,"cursor":[25,0],"rows":{}}
+{"t":940,"keys":"1"}
+{"t":946,"cursor":[26,0],"rows":{"0":["me@far:~$ for i in $(seq 1"]}}
+{"t":956,"keys":" "}
+{"t":959,"cursor":[27,0],"rows":{}}
+{"t":979,"keys":"2"}
+{"t":985,"cursor":[28,0],"rows":{"0":["me@far:~$ for i in $(seq 1 2"]}}
+{"t":1009,"keys":"0"}
+{"t":1012,"cursor":[29,0],"rows":{"0":["me@far:~$ for i in $(seq 1 20"]}}
+{"t":1031,"keys":"0"}
+{"t":1033,"cursor":[30,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200"]}}
+{"t":1049,"keys":")"}
+{"t":1054,"cursor":[31,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200)"]}}
+{"t":1080,"keys":";"}
+{"t":1084,"cursor":[32,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200);"]}}
+{"t":1091,"keys":" "}
+{"t":1096,"cursor":[33,0],"rows":{}}
+{"t":1119,"keys":"d"}
+{"t":1122,"cursor":[34,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); d"]}}
+{"t":1136,"keys":"o"}
+{"t":1143,"cursor":[35,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do"]}}
+{"t":1150,"keys":" "}
+{"t":1155,"cursor":[36,0],"rows":{}}
+{"t":1163,"keys":"e"}
+{"t":1167,"cursor":[37,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do e"]}}
+{"t":1180,"keys":"c"}
+{"t":1184,"cursor":[38,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do ec"]}}
+{"t":1207,"keys":"h"}
+{"t":1214,"cursor":[39,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do ech"]}}
+{"t":1222,"keys":"o"}
+{"t":1225,"cursor":[40,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo"]}}
+{"t":1245,"keys":" "}
+{"t":1248,"cursor":[41,0],"rows":{}}
+{"t":1268,"keys":"\""}
+{"t":1273,"cursor":[42,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \""]}}
+{"t":1286,"keys":"l"}
+{"t":1291,"cursor":[43,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"l"]}}
+{"t":1308,"keys":"i"}
+{"t":1313,"cursor":[44,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"li"]}}
+{"t":1320,"keys":"n"}
+{"t":1324,"cursor":[45,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"lin"]}}
+{"t":1332,"keys":"e"}
+{"t":1336,"cursor":[46,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line"]}}
+{"t":1347,"keys":" "}
+{"t":1350,"cursor":[47,0],"rows":{}}
+{"t":1372,"keys":"$"}
+{"t":1376,"cursor":[48,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $"]}}
+{"t":1391,"keys":"i"}
+{"t":1393,"cursor":[49,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i"]}}
+{"t":1408,"keys":" "}
+{"t":1410,"cursor":[50,0],"rows":{}}
+{"t":1430,"keys":"o"}
+{"t":1435,"cursor":[51,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i o"]}}
+{"t":1450,"keys":"f"}
+{"t":1454,"cursor":[52,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of"]}}
+{"t":1466,"keys":" "}
+{"t":1471,"cursor":[53,0],"rows":{}}
+{"t":1493,"keys":"t"}
+{"t":1498,"cursor":[54,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of t"]}}
+{"t":1518,"keys":"h"}
+{"t":1521,"cursor":[55,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of th"]}}
+{"t":1534,"keys":"e"}
+{"t":1536,"cursor":[56,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the"]}}
+{"t":1556,"keys":" "}
+{"t":1558,"cursor":[57,0],"rows":{}}
+{"t":1577,"keys":"b"}
+{"t":1580,"cursor":[58,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the b"]}}
+{"t":1605,"keys":"o"}
+{"t":1611,"cursor":[59,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the bo"]}}
+{"t":1630,"keys":"o"}
+{"t":1635,"cursor":[60,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the boo"]}}
+{"t":1647,"keys":"k"}
+{"t":1650,"cursor":[61,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book"]}}
+{"t":1677,"keys":"\""}
+{"t":1682,"cursor":[62,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\""]}}
+{"t":1690,"keys":";"}
+{"t":1694,"cursor":[63,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\";"]}}
+{"t":1708,"keys":" "}
+{"t":1712,"cursor":[64,0],"rows":{}}
+{"t":1734,"keys":"d"}
+{"t":1739,"cursor":[65,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; d"]}}
+{"t":1748,"keys":"o"}
+{"t":1753,"cursor":[66,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; do"]}}
+{"t":1769,"keys":"n"}
+{"t":1772,"cursor":[67,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; don"]}}
+{"t":1780,"keys":"e"}
+{"t":1785,"cursor":[68,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done"]}}
+{"t":1804,"keys":" "}
+{"t":1808,"cursor":[69,0],"rows":{}}
+{"t":1830,"keys":">"}
+{"t":1833,"cursor":[70,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done >"]}}
+{"t":1852,"keys":" "}
+{"t":1853,"cursor":[71,0],"rows":{}}
+{"t":1880,"keys":"b"}
+{"t":1885,"cursor":[72,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > b"]}}
+{"t":1896,"keys":"o"}
+{"t":1900,"cursor":[73,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > bo"]}}
+{"t":1921,"keys":"o"}
+{"t":1925,"cursor":[74,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > boo"]}}
+{"t":1943,"keys":"k"}
+{"t":1947,"cursor":[75,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book"]}}
+{"t":1966,"keys":";"}
+{"t":1972,"cursor":[76,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book;"]}}
+{"t":1986,"keys":" "}
+{"t":1992,"cursor":[77,0],"rows":{}}
+{"t":2014,"keys":"l"}
+{"t":2017,"cursor":[78,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book; l"]}}
+{"t":2043,"keys":"e"}
+{"t":2048,"cursor":[79,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book; le"]}}
+{"t":2063,"keys":"s"}
+{"t":2067,"cursor":[80,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book; les"]}}
+{"t":2087,"keys":"s"}
+{"t":2092,"cursor":[81,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book; less"]}}
+{"t":2101,"keys":" "}
+{"t":2103,"cursor":[82,0],"rows":{}}
+{"t":2125,"keys":"b"}
+{"t":2130,"cursor":[83,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book; less b"]}}
+{"t":2149,"keys":"o"}
+{"t":2154,"cursor":[84,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book; less bo"]}}
+{"t":2180,"keys":"o"}
+{"t":2185,"cursor":[85,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book; less boo"]}}
+{"t":2207,"keys":"k"}
+{"t":2212,"cursor":[86,0],"rows":{"0":["me@far:~$ for i in $(seq 1 200); do echo \"line $i of the book\"; done > book; less book"]}}
+{"t":2224,"keys":"\r"}
+{"t":2229,"cursor":[0,1],"rows":{}}
+{"t":2376,"cursor":[0,1],"rows":{"0":[]}}
+{"t":2381,"cursor":[19,29],"rows":{"1":["line 1 of the book"],"2":["line 2 of the book"],"3":["line 3 of the book"],"4":["line 4 of the book"],"5":["line 5 of the book"],"6":["line 6 of the book"],"7":["line 7 of the book"],"8":["line 8 of the book"],"9":["line 9 of the book"],"10":["line 10 of the book"],"11":["line 11 of the book"],"12":["line 12 of the book"],"13":["line 13 of the book"],"14":["line 14 of the book"],"15":["line 15 of the book"],"16":["line 16 of the book"],"17":["line 17 of the book"],"18":["line 18 of the book"],"19":["line 19 of the book"],"20":["line 20 of the book"],"21":["line 21 of the book"],"22":["line 22 of the book"],"23":["line 23 of the book"],"24":["line 24 of the book"],"25":["line 25 of the book"],"26":["line 26 of the book"],"27":["line 27 of the book"],"28":["line 28 of the book"],"29":["line 29 of the book"]}}
+{"t":2385,"cursor":[4,29],"rows":{"0":["line 1 of the book"],"1":["line 2 of the book"],"2":["line 3 of the book"],"3":["line 4 of the book"],"4":["line 5 of the book"],"5":["line 6 of the book"],"6":["line 7 of the book"],"7":["line 8 of the book"],"8":["line 9 of the book"],"9":["line 10 of the book"],"10":["line 11 of the book"],"11":["line 12 of the book"],"12":["line 13 of the book"],"13":["line 14 of the book"],"14":["line 15 of the book"],"15":["line 16 of the book"],"16":["line 17 of the book"],"17":["line 18 of the book"],"18":["line 19 of the book"],"19":["line 20 of the book"],"20":["line 21 of the book"],"21":["line 22 of the book"],"22":["line 23 of the book"],"23":["line 24 of the book"],"24":["line 25 of the book"],"25":["line 26 of the book"],"26":["line 27 of the book"],"27":["line 28 of the book"],"28":["line 29 of the book"],"29":[["book",1]]}}
+{"t":2825,"keys":"j"}
+{"t":2829,"cursor":[19,29],"rows":{"29":["line 30 of the book"]}}
+{"t":2836,"cursor":[1,29],"rows":{"0":["line 2 of the book"],"1":["line 3 of the book"],"2":["line 4 of the book"],"3":["line 5 of the book"],"4":["line 6 of the book"],"5":["line 7 of the book"],"6":["line 8 of the book"],"7":["line 9 of the book"],"8":["line 10 of the book"],"9":["line 11 of the book"],"10":["line 12 of the book"],"11":["line 13 of the book"],"12":["line 14 of the book"],"13":["line 15 of the book"],"14":["line 16 of the book"],"15":["line 17 of the book"],"16":["line 18 of the book"],"17":["line 19 of the book"],"18":["line 20 of the book"],"19":["line 21 of the book"],"20":["line 22 of the book"],"21":["line 23 of the book"],"22":["line 24 of the book"],"23":["line 25 of the book"],"24":["line 26 of the book"],"25":["line 27 of the book"],"26":["line 28 of the book"],"27":["line 29 of the book"],"28":["line 30 of the book"],"29":[":"]}}
+{"t":2958,"keys":"j"}
+{"t":2961,"cursor":[19,29],"rows":{"29":["line 31 of the book"]}}
+{"t":2969,"cursor":[1,29],"rows":{"0":["line 3 of the book"],"1":["line 4 of the book"],"2":["line 5 of the book"],"3":["line 6 of the book"],"4":["line 7 of the book"],"5":["line 8 of the book"],"6":["line 9 of the book"],"7":["line 10 of the book"],"8":["line 11 of the book"],"9":["line 12 of the book"],"10":["line 13 of the book"],"11":["line 14 of the book"],"12":["line 15 of the book"],"13":["line 16 of the book"],"14":["line 17 of the book"],"15":["line 18 of the book"],"16":["line 19 of the book"],"17":["line 20 of the book"],"18":["line 21 of the book"],"19":["line 22 of the book"],"20":["line 23 of the book"],"21":["line 24 of the book"],"22":["line 25 of the book"],"23":["line 26 of the book"],"24":["line 27 of the book"],"25":["line 28 of the book"],"26":["line 29 of the book"],"27":["line 30 of the book"],"28":["line 31 of the book"],"29":[":"]}}
+{"t":3122,"keys":"k"}
+{"t":3125,"cursor":[0,29],"rows":{}}
+{"t":3135,"cursor":[1,29],"rows":{"0":["line 2 of the book"],"1":["line 3 of the book"],"2":["line 4 of the book"],"3":["line 5 of the book"],"4":["line 6 of the book"],"5":["line 7 of the book"],"6":["line 8 of the book"],"7":["line 9 of the book"],"8":["line 10 of the book"],"9":["line 11 of the book"],"10":["line 12 of the book"],"11":["line 13 of the book"],"12":["line 14 of the book"],"13":["line 15 of the book"],"14":["line 16 of the book"],"15":["line 17 of the book"],"16":["line 18 of the book"],"17":["line 19 of the book"],"18":["line 20 of the book"],"19":["line 21 of the book"],"20":["line 22 of the book"],"21":["line 23 of the book"],"22":["line 24 of the book"],"23":["line 25 of the book"],"24":["line 26 of the book"],"25":["line 27 of the book"],"26":["line 28 of the book"],"27":["line 29 of the book"],"28":["line 30 of the book"]}}
+{"t":3216,"keys":"k"}
+{"t":3217,"cursor":[0,29],"rows":{}}
+{"t":3228,"cursor":[1,29],"rows":{"0":["line 1 of the book"],"1":["line 2 of the book"],"2":["line 3 of the book"],"3":["line 4 of the book"],"4":["line 5 of the book"],"5":["line 6 of the book"],"6":["line 7 of the book"],"7":["line 8 of the book"],"8":["line 9 of the book"],"9":["line 10 of the book"],"10":["line 11 of the book"],"11":["line 12 of the book"],"12":["line 13 of the book"],"13":["line 14 of the book"],"14":["line 15 of the book"],"15":["line 16 of the book"],"16":["line 17 of the book"],"17":["line 18 of the book"],"18":["line 19 of the book"],"19":["line 20 of the book"],"20":["line 21 of the book"],"21":["line 22 of the book"],"22":["line 23 of the book"],"23":["line 24 of the book"],"24":["line 25 of the book"],"25":["line 26 of the book"],"26":["line 27 of the book"],"27":["line 28 of the book"],"28":["line 29 of the book"]}}
+{"t":3357,"keys":"d"}
+{"t":3360,"cursor":[19,29],"rows":{"0":["line 15 of the book"],"1":["line 16 of the book"],"2":["line 17 of the book"],"3":["line 18 of the book"],"4":["line 19 of the book"],"5":["line 20 of the book"],"6":["line 21 of the book"],"7":["line 22 of the book"],"8":["line 23 of the book"],"9":["line 24 of the book"],"10":["line 25 of the book"],"11":["line 26 of the book"],"12":["line 27 of the book"],"13":["line 28 of the book"],"14":["line 29 of the book"],"15":["line 30 of the book"],"16":["line 31 of the book"],"17":["line 32 of the book"],"18":["line 33 of the book"],"19":["line 34 of the book"],"20":["line 35 of the book"],"21":["line 36 of the book"],"22":["line 37 of the book"],"23":["line 38 of the book"],"24":["line 39 of the book"],"25":["line 40 of the book"],"26":["line 41 of the book"],"27":["line 42 of the book"],"28":["line 43 of the book"],"29":["line 44 of the book"]}}
+{"t":3368,"cursor":[1,29],"rows":{"0":["line 16 of the book"],"1":["line 17 of the book"],"2":["line 18 of the book"],"3":["line 19 of the book"],"4":["line 20 of the book"],"5":["line 21 of the book"],"6":["line 22 of the book"],"7":["line 23 of the book"],"8":["line 24 of the book"],"9":["line 25 of the book"],"10":["line 26 of the book"],"11":["line 27 of the book"],"12":["line 28 of the book"],"13":["line 29 of the book"],"14":["line 30 of the book"],"15":["line 31 of the book"],"16":["line 32 of the book"],"17":["line 33 of the book"],"18":["line 34 of the book"],"19":["line 35 of the book"],"20":["line 36 of the book"],"21":["line 37 of the book"],"22":["line 38 of the book"],"23":["line 39 of the book"],"24":["line 40 of the book"],"25":["line 41 of the book"],"26":["line 42 of the book"],"27":["line 43 of the book"],"28":["line 44 of the book"],"29":[":"]}}
+{"t":3466,"keys":" "}
+{"t":3468,"cursor":[19,29],"rows":{"0":["line 44 of the book"],"1":["line 45 of the book"],"2":["line 46 of the book"],"3":["line 47 of the book"],"4":["line 48 of the book"],"5":["line 49 of the book"],"6":["line 50 of the book"],"7":["line 51 of the book"],"8":["line 52 of the book"],"9":["line 53 of the book"],"10":["line 54 of the book"],"11":["line 55 of the book"],"12":["line 56 of the book"],"13":["line 57 of the book"],"14":["line 58 of the book"],"15":["line 59 of the book"],"16":["line 60 of the book"],"17":["line 61 of the book"],"18":["line 62 of the book"],"19":["line 63 of the book"],"20":["line 64 of the book"],"21":["line 65 of the book"],"22":["line 66 of the book"],"23":["line 67 of the book"],"24":["line 68 of the book"],"25":["line 69 of the book"],"26":["line 70 of the book"],"27":["line 71 of the book"],"28":["line 72 of the book"],"29":["line 73 of the book"]}}
+{"t":3477,"cursor":[1,29],"rows":{"0":["line 45 of the book"],"1":["line 46 of the book"],"2":["line 47 of the book"],"3":["line 48 of the book"],"4":["line 49 of the book"],"5":["line 50 of the book"],"6":["line 51 of the book"],"7":["line 52 of the book"],"8":["line 53 of the book"],"9":["line 54 of the book"],"10":["line 55 of the book"],"11":["line 56 of the book"],"12":["line 57 of the book"],"13":["line 58 of the book"],"14":["line 59 of the book"],"15":["line 60 of the book"],"16":["line 61 of the book"],"17":["line 62 of the book"],"18":["line 63 of the book"],"19":["line 64 of the book"],"20":["line 65 of the book"],"21":["line 66 of the book"],"22":["line 67 of the book"],"23":["line 68 of the book"],"24":["line 69 of the book"],"25":["line 70 of the book"],"26":["line 71 of the book"],"27":["line 72 of the book"],"28":["line 73 of the book"],"29":[":"]}}
+{"t":3569,"keys":"u"}
+{"t":3573,"cursor":[0,29],"rows":{"29":[]}}
+{"t":3580,"cursor":[0,0],"rows":{"0":["line 31 of the book"],"1":["line 32 of the book"],"2":["line 33 of the book"],"3":["line 34 of the book"],"4":["line 35 of the book"],"5":["line 36 of the book"],"6":["line 37 of the book"],"7":["line 38 of the book"],"8":["line 39 of the book"],"9":["line 40 of the book"],"10":["line 41 of the book"],"11":["line 42 of the book"],"12":["line 43 of the book"],"13":["line 44 of the book"],"14":["line 45 of the book"],"15":["line 46 of the book"],"16":["line 47 of the book"],"17":["line 48 of the book"],"18":["line 49 of the book"],"19":["line 50 of the book"],"20":["line 51 of the book"],"21":["line 52 of the book"],"22":["line 53 of the book"],"23":["line 54 of the book"],"24":["line 55 of the book"],"25":["line 56 of the book"],"26":["line 57 of the book"],"27":["line 58 of the book"],"28":["line 59 of the book"],"29":["line 60 of the book"]}}
+{"t":3590,"cursor":[1,29],"rows":{"0":["line 30 of the book"],"1":["line 31 of the book"],"2":["line 32 of the book"],"3":["line 33 of the book"],"4":["line 34 of the book"],"5":["line 35 of the book"],"6":["line 36 of the book"],"7":["line 37 of the book"],"8":["line 38 of the book"],"9":["line 39 of the book"],"10":["line 40 of the book"],"11":["line 41 of the book"],"12":["line 42 of the book"],"13":["line 43 of the book"],"14":["line 44 of the book"],"15":["line 45 of the book"],"16":["line 46 of the book"],"17":["line 47 of the book"],"18":["line 48 of the book"],"19":["line 49 of the book"],"20":["line 50 of the book"],"21":["line 51 of the book"],"22":["line 52 of the book"],"23":["line 53 of the book"],"24":["line 54 of the book"],"25":["line 55 of the book"],"26":["line 56 of the book"],"27":["line 57 of the book"],"28":["line 58 of the book"],"29":[":"]}}
+{"t":3666,"keys":" "}
+{"t":3668,"cursor":[0,29],"rows":{}}
+{"t":3672,"cursor":[19,29],"rows":{"0":["line 58 of the book"],"1":["line 59 of the book"],"2":["line 60 of the book"],"3":["line 61 of the book"],"4":["line 62 of the book"],"5":["line 63 of the book"],"6":["line 64 of the book"],"7":["line 65 of the book"],"8":["line 66 of the book"],"9":["line 67 of the book"],"10":["line 68 of the book"],"11":["line 69 of the book"],"12":["line 70 of the book"],"13":["line 71 of the book"],"14":["line 72 of the book"],"15":["line 73 of the book"],"16":["line 74 of the book"],"17":["line 75 of the book"],"18":["line 76 of the book"],"19":["line 77 of the book"],"20":["line 78 of the book"],"21":["line 79 of the book"],"22":["line 80 of the book"],"23":["line 81 of the book"],"24":["line 82 of the book"],"25":["line 83 of the book"],"26":["line 84 of the book"],"27":["line 85 of the book"],"28":["line 86 of the book"],"29":["line 87 of the book"]}}
+{"t":3676,"cursor":[1,29],"rows":{"0":["line 59 of the book"],"1":["line 60 of the book"],"2":["line 61 of the book"],"3":["line 62 of the book"],"4":["line 63 of the book"],"5":["line 64 of the book"],"6":["line 65 of the book"],"7":["line 66 of the book"],"8":["line 67 of the book"],"9":["line 68 of the book"],"10":["line 69 of the book"],"11":["line 70 of the book"],"12":["line 71 of the book"],"13":["line 72 of the book"],"14":["line 73 of the book"],"15":["line 74 of the book"],"16":["line 75 of the book"],"17":["line 76 of the book"],"18":["line 77 of the book"],"19":["line 78 of the book"],"20":["line 79 of the book"],"21":["line 80 of the book"],"22":["line 81 of the book"],"23":["line 82 of the book"],"24":["line 83 of the book"],"25":["line 84 of the book"],"26":["line 85 of the book"],"27":["line 86 of the book"],"28":["line 87 of the book"],"29":[":"]}}
+{"t":3842,"keys":"f"}
+{"t":3845,"cursor":[20,29],"rows":{"0":["line 87 of the book"],"1":["line 88 of the book"],"2":["line 89 of the book"],"3":["line 90 of the book"],"4":["line 91 of the book"],"5":["line 92 of the book"],"6":["line 93 of the book"],"7":["line 94 of the book"],"8":["line 95 of the book"],"9":["line 96 of the book"],"10":["line 97 of the book"],"11":["line 98 of the book"],"12":["line 99 of the book"],"13":["line 100 of the book"],"14":["line 101 of the book"],"15":["line 102 of the book"],"16":["line 103 of the book"],"17":["line 104 of the book"],"18":["line 105 of the book"],"19":["line 106 of the book"],"20":["line 107 of the book"],"21":["line 108 of the book"],"22":["line 109 of the book"],"23":["line 110 of the book"],"24":["line 111 of the book"],"25":["line 112 of the book"],"26":["line 113 of the book"],"27":["line 114 of the book"],"28":["line 115 of the book"],"29":["line 116 of the book"]}}
+{"t":3853,"cursor":[1,29],"rows":{"0":["line 88 of the book"],"1":["line 89 of the book"],"2":["line 90 of the book"],"3":["line 91 of the book"],"4":["line 92 of the book"],"5":["line 93 of the book"],"6":["line 94 of the book"],"7":["line 95 of the book"],"8":["line 96 of the book"],"9":["line 97 of the book"],"10":["line 98 of the book"],"11":["line 99 of the book"],"12":["line 100 of the book"],"13":["line 101 of the book"],"14":["line 102 of the book"],"15":["line 103 of the book"],"16":["line 104 of the book"],"17":["line 105 of the book"],"18":["line 106 of the book"],"19":["line 107 of the book"],"20":["line 108 of the book"],"21":["line 109 of the book"],"22":["line 110 of the book"],"23":["line 111 of the book"],"24":["line 112 of the book"],"25":["line 113 of the book"],"26":["line 114 of the book"],"27":["line 115 of the book"],"28":["line 116 of the book"],"29":[":"]}}
+{"t":3946,"keys":"f"}
+{"t":3948,"cursor":[0,29],"rows":{}}
+{"t":3953,"cursor":[20,29],"rows":{"0":["line 116 of the book"],"1":["line 117 of the book"],"2":["line 118 of the book"],"3":["line 119 of the book"],"4":["line 120 of the book"],"5":["line 121 of the book"],"6":["line 122 of the book"],"7":["line 123 of the book"],"8":["line 124 of the book"],"9":["line 125 of the book"],"10":["line 126 of the book"],"11":["line 127 of the book"],"12":["line 128 of the book"],"13":["line 129 of the book"],"14":["line 130 of the book"],"15":["line 131 of the book"],"16":["line 132 of the book"],"17":["line 133 of the book"],"18":["line 134 of the book"],"19":["line 135 of the book"],"20":["line 136 of the book"],"21":["line 137 of the book"],"22":["line 138 of the book"],"23":["line 139 of the book"],"24":["line 140 of the book"],"25":["line 141 of the book"],"26":["line 142 of the book"],"27":["line 143 of the book"],"28":["line 144 of the book"],"29":["line 145 of the book"]}}
+{"t":3958,"cursor":[1,29],"rows":{"0":["line 117 of the book"],"1":["line 118 of the book"],"2":["line 119 of the book"],"3":["line 120 of the book"],"4":["line 121 of the book"],"5":["line 122 of the book"],"6":["line 123 of the book"],"7":["line 124 of the book"],"8":["line 125 of the book"],"9":["line 126 of the book"],"10":["line 127 of the book"],"11":["line 128 of the book"],"12":["line 129 of the book"],"13":["line 130 of the book"],"14":["line 131 of the book"],"15":["line 132 of the book"],"16":["line 133 of the book"],"17":["line 134 of the book"],"18":["line 135 of the book"],"19":["line 136 of the book"],"20":["line 137 of the book"],"21":["line 138 of the book"],"22":["line 139 of the book"],"23":["line 140 of the book"],"24":["line 141 of the book"],"25":["line 142 of the book"],"26":["line 143 of the book"],"27":["line 144 of the book"],"28":["line 145 of the book"],"29":[":"]}}
+{"t":4364,"keys":"/"}
+{"t":4367,"cursor":[0,29],"rows":{}}
+{"t":4376,"cursor":[1,29],"rows":{"29":["/"]}}
+{"t":4498,"keys":"l"}
+{"t":4501,"cursor":[2,29],"rows":{"29":["/l"]}}
+{"t":4684,"keys":"i"}
+{"t":4695,"cursor":[3,29],"rows":{"29":["/li"]}}
+{"t":4784,"keys":"n"}
+{"t":4795,"cursor":[4,29],"rows":{"29":["/lin"]}}
+{"t":4924,"keys":"e"}
+{"t":4937,"cursor":[5,29],"rows":{"29":["/line"]}}
+{"t":5075,"keys":" "}
+{"t":5084,"cursor":[6,29],"rows":{}}
+{"t":5263,"keys":"7"}
+{"t":5273,"cursor":[7,29],"rows":{"29":["/line 7"]}}
+{"t":5444,"keys":"7"}
+{"t":5456,"cursor":[8,29],"rows":{"29":["/line 77"]}}
+{"t":5830,"keys":"\r"}
+{"t":5834,"cursor":[0,29],"rows":{}}
+{"t":5841,"cursor":[0,8],"rows":{"8":[],"29":[]}}
+{"t":5851,"cursor":[0,21],"rows":{"8":["line 125 of the book"],"21":[]}}
+{"t":5858,"cursor":[0,3],"rows":{"21":["line 138 of the book"]}}
+{"t":5868,"cursor":[0,15],"rows":{}}
+{"t":5875,"cursor":[0,28],"rows":{}}
+{"t":5883,"cursor":[33,29],"rows":{"29":[["Pattern not found  (press RETURN)",1]]}}
+{"t":6131,"keys":"n"}
+{"t":6134,"cursor":[0,29],"rows":{}}
+{"t":6145,"cursor":[33,29],"rows":{}}
+{"name":"vim","size":[100,30],"looks":[{"style":{"foreground":"Default","background":"Default","flags":0},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":{"Palette":12},"background":"Default","flags":0},"text":"","foreground":[122,166,218],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":17},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":"Default","background":"Default","flags":1},"text":"","foreground":[255,255,255],"background":[0,0,0],"selected":false},{"style":{"foreground":{"Palette":130},"background":"Default","flags":0},"text":"","foreground":[175,95,0],"background":[0,0,0],"selected":false}]}
+{"t":0,"cursor":[0,0],"rows":{}}
+{"t":61,"cursor":[0,0],"rows":{}}
+{"t":69,"cursor":[10,0],"rows":{"0":["me@far:~$"]}}
+{"t":679,"keys":"v"}
+{"t":693,"cursor":[11,0],"rows":{"0":["me@far:~$ v"]}}
+{"t":710,"keys":"i"}
+{"t":717,"cursor":[12,0],"rows":{"0":["me@far:~$ vi"]}}
+{"t":735,"keys":"m"}
+{"t":739,"cursor":[13,0],"rows":{"0":["me@far:~$ vim"]}}
+{"t":776,"keys":" "}
+{"t":780,"cursor":[14,0],"rows":{}}
+{"t":799,"keys":"-"}
+{"t":804,"cursor":[15,0],"rows":{"0":["me@far:~$ vim -"]}}
+{"t":836,"keys":"n"}
+{"t":841,"cursor":[16,0],"rows":{"0":["me@far:~$ vim -n"]}}
+{"t":868,"keys":" "}
+{"t":871,"cursor":[17,0],"rows":{}}
+{"t":890,"keys":"n"}
+{"t":895,"cursor":[18,0],"rows":{"0":["me@far:~$ vim -n n"]}}
+{"t":926,"keys":"o"}
+{"t":930,"cursor":[19,0],"rows":{"0":["me@far:~$ vim -n no"]}}
+{"t":948,"keys":"t"}
+{"t":951,"cursor":[20,0],"rows":{"0":["me@far:~$ vim -n not"]}}
+{"t":982,"keys":"e"}
+{"t":987,"cursor":[21,0],"rows":{"0":["me@far:~$ vim -n note"]}}
+{"t":1004,"keys":"s"}
+{"t":1010,"cursor":[22,0],"rows":{"0":["me@far:~$ vim -n notes"]}}
+{"t":1028,"keys":"."}
+{"t":1034,"cursor":[23,0],"rows":{"0":["me@far:~$ vim -n notes."]}}
+{"t":1061,"keys":"t"}
+{"t":1063,"cursor":[24,0],"rows":{"0":["me@far:~$ vim -n notes.t"]}}
+{"t":1107,"keys":"x"}
+{"t":1110,"cursor":[25,0],"rows":{"0":["me@far:~$ vim -n notes.tx"]}}
+{"t":1131,"keys":"t"}
+{"t":1136,"cursor":[26,0],"rows":{"0":["me@far:~$ vim -n notes.txt"]}}
+{"t":1159,"keys":"\r"}
+{"t":1162,"cursor":[0,1],"rows":{}}
+{"t":1632,"cursor":[0,1],"rows":{"0":[]}}
+{"t":1636,"cursor":[0,1],"rows":{}}
+{"t":1642,"cursor":[0,0],"rows":{}}
+{"t":1660,"cursor":null,"rows":{"29":["\"notes.txt\" [New]"]}}
+{"t":1763,"cursor":null,"rows":{"1":[["~                                                                                                   ",1]],"2":[["~                                                                                                   ",1]],"3":[["~                                                                                                   ",1]],"4":[["~                                                                                                   ",1]],"5":[["~                                                                                                   ",1]],"6":[["~                                                                                                   ",1]],"7":[["~                                                                                                   ",1]],"8":[["~                                                                                                   ",1]],"9":[["~                                                                                                   ",1]],"10":[["~                                                                                                   ",1]],"11":[["~                                                                                                   ",1]],"12":[["~                                                                                                   ",1]],"13":[["~                                                                                                   ",1]],"14":[["~                                                                                                   ",1]],"15":[["~                                                                                                   ",1]],"16":[["~                                                                                                   ",1]],"17":[["~                                                                                                   ",1]],"18":[["~                                                                                                   ",1]],"19":[["~                                                                                                   ",1]]}}
+{"t":1770,"cursor":[0,0],"rows":{"20":[["~                                                                                                   ",1]],"21":[["~                                                                                                   ",1]],"22":[["~                                                                                                   ",1]],"23":[["~                                                                                                   ",1]],"24":[["~                                                                                                   ",1]],"25":[["~                                                                                                   ",1]],"26":[["~                                                                                                   ",1]],"27":[["~                                                                                                   ",1]],"28":[["notes.txt [unix] (00:59 01/01/1970)                                                        0,0-1 All",2]]}}
+{"t":2359,"keys":"j"}
+{"t":2372,"cursor":null,"rows":{}}
+{"t":2380,"cursor":[0,0],"rows":{"29":["\"notes.txt\" [New]                                                                        j"]}}
+{"t":2484,"cursor":[0,0],"rows":{"29":["\"notes.txt\" [New]"]}}
+{"t":2523,"keys":"k"}
+{"t":2528,"cursor":null,"rows":{}}
+{"t":2537,"cursor":[0,0],"rows":{}}
+{"t":2718,"keys":"h"}
+{"t":2726,"cursor":null,"rows":{}}
+{"t":2733,"cursor":[0,0],"rows":{}}
+{"t":2877,"keys":"l"}
+{"t":2884,"cursor":null,"rows":{}}
+{"t":2895,"cursor":[0,0],"rows":{"29":["\"notes.txt\" [New]                                                                        l"]}}
+{"t":2995,"cursor":[0,0],"rows":{"29":["\"notes.txt\" [New]"]}}
+{"t":3017,"keys":"x"}
+{"t":3024,"cursor":null,"rows":{}}
+{"t":3032,"cursor":[0,0],"rows":{}}
+{"t":3215,"keys":"w"}
+{"t":3222,"cursor":null,"rows":{}}
+{"t":3232,"cursor":[0,0],"rows":{}}
+{"t":3321,"keys":"b"}
+{"t":3326,"cursor":null,"rows":{}}
+{"t":3334,"cursor":[0,0],"rows":{}}
+{"t":3507,"keys":"i"}
+{"t":3514,"cursor":null,"rows":{}}
+{"t":3522,"cursor":[0,0],"rows":{"28":[["notes.txt [unix] (00:59 01/01/1970)                                                          0,1 All",2]],"29":[["-- INSERT --",3]]}}
+{"t":3608,"keys":"h"}
+{"t":3617,"cursor":null,"rows":{}}
+{"t":3625,"cursor":[1,0],"rows":{"0":["h"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,2 All",2]]}}
+{"t":3689,"keys":"e"}
+{"t":3696,"cursor":null,"rows":{}}
+{"t":3704,"cursor":[2,0],"rows":{"0":["he"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,3 All",2]]}}
+{"t":3767,"keys":"l"}
+{"t":3776,"cursor":null,"rows":{}}
+{"t":3784,"cursor":[3,0],"rows":{"0":["hel"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,4 All",2]]}}
+{"t":3870,"keys":"l"}
+{"t":3883,"cursor":null,"rows":{}}
+{"t":3891,"cursor":[4,0],"rows":{"0":["hell"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,5 All",2]]}}
+{"t":4046,"keys":"o"}
+{"t":4054,"cursor":null,"rows":{}}
+{"t":4065,"cursor":[5,0],"rows":{"0":["hello"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,6 All",2]]}}
+{"t":4132,"keys":" "}
+{"t":4140,"cursor":null,"rows":{}}
+{"t":4149,"cursor":[6,0],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,7 All",2]]}}
+{"t":4274,"keys":"f"}
+{"t":4286,"cursor":null,"rows":{}}
+{"t":4295,"cursor":[7,0],"rows":{"0":["hello f"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,8 All",2]]}}
+{"t":4424,"keys":"r"}
+{"t":4437,"cursor":null,"rows":{}}
+{"t":4446,"cursor":[8,0],"rows":{"0":["hello fr"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,9 All",2]]}}
+{"t":4537,"keys":"o"}
+{"t":4548,"cursor":null,"rows":{}}
+{"t":4557,"cursor":[9,0],"rows":{"0":["hello fro"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,10 All",2]]}}
+{"t":4674,"keys":"m"}
+{"t":4684,"cursor":null,"rows":{}}
+{"t":4694,"cursor":[10,0],"rows":{"0":["hello from"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,11 All",2]]}}
+{"t":4744,"keys":" "}
+{"t":4754,"cursor":null,"rows":{}}
+{"t":4762,"cursor":[11,0],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,12 All",2]]}}
+{"t":4813,"keys":"v"}
+{"t":4826,"cursor":null,"rows":{}}
+{"t":4834,"cursor":[12,0],"rows":{"0":["hello from v"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,13 All",2]]}}
+{"t":4903,"keys":"i"}
+{"t":4915,"cursor":null,"rows":{}}
+{"t":4924,"cursor":[13,0],"rows":{"0":["hello from vi"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,14 All",2]]}}
+{"t":5059,"keys":"m"}
+{"t":5076,"cursor":null,"rows":{}}
+{"t":5083,"cursor":[14,0],"rows":{"0":["hello from vim"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,15 All",2]]}}
+{"t":5481,"keys":""}
+{"t":5495,"cursor":null,"rows":{}}
+{"t":5503,"cursor":[13,0],"rows":{"0":["hello from vi"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,14 All",2]]}}
+{"t":5554,"keys":""}
+{"t":5566,"cursor":null,"rows":{}}
+{"t":5574,"cursor":[12,0],"rows":{"0":["hello from v"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,13 All",2]]}}
+{"t":5638,"keys":""}
+{"t":5651,"cursor":null,"rows":{}}
+{"t":5659,"cursor":[11,0],"rows":{"0":["hello from"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,12 All",2]]}}
+{"t":5717,"keys":""}
+{"t":5728,"cursor":null,"rows":{}}
+{"t":5734,"cursor":[10,0],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,11 All",2]]}}
+{"t":5790,"keys":"t"}
+{"t":5801,"cursor":null,"rows":{}}
+{"t":5809,"cursor":[11,0],"rows":{"0":["hello fromt"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,12 All",2]]}}
+{"t":5957,"keys":"h"}
+{"t":5967,"cursor":null,"rows":{}}
+{"t":5976,"cursor":[12,0],"rows":{"0":["hello fromth"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,13 All",2]]}}
+{"t":6107,"keys":"e"}
+{"t":6118,"cursor":null,"rows":{}}
+{"t":6126,"cursor":[13,0],"rows":{"0":["hello fromthe"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,14 All",2]]}}
+{"t":6179,"keys":"r"}
+{"t":6189,"cursor":null,"rows":{}}
+{"t":6198,"cursor":[14,0],"rows":{"0":["hello fromther"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,15 All",2]]}}
+{"t":6307,"keys":"e"}
+{"t":6317,"cursor":null,"rows":{}}
+{"t":6326,"cursor":[15,0],"rows":{"0":["hello fromthere"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      1,16 All",2]]}}
+{"t":6427,"keys":"\r"}
+{"t":6427,"keys":"s"}
+{"t":6440,"cursor":null,"rows":{}}
+{"t":6450,"cursor":[1,1],"rows":{"1":["s"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,2 All",2]]}}
+{"t":6606,"keys":"e"}
+{"t":6616,"cursor":null,"rows":{}}
+{"t":6624,"cursor":[2,1],"rows":{"1":["se"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,3 All",2]]}}
+{"t":6761,"keys":"c"}
+{"t":6772,"cursor":null,"rows":{}}
+{"t":6780,"cursor":[3,1],"rows":{"1":["sec"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,4 All",2]]}}
+{"t":6841,"keys":"o"}
+{"t":6850,"cursor":null,"rows":{}}
+{"t":6858,"cursor":[4,1],"rows":{"1":["seco"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,5 All",2]]}}
+{"t":7038,"keys":"n"}
+{"t":7053,"cursor":null,"rows":{}}
+{"t":7061,"cursor":[5,1],"rows":{"1":["secon"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,6 All",2]]}}
+{"t":7088,"keys":"d"}
+{"t":7100,"cursor":null,"rows":{}}
+{"t":7108,"cursor":[6,1],"rows":{"1":["second"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,7 All",2]]}}
+{"t":7190,"keys":" "}
+{"t":7201,"cursor":null,"rows":{}}
+{"t":7209,"cursor":[7,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,8 All",2]]}}
+{"t":7350,"keys":"l"}
+{"t":7365,"cursor":null,"rows":{}}
+{"t":7373,"cursor":[8,1],"rows":{"1":["second l"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,9 All",2]]}}
+{"t":7406,"keys":"i"}
+{"t":7414,"cursor":null,"rows":{}}
+{"t":7423,"cursor":[9,1],"rows":{"1":["second li"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,10 All",2]]}}
+{"t":7521,"keys":"n"}
+{"t":7532,"cursor":null,"rows":{}}
+{"t":7541,"cursor":[10,1],"rows":{"1":["second lin"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,11 All",2]]}}
+{"t":7559,"keys":"e"}
+{"t":7568,"cursor":null,"rows":{}}
+{"t":7577,"cursor":[11,1],"rows":{"1":["second line"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,12 All",2]]}}
+{"t":8005,"keys":"\u001b[D"}
+{"t":8015,"cursor":[95,28],"rows":{}}
+{"t":8026,"cursor":[10,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,11 All",2]]}}
+{"t":8097,"keys":"\u001b[D"}
+{"t":8114,"cursor":[95,28],"rows":{}}
+{"t":8122,"cursor":[9,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,10 All",2]]}}
+{"t":8180,"keys":"\u001b[D"}
+{"t":8193,"cursor":[92,28],"rows":{}}
+{"t":8199,"cursor":[8,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,9 All",2]]}}
+{"t":8276,"keys":"\u001b[D"}
+{"t":8292,"cursor":[95,28],"rows":{}}
+{"t":8300,"cursor":[7,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,8 All",2]]}}
+{"t":8350,"keys":"\u001b[D"}
+{"t":8364,"cursor":[95,28],"rows":{}}
+{"t":8373,"cursor":[6,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,7 All",2]]}}
+{"t":8439,"keys":"n"}
+{"t":8451,"cursor":null,"rows":{}}
+{"t":8457,"cursor":[7,1],"rows":{"1":["secondn line"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,8 All",2]]}}
+{"t":8570,"keys":"e"}
+{"t":8583,"cursor":null,"rows":{}}
+{"t":8592,"cursor":[8,1],"rows":{"1":["secondne line"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,9 All",2]]}}
+{"t":8699,"keys":"w"}
+{"t":8713,"cursor":null,"rows":{}}
+{"t":8720,"cursor":[9,1],"rows":{"1":["secondnew line"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,10 All",2]]}}
+{"t":8808,"keys":" "}
+{"t":8819,"cursor":null,"rows":{}}
+{"t":8825,"cursor":[10,1],"rows":{"1":["secondnew  line"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,11 All",2]]}}
+{"t":9182,"keys":"\u001b"}
+{"t":9212,"cursor":[0,29],"rows":{}}
+{"t":9220,"cursor":null,"rows":{"29":["                                                                                         ^["]}}
+{"t":9326,"cursor":[9,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,10 All",2]],"29":[]}}
+{"t":9682,"keys":"h"}
+{"t":9692,"cursor":null,"rows":{}}
+{"t":9701,"cursor":[8,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,9 All",2]]}}
+{"t":9877,"keys":"h"}
+{"t":9883,"cursor":null,"rows":{}}
+{"t":9892,"cursor":[7,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,8 All",2]]}}
+{"t":10020,"keys":"h"}
+{"t":10029,"cursor":null,"rows":{}}
+{"t":10037,"cursor":[6,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,7 All",2]]}}
+{"t":10184,"keys":"x"}
+{"t":10190,"cursor":null,"rows":{}}
+{"t":10198,"cursor":[6,1],"rows":{"1":["secondew  line"]}}
+{"t":10281,"keys":"x"}
+{"t":10289,"cursor":null,"rows":{}}
+{"t":10297,"cursor":[6,1],"rows":{"1":["secondw  line"]}}
+{"t":10449,"keys":"k"}
+{"t":10456,"cursor":null,"rows":{}}
+{"t":10464,"cursor":[6,0],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,7 All",2]]}}
+{"t":10610,"keys":"j"}
+{"t":10620,"cursor":null,"rows":{}}
+{"t":10628,"cursor":[6,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,7 All",2]]}}
+{"t":10810,"keys":"b"}
+{"t":10819,"cursor":null,"rows":{}}
+{"t":10828,"cursor":[0,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,1 All",2]]}}
+{"t":10991,"keys":"w"}
+{"t":10997,"cursor":null,"rows":{}}
+{"t":11005,"cursor":[9,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,10 All",2]]}}
+{"t":11113,"keys":"l"}
+{"t":11120,"cursor":null,"rows":{}}
+{"t":11129,"cursor":[10,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,11 All",2]]}}
+{"t":11247,"keys":"l"}
+{"t":11257,"cursor":null,"rows":{}}
+{"t":11265,"cursor":[11,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,12 All",2]]}}
+{"t":11411,"keys":"l"}
+{"t":11422,"cursor":null,"rows":{}}
+{"t":11429,"cursor":[12,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,13 All",2]]}}
+{"t":11504,"keys":"l"}
+{"t":11513,"cursor":null,"rows":{}}
+{"t":11522,"cursor":[12,1],"rows":{"29":["                                                                                         l"]}}
+{"t":11625,"cursor":[12,1],"rows":{"29":[]}}
+{"t":11946,"keys":":"}
+{"t":11957,"cursor":null,"rows":{}}
+{"t":11965,"cursor":[1,29],"rows":{"29":[":"]}}
+{"t":12055,"keys":"s"}
+{"t":12063,"cursor":[2,29],"rows":{"29":[":s"]}}
+{"t":12159,"keys":"e"}
+{"t":12166,"cursor":[3,29],"rows":{"29":[":se"]}}
+{"t":12256,"keys":"t"}
+{"t":12264,"cursor":[4,29],"rows":{"29":[":set"]}}
+{"t":12430,"keys":" "}
+{"t":12439,"cursor":[5,29],"rows":{}}
+{"t":12535,"keys":"n"}
+{"t":12544,"cursor":[6,29],"rows":{"29":[":set n"]}}
+{"t":12653,"keys":"u"}
+{"t":12658,"cursor":[7,29],"rows":{"29":[":set nu"]}}
+{"t":12987,"keys":"\r"}
+{"t":13001,"cursor":[0,29],"rows":{}}
+{"t":13010,"cursor":[16,1],"rows":{"0":[["  1 ",4],"hello fromthere"],"1":[["  2 ",4],"secondw  line"]}}
+{"t":13288,"keys":"d"}
+{"t":13302,"cursor":null,"rows":{}}
+{"t":13310,"cursor":[16,1],"rows":{"29":[":set nu                                                                                  d"]}}
+{"t":13476,"keys":"d"}
+{"t":13484,"cursor":null,"rows":{}}
+{"t":13494,"cursor":[4,0],"rows":{"1":[["~                                                                                                   ",1]],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       1,1 All",2]],"29":[":set nu"]}}
+{"t":13584,"keys":"p"}
+{"t":13590,"cursor":null,"rows":{}}
+{"t":13599,"cursor":[4,1],"rows":{"1":[["  2 ",4],"secondw  line"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                       2,1 All",2]]}}
+{"t":13730,"keys":"A"}
+{"t":13739,"cursor":null,"rows":{}}
+{"t":13749,"cursor":[17,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,14 All",2]],"29":[["-- INSERT --",3]]}}
+{"t":13881,"keys":" "}
+{"t":13896,"cursor":null,"rows":{}}
+{"t":13904,"cursor":[18,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,15 All",2]]}}
+{"t":14069,"keys":"a"}
+{"t":14081,"cursor":null,"rows":{}}
+{"t":14089,"cursor":[19,1],"rows":{"1":[["  2 ",4],"secondw  line a"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,16 All",2]]}}
+{"t":14250,"keys":"t"}
+{"t":14263,"cursor":null,"rows":{}}
+{"t":14271,"cursor":[20,1],"rows":{"1":[["  2 ",4],"secondw  line at"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,17 All",2]]}}
+{"t":14436,"keys":" "}
+{"t":14448,"cursor":null,"rows":{}}
+{"t":14456,"cursor":[21,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,18 All",2]]}}
+{"t":14557,"keys":"t"}
+{"t":14570,"cursor":null,"rows":{}}
+{"t":14580,"cursor":[22,1],"rows":{"1":[["  2 ",4],"secondw  line at t"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,19 All",2]]}}
+{"t":14693,"keys":"h"}
+{"t":14704,"cursor":null,"rows":{}}
+{"t":14710,"cursor":[23,1],"rows":{"1":[["  2 ",4],"secondw  line at th"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,20 All",2]]}}
+{"t":14823,"keys":"e"}
+{"t":14836,"cursor":null,"rows":{}}
+{"t":14842,"cursor":[24,1],"rows":{"1":[["  2 ",4],"secondw  line at the"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,21 All",2]]}}
+{"t":15011,"keys":" "}
+{"t":15023,"cursor":null,"rows":{}}
+{"t":15031,"cursor":[25,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,22 All",2]]}}
+{"t":15207,"keys":"e"}
+{"t":15220,"cursor":null,"rows":{}}
+{"t":15226,"cursor":[26,1],"rows":{"1":[["  2 ",4],"secondw  line at the e"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,23 All",2]]}}
+{"t":15314,"keys":"n"}
+{"t":15328,"cursor":null,"rows":{}}
+{"t":15334,"cursor":[27,1],"rows":{"1":[["  2 ",4],"secondw  line at the en"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,24 All",2]]}}
+{"t":15425,"keys":"d"}
+{"t":15439,"cursor":null,"rows":{}}
+{"t":15448,"cursor":[28,1],"rows":{"1":[["  2 ",4],"secondw  line at the end"],"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,25 All",2]]}}
+{"t":15741,"keys":"\u001b"}
+{"t":15779,"cursor":[0,29],"rows":{}}
+{"t":15785,"cursor":null,"rows":{"29":["                                                                                         ^["]}}
+{"t":15890,"cursor":[27,1],"rows":{"28":[["notes.txt[+] [unix] (00:59 01/01/1970)                                                      2,24 All",2]],"29":[]}}
+{"t":16041,"keys":":"}
+{"t":16050,"cursor":null,"rows":{}}
+{"t":16059,"cursor":[1,29],"rows":{"29":[":"]}}
+{"t":16166,"keys":"q"}
+{"t":16172,"cursor":[2,29],"rows":{"29":[":q"]}}
+{"t":16314,"keys":"!"}
+{"t":16326,"cursor":[3,29],"rows":{"29":[":q!"]}}
+{"t":16474,"keys":"\r"}
+{"t":16483,"cursor":[0,29],"rows":{}}
+{"t":16490,"cursor":null,"rows":{"0":["me@far:~$ vim -n notes.txt"],"1":[],"2":[],"3":[],"4":[],"5":[],"6":[],"7":[],"8":[],"9":[],"10":[],"11":[],"12":[],"13":[],"14":[],"15":[],"16":[],"17":[],"18":[],"19":[],"20":[],"21":[],"22":[],"23":[],"24":[],"25":[],"26":[],"27":[],"28":[],"29":[]}}
+{"t":16494,"cursor":[0,1],"rows":{}}
+{"t":16499,"cursor":[10,1],"rows":{"1":["me@far:~$"]}}
+{"t":16875,"keys":"e"}
+{"t":16883,"cursor":[11,1],"rows":{"1":["me@far:~$ e"]}}
+{"t":16951,"keys":"c"}
+{"t":16957,"cursor":[12,1],"rows":{"1":["me@far:~$ ec"]}}
+{"t":16982,"keys":"h"}
+{"t":16987,"cursor":[13,1],"rows":{"1":["me@far:~$ ech"]}}
+{"t":17084,"keys":"o"}
+{"t":17088,"cursor":[14,1],"rows":{"1":["me@far:~$ echo"]}}
+{"t":17177,"keys":" "}
+{"t":17184,"cursor":[15,1],"rows":{}}
+{"t":17304,"keys":"b"}
+{"t":17309,"cursor":[16,1],"rows":{"1":["me@far:~$ echo b"]}}
+{"t":17497,"keys":"a"}
+{"t":17502,"cursor":[17,1],"rows":{"1":["me@far:~$ echo ba"]}}
+{"t":17645,"keys":"c"}
+{"t":17653,"cursor":[18,1],"rows":{"1":["me@far:~$ echo bac"]}}
+{"t":17764,"keys":"k"}
+{"t":17769,"cursor":[19,1],"rows":{"1":["me@far:~$ echo back"]}}

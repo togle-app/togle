@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 pub(super) use hook::Address;
 #[cfg(feature = "reach-setup")]
 pub(crate) use remote::Lease;
-use screen::Shown;
+pub(super) use screen::Shown;
 use serde_json::Value;
 use std::{
     path::Path,
@@ -30,6 +30,10 @@ use togle_session::{ChatRequest, Frame, Prompt as Asked, Provider, Yolo};
 const TAKES: Duration = Duration::from_secs(4);
 /// The agent goes on without the answer. Its next prompt can follow at once.
 const GOES: Duration = Duration::from_secs(1);
+/// The same until Claude Code draws a prompt that was left to it.
+const DRAWS: Duration = Duration::from_secs(3);
+/// A window that shows a terminal asks for its screen more often than this.
+const VIEWED: Duration = Duration::from_secs(1);
 const CHANGED: &str = "That permission request changed or was answered. Check the current request.";
 const YOLO_CHANGED: &str =
     "The session’s YOLO setting changed or is unavailable. Check the session and try again.";
@@ -66,6 +70,12 @@ impl Open {
         }
     }
 
+    /// Claude Code draws the prompt for a helper only after Togle left it to
+    /// the terminal. A prompt on the screen is another one.
+    fn apart(&self) -> bool {
+        matches!(&self.ask, Ask::Posted(request) if request.helper)
+    }
+
     fn answered(&self) -> bool {
         self.answer.is_some() || self.pressed.is_some_and(|at| at.elapsed() < TAKES)
     }
@@ -94,8 +104,10 @@ impl Open {
         }
     }
 
+    /// Whether it still waits. Once its prompt has left the screen, someone
+    /// answered it there.
     fn asks(&self) -> bool {
-        self.has_card() && !self.answered()
+        self.has_card() && !self.answered() && self.gone.is_none()
     }
 }
 
@@ -109,6 +121,10 @@ struct Book {
     waits: bool,
     /// When the last answer went to the agent.
     answered: Option<Instant>,
+    /// When someone had the terminal in view last.
+    viewed: Option<Instant>,
+    /// When a request was left to the terminal that has not drawn it yet.
+    left: Option<Instant>,
     yolo: Yolo,
     #[cfg(feature = "reach-setup")]
     lease: Option<Arc<Lease>>,
@@ -117,11 +133,17 @@ struct Book {
 }
 
 impl Book {
+    fn next(&mut self) -> u64 {
+        self.last = self.last.saturating_add(1);
+        self.last
+    }
+
     fn number(&mut self) -> u64 {
-        self.other.take().unwrap_or_else(|| {
-            self.last = self.last.saturating_add(1);
-            self.last
-        })
+        self.other.take().unwrap_or_else(|| self.next())
+    }
+
+    fn draws(&self) -> bool {
+        self.left.is_some_and(|at| at.elapsed() < DRAWS)
     }
 
     fn switch(&mut self, enabled: bool) {
@@ -190,6 +212,8 @@ impl Requests {
                 other: None,
                 waits: false,
                 answered: None,
+                viewed: None,
+                left: None,
                 yolo: Yolo {
                     enabled: false,
                     version: u32::from_be_bytes(version).into(),
@@ -218,24 +242,41 @@ impl Requests {
         if book.over || request.prompt.is_none() {
             return None;
         }
-        let id = book.number();
+        let apart = request.helper;
+        let id = if apart { book.next() } else { book.number() };
         let mut open = Open::new(id, Ask::Posted(Box::new(request)));
         // Its prompt may be there first.
-        open.seen = book.waits;
+        open.seen = book.waits && !apart;
         book.open.push(open);
         loop {
-            let pause = Duration::from_millis(250);
-            book = self.changed.wait_timeout(book, pause).unwrap().0;
             book.tidy();
             let place = book.open.iter().position(|open| open.id == id)?;
             let answered = book.open[place].answer.is_some();
-            if answered || left() {
+            // Whoever looks at the terminal would wait there for nothing.
+            let there = apart && book.viewed.is_some_and(|at| at.elapsed() < VIEWED);
+            if !answered && there {
+                book.left = Some(Instant::now());
+                book.other.get_or_insert(id);
+            }
+            if answered || there || left() {
                 return book.open.remove(place).answer;
             }
+            let pause = Duration::from_millis(250);
+            book = self.changed.wait_timeout(book, pause).unwrap().0;
         }
     }
 
-    /// The agent's screen changed. Returns the number of the last request.
+    /// Someone looks at the terminal.
+    pub fn viewed(&self) {
+        let mut book = self.book();
+        book.viewed = Some(Instant::now());
+        if book.open.iter().any(Open::apart) {
+            self.changed.notify_all();
+        }
+    }
+
+    /// The agent does something else now, or its screen changed. Returns the
+    /// number of the last request.
     pub fn look(&self, status: Prompt, shown: Option<Shown>) -> u64 {
         let mut book = self.book();
         if status != Prompt::Unknown {
@@ -243,7 +284,8 @@ impl Requests {
         }
         match status {
             Prompt::Waiting => {
-                for open in &mut book.open {
+                book.left = None;
+                for open in book.open.iter_mut().filter(|open| !open.apart()) {
                     open.seen = true;
                     open.gone = None;
                 }
@@ -256,15 +298,18 @@ impl Requests {
                     }
                 }
                 let settles = book.answered.is_some_and(|at| at.elapsed() < TAKES);
-                if book.open.is_empty() && !settles && book.other.is_none() {
+                let own = book.open.iter().any(|open| !open.apart());
+                if !own && !settles && book.other.is_none() {
                     let id = book.number();
                     book.other = Some(id);
                 }
             }
-            Prompt::Working | Prompt::Ready => {
-                book.other = None;
+            Prompt::Working | Prompt::Ready | Prompt::Typed => {
+                if !book.draws() {
+                    book.other = None;
+                }
                 book.open.retain_mut(|open| {
-                    if open.seen {
+                    if open.seen && !open.apart() {
                         open.gone.get_or_insert_with(Instant::now);
                     }
                     matches!(open.ask, Ask::Posted(_))
@@ -282,7 +327,7 @@ impl Requests {
         book.tidy();
         if book.over {
             screen
-        } else if book.open.iter().any(Open::asks) {
+        } else if book.open.iter().any(Open::asks) || book.draws() {
             Prompt::Waiting
         } else if screen == Prompt::Waiting && book.answered.is_some_and(|at| at.elapsed() < TAKES)
         {
@@ -437,6 +482,7 @@ impl Requests {
         book.over = true;
         book.open.clear();
         book.other = None;
+        book.left = None;
         self.changed.notify_all();
     }
 
@@ -445,6 +491,8 @@ impl Requests {
         let mut book = self.book();
         let earlier = |at: &mut Option<Instant>| *at = at.and_then(|at| at.checked_sub(by));
         earlier(&mut book.answered);
+        earlier(&mut book.viewed);
+        earlier(&mut book.left);
         for open in &mut book.open {
             earlier(&mut open.pressed);
             earlier(&mut open.gone);
@@ -513,7 +561,7 @@ impl State {
 impl Journal {
     #[cfg(feature = "reach-setup")]
     pub fn pending(&self) -> Vec<ChatRequest> {
-        self.requests().pending(&self.session.folder)
+        self.requests.pending(&self.session.folder)
     }
 
     pub fn decide(&self, request: u64, allow: bool, always: bool) -> Result<()> {
@@ -532,17 +580,18 @@ impl Journal {
     }
 
     pub fn answer(&self, request: u64, answers: &[(String, String)]) -> Result<()> {
-        self.requests().answer(request, answers)
+        self.requests.answer(request, answers)
     }
 
     pub fn set_yolo(&self, enabled: bool, version: u64) -> Result<()> {
-        self.requests().set_yolo(enabled, version)?;
+        self.requests.set_yolo(enabled, version)?;
         let mut state = self.state.lock().unwrap();
         state.status(&self.port);
         Ok(())
     }
 
-    fn requests(&self) -> Arc<Requests> {
-        self.state.lock().unwrap().requests.clone()
+    /// Someone looks at its terminal now. Never waits for the agent.
+    pub fn viewed(&self) {
+        self.requests.viewed();
     }
 }

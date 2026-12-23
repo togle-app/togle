@@ -17,6 +17,10 @@ use egui::{
 pub enum ReviewAction {
     Back,
     OpenAgent,
+    /// The meeting that a suggestion came from.
+    OpenMeeting,
+    /// Starts a schedule before its time.
+    RunNow,
     Complete,
     Reopen,
     /// Give the task to a new agent.
@@ -38,6 +42,8 @@ impl ReviewAction {
         match self {
             Self::Back => "Back to Tasks",
             Self::OpenAgent => "Open agent",
+            Self::OpenMeeting => "Open meeting",
+            Self::RunNow => "Run now",
             Self::Complete => "Mark as done",
             Self::Reopen => "Reopen task",
             Self::Start => "Start with an agent",
@@ -67,15 +73,16 @@ impl ReviewAction {
         let primary = self == Self::Complete;
         let (title, icon, ink) = match self {
             Self::Back => ("Tasks", Some(Icon::Left), colors.ink),
-            Self::OpenAgent | Self::Start | Self::ReviewStart => {
+            Self::OpenAgent | Self::OpenMeeting | Self::Start | Self::ReviewStart => {
                 (self.label(), Some(Icon::External), colors.accent)
             }
+            Self::RunNow => (self.label(), Some(Icon::Play), colors.accent),
             Self::Complete => (self.label(), Some(Icon::Check), Color32::WHITE),
             Self::Reopen => (self.label(), Some(Icon::Refresh), colors.ink),
             Self::Cancel | Self::ConfirmRemove => (self.label(), None, colors.ink),
             Self::Remove => (self.label(), None, colors.muted),
         };
-        let end = matches!(self, Self::OpenAgent | Self::Start | Self::ReviewStart);
+        let end = icon == Some(Icon::External);
         let filled = matches!(
             self,
             Self::Complete | Self::Reopen | Self::Cancel | Self::ConfirmRemove
@@ -88,11 +95,14 @@ impl ReviewAction {
         };
         let (size, gap) = match icon {
             None => (0., 0.),
-            Some(_) if end => (15., 5.),
+            Some(_) if end || self == Self::RunNow => (15., 5.),
             Some(_) if filled => (17., if touch { 7. } else { 6. }),
             Some(_) => (17., 5.),
         };
-        let bar = matches!(self, Self::Back | Self::OpenAgent);
+        let bar = matches!(
+            self,
+            Self::Back | Self::OpenAgent | Self::OpenMeeting | Self::RunNow
+        );
         let font = semibold(match (touch, bar) {
             (_, true) => 13.,
             (true, false) => 14.,

@@ -20,7 +20,10 @@ fn path_editor(ui: &mut Ui, field: &mut String, folder: bool) {
     ui.push_id(if folder { "folder" } else { "executable" }, |ui| {
         ui.horizontal_wrapped(|ui| {
             let width = (ui.available_width() - 86.).max(64.);
-            ui.add_sized([width, 32.], egui::TextEdit::singleline(field));
+            let editor = egui::TextEdit::singleline(field)
+                .vertical_align(egui::Align::Center)
+                .margin(egui::Margin::symmetric(8, 2));
+            ui.add_sized([width, 32.], editor);
             if ui.add_sized([74., 32.], Button::new("Browse")).clicked() {
                 let picker = rfd::FileDialog::new();
                 let path = if folder {
@@ -181,7 +184,7 @@ impl Launcher {
                     });
                 }
                 if let Some(id) = open {
-                    match self.open(id) {
+                    match self.enter(ui.ctx(), id) {
                         Ok(()) => {
                             self.page = super::Page::Agents;
                             self.error = None;

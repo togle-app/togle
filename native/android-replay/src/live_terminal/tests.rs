@@ -1,0 +1,591 @@
+//! The page of a terminal with made-up screens, and the test in the place of
+//! its worker.
+use super::{
+    commands::Delivery,
+    panes::{Lines, Rendered},
+    *,
+};
+use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+use serde_json::{Value, json};
+use togle_native_terminal::{Cell, Frame, Rgb, canvas::ScreenPlace};
+use togle_session::{PaneOffer, SharedTerminalPane, Wheel};
+
+const COLUMNS: usize = 40;
+const ROWS: usize = 50;
+const HEIGHT: f32 = 560.;
+
+fn pane(letter: &str) -> String {
+    format!("pane/{}", letter.repeat(22))
+}
+
+/// An agent with two shells beside it.
+fn agent(extra: Value) -> DeviceTask {
+    let shell = |letter| json!({"id": pane(letter), "label": "Shell"});
+    let mut row = json!({
+        "key": "7", "title": "Checkout", "folder": "shop", "state": "idle", "agent": "Claude",
+        "canRead": true, "mine": true, "remoteTerminal": true,
+        "nativePanes": [shell("a"), shell("b")],
+    });
+    let fields = extra.as_object().unwrap().clone();
+    row.as_object_mut().unwrap().extend(fields);
+    serde_json::from_value(row).unwrap()
+}
+
+fn offer(letters: &[&str]) -> PaneOffer {
+    let shell = |letter: &&str| SharedTerminalPane {
+        id: pane(letter),
+        label: "Shell".into(),
+    };
+    PaneOffer {
+        master_ended: false,
+        token: "t".repeat(22),
+        panes: letters.iter().map(shell).collect(),
+    }
+}
+
+/// Every row says which line it is.
+fn screen(first: u64) -> Frame {
+    let cell = |letter: char| Cell {
+        style: Default::default(),
+        text: letter.into(),
+        foreground: Rgb(20, 20, 20),
+        background: Rgb(255, 255, 255),
+        selected: false,
+    };
+    let row = |number: u64| {
+        let words = format!("line {number}");
+        format!("{words:<COLUMNS$}").chars().map(cell).collect()
+    };
+    Frame {
+        cursor: Some((0, ROWS as u16 - 1)),
+        background: Rgb(255, 255, 255),
+        rows: (first..first + ROWS as u64).map(row).collect(),
+    }
+}
+
+/// A shell with these words on its first line, and the cursor after them.
+fn shell(words: &str) -> Frame {
+    let mut frame = screen(0);
+    for (y, row) in frame.rows.iter_mut().enumerate() {
+        let mut letters = words.chars().filter(|_| y == 0);
+        for cell in row {
+            cell.text = letters.next().map(String::from).unwrap_or_default();
+        }
+    }
+    frame.cursor = Some((words.len() as u16, 0));
+    frame
+}
+
+fn place(back: u32, wheel: Wheel) -> Option<ScreenPlace> {
+    Some(ScreenPlace {
+        scrolled: 1_000,
+        kept: 1_000,
+        back,
+        wheel,
+    })
+}
+
+struct Page {
+    ctx: egui::Context,
+    time: f64,
+    kept: KeptScreens,
+    page: LiveTerminal,
+    commands: Option<Receiver<Delivery>>,
+    /// Someone types this with the next frame.
+    keys: String,
+    /// What the last frame showed.
+    seen: Vec<String>,
+}
+
+impl Page {
+    fn open(kept: &KeptScreens, task: DeviceTask, pane: Option<String>) -> Self {
+        let ctx = egui::Context::default();
+        togle_native_terminal::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let page = LiveTerminal::new(kept.clone(), ctx.clone(), "pc".into(), task, pane);
+        let mut page = Self {
+            ctx,
+            time: 0.,
+            kept: kept.clone(),
+            page,
+            commands: None,
+            keys: String::new(),
+            seen: Vec::new(),
+        };
+        page.draw(Vec::new());
+        page
+    }
+
+    /// Its device answered, and this test is the worker.
+    fn connect(&mut self) {
+        self.commands = self.page.input.take();
+    }
+
+    fn connected(kept: &KeptScreens) -> Self {
+        let mut page = Self::open(kept, agent(json!({})), None);
+        page.connect();
+        page.live(1_000, place(0, Wheel::History));
+        page
+    }
+
+    fn live(&mut self, first: u64, place: Option<ScreenPlace>) {
+        self.answer(first, place, 0, offer(&["a", "b"]));
+    }
+
+    fn answer(&mut self, first: u64, place: Option<ScreenPlace>, history: u32, offer: PaneOffer) {
+        self.page.shared.mailbox().result = Some(Ok(Rendered {
+            pane: self.page.selected_pane(),
+            frame: screen(first),
+            place,
+            taken: None,
+            instant: false,
+            history,
+            yolo: None,
+            offer: Some(offer),
+        }));
+        self.draw(Vec::new());
+    }
+
+    /// The shell shows these words, and has read so many of the typed bytes.
+    fn prints(&mut self, words: &str, taken: u64) {
+        self.page.shared.mailbox().result = Some(Ok(Rendered {
+            pane: self.page.selected_pane(),
+            frame: shell(words),
+            place: place(0, Wheel::History),
+            taken: Some(taken),
+            instant: true,
+            history: 0,
+            yolo: None,
+            offer: Some(offer(&["a", "b"])),
+        }));
+        self.draw(Vec::new());
+    }
+
+    fn types(&mut self, keys: &str) {
+        self.keys = keys.into();
+        self.draw(Vec::new());
+    }
+
+    /// A shell that showed one letter. The next one shows before its answer.
+    fn typing(kept: &KeptScreens) -> Self {
+        let mut page = Self::connected(kept);
+        page.prints("$ ", 0);
+        page.types("l");
+        page.prints("$ l", 1);
+        page.types("s");
+        assert!(page.shows("$ ls"), "{:?}", page.seen);
+        page
+    }
+
+    /// Returns whether someone tapped the terminal.
+    fn draw(&mut self, events: Vec<Event>) -> bool {
+        self.time += 1. / 60.;
+        assert!(!self.page.receive_screen());
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390., HEIGHT))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let (page, keys) = (&mut self.page, &mut self.keys);
+        let mut tapped = false;
+        let output = self.ctx.run(input, |ctx| {
+            let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
+            panel.show(ctx, |ui| {
+                if page.requested_pane.is_some() {
+                    page.select_requested_pane(ui);
+                }
+                let writable = page.writable();
+                tapped |= page.terminal(ui, HEIGHT, writable);
+                page.queue_input(&std::mem::take(keys));
+                page.flush_input(ui, false);
+            });
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let words = |(_, node): &(_, egui::accesskit::Node)| {
+            let words = node.label().or_else(|| node.value())?;
+            Some(words.trim_end().to_owned())
+        };
+        self.seen = update.nodes.iter().filter_map(words).collect();
+        tapped
+    }
+
+    fn shows(&self, words: &str) -> bool {
+        self.seen.iter().any(|row| row == words)
+    }
+
+    fn touch(&mut self, at: Pos2, pressed: bool) -> bool {
+        self.draw(vec![
+            Event::PointerMoved(at),
+            Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ])
+    }
+
+    fn tap(&mut self, at: Pos2) -> bool {
+        let down = self.touch(at, true);
+        self.touch(at, false) || down
+    }
+
+    /// A finger goes down by this much, or up below zero, and rests there.
+    fn swipe(&mut self, by: f32) {
+        let from = pos2(200., HEIGHT / 2. - by / 2.);
+        self.touch(from, true);
+        for step in 1..=10 {
+            let at = from + vec2(0., by * step as f32 / 10.);
+            self.draw(vec![Event::PointerMoved(at)]);
+        }
+        for _ in 0..20 {
+            self.draw(Vec::new());
+        }
+        self.touch(from + vec2(0., by), false);
+    }
+
+    /// What the worker got since the last time. It is done with it at once.
+    fn commands(&self) -> Vec<Message> {
+        let commands = self.commands.as_ref().unwrap().try_iter();
+        commands.map(|(message, _)| message).collect()
+    }
+
+    /// Takes the keys that went out. They have no answer as long as someone
+    /// holds on to them.
+    fn sent(&self) -> Vec<(String, Delivery)> {
+        let commands = self.commands.as_ref().unwrap().try_iter();
+        let keys = commands.map(|delivery| match &delivery.0 {
+            Message::Keys { bytes, .. } => (bytes.clone(), delivery),
+            _ => panic!("only keys"),
+        });
+        keys.collect()
+    }
+
+    fn put_away(self) -> KeptScreens {
+        self.page.put_away();
+        self.kept
+    }
+
+    /// The last screen of this terminal of the agent, if the phone has it.
+    fn keeps(kept: &KeptScreens, pane: Option<String>) -> bool {
+        let page = Self::open(kept, agent(json!({})), pane);
+        !page.page.screen.is_empty()
+    }
+}
+
+#[test]
+fn the_last_screen_is_there_until_the_live_one_comes() {
+    let kept = KeptScreens::default();
+    let first = Page::open(&kept, agent(json!({})), None);
+    assert!(first.shows("Opening terminal…"));
+    assert!(first.page.waits() && !first.page.writable());
+    drop(first);
+
+    let page = Page::connected(&kept);
+    assert!(page.shows("line 1049") && page.page.writable());
+    let kept = page.put_away();
+
+    let mut page = Page::open(&kept, agent(json!({})), None);
+    assert!(page.shows("line 1049"), "without a word from its device");
+    assert!(!page.shows("Opening terminal…"));
+    assert!(page.page.waits() && !page.page.writable());
+    page.swipe(100.);
+    assert!(page.page.worker.idle(), "nothing goes to the host");
+    page.connect();
+    assert!(!page.page.writable(), "the host did not answer yet");
+    page.live(1_010, place(0, Wheel::History));
+    assert!(page.page.writable());
+}
+
+#[test]
+fn a_new_connection_moves_nobody_who_reads_further_up() {
+    let kept = KeptScreens::default();
+    let mut page = Page::connected(&kept);
+    page.swipe(200.);
+    let reads = |page: &Page| page.shows("line 1015") && !page.shows("line 1049");
+    assert!(reads(&page), "{:?}", page.seen);
+    page.page.failed("The connection closed.".into());
+    page.page.stay();
+    let kept = page.put_away();
+
+    let mut page = Page::open(&kept, agent(json!({})), None);
+    assert!(reads(&page), "{:?}", page.seen);
+    page.connect();
+    page.live(1_000, place(0, Wheel::History));
+    assert!(page.page.writable());
+    assert!(reads(&page), "{:?}", page.seen);
+}
+
+#[test]
+fn another_tab_is_there_at_once() {
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.requested_pane = Some(Some(pane("b")));
+    page.draw(Vec::new());
+    assert!(matches!(
+        page.commands().as_slice(),
+        [Message::Select(Some(id))] if *id == pane("b")
+    ));
+    assert_eq!(page.page.selected, 2);
+    assert!(page.shows("Opening terminal…") && !page.page.writable());
+    page.live(2_000, None);
+    assert!(page.shows("line 2049") && page.page.writable());
+
+    page.page.requested_pane = Some(None);
+    page.draw(Vec::new());
+    assert!(page.shows("line 1049"), "the last screen of the agent");
+    assert!(!page.page.writable(), "its keys would go to the shell");
+    page.page.requested_pane = Some(Some(pane("b")));
+    page.draw(Vec::new());
+    assert!(page.shows("line 2049"));
+}
+
+#[test]
+fn a_page_without_a_connection_still_shows_every_last_screen() {
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.requested_pane = Some(Some(pane("a")));
+    page.draw(Vec::new());
+    page.live(2_000, None);
+    page.commands();
+    page.page.shared.mailbox().result = Some(Err("The device is offline.".into()));
+    page.draw(Vec::new());
+    assert!(page.shows("line 2049") && !page.page.writable());
+    page.page.requested_pane = Some(None);
+    page.draw(Vec::new());
+    assert!(page.shows("line 1049"));
+    assert!(page.commands().is_empty());
+    assert_eq!(page.page.error.as_deref(), Some("The device is offline."));
+    assert!(!page.page.matches("pc", "7"), "the next tap connects again");
+}
+
+#[test]
+fn a_terminal_that_is_not_shared_any_more_is_forgotten() {
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.requested_pane = Some(Some(pane("a")));
+    page.draw(Vec::new());
+    page.live(2_000, None);
+    let mut mailbox = page.page.shared.mailbox();
+    mailbox.denied = true;
+    mailbox.result = Some(Err("This phone may not open the terminal.".into()));
+    drop(mailbox);
+    page.draw(Vec::new());
+    assert!(page.page.screen.is_empty());
+    assert!(!page.shows("line 2049") && !page.shows("Opening terminal…"));
+    let kept = page.put_away();
+    assert!(!Page::keeps(&kept, None) && !Page::keeps(&kept, Some(pane("a"))));
+}
+
+#[test]
+fn a_closed_tab_is_forgotten_and_leads_to_the_agent() {
+    let mut page = Page::connected(&KeptScreens::default());
+    for (letter, first) in [("a", 2_000), ("b", 3_000)] {
+        page.page.requested_pane = Some(Some(pane(letter)));
+        page.draw(Vec::new());
+        page.live(first, None);
+    }
+    page.page.shared.mailbox().closed.push(pane("b"));
+    page.draw(Vec::new());
+    assert_eq!(page.page.selected_pane(), None);
+    assert!(page.shows("line 1049") && !page.page.writable());
+    // Someone closed the other one on the computer.
+    page.answer(1_000, None, 0, offer(&[]));
+    assert!(page.page.panes.is_empty() && page.page.writable());
+    let kept = page.put_away();
+    assert!(!Page::keeps(&kept, Some(pane("a"))));
+    assert!(!Page::keeps(&kept, Some(pane("b"))));
+    assert!(Page::keeps(&kept, None));
+}
+
+#[test]
+fn an_agent_that_ended_leaves_nothing_behind() {
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.shared.mailbox().master_closed = true;
+    assert!(page.page.receive_screen());
+    let kept = page.put_away();
+    assert!(!Page::keeps(&kept, None));
+}
+
+#[test]
+fn a_letter_shows_at_once_and_goes_out_without_waiting() {
+    let mut page = Page::typing(&KeptScreens::default());
+    let first = page.sent();
+    page.types(" -a");
+    assert!(page.shows("$ ls -a"));
+    let second = page.sent();
+    let words = |sent: &[(String, Delivery)]| -> Vec<String> {
+        sent.iter().map(|(keys, _)| keys.clone()).collect()
+    };
+    assert_eq!(words(&first), ["l", "s"]);
+    assert_eq!(words(&second), [" -a"], "with the frame that has it");
+    assert!(!page.page.can_leave(), "the host does not have them yet");
+    drop((first, second));
+    assert!(page.page.can_leave());
+    page.prints("$ ls -a", 5);
+    assert!(page.shows("$ ls -a"));
+}
+
+#[test]
+fn keys_that_the_host_turned_away_leave_the_screen_again() {
+    let mut page = Page::typing(&KeptScreens::default());
+    page.page.shared.mailbox().refused = true;
+    page.draw(Vec::new());
+    assert!(page.shows("$ l") && !page.shows("$ ls"));
+    // The connection breaks. What was typed since never got there.
+    let mut page = Page::typing(&KeptScreens::default());
+    page.page.shared.mailbox().result = Some(Err("The device is offline.".into()));
+    page.draw(Vec::new());
+    assert!(page.shows("$ l") && !page.shows("$ ls"));
+}
+
+#[test]
+fn a_terminal_is_kept_as_its_host_showed_it() {
+    let kept = KeptScreens::default();
+    let mut page = Page::typing(&kept);
+    page.page.requested_pane = Some(Some(pane("a")));
+    page.draw(Vec::new());
+    page.prints("$ ", 0);
+    page.page.requested_pane = Some(None);
+    page.draw(Vec::new());
+    assert!(page.shows("$ l") && !page.shows("$ ls"));
+    let kept = Page::typing(&page.put_away()).put_away();
+    let page = Page::open(&kept, agent(json!({})), None);
+    assert!(page.shows("$ l") && !page.shows("$ ls"));
+}
+
+#[test]
+fn a_forgotten_terminal_does_not_come_back_with_what_was_typed() {
+    let mut page = Page::typing(&KeptScreens::default());
+    let mut mailbox = page.page.shared.mailbox();
+    mailbox.denied = true;
+    mailbox.result = Some(Err("This phone may not open the terminal.".into()));
+    drop(mailbox);
+    page.draw(Vec::new());
+    assert!(page.page.screen.is_empty());
+    assert!(!Page::keeps(&page.put_away(), None));
+
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.requested_pane = Some(Some(pane("b")));
+    page.draw(Vec::new());
+    page.prints("$ ", 0);
+    page.types("l");
+    page.prints("$ l", 1);
+    page.types("s");
+    page.page.shared.mailbox().closed.push(pane("b"));
+    page.draw(Vec::new());
+    assert!(page.shows("line 1049"));
+    assert!(!Page::keeps(&page.put_away(), Some(pane("b"))));
+}
+
+#[test]
+fn earlier_lines_come_while_the_terminal_stays_free() {
+    let mut page = Page::connected(&KeptScreens::default());
+    page.swipe(200.);
+    let commands = page.commands();
+    let [Message::Lines { pane: None, rows }] = commands.as_slice() else {
+        panic!("the lines above the live screen, once");
+    };
+    let rows = *rows;
+    assert!(page.page.worker.idle() && page.page.writable());
+    // The answer for another tab is not for this page.
+    let first = 1_000 - u64::from(rows);
+    let lines = |pane| Lines {
+        pane,
+        page: place(rows, Wheel::History).map(|at| (screen(first), at)),
+    };
+    page.page.shared.mailbox().lines = Some(lines(Some(pane("a"))));
+    page.swipe(300.);
+    assert!(!page.shows("line 985"));
+    page.page.shared.mailbox().lines = Some(lines(None));
+    page.draw(Vec::new());
+    page.swipe(300.);
+    assert!(page.shows("line 985"));
+    assert!(page.shows("Jump to latest"));
+}
+
+#[test]
+fn a_swipe_goes_to_a_program_that_fills_the_screen() {
+    let mut page = Page::connected(&KeptScreens::default());
+    let full = |wheel| {
+        Some(ScreenPlace {
+            kept: 0,
+            ..place(0, wheel).unwrap()
+        })
+    };
+    page.live(1_000, full(Wheel::Arrows));
+    // It is higher than the page, so its first rows come into view first.
+    page.swipe(385.);
+    assert!(page.shows("line 1000") && page.commands().is_empty());
+    page.swipe(300.);
+    let keys = |messages: Vec<Message>| -> String {
+        let keys = messages.into_iter().map(|message| match message {
+            Message::Keys { pane: None, bytes } => bytes,
+            _ => panic!("only keys for the agent"),
+        });
+        keys.collect()
+    };
+    let sent = keys(page.commands());
+    assert!(!sent.is_empty() && sent.replace("\x1b[A", "").is_empty());
+    assert!(!page.shows("Jump to latest"));
+
+    // A phone that may not type now: nothing goes out, not even what waits.
+    page.page.editing = true;
+    page.swipe(400.);
+    assert!(page.commands().is_empty());
+}
+
+#[test]
+fn an_older_host_shows_other_lines_in_place_of_the_live_screen() {
+    let mut page = Page::open(&KeptScreens::default(), agent(json!({})), None);
+    page.connect();
+    page.live(1_000, None);
+    page.types("l");
+    page.swipe(300.);
+    page.commands();
+    page.swipe(300.);
+    let step = match page.commands().as_slice() {
+        [Message::History(step)] => *step,
+        _ => panic!("earlier lines, once"),
+    };
+    assert_eq!(step, ROWS as i32 / 3);
+    page.answer(984, None, step as u32, offer(&["a", "b"]));
+    assert!(page.shows("line 984") && !page.page.writable());
+    assert!(page.shows("Jump to latest"));
+    // Letters that were on their way do not bring the live screen back.
+    for _ in 0..300 {
+        page.draw(Vec::new());
+    }
+    assert!(page.shows("line 984"));
+    page.tap(pos2(195., HEIGHT - 30.));
+    assert!(matches!(
+        page.commands().as_slice(),
+        [Message::History(back)] if *back == -step
+    ));
+    page.live(1_000, None);
+    assert!(page.page.writable() && !page.shows("Jump to latest"));
+}
+
+#[test]
+fn a_host_that_shares_only_the_screen_gets_nothing() {
+    let mut page = Page::open(
+        &KeptScreens::default(),
+        agent(json!({"nativePanes": null})),
+        None,
+    );
+    page.connect();
+    page.page.shared.mailbox().result = Some(Ok(Rendered {
+        pane: None,
+        frame: screen(1_000),
+        place: None,
+        taken: None,
+        instant: false,
+        history: 0,
+        yolo: None,
+        offer: None,
+    }));
+    page.draw(Vec::new());
+    for _ in 0..3 {
+        page.swipe(400.);
+    }
+    assert!(page.shows("line 1000") && !page.page.writable());
+    assert!(page.commands().is_empty());
+}

@@ -1,18 +1,32 @@
 //! Schedules are owned by their execution host. Only use a current report
 //! from that exact pairing, and never resubmit a write after a disconnect.
+use super::{
+    Standing,
+    menu::{Can, Choice},
+    removal,
+};
 use crate::devices::PairedSessions;
-use crate::tasks::{self, TaskDevice};
+use crate::tasks::{self, Tag, TaskDevice};
 use eframe::egui;
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
-use togle_native_terminal::ui::schedule::paired::{self, Event, Schedules};
+use togle_native_terminal::ui::{
+    Answer, Answers, Density, Icon, dialog,
+    page::{ButtonStyle, Words},
+    schedule::{
+        date_label, local_stamp,
+        paired::{self, Event, Schedules, schedule_caption},
+        repeat_label, timing,
+    },
+    task_list::Sign,
+};
 use togle_session::{
-    Action, Reply, group_reports,
+    Action, JobState, Repeat, Reply, group_reports,
     schedules::{
-        ManagedReply, Management, Outcome,
+        Action as Command, ManagedReply, Management, Outcome, ScheduleRef,
         remote::{Report, Request, Response},
     },
 };
@@ -31,6 +45,9 @@ struct Member {
     server: bool,
     checked: Option<Instant>,
     report: Option<Report>,
+    /// What it sent before. The rows stay with it until the next answer. No
+    /// request ever uses it.
+    last: Option<Report>,
     ticket: Option<u64>,
     offline: bool,
 }
@@ -41,10 +58,123 @@ impl Member {
             .filter(|at| now.saturating_duration_since(*at) < TTL)?;
         self.report.as_ref()
     }
+
+    /// The report for the list, and whether it is a current one.
+    fn shown(&self, now: Instant) -> Option<(&Report, bool)> {
+        let current = self.fresh(now).map(|report| (report, true));
+        current.or_else(|| Some((self.report.as_ref().or(self.last.as_ref())?, false)))
+    }
+
+    fn expire(&mut self) {
+        if let Some(report) = self.report.take() {
+            self.last = Some(report);
+        }
+    }
+
     fn refresh(&mut self) {
         self.ticket = None;
         self.checked = None;
-        self.report = None;
+        self.expire();
+    }
+
+    fn answered(&mut self, report: Option<Report>, offline: bool) {
+        self.report = report;
+        self.last = None;
+        self.offline = offline;
+    }
+}
+
+/// A schedule of a paired device in the list and on its page.
+pub(super) struct Shown<'a> {
+    pub entry: paired::Entry<'a>,
+    pub can: Can,
+    /// A change waits for the answer of the device.
+    saving: bool,
+}
+
+impl<'a> Shown<'a> {
+    /// `ready` says that the report is current and no other change waits.
+    fn new(entry: paired::Entry<'a>, ready: bool, saving: bool) -> Self {
+        let Some(details) = &entry.job.details else {
+            return Self {
+                entry,
+                can: Can::default(),
+                saving,
+            };
+        };
+        let state = details.availability(entry.job.enabled, entry.job.next);
+        let free = ready && !state.busy;
+        let next = if state.enabled {
+            Command::Pause
+        } else {
+            Command::Resume
+        };
+        let can = Can {
+            run: (!state.consumed).then_some(ready && entry.allows(Command::Run)),
+            turn: (!state.consumed).then_some((!state.enabled, ready && entry.allows(next))),
+            edit: (entry.managed() && !state.consumed).then_some(free),
+            remove: entry.managed().then_some(("Remove schedule", free)),
+        };
+        Self { entry, can, saving }
+    }
+
+    pub fn target(&self) -> Option<&ScheduleRef> {
+        Some(&self.entry.job.details.as_ref()?.target)
+    }
+
+    pub fn id(&self) -> Option<u64> {
+        Some(self.target()?.id)
+    }
+
+    fn latest(&self) -> Option<JobState> {
+        let details = self.entry.job.details.as_ref()?;
+        details.history.first().map(|run| run.state)
+    }
+
+    pub fn sign(&self) -> Sign {
+        Sign::Icon(if self.entry.recent {
+            Icon::History
+        } else if self.entry.job.enabled {
+            Icon::Clock
+        } else {
+            Icon::Pause
+        })
+    }
+
+    /// When it runs, as for a schedule on this computer.
+    pub fn detail(&self) -> String {
+        let job = self.entry.job;
+        let now = chrono::Utc::now();
+        let Some(details) = &job.details else {
+            if !job.enabled {
+                return String::new();
+            }
+            let state = job.state.as_deref();
+            return schedule_caption(true, job.next, state, now.timestamp());
+        };
+        if self.entry.recent {
+            let last = details.history.first();
+            return last.map_or_else(String::new, |run| date_label(run.at, &details.timezone));
+        }
+        let timing = if details.repeat == Repeat::Every30Minutes {
+            repeat_label(details.repeat).to_owned()
+        } else {
+            timing(details.repeat, &details.time)
+        };
+        let next = job.next.filter(|_| job.enabled);
+        let Some(next) = next.and_then(|at| local_stamp(at, &details.timezone)) else {
+            return timing;
+        };
+        let today = now.with_timezone(&next.timezone()).date_naive();
+        let next = super::soon(next, details.repeat, Some(today));
+        format!("{timing} · {next}")
+    }
+
+    pub fn standing(&self) -> Option<Standing> {
+        if self.saving {
+            return Some(Standing::Saving);
+        }
+        Standing::schedule(self.entry.job.enabled, self.entry.recent, self.latest())
     }
 }
 
@@ -64,6 +194,42 @@ pub(super) struct Group {
     action: Option<Submission>,
     error: Option<String>,
     queued: Option<(String, Request)>,
+    /// The one that someone wants to remove, in the version that they saw.
+    removing: Option<(String, ScheduleRef)>,
+}
+
+/// The reports that the list shows, each with whether it is a current one.
+fn reports<'a>(
+    members: &'a BTreeMap<String, Member>,
+    filter: Option<&TaskDevice>,
+    now: Instant,
+) -> Vec<(paired::Report<'a>, bool)> {
+    let wanted = |key: &str| match filter {
+        Some(TaskDevice::Shared(selected)) => selected == key,
+        Some(TaskDevice::Local) => false,
+        None => true,
+    };
+    let members = members.iter().filter(|(key, _)| wanted(key));
+    let reports = members.filter_map(|(key, member)| {
+        let (report, current) = member.shown(now)?;
+        let shown = paired::Report {
+            device: key,
+            name: &member.name,
+            server: member.server,
+            scheduled: &report.scheduled,
+            schedule_setup: report.schedule_setup.as_ref().filter(|_| current),
+        };
+        Some((shown, current))
+    });
+    reports.collect()
+}
+
+fn target(request: &Request) -> Option<&ScheduleRef> {
+    match request {
+        Request::Change(change) => Some(&change.target),
+        Request::Manage(manage) => Some(&manage.job.target),
+        _ => None,
+    }
 }
 
 fn result(reply: Option<Reply>, device: &str, scope: &str, request: &Request) -> Option<Response> {
@@ -105,18 +271,15 @@ impl Group {
             .map(|(key, m)| (key.as_str(), m.name.as_str()));
         tasks::device_menu(ui, &mut self.filter, hosts);
     }
-    pub fn filter_tag(&mut self, ui: &mut egui::Ui) {
-        let name = match self.filter.as_ref() {
-            Some(TaskDevice::Local) => "This computer",
-            Some(TaskDevice::Shared(key)) => self
+    pub fn filter_tag(&self) -> Option<Tag> {
+        let name = match self.filter.as_ref()? {
+            TaskDevice::Local => "This computer",
+            TaskDevice::Shared(key) => self
                 .members
                 .get(key)
                 .map_or("Unavailable device", |m| &m.name),
-            None => return,
         };
-        if tasks::clear_facet(ui, name, "device") {
-            self.filter = None;
-        }
+        Some((name.to_owned(), "device"))
     }
     pub fn local(&self) -> bool {
         !matches!(self.filter, Some(TaskDevice::Shared(_)))
@@ -169,6 +332,7 @@ impl Group {
             self.error = Some(UNKNOWN.into());
         }
         self.queued = None;
+        self.removing = None;
     }
 
     pub fn sync(
@@ -189,7 +353,7 @@ impl Group {
         self.sync_members(directory, active);
         for (key, member) in &mut self.members {
             if member.fresh(now).is_none() {
-                member.report = None;
+                member.expire();
             }
             let Some(id) = member.ticket else { continue };
             let reply = client.call(Action::DeviceRead { ticket: id }).ok();
@@ -201,11 +365,9 @@ impl Group {
             if let Some(Response::Report(report)) =
                 result(reply, &member.device, key, &Request::List)
             {
-                member.report = report;
-                member.offline = false;
+                member.answered(report, false);
             } else {
-                member.offline = true;
-                member.report = None;
+                member.answered(None, true);
             }
         }
         if let Some(job) = self.action.take() {
@@ -265,8 +427,7 @@ impl Group {
                 m.ticket = start(client, &m.device, &key, &request);
                 if m.ticket.is_none() {
                     m.checked = Some(now);
-                    m.report = None;
-                    m.offline = true;
+                    m.answered(None, true);
                 }
             }
         }
@@ -344,76 +505,150 @@ impl Group {
             self.error = Some(UNKNOWN.into());
         }
     }
-    pub fn rows(&self) -> bool {
-        let now = Instant::now();
-        self.members.iter().any(|(key, m)| {
-            self.matches(key)
-                && m.fresh(now)
-                    .is_some_and(|report| !report.scheduled.is_empty())
-        })
-    }
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
+
+    fn found(
+        &self,
+        filter: Option<&TaskDevice>,
         query: &str,
         enabled: Option<bool>,
-        local: paired::Local<'_>,
-    ) -> Option<String> {
-        let now = Instant::now();
-        let reports = self
-            .members
-            .iter()
-            .filter(|(key, _)| self.matches(key))
-            .filter_map(|(key, m)| {
-                let report = m.fresh(now)?;
-                Some(paired::Report {
-                    device: key,
-                    name: &m.name,
-                    server: m.server,
-                    scheduled: &report.scheduled,
-                    schedule_setup: report.schedule_setup.as_ref(),
+    ) -> Vec<Shown<'_>> {
+        let waiting = self.action.is_some() || self.queued.is_some();
+        let changes = |entry: &paired::Entry<'_>| {
+            let details = entry.job.details.as_ref();
+            let request = match (&self.action, &self.queued) {
+                (Some(sent), _) => Some((&sent.scope, &sent.request)),
+                (None, Some((scope, request))) => Some((scope, request)),
+                (None, None) => None,
+            };
+            details.is_some_and(|details| {
+                request.is_some_and(|(scope, request)| {
+                    scope == entry.device && target(request) == Some(&details.target)
                 })
             })
-            .collect::<Vec<_>>();
-        if let Some(problem) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, problem);
+        };
+        let mut rows = Vec::new();
+        for (report, current) in reports(&self.members, filter, Instant::now()) {
+            let ready = current && !waiting;
+            for entry in paired::entries(&[report], query, enabled) {
+                let saving = changes(&entry);
+                rows.push(Shown::new(entry, ready, saving));
+            }
         }
-        if self.filter.is_none() && self.rows() {
-            ui.strong("Other devices");
+        rows
+    }
+
+    /// The schedules in the list. `query` is in lower case.
+    pub fn entries(&self, query: &str, enabled: Option<bool>) -> Vec<Shown<'_>> {
+        self.found(self.filter.as_ref(), query, enabled)
+    }
+
+    pub fn entry(&self, scope: &str, id: u64) -> Option<Shown<'_>> {
+        let device = TaskDevice::Shared(scope.to_owned());
+        let mut rows = self.found(Some(&device), "", None).into_iter();
+        rows.find(|shown| shown.id() == Some(id))
+    }
+
+    /// The devices in the list that do not answer.
+    pub fn unavailable(&self) -> impl Iterator<Item = &str> {
+        let members = self.members.iter();
+        let away = members.filter(|(key, member)| self.matches(key) && member.offline);
+        away.map(|(_, member)| member.name.as_str())
+    }
+
+    pub fn choose(&mut self, scope: &str, id: u64, choice: Choice) {
+        let Some(shown) = self.entry(scope, id) else {
+            return;
+        };
+        let entry = &shown.entry;
+        let event = match choice {
+            Choice::Run => entry.change(Command::Run),
+            Choice::Turn(true) => entry.change(Command::Resume),
+            Choice::Turn(false) => entry.change(Command::Pause),
+            Choice::Edit => entry.manage(Management::Inspect),
+            Choice::Remove => {
+                let details = entry.job.details.as_ref();
+                let target = details.map(|details| details.target.clone());
+                self.removing = target.map(|target| (scope.to_owned(), target));
+                return;
+            }
+        };
+        if let Some(Event::Change(scope, request)) = event {
+            self.queued = Some((scope, request));
         }
-        if self.action.is_some() {
-            ui.weak("Waiting for the original device…");
+    }
+
+    /// Asks before a schedule leaves its device.
+    pub fn confirm(&mut self, ctx: &egui::Context) {
+        let Some((scope, target)) = self.removing.clone() else {
+            return;
+        };
+        let shown = self.entry(&scope, target.id);
+        let Some(shown) = shown.filter(|shown| shown.target() == Some(&target)) else {
+            self.removing = None;
+            self.error = Some(removal::CHANGED.into());
+            return;
+        };
+        let density = Density::Desktop;
+        let ready = shown.can.remove.is_some_and(|(_, ready)| ready);
+        let id = egui::Id::new(("remove-paired-schedule", &scope, target.id, target.version));
+        let asked = dialog(ctx, id, density, |ui| {
+            Words::Title.show(ui, density, "Remove this schedule?");
+            Words::Body.show(ui, density, &shown.entry.job.title);
+            let name = shown.entry.name;
+            let text = format!("Future runs will stop. {name} keeps earlier results.");
+            Words::Note.show(ui, density, text);
+            Answers::new("Remove schedule", ButtonStyle::Danger)
+                .enabled(ready)
+                .show(ui, density)
+        });
+        let closed = asked.should_close();
+        if !closed && asked.inner.is_none() {
+            return;
         }
+        let confirmed = !closed && asked.inner == Some(Answer::Confirm);
+        let event = shown.entry.manage(Management::Remove);
+        self.removing = None;
+        if let Some(Event::Change(scope, request)) = event.filter(|_| confirmed) {
+            self.queued = Some((scope, request));
+        }
+        ctx.request_repaint();
+    }
+
+    /// The steps to a new schedule. Returns the words of one that belongs on
+    /// this computer.
+    pub fn steps(&mut self, ctx: &egui::Context, local: paired::Local<'_>) -> Option<String> {
+        let checking = |(key, m): (&String, &Member)| self.matches(key) && m.checked.is_none();
         let status = paired::Status {
             saving: self.action.is_some(),
-            checking: self
-                .members
-                .iter()
-                .any(|(key, m)| self.matches(key) && m.checked.is_none()),
+            checking: self.members.iter().any(checking),
             error: self.error.as_deref(),
             local: Some(local),
         };
-        let event = self.panel.show(ui, &reports, query, enabled, &status);
-        for (_, m) in self
-            .members
-            .iter()
-            .filter(|(key, m)| self.matches(key) && m.offline)
-        {
-            ui.weak(format!("{} · Schedules unavailable", m.name));
-        }
-        match event? {
+        let reports: Vec<_> = reports(&self.members, self.filter.as_ref(), Instant::now())
+            .into_iter()
+            .filter(|(_, current)| *current)
+            .map(|(report, _)| report)
+            .collect();
+        match self.panel.steps(ctx, &reports, &status)? {
             Event::Here(prompt) => Some(prompt),
             Event::Change(scope, request) => {
                 self.queued = Some((scope, request));
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
                 None
             }
         }
+    }
+
+    /// What went wrong. An open draft says it itself.
+    pub fn take_error(&mut self) -> Option<String> {
+        let error = self.error.take()?;
+        (!self.panel.editing()).then_some(error)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{JobPanel, Target};
     use super::*;
     use togle_session::schedules::{Action as Command, Change, ScheduleRef};
 
@@ -458,6 +693,49 @@ mod tests {
             .is_none()
         );
     }
+    #[test]
+    fn a_schedule_that_its_device_withdraws_leaves_no_page() {
+        let shared = || {
+            serde_json::from_value::<Report>(serde_json::json!({
+                "scheduled": [{
+                    "title": "Check the builds", "enabled": true, "next": 90, "state": null,
+                    "details": {
+                        "target": { "id": 1, "version": 1, "grant": "b".repeat(32) },
+                        "repeat": "weekdays", "time": "09:00", "timezone": "UTC", "history": []
+                    }
+                }]
+            }))
+            .unwrap()
+        };
+        let mut panel = JobPanel::default();
+        let member = Member {
+            device: "lab".into(),
+            name: "Lab".into(),
+            checked: Some(Instant::now()),
+            report: Some(shared()),
+            ..Default::default()
+        };
+        panel.group.members.insert("pair".into(), member);
+        let target = Target::Paired("pair".into(), 1);
+        panel.select(target.clone());
+        let answer = |panel: &mut JobPanel, report| {
+            let member = panel.group.members.get_mut("pair").unwrap();
+            member.answered(report, false);
+            panel.leave_empty_page();
+        };
+        // The next read begins, and the last answer stays on the page.
+        panel.group.members.get_mut("pair").unwrap().refresh();
+        panel.leave_empty_page();
+        assert!(panel.reads() && panel.shown() == Some(&target));
+        answer(&mut panel, None);
+        assert!(!panel.reads() && panel.shown().is_none());
+        // It returns to the same row. A narrow window stays with the list.
+        let member = panel.group.members.get_mut("pair").unwrap();
+        member.checked = Some(Instant::now());
+        answer(&mut panel, Some(shared()));
+        assert!(!panel.reads() && panel.shown() == Some(&target));
+    }
+
     #[test]
     fn expired_report_and_changed_pairing_cannot_move_a_filter_or_retry_a_write() {
         let now = Instant::now();

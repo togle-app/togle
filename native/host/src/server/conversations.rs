@@ -5,7 +5,7 @@ use super::{Host, programs};
 use crate::cli::{self, found};
 use anyhow::{Result, anyhow};
 use std::{path::Path, sync::Mutex, time::Duration};
-use togle_session::{Action, Reply, Session};
+use togle_session::{Action, AgentProfile, Reply, Session};
 
 /// The window shows a page that takes longer as "Loading".
 const PAGE: Duration = Duration::from_millis(250);
@@ -258,5 +258,15 @@ impl Host {
     /// nobody has continued here.
     pub(super) fn outside(&self, id: u64) -> Result<bool> {
         Ok(!self.cli.contains_key(&id) && found::outside(&crate::codex::dev_home()?, id))
+    }
+
+    /// The account that a conversation works with.
+    pub(super) fn account_of(&self, id: u64) -> Option<AgentProfile> {
+        let own = self.cli.get(&id).map(|agent| &agent.session);
+        let own = own.or_else(|| self.saved.iter().find(|session| session.id == id));
+        match own {
+            Some(session) => session.cli.clone(),
+            None => found::account(&crate::codex::dev_home().ok()?, id),
+        }
     }
 }

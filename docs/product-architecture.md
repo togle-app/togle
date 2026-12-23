@@ -65,7 +65,7 @@ During a meeting, `main/geni/media.ts` handles display selection and screenshot 
 
 The [Tasks workspace](prototype/README.md#tasks) starts from saved personal and shared tasks. Linking a session adds its conversation, device and account to the task. Sessions without a task stay in **Agents**. Desktop watches `to-do.md` for outside edits. The phone also keeps a local checklist for the signed-in account. Both clients use `src/shared/task-list.ts` for ordering, filters and review states.
 
-**All** groups work by what needs attention. A changed state or new decision brings a task to the top of its group without changing the selected chat. Streaming text, polls, the clock and device reconnects leave the order alone. When a device goes offline, its open work remains visible with an Offline label. The list respects reduced motion. **Suggested** and **Scheduled** keep their own searches and actions.
+**All** groups work by what needs attention. A new question or decision brings a task to the top of its group without changing the selected chat. An agent that starts or finishes work keeps its place. Streaming text, polls, the clock and device reconnects leave the order alone too. When a device goes offline, its open work remains visible with an Offline label. The list respects reduced motion. **Suggested** and **Scheduled** keep their own searches and actions.
 
 During work the dots on the status ring stay fixed while the solid stroke rotates. One temporary line shows the latest progress. The final answer stays in the conversation. **Ready for review** leaves the task open until the user chooses **Mark as done**. **Undo** and **Reopen task** return it to **Important**.
 

@@ -1,5 +1,6 @@
 use super::{device::EXPIRE, *};
 use togle_native_reach::DeviceChat;
+use togle_native_terminal::{Cell, Frame, Rgb, canvas::TerminalKey};
 
 fn sessions(title: &str, read: bool) -> DeviceTasks {
     serde_json::from_value(serde_json::json!({
@@ -278,6 +279,157 @@ fn a_session_that_a_device_stops_sharing_leaves_no_copy() {
     agents.kept.keep("pc".into(), kept.0, kept.1);
     agents.receive("pc", &sessions("Desktop session", false));
     assert!(agents.kept.take("pc", "7").is_none());
+}
+
+fn terminal(host: &str, pane: Option<&str>) -> TerminalKey {
+    TerminalKey {
+        host: host.into(),
+        task: "7".into(),
+        pane: pane.map(str::to_owned),
+    }
+}
+
+fn shown(agents: &Agents, host: &str, pane: Option<&str>) {
+    let color = Rgb(0, 0, 0);
+    let cell = Cell {
+        style: Default::default(),
+        text: "$".into(),
+        foreground: Rgb(255, 255, 255),
+        background: color,
+        selected: false,
+    };
+    let frame = Frame {
+        cursor: None,
+        background: color,
+        rows: vec![vec![cell]],
+    };
+    let mut screen = agents.screens.open(terminal(host, pane));
+    screen.live(frame, None);
+}
+
+fn keeps(agents: &Agents, host: &str, pane: Option<&str>) -> bool {
+    !agents.screens.open(terminal(host, pane)).is_empty()
+}
+
+fn panes(ids: &[&str]) -> Option<Vec<togle_native_reach::DevicePane>> {
+    let pane = |id: &&str| togle_native_reach::DevicePane {
+        id: (*id).into(),
+        label: None,
+    };
+    Some(ids.iter().map(pane).collect())
+}
+
+#[test]
+fn a_terminal_that_a_device_takes_back_leaves_no_screen() {
+    let mut agents = hosts();
+    let mut report = sessions("Build", true);
+    report.tasks[0].native_panes = panes(&["pane/a", "pane/b"]);
+    agents.receive("pc", &report);
+    agents.receive("server", &report);
+    for host in ["pc", "server"] {
+        for pane in [None, Some("pane/a"), Some("pane/b")] {
+            shown(&agents, host, pane);
+        }
+    }
+    // One shell closed. The other terminals can still be shown.
+    report.tasks[0].native_panes = panes(&["pane/b"]);
+    agents.receive("pc", &report);
+    assert!(!keeps(&agents, "pc", Some("pane/a")));
+    assert!(keeps(&agents, "pc", Some("pane/b")) && keeps(&agents, "pc", None));
+    // A device that is away takes nothing back.
+    agents.unavailable("pc");
+    assert!(keeps(&agents, "pc", Some("pane/b")) && keeps(&agents, "pc", None));
+    // Its conversation is still shared, and its terminals are not.
+    report.tasks[0].remote_terminal = false;
+    agents.receive("pc", &report);
+    assert!(!keeps(&agents, "pc", Some("pane/b")) && !keeps(&agents, "pc", None));
+    assert!(keeps(&agents, "server", Some("pane/a")));
+    report.tasks.clear();
+    agents.receive("server", &report);
+    assert!(!keeps(&agents, "server", None));
+
+    let computers = vec![("pc".into(), "Desktop".into())];
+    let mut devices = computers.clone();
+    devices.push(("server".into(), "VPS".into()));
+    shown(&agents, "pc", None);
+    shown(&agents, "server", None);
+    agents.configure(&computers, &computers, true);
+    assert!(keeps(&agents, "pc", None) && !keeps(&agents, "server", None));
+    // Another account. An open terminal does not bring its screen along.
+    let open = agents.screens.clone();
+    let open = open.open(terminal("pc", None));
+    agents.configure(&devices, &computers, false);
+    drop(open);
+    assert!(!keeps(&agents, "pc", None));
+}
+
+#[test]
+fn a_tap_shows_the_terminal_before_its_device_answers() {
+    let mut agents = hosts();
+    let mut report = sessions("Build", true);
+    report.tasks[0].native_panes = panes(&["pane/a"]);
+    agents.receive("pc", &report);
+    agents.remember_pane("pc", &report.tasks[0], Some("pane/a".into()));
+    let page = |agents: &Agents| {
+        let (device, task, pane) = agents.chosen_terminal()?;
+        Some((device, task.key, pane))
+    };
+    assert!(page(&agents).is_none() && !agents.chose());
+    choose(&mut agents, "pc", Open::Terminal("7".into()));
+    let expected = ("pc".into(), "7".into(), Some("pane/a".into()));
+    assert_eq!(page(&agents), Some(expected));
+    let later = Instant::now() + EXPIRE;
+    assert!(agents.resolve(later, false).is_none() && agents.chose());
+    // A question of the agent is on its own screen.
+    let id = togle_session::AttentionId {
+        session: 7,
+        request: 1,
+    };
+    agents.review("pc".into(), id);
+    assert_eq!(page(&agents), Some(("pc".into(), "7".into(), None)));
+    // A conversation has a page of its own, and so has a new session.
+    choose(&mut agents, "pc", Open::Chat("7".into()));
+    assert!(page(&agents).is_none());
+    choose(&mut agents, "server", Open::Terminal("7".into()));
+    assert!(page(&agents).is_none(), "nobody knows this session yet");
+    // The device takes it back, and says so.
+    choose(&mut agents, "pc", Open::Terminal("7".into()));
+    report.tasks[0].remote_terminal = false;
+    agents.receive("pc", &report);
+    assert!(page(&agents).is_none() && agents.chose());
+    assert!(agents.resolve(Instant::now(), false).is_none());
+    assert!(!agents.chose());
+    assert_eq!(agents.take_problem().as_deref(), Some(CHANGED));
+    assert!(agents.take_problem().is_none());
+    report.tasks[0].remote_terminal = true;
+    agents.receive("pc", &report);
+    agents.unavailable("pc");
+    choose(&mut agents, "pc", Open::Terminal("7".into()));
+    assert!(page(&agents).is_none(), "its conversation opens instead");
+}
+
+#[test]
+fn a_slow_device_gives_way_to_what_someone_chose() {
+    let mut agents = hosts();
+    let later = Instant::now() + EXPIRE * 2;
+    let read = |agents: &mut Agents| agents.next(None, later).unwrap();
+    agents.receive("pc", &sessions("Shared work", true));
+    agents.receive("server", &sessions("Other work", true));
+    assert_eq!(read(&mut agents), "pc");
+    choose(&mut agents, "server", Open::Terminal("7".into()));
+    assert_eq!(agents.chosen_device(), Some("server"));
+    // One device is asked at a time.
+    assert!(agents.next(None, later).is_none());
+    agents.gave_way();
+    assert!(!agents.is_silent("pc"), "it only was slow");
+    assert!(agents.last_report("pc").unwrap().tasks[0].remote_terminal);
+    assert_eq!(read(&mut agents), "server");
+    agents.receive("server", &sessions("Other work", true));
+    assert!(agents.resolve(Instant::now(), false).is_some());
+    assert!(agents.chosen_device().is_none());
+    assert_eq!(read(&mut agents), "pc", "it has its turn again");
+    agents.fail_read();
+    assert!(agents.is_silent("pc") && !agents.is_silent("server"));
 }
 
 #[test]

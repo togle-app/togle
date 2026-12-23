@@ -6,6 +6,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use flate2::read::DeflateDecoder;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     io::Read,
@@ -13,7 +14,7 @@ use std::{
 };
 use togle_session::{
     INPUT_BYTES, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Reply,
-    SharedTerminalPane, TerminalMarks,
+    SharedTerminalPane, TerminalMarks, Wheel,
 };
 
 const LEASE_TIMEOUT: Duration = Duration::from_secs(24);
@@ -32,18 +33,59 @@ pub(super) enum Pending {
     Close,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Response {
-    lease: String,
-    revision: u64,
-    screen: Option<PairedTerminalScreen>,
-    panes: Option<Vec<SharedTerminalPane>>,
-    pane_token: Option<String>,
-    master_ended: bool,
-    pane_error: Option<String>,
-    input_notice: Option<String>,
-    added_pane: Option<String>,
-    files: bool,
+    pub lease: String,
+    pub revision: u64,
+    pub screen: Option<PairedTerminalScreen>,
+    pub panes: Option<Vec<SharedTerminalPane>>,
+    pub pane_token: Option<String>,
+    pub master_ended: bool,
+    pub pane_error: Option<String>,
+    pub input_notice: Option<String>,
+    pub added_pane: Option<String>,
+    pub files: bool,
+    /// The host sends each new screen by itself.
+    pub live: bool,
+    /// The number of the last keys that the host took.
+    pub sequence: Option<u64>,
+    /// The bytes of this window that the program had time to show.
+    pub taken: Option<u64>,
+}
+
+impl Response {
+    /// Goes on with what came later. Nothing that a window has to know once
+    /// gets lost.
+    pub fn add(&mut self, later: Self) {
+        let earlier = std::mem::replace(self, later);
+        self.screen = self.screen.take().or(earlier.screen);
+        if self.panes.is_none() {
+            self.panes = earlier.panes;
+            self.pane_token = earlier.pane_token;
+            self.master_ended = earlier.master_ended;
+        }
+        self.pane_error = self.pane_error.take().or(earlier.pane_error);
+        self.input_notice = self.input_notice.take().or(earlier.input_notice);
+        self.added_pane = self.added_pane.take().or(earlier.added_pane);
+        self.sequence = self.sequence.or(earlier.sequence);
+        self.taken = self.taken.or(earlier.taken);
+    }
+
+    fn view(self, handle: u64) -> Reply {
+        Reply::PairedTerminal(PairedTerminalView {
+            handle,
+            screen: self.screen,
+            panes: self.panes,
+            pane_token: self.pane_token,
+            master_ended: self.master_ended,
+            pane_error: self.pane_error,
+            input_notice: self.input_notice,
+            added_pane: self.added_pane,
+            files: self.files,
+            live: self.live,
+            taken: self.taken,
+        })
+    }
 }
 
 pub(super) struct Lease {
@@ -55,6 +97,10 @@ pub(super) struct Lease {
     revision: u64,
     sequence: u64,
     busy: bool,
+    /// The host sends its screens, so nobody waits for an answer.
+    live: bool,
+    /// When this computer last looked at the saved pairing.
+    checked: Instant,
     expires: Instant,
 }
 
@@ -65,12 +111,14 @@ impl Reads {
         binding: PeerBinding,
         task: String,
         pane: Option<String>,
+        live: bool,
     ) -> Result<Reply> {
         ensure!(
             (1..=200).contains(&task.len()) && !task.chars().any(char::is_control),
             "Invalid terminal session"
         );
-        let mut request = json!({"op": "open", "task": task, "screenCompression": true});
+        let mut request = json!({"op": "open", "task": task, "screenCompression": true,
+            "live": live});
         if let Some(pane) = pane {
             ensure!(valid_pane(&pane), "Invalid split");
             request["shell"] = json!(pane);
@@ -101,6 +149,18 @@ impl Reads {
             .context("The paired terminal disconnected")
     }
 
+    /// Whether this terminal was checked a moment ago. Counts as a check.
+    pub(in crate::reach_setup) fn checked_lately(&mut self, handle: u64) -> bool {
+        let Some(lease) = self.terminals.get_mut(&handle).filter(|lease| lease.live) else {
+            return false;
+        };
+        let lately = lease.checked.elapsed() < Duration::from_secs(1);
+        if !lately {
+            lease.checked = Instant::now();
+        }
+        lately
+    }
+
     pub(in crate::reach_setup) fn terminal(
         &mut self,
         client: u64,
@@ -111,11 +171,40 @@ impl Reads {
             self.close_terminal(client, handle);
             return Ok(Reply::Ok);
         }
+        let now = Instant::now();
         let lease = self
             .terminals
-            .get(&handle)
-            .filter(|lease| lease.client == client && lease.expires > Instant::now())
+            .get_mut(&handle)
+            .filter(|lease| lease.client == client && lease.expires > now)
             .context("The paired terminal disconnected")?;
+        let request = match request {
+            PairedTerminalRequest::Follow { size } => {
+                ensure!(lease.live, "This terminal does not send its screens");
+                lease.expires = now + LEASE_TIMEOUT;
+                let taken = self.follows.take(&lease.remote, size, now);
+                let (news, says) = match taken {
+                    Ok(taken) => taken,
+                    Err(error) => {
+                        self.close_terminal(client, handle);
+                        return Err(error);
+                    }
+                };
+                if says {
+                    self.signal.raise();
+                }
+                return Ok(news.map_or(Reply::DeviceReadPending, |news| news.view(handle)));
+            }
+            PairedTerminalRequest::Input { text } if lease.live => {
+                ensure!(valid_input(&text), "Invalid terminal input");
+                let fits = self.follows.type_keys(&lease.remote, &text)?;
+                self.signal.raise();
+                return Ok(match fits {
+                    true => Reply::Ok,
+                    false => Reply::DeviceReadPending,
+                });
+            }
+            request => request,
+        };
         if let PairedTerminalRequest::Files { paths } = request {
             // The terminal goes on while the files are on their way.
             let sending = Sending::new(lease.task.clone(), &paths)?;
@@ -126,6 +215,9 @@ impl Reads {
             return Ok(Reply::DeviceReadTicket(ticket));
         }
         ensure!(!lease.busy, "Wait for the previous terminal request");
+        if let Some(seen) = self.follows.seen(&lease.remote) {
+            lease.revision = seen;
+        }
         let mut history = None;
         let mut sequence = lease.sequence;
         let note = match request {
@@ -153,23 +245,19 @@ impl Reads {
                 note
             }
             PairedTerminalRequest::Input { text } => {
-                ensure!(
-                    !text.is_empty() && text.len() <= INPUT_BYTES && !text.contains('\0'),
-                    "Invalid terminal input"
-                );
+                ensure!(valid_input(&text), "Invalid terminal input");
                 sequence = sequence.checked_add(1).context("Reopen the terminal")?;
                 json!({"op": "sync", "lease": lease.remote, "from": lease.revision, "sequence": sequence, "input": text})
             }
-            PairedTerminalRequest::Files { .. } | PairedTerminalRequest::Close => {
+            PairedTerminalRequest::Files { .. }
+            | PairedTerminalRequest::Follow { .. }
+            | PairedTerminalRequest::Close => {
                 unreachable!("handled before polling")
             }
         };
-        let ticket = self.send_terminal(
-            client,
-            lease.binding.clone(),
-            note,
-            Pending::Update { handle, history },
-        )?;
+        let binding = lease.binding.clone();
+        let ticket =
+            self.send_terminal(client, binding, note, Pending::Update { handle, history })?;
         let lease = self
             .terminals
             .get_mut(&handle)
@@ -187,12 +275,7 @@ impl Reads {
         pending: Pending,
     ) -> Result<u64> {
         let operation = Operation {
-            id: {
-                let mut random = [0; 16];
-                getrandom::fill(&mut random)
-                    .map_err(|_| anyhow::anyhow!("Could not prepare the terminal request"))?;
-                URL_SAFE_NO_PAD.encode(random)
-            },
+            id: request_id()?,
             request,
             pending,
         };
@@ -211,6 +294,12 @@ impl Reads {
             .is_some_and(|lease| lease.client == client)
             && let Some(lease) = self.terminals.remove(&handle)
         {
+            if lease.live {
+                // The last keys go there before the terminal closes.
+                self.follows.close(&lease.remote);
+                self.signal.raise();
+                return;
+            }
             let note = json!({"op": "close", "lease": lease.remote});
             if let Ok(ticket) = self.send_terminal(client, lease.binding, note, Pending::Close) {
                 // Closing releases local access immediately. The remote lease also expires.
@@ -238,7 +327,7 @@ impl Reads {
         result: Result<ReadReply>,
     ) -> Result<Reply> {
         let frame = || match result? {
-            ReadReply::Terminal(frame) => Ok(frame),
+            ReadReply::Terminal(frame) => Ok(*frame),
             _ => anyhow::bail!("Invalid terminal response"),
         };
         let expires = Instant::now() + LEASE_TIMEOUT;
@@ -259,6 +348,8 @@ impl Reads {
                         revision: response.revision,
                         sequence: 0,
                         busy: false,
+                        live: response.live,
+                        checked: Instant::now(),
                         expires,
                     },
                 );
@@ -301,23 +392,26 @@ impl Reads {
             }
             Pending::Close => return Ok(Reply::Ok),
         };
-        Ok(Reply::PairedTerminal(PairedTerminalView {
-            handle,
-            screen: response.screen,
-            panes: response.panes,
-            pane_token: response.pane_token,
-            master_ended: response.master_ended,
-            pane_error: response.pane_error,
-            input_notice: response.input_notice,
-            added_pane: response.added_pane,
-            files: response.files,
-        }))
+        Ok(response.view(handle))
     }
 }
 
 impl Operation {
     pub fn note(&self, at: u64) -> Value {
         json!({"kind": "terminal-request", "id": self.id, "at": at, "request": self.request})
+    }
+
+    /// The terminal and its first screen, if this answer opens one that
+    /// sends its screens by itself.
+    pub fn follows(&self, note: &Value) -> Option<(PeerBinding, String, u64)> {
+        let Pending::Open { binding, .. } = &self.pending else {
+            return None;
+        };
+        let frame = &note["frame"];
+        let ours = note["kind"] == "terminal-response" && note["id"] == self.id;
+        let lease = frame["lease"].as_str().filter(|lease| valid_id(lease))?;
+        (ours && note["error"].is_null() && frame["live"] == true)
+            .then(|| Some((binding.clone(), lease.to_owned(), frame["next"].as_u64()?)))?
     }
 
     pub fn receive(&self, note: &Value) -> Option<Result<Response>> {
@@ -333,7 +427,18 @@ impl Operation {
     }
 }
 
-fn response(frame: &Value) -> Result<Response> {
+pub(super) fn request_id() -> Result<String> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random)
+        .map_err(|_| anyhow::anyhow!("Could not prepare the terminal request"))?;
+    Ok(URL_SAFE_NO_PAD.encode(random))
+}
+
+fn valid_input(text: &str) -> bool {
+    !text.is_empty() && text.len() <= INPUT_BYTES && !text.contains('\0')
+}
+
+pub(super) fn response(frame: &Value) -> Result<Response> {
     let lease = frame["lease"]
         .as_str()
         .filter(|lease| valid_id(lease))
@@ -373,6 +478,8 @@ fn response(frame: &Value) -> Result<Response> {
             rows: dimension("rows")?,
             history,
             scrolled: frame["scrolled"].as_u64().unwrap_or_default(),
+            kept: frame["kept"].as_u64(),
+            wheel: Wheel::deserialize(&frame["wheel"]).unwrap_or_default(),
             ansi,
             marks: marks(frame),
         })
@@ -419,6 +526,9 @@ fn response(frame: &Value) -> Result<Response> {
         screen,
         panes,
         files: frame["files"] == true,
+        live: frame["live"] == true,
+        sequence: frame["sequence"].as_u64(),
+        taken: frame["taken"].as_u64(),
     })
 }
 

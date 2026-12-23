@@ -53,6 +53,11 @@ impl Progress {
         self.cursor.usage.snapshot()
     }
 
+    /// Whether earlier records still have to be counted.
+    pub(in crate::cli) fn counting(&self) -> bool {
+        self.cursor.usage.earlier().is_some()
+    }
+
     /// A progress-only read can advance the in-memory cursor without
     /// copying and rewriting the entire saved conversation. An unresolved
     /// Claude card or a new count always needs the normal merge.

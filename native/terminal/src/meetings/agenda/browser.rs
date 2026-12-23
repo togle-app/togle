@@ -17,7 +17,7 @@ pub(in crate::meetings) struct Browser {
     day: Option<NaiveDate>,
     choosing: Option<Vec<Owner>>,
     search: Option<Search>,
-    header: Option<(u64, String)>,
+    header: Option<(u64, String, Tint)>,
 }
 
 struct Search {
@@ -68,11 +68,12 @@ impl Browser {
         search.when = now + Duration::from_secs(3);
     }
 
-    pub(in crate::meetings) fn summary(&self, id: u64) -> Option<&str> {
+    /// The calendar, the day and the guests of the open meeting.
+    pub(in crate::meetings) fn summary(&self, id: u64) -> Option<(&str, Tint)> {
         self.header
             .as_ref()
-            .filter(|(meeting, _)| *meeting == id)
-            .map(|(_, text)| text.as_str())
+            .filter(|(meeting, ..)| *meeting == id)
+            .map(|(_, text, tint)| (text.as_str(), *tint))
     }
 
     pub(in crate::meetings) fn prepare(
@@ -99,7 +100,7 @@ impl Browser {
                 text.push_str(" · ");
                 text.push_str(note);
             }
-            Some((id, text))
+            Some((id, text, row.tint))
         });
         visible(all)
     }
@@ -110,6 +111,7 @@ impl Browser {
         rows: &[Entry],
         calendars: &Calendars<'_>,
         selected: Option<&Key>,
+        above: impl FnOnce(&mut Ui),
     ) -> Option<AgendaEvent<Key>> {
         let clock = calendars.clock;
         let today = clock.today();
@@ -169,7 +171,7 @@ impl Browser {
         };
         let mut pane =
             ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
-        let event = list.show(&mut pane, &mut self.state);
+        let event = list.show_with(&mut pane, &mut self.state, above);
         if self.choosing.is_some() {
             return self.pick_owner(ui.ctx(), rows).map(AgendaEvent::Open);
         }

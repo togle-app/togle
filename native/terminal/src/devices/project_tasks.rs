@@ -30,6 +30,8 @@ struct Source {
     requested: Option<Instant>,
     ticket: Option<u64>,
     report: Option<(Instant, Vec<PairedProjectTask>)>,
+    /// The last report ran out, and the device has not answered since.
+    lapsed: bool,
     editors: BTreeMap<u64, ProjectTaskEditor>,
     saving: Option<(u64, ProjectTaskChange)>,
     /// A task that someone wants back as it was, whether it is done now, and
@@ -125,10 +127,6 @@ impl PairedTasks {
             *pending = Some(review);
         }
         None
-    }
-
-    pub fn has_unfinished_input(&self) -> bool {
-        self.pending_edit().is_some()
     }
 
     pub(crate) fn pending_edit(&self) -> Option<(String, u64)> {
@@ -245,7 +243,7 @@ impl PairedTasks {
         }
         for (device, source) in &mut self.sources {
             if source.fresh(now).is_none() {
-                source.report = None;
+                source.lapsed |= source.report.take().is_some();
             }
             if let Some(ticket) = source.ticket {
                 source.receive(device, client.call(Action::DeviceRead { ticket }).ok(), now);
@@ -289,7 +287,10 @@ impl PairedTasks {
                 device: device.clone(),
             }) {
                 Ok(Reply::DeviceReadTicket(ticket)) => source.ticket = Some(ticket),
-                _ => source.report = None,
+                _ => {
+                    source.report = None;
+                    source.lapsed = false;
+                }
             }
         }
         if self.generation != client.generation() || !client.supports_paired_project_tasks() {
@@ -321,6 +322,12 @@ impl PairedTasks {
         }
     }
 
+    /// Whether the last tasks of a device can stay on the screen while it
+    /// sends new ones. They are only for reading.
+    pub(crate) fn lapsed(&self, device: &str) -> bool {
+        self.sources.get(device).is_some_and(|source| source.lapsed)
+    }
+
     /// Each device's ID, name, whether it's a server, and its tasks.
     pub fn reports(&self) -> impl Iterator<Item = (&str, &str, bool, &[PairedProjectTask])> {
         let now = Instant::now();
@@ -347,6 +354,7 @@ impl PairedTasks {
                 requested: None,
                 ticket: None,
                 report: None,
+                lapsed: false,
                 editors: BTreeMap::new(),
                 saving: None,
                 undo: None,
@@ -456,6 +464,7 @@ impl Source {
             return;
         }
         self.ticket = None;
+        self.lapsed = false;
         self.report = match (reply, self.requested) {
             (
                 Some(Reply::PairedProjectTasks {

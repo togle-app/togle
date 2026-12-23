@@ -124,6 +124,9 @@ mod tests {
         let hint = summary(id);
         let conpty = hint.replace("\r\n\r\nSession:", "\x1b[10;1HSession:");
         assert_eq!(exit_thread(conpty.as_bytes(), title).as_deref(), Some(id));
+        let modes = "\r\n\x1b[?25h\x1b[?25l\x1b[?9001l\x1b[?1004l  hermes --tui -c";
+        let conpty = conpty.replace("\r\n  hermes --tui -c", modes);
+        assert_eq!(exit_thread(conpty.as_bytes(), title).as_deref(), Some(id));
         for id in [
             id,
             "local-abcde12345678901",

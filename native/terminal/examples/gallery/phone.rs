@@ -20,11 +20,18 @@ pub fn draw(studio: &Studio) {
             name: "Work".into(),
             weekly_tokens: Some(12_345_000),
             partial: false,
-            limits: vec![LimitWindow {
-                used_percent: 82,
-                duration_mins: Some(300),
-                resets_at: Some(NOW / 1000 + 3600),
-            }],
+            limits: vec![
+                LimitWindow {
+                    used_percent: 82,
+                    duration_mins: Some(300),
+                    resets_at: Some(NOW / 1000 + 3600),
+                },
+                LimitWindow {
+                    used_percent: 41,
+                    duration_mins: Some(10_080),
+                    resets_at: Some(NOW / 1000 + 125 * 3600),
+                },
+            ],
             session_costs: Vec::new(),
         }],
         ..Default::default()

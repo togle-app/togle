@@ -13,6 +13,7 @@ use crate::{
         markdown::{self, Prose},
         menu,
         page::{ButtonStyle, Compact, Face},
+        task_page::{PageBar, underline},
     },
 };
 use egui::{Align, FontId, Id, Layout, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -104,6 +105,19 @@ pub struct MeetingChoice<'a, C> {
     pub danger: bool,
 }
 
+/// The bar over a meeting: its name, its time and what someone can do.
+pub struct MeetingHead<'a, C> {
+    pub title: &'a str,
+    /// The calendar, the day and the time.
+    pub detail: &'a str,
+    pub tint: Tint,
+    /// The page took the place of the list.
+    pub alone: bool,
+    pub can_edit: bool,
+    pub call: CallButton,
+    pub choices: &'a [MeetingChoice<'a, C>],
+}
+
 pub struct MeetingPage<'a, C> {
     pub title: &'a str,
     /// The calendar, the day and the time.
@@ -165,6 +179,32 @@ pub struct MeetingState {
 
 const COLUMN: f32 = 660.;
 
+/// The space beside and over the words of a page this wide.
+fn inset(page: f32) -> egui::Vec2 {
+    if page > 795. {
+        vec2(28., 22.)
+    } else {
+        vec2(16., 14.)
+    }
+}
+
+/// Where the words of a meeting stand.
+fn column(ui: &Ui, page: f32, bottom: f32) -> Rect {
+    let inset = inset(page);
+    let width = (ui.available_width() - 2. * inset.x).clamp(1., COLUMN);
+    let left = ((ui.available_width() - width) / 2.).floor();
+    let from = ui.cursor().min + vec2(left, inset.y);
+    Rect::from_min_max(from, pos2(from.x + width.floor(), bottom.max(from.y)))
+}
+
+/// Draws in the column of a meeting's page, under its head.
+pub fn meeting_column<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let place = ui.available_rect_before_wrap();
+    let column = column(ui, place.width(), place.bottom() - 14.);
+    ui.scope_builder(UiBuilder::new().max_rect(column), add)
+        .inner
+}
+
 impl<C: Copy> MeetingPage<'_, C> {
     /// Fills the whole place that `ui` has. `extra` belongs under the brief, such as the recordings.
     pub fn show(
@@ -176,7 +216,16 @@ impl<C: Copy> MeetingPage<'_, C> {
     ) -> Option<MeetingEvent<C>> {
         let place = ui.max_rect();
         let mut head = ui.new_child(UiBuilder::new().max_rect(place).id_salt(id.with("head")));
-        let mut event = self.head(&mut head);
+        let bar = MeetingHead {
+            title: self.title,
+            detail: self.detail,
+            tint: self.tint,
+            alone: self.alone,
+            can_edit: self.can_edit,
+            call: self.call,
+            choices: self.choices,
+        };
+        let mut event = bar.show(&mut head);
         let top = head.min_rect().bottom();
         let foot_id = id.with("foot-height");
         let foot = ui.data(|data| data.get_temp::<f32>(foot_id)).unwrap_or(0.);
@@ -197,16 +246,12 @@ impl<C: Copy> MeetingPage<'_, C> {
         }
         let body = Rect::from_min_max(pos2(place.left(), top), pos2(place.right(), bottom));
         let mut body = ui.new_child(UiBuilder::new().max_rect(body).id_salt(id.with("body")));
-        let side = if place.width() > 795. { 28. } else { 16. };
-        let above = if place.width() > 795. { 22. } else { 14. };
+        let above = inset(place.width()).y;
         let shown = ScrollArea::vertical()
             .id_salt(id.with("scroll"))
             .auto_shrink([false, false])
             .show(&mut body, |ui| {
-                let width = (ui.available_width() - 2. * side).clamp(1., COLUMN);
-                let left = ((ui.available_width() - width) / 2.).floor();
-                let from = ui.cursor().min + vec2(left, above);
-                let column = Rect::from_min_size(from, vec2(width.floor(), f32::INFINITY));
+                let column = column(ui, place.width(), f32::INFINITY);
                 ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     event = event.take().or(self.body(ui, id, extra));
@@ -225,19 +270,23 @@ impl<C: Copy> MeetingPage<'_, C> {
         }
         event
     }
+}
 
-    fn head(&self, ui: &mut Ui) -> Option<MeetingEvent<C>> {
+impl<C: Copy> MeetingHead<'_, C> {
+    pub fn show(&self, ui: &mut Ui) -> Option<MeetingEvent<C>> {
         let mut event = None;
         let colors = palette(ui.visuals());
-        let page = ui.max_rect();
-        let (side, above, gap, size) = match page.width() {
-            wide if wide > 795. => (22., 15., 12., 17.),
-            middle if middle > 690. => (16., 14., 12., 16.),
-            _ => (10., 11., 6., 16.),
+        let page = ui.available_rect_before_wrap();
+        let (side, gap, size) = match page.width() {
+            wide if wide > 795. => (22., 12., 17.),
+            middle if middle > 690. => (16., 12., 16.),
+            _ => (10., 6., 16.),
         };
+        // A name of one line makes it as high as every other header.
+        let least = PageBar::height(page.width());
         let row = Rect::from_min_max(
-            page.min + vec2(side, above),
-            pos2(page.right() - side, page.top() + above + 34.),
+            page.min + vec2(side, 0.),
+            pos2(page.right() - side, page.top() + least),
         );
         let layout = Layout::right_to_left(Align::Center);
         let mut end = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
@@ -306,24 +355,22 @@ impl<C: Copy> MeetingPage<'_, C> {
         );
         let small = FontId::proportional(12.);
         let detail = Passage::clamped(ui, self.detail, small, colors.muted, 17.4, room - 14., 1);
-        let height = title.height() + 5. + detail.height();
+        let height = least + (title.height() - size * 1.2).max(0.);
+        let bar = Rect::from_min_size(page.min, vec2(page.width(), height.round()));
         let id = ui.id().with("meeting-title");
-        let top = row.top();
-        let middle = top + title.height() + 5. + detail.height() / 2.;
+        let top = bar.center().y - (title.height() + 2. + detail.height()) / 2.;
+        let middle = top + title.height() + 2. + detail.height() / 2.;
         title.show(ui, pos2(left, top), id);
         self.tint.dot(ui, pos2(left + 4., middle), 8.);
         let below = pos2(left + 14., middle - detail.height() / 2.);
         detail.show(ui, below, id.with("detail"));
-        let bottom = (top + height.max(34.) + above).round();
-        let line = Stroke::new(1_f32, colors.line);
-        ui.painter().hline(page.x_range(), bottom + 0.5, line);
-        ui.advance_cursor_after_rect(Rect::from_min_max(
-            page.min,
-            pos2(page.right(), bottom + 1.),
-        ));
+        underline(ui, bar);
+        ui.advance_cursor_after_rect(bar);
         event
     }
+}
 
+impl<C: Copy> MeetingPage<'_, C> {
     fn body(&self, ui: &mut Ui, id: Id, extra: impl FnOnce(&mut Ui)) -> Option<MeetingEvent<C>> {
         self.guest_line(ui);
         self.author(ui);

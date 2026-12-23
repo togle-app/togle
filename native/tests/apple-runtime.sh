@@ -30,6 +30,8 @@ case "$platform" in
         TOGLE_NATIVE_MAC_SIGN_IDENTITY=- bash "$root/native/build-macos.sh" "$library" |
             tee "$output/macos-package.log"
         app=$(tail -n 1 "$output/macos-package.log")
+        icon=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIconFile' "$app/Contents/Info.plist")
+        cmp "$root/build/icon.icns" "$app/Contents/Resources/$icon"
         host="$app/Contents/Helpers/togle-native-host"
         runtime=$(mktemp -d /tmp/togle-apple-XXXXXXXX)
         export HOME="$runtime/home"
@@ -194,6 +196,8 @@ case "$platform" in
                 tee "$output/ios-$mode-package.log"
             app=$(tail -n 1 "$output/ios-$mode-package.log")
             bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+            icon=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist")
+            [[ $icon == AppIcon && -s "$app/Assets.car" ]]
             xcrun simctl install "$device" "$app"
             log="$output/ios-$mode.log"
             launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")

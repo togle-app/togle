@@ -15,28 +15,21 @@ impl LocalView {
     pub(super) fn capture(window: &Window, sessions: &[Session]) -> Option<Self> {
         let workspace = window.workspace.as_ref()?;
         let active = window.maximized.unwrap_or(window.active_pane);
-        let (split, pane) = match active {
-            PaneId::Primary => (None, &window.primary),
+        let split = match active {
+            PaneId::Primary => None,
             PaneId::Shell(id) => {
                 let row = sessions
                     .iter()
                     .find(|row| row.id == id && row.shell_of(&workspace.master) && !row.ended)?;
-                let pane = window
-                    .shells
-                    .iter()
-                    .find(|pane| pane.live.as_ref().is_some_and(|live| live.session == id))?;
-                (Some((id, row.pid)), pane)
+                window.pane(active)?;
+                Some((id, row.pid))
             }
         };
         Some(Self {
             chat: workspace.show_chat,
             split,
             maximized: window.maximized.is_some(),
-            input: !workspace.show_chat
-                && pane
-                    .live
-                    .as_ref()
-                    .is_some_and(|live| live.input.is_some() && !live.ended),
+            input: window.keyboard == Some(active),
         })
     }
 
@@ -60,36 +53,21 @@ impl LocalView {
         let Some(active) = self.pane(&workspace.master, sessions) else {
             return;
         };
-        let has_splits = !window.shells.is_empty();
-        let pane = match active {
-            PaneId::Primary if workspace.master.ended => return,
-            PaneId::Primary => &mut window.primary,
-            PaneId::Shell(id) => {
-                let Some(pane) = window
-                    .shells
-                    .iter_mut()
-                    .find(|pane| pane.live.as_ref().is_some_and(|live| live.session == id))
-                else {
-                    return;
-                };
-                pane
-            }
-        };
-        window.active_pane = active;
-        if self.maximized && has_splits {
-            window.maximized = Some(active);
+        if active == PaneId::Primary && workspace.master.ended {
+            return;
         }
-        let Some(live) = pane.live.as_mut().filter(|live| !live.ended) else {
+        let shows_chat = &mut workspace.show_chat;
+        *shows_chat &= self.chat;
+        let types = visible && self.input && !*shows_chat;
+        let Some(runs) = window.pane(active).map(crate::Pane::runs) else {
             return;
         };
-        if !self.chat {
-            workspace.show_chat = false;
+        window.active_pane = active;
+        if self.maximized && !window.shells.is_empty() {
+            window.maximized = Some(active);
         }
-        if visible && self.input && !workspace.show_chat {
-            pane.message = live.take_input().err().map(|error| error.to_string());
-            if live.input.is_some() {
-                window.focus_pane = Some(active);
-            }
+        if runs && types {
+            window.focus_pane = Some(active);
         }
     }
 }

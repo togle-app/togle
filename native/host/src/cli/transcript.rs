@@ -1,7 +1,9 @@
 //! Follow records from the same CLI that owns the master PTY. The reader
 //! cannot launch a CLI, write to a provider file, paste input or answer a
 //! request. Nothing is published until the original session is verified.
-use super::{AgentPort, Archive, Launch, Provider, ResumeRecord, Session, State};
+use super::{
+    AgentPort, Archive, Launch, Provider, ResumeRecord, Session, State, found::usage::Figures,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,6 +14,7 @@ use std::{
 
 mod activity;
 pub(super) mod claude;
+mod count;
 mod hermes;
 mod jsonl;
 mod merge;
@@ -33,9 +36,9 @@ pub(crate) use part::Older;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Cursor {
-    /// Current public session details, never persisted to history.
-    #[serde(skip)]
-    usage: crate::cli::found::usage::Codex,
+    /// What the records before `offset` say about the use of the agent.
+    #[serde(default, skip_serializing_if = "Figures::is_empty")]
+    usage: Figures,
     key: String,
     offset: u64,
     anchor: String,
@@ -189,7 +192,12 @@ impl Read {
         };
         match read.source.binding.provider {
             Provider::Hermes => hermes::read(&mut read)?,
-            Provider::Claude | Provider::Codex => jsonl::read(&mut read)?,
+            Provider::Claude | Provider::Codex => {
+                jsonl::read(&mut read)?;
+                // The conversation goes on without these figures.
+                let _ = count::earlier(&read.source, &mut read.cursor);
+                count::size(&read.source, &mut read.cursor);
+            }
         }
         read.source.check(session)?;
         Ok(read)
@@ -238,6 +246,16 @@ pub(super) struct Follower {
     pub(super) line: Option<String>,
 }
 
+/// The last answer can get into the record a moment after the turn.
+const AFTER_A_TURN: Duration = Duration::from_secs(3);
+
+impl Follower {
+    /// Reads the record again without waiting.
+    pub(super) fn now(&mut self) {
+        self.last = None;
+    }
+}
+
 impl State {
     pub(super) fn follow(&mut self, port: &AgentPort, revision: u64) {
         if self.follow.finished || port.ended() {
@@ -254,8 +272,9 @@ impl State {
                 && !port.ended()
             {
                 let more = read.more;
+                let counting = read.cursor.usage.earlier().is_some();
                 if self.accept(read).is_ok() {
-                    if more {
+                    if more || counting {
                         self.follow.last = None;
                     }
                     #[cfg(feature = "geni-api")]
@@ -268,7 +287,10 @@ impl State {
         if let Some((last, previous)) = self.follow.last {
             let busy = previous != revision
                 || self.last_sent == Some(revision)
-                || self.status == super::prompt::Prompt::Working;
+                || self.status == super::prompt::Prompt::Working
+                || self
+                    .idle
+                    .is_some_and(|since| since.elapsed() < AFTER_A_TURN);
             let interval = if busy {
                 Duration::from_millis(400)
             } else {

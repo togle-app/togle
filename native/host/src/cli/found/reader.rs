@@ -30,6 +30,8 @@ struct Reader {
     problem: Option<String>,
     /// The state of the record when the last read began.
     seen: Option<Stamp>,
+    /// That read only counts what the agent used earlier.
+    counts: bool,
     work: Option<Receiver<Result<Reading>>>,
     used: Option<Instant>,
 }
@@ -66,7 +68,9 @@ impl Reader {
             self.work = None;
         }
         let state = row.state();
-        if self.seen == Some(state) {
+        let same = self.seen == Some(state);
+        let counting = |ready: &Reading| ready.archive.progress.counting();
+        if same && (self.problem.is_some() || !self.ready.as_ref().is_some_and(counting)) {
             return;
         }
         let before = self.ready.as_ref().map(|ready| Reading {
@@ -84,6 +88,7 @@ impl Reader {
             });
         if started.is_ok() {
             self.seen = Some(state);
+            self.counts = same;
             self.work = Some(work);
         }
     }
@@ -122,11 +127,6 @@ pub(super) fn chat(root: &Path, id: u64) -> Result<Chat> {
             None => row.archive(root)?.snapshot(),
         };
         chat.can_resume = session.can_resume;
-        if row.profile.provider == togle_session::Provider::Codex
-            && let Some(ready) = &reader.ready
-        {
-            chat.usage = ready.archive.progress.usage();
-        }
         chat.working = status == Prompt::Working;
         chat.progress = reader
             .ready
@@ -166,9 +166,11 @@ pub(crate) fn settle(root: &Path, id: u64, patience: Duration) {
         return;
     }
     let limit = Instant::now() + patience;
-    while with(root, id, |_, reader| reader.work.is_some()).unwrap_or(false)
-        && Instant::now() < limit
-    {
+    let reads = |row: &Row, reader: &Reader| {
+        let new = !reader.counts || reader.seen != Some(row.state());
+        reader.work.is_some() && new
+    };
+    while with(root, id, reads).unwrap_or(false) && Instant::now() < limit {
         std::thread::sleep(Duration::from_millis(10));
     }
 }

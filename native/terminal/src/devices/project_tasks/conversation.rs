@@ -15,7 +15,6 @@ pub(crate) struct Conversation<'a> {
     source: &'a mut Source,
     device: &'a str,
     task: PairedProjectTask,
-    session: u64,
     account: String,
     status: TaskStatus,
     /// The page took the place of the list.
@@ -60,6 +59,18 @@ fn status(task: &PairedProjectTask, row: Option<&SharedSession>) -> TaskStatus {
     }
 }
 
+fn account(row: &SharedSession) -> String {
+    ui::provider_for(&row.agent).map_or_else(
+        || {
+            row.profile_label
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Agent".into())
+        },
+        |provider| ui::agent_caption(provider, row.profile_label.as_deref()),
+    )
+}
+
 impl PairedTasks {
     pub(crate) fn activity(
         &self,
@@ -82,6 +93,18 @@ impl PairedTasks {
         }
     }
 
+    /// The session that works on a task, and the account that it uses.
+    pub(crate) fn agent(
+        &self,
+        device: &str,
+        task: &PairedProjectTask,
+        directory: &PairedSessions,
+    ) -> Option<(u64, String)> {
+        let scope = &self.sources.get(device)?.scope;
+        let row = linked_agent(directory, device, scope, task, Instant::now())?;
+        Some((row.key.parse().ok()?, account(row)))
+    }
+
     pub(crate) fn conversation<'a>(
         &'a mut self,
         device: &'a str,
@@ -97,22 +120,13 @@ impl PairedTasks {
             .find(|task| task.id == id && task.valid())?
             .clone();
         let row = linked_agent(directory, device, &source.scope, &task, now)?;
-        let session = row.key.parse().ok()?;
+        row.key.parse::<u64>().ok()?;
         let status = status(&task, Some(row));
-        let account = ui::provider_for(&row.agent).map_or_else(
-            || {
-                row.profile_label
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Agent".into())
-            },
-            |provider| ui::agent_caption(provider, row.profile_label.as_deref()),
-        );
+        let account = account(row);
         Some(Conversation {
             source,
             device,
             task,
-            session,
             account,
             status,
             alone,
@@ -129,9 +143,7 @@ impl Conversation<'_> {
         directory.matches_selection(self.device, &self.task.agents[0])
             || (!directory.setup_in_progress() && !directory.finishing_input())
     }
-    pub(crate) fn identity(&self) -> (u64, &str, &str) {
-        (self.session, &self.source.name, &self.account)
-    }
+
     pub(crate) fn can_mark(&self) -> bool {
         self.source.saving.is_none()
             && self.task.revision.is_some()
@@ -171,7 +183,7 @@ impl Conversation<'_> {
                 self.alone_with(ui, "Finishing the previous request…");
                 return false;
             }
-            directory.choose(
+            directory.visit(
                 client,
                 PairedSelection::Open(self.device.into(), key.clone()),
             );

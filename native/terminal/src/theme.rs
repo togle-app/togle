@@ -234,14 +234,21 @@ fn windows_symbols() -> Option<std::sync::Arc<FontData>> {
 }
 
 #[cfg(feature = "window")]
-pub use desktop::{apply_desktop, apply_desktop_style, save_desktop_setting, show_appearance};
+pub use desktop::{
+    apply_desktop, apply_desktop_style, change_terminals, keep_terminals, save_desktop_setting,
+    show_appearance,
+};
 
 #[cfg(feature = "window")]
 mod desktop {
     use super::{apply_palette, display, register_fonts, semibold};
+    use crate::{
+        terminal_look::{self, TerminalLook},
+        ui::Density,
+    };
     use egui::{Context, FontId, Id, TextStyle, Theme, ThemePreference, Ui, vec2};
     use std::io::{self, Write};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     pub fn apply_desktop(ctx: &Context) {
         let preference = appearance_file()
@@ -249,6 +256,9 @@ mod desktop {
             .map_or(ThemePreference::Dark, read_appearance);
         ctx.set_theme(preference);
         apply_desktop_style(ctx);
+        if let Some(path) = setting_file("desktop-terminal-look") {
+            read_terminals(ctx, path);
+        }
     }
 
     pub fn apply_desktop_style(ctx: &Context) {
@@ -276,10 +286,42 @@ mod desktop {
         (ThemePreference::System, "System", "system"),
     ];
 
-    fn appearance_file() -> Option<std::path::PathBuf> {
-        togle_native_host::dev_home()
-            .ok()
-            .map(|root| root.join("desktop-appearance"))
+    fn setting_file(name: &str) -> Option<PathBuf> {
+        let folder = togle_native_host::dev_home().ok()?;
+        Some(folder.join(name))
+    }
+
+    fn appearance_file() -> Option<PathBuf> {
+        setting_file("desktop-appearance")
+    }
+
+    /// Under this name a window has the file with the look of its terminals,
+    /// and whether the last change could not be saved there.
+    fn terminals() -> Id {
+        Id::new("desktop-terminal-look")
+    }
+
+    fn read_terminals(ctx: &Context, path: PathBuf) {
+        let kept = std::fs::read_to_string(&path).unwrap_or_default();
+        TerminalLook::read(&kept).set(ctx);
+        ctx.data_mut(|data| data.insert_temp(terminals(), path));
+    }
+
+    /// Every open terminal takes the look at once.
+    pub fn change_terminals(ctx: &Context, look: TerminalLook) {
+        if look != TerminalLook::of(ctx) {
+            look.set(ctx);
+            keep_terminals(ctx);
+        }
+    }
+
+    /// Keeps the look of the terminals for the next start. Settings says when
+    /// that fails. A window that did not read the file leaves it alone.
+    pub fn keep_terminals(ctx: &Context) {
+        if let Some(path) = ctx.data(|data| data.get_temp::<PathBuf>(terminals())) {
+            let saved = save_desktop_setting(&path, &TerminalLook::of(ctx).text());
+            ctx.data_mut(|data| data.insert_temp(terminals(), saved.is_err()));
+        }
     }
 
     fn read_appearance(path: &Path) -> ThemePreference {
@@ -320,12 +362,20 @@ mod desktop {
                 }
             }
         });
-        if ctx
-            .data(|data| data.get_temp::<bool>(error_id))
-            .unwrap_or_default()
-        {
+        let failed = |id| ctx.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+        if failed(error_id) {
             ui.colored_label(ui.visuals().error_fg_color, "Could not save the theme.");
         }
+        ui.add_space(6.);
+        ui.label("Terminals");
+        if terminal_look::controls(ui, Density::Desktop) {
+            keep_terminals(&ctx);
+        }
+        if failed(terminals()) {
+            let text = "Could not save the look of the terminals.";
+            ui.colored_label(ui.visuals().error_fg_color, text);
+        }
+        ui.add_space(6.);
     }
 
     #[cfg(test)]
@@ -340,6 +390,34 @@ mod desktop {
         }
         save_desktop_setting(&path, "invalid").unwrap();
         assert_eq!(read_appearance(&path), ThemePreference::Dark);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn the_look_of_the_terminals_comes_back_with_the_next_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("desktop-terminal-look");
+        let start = || {
+            let ctx = Context::default();
+            read_terminals(&ctx, path.clone());
+            ctx
+        };
+        let ctx = start();
+        assert_eq!(TerminalLook::of(&ctx), TerminalLook::default());
+        assert!(!path.exists());
+        let look = TerminalLook::read("gruvbox dark 17");
+        change_terminals(&ctx, look);
+        assert_eq!(TerminalLook::of(&start()), look);
+        // Another window without the file, such as one in a test.
+        change_terminals(&Context::default(), TerminalLook::read("github light"));
+        assert_eq!(TerminalLook::of(&start()), look);
+
+        let failed = || ctx.data(|data| data.get_temp::<bool>(terminals()));
+        assert_eq!(failed(), Some(false));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        change_terminals(&ctx, TerminalLook::default());
+        assert_eq!(failed(), Some(true));
     }
 }
 

@@ -108,11 +108,14 @@ async function check() {
   fs.appendFileSync(staged, 'changed')
   refuse(/changed|different|damaged|match/i)
   fs.writeFileSync(staged, bytes)
-  resume()
-  const connected = await retry(() => {
+  // Only a terminal renderer can see that the CLI is ready. GitHub has none.
+  const runs = count => retry(() => {
     const current = chat()
-    return current.ready && current
+    const up = process.env.TOGLE_GHOSTTY_VT ? current.ready : !current.disconnected
+    return up && launches().filter(lines => lines.length >= 3).length === count && current
   })
+  resume()
+  const connected = await runs(1)
   assert.deepEqual(connected.messages.map(row => row.id), [user])
   assert.equal(connected.draft.text, 'My saved draft')
   assert.deepEqual(connected.queued.map(row => [row.text,row.state]), [['Do not resend this','unconfirmed']])
@@ -129,7 +132,7 @@ async function check() {
   await stop()
   await start()
   resume()
-  await retry(() => chat().ready)
+  await runs(2)
   assert.deepEqual(launches(), Array(2).fill([project, 'CLAUDE_CONFIG_DIR', '--resume ' + thread]))
   assert.deepEqual(chat().messages, connected.messages)
   assert.deepEqual(chat().draft, connected.draft)

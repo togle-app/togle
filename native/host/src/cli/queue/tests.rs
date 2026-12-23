@@ -49,6 +49,7 @@ fn enter_never_answers_a_question_that_came_up_while_typing() {
     let error = cli.say("Delete the old folder too").unwrap_err();
     assert!(error.is::<super::super::messages::Typed>());
     assert!(cli.sent().is_empty());
+    cli.stays();
     let chat = cli.journal.chat();
     assert!(chat.queued.is_empty() && chat.messages.is_empty());
     assert!(chat.asks.is_some());

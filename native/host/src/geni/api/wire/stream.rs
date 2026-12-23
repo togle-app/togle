@@ -393,11 +393,15 @@ mod tests {
         let (address, _) = server(vec![events(&[
             json!({"type": "response.output_text.delta", "delta": "Too late"}),
         ])]);
-        let to = to(Service::OpenAi, &address, "stopped");
+        // The other tests share an account and make it fail meanwhile.
+        let to = Credential {
+            context: "stopped".into(),
+            ..to(Service::OpenAi, &address, "stopped")
+        };
         let answer = stream(&to, &question(), TIME, &mut |_| {
             anyhow::bail!("Geni stopped.")
         });
         assert_eq!(answer.unwrap_err().to_string(), "Geni stopped.");
-        assert_eq!(super::super::state("fixture"), State::Connected);
+        assert_eq!(super::super::state("stopped"), State::Connected);
     }
 }

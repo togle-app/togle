@@ -87,6 +87,7 @@ impl Renderer {
                                 frame,
                                 exit_code: None,
                                 history_rows,
+                                kept: terminal.kept().ok(),
                                 view,
                             }
                         }));
@@ -112,6 +113,7 @@ impl Renderer {
                         frame: Some(screen.lock().unwrap().clone()),
                         exit_code: None,
                         history_rows: 0,
+                        kept: Some(0),
                         view: None,
                     }));
                 }

@@ -153,7 +153,7 @@ impl Launcher {
             self.generation = self.client.generation();
             self.error = self.open(id).err().map(|error| error.to_string());
             if self.error.is_none()
-                && let Some((_, window)) = &mut self.active
+                && let Some(window) = self.desk.window()
             {
                 if let Some(pane) = view.pane {
                     pane.restore(window, &self.sessions, self.page == Page::Agents);
@@ -190,6 +190,9 @@ impl Launcher {
             return false;
         }
         if !ctx.input(|input| input.viewport().close_requested()) {
+            // The task brings its own agent again. Agents keeps the one it had.
+            self.desk.come_home(&self.sessions);
+            self.paired.come_home(&mut self.client);
             let view = View {
                 page: self.page,
                 filter: self.filter,
@@ -198,29 +201,24 @@ impl Launcher {
                 project: selected_project(Path::new(&self.folder)),
                 paired: self.paired.dev_view(),
                 pane: self
+                    .desk
                     .active
                     .as_ref()
                     .and_then(|(_, window)| LocalView::capture(window, &self.sessions)),
                 cli_input: self.page == Page::Agents
                     && !self.paired.in_use()
-                    && self.active.as_ref().is_some_and(|(_, window)| {
-                        window.workspace.as_ref().is_some_and(|workspace| {
-                            workspace.terminal_history && !workspace.show_chat
-                        }) && window
-                            .primary
-                            .live
-                            .as_ref()
-                            .is_some_and(|live| live.input.is_some() && !live.ended)
-                    }),
+                    && self
+                        .desk
+                        .active
+                        .as_ref()
+                        .is_some_and(|(_, window)| window.keyboard.is_some()),
                 session: self
-                    .active
-                    .as_ref()
+                    .desk
+                    .shown()
                     .filter(|_| !self.paired.in_use())
-                    .and_then(|(id, _)| {
-                        self.sessions
-                            .iter()
-                            .find(|row| row.id == *id)
-                            .map(|row| (*id, row.pid))
+                    .and_then(|id| {
+                        let row = self.sessions.iter().find(|row| row.id == id)?;
+                        Some((id, row.pid))
                     }),
                 local: self.local,
                 geni: self.geni.open,

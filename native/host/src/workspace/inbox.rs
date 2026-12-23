@@ -102,6 +102,12 @@ impl Journal {
         *self.epochs.entry(job).or_default() += 1;
     }
 
+    /// Forgets an agent that is gone. Its number is never used again.
+    pub(super) fn remove(&mut self, job: u64) {
+        self.forget(job);
+        self.epochs.remove(&job);
+    }
+
     pub(super) fn unlink(&mut self, task: u64) {
         self.links.retain(|_, (_, id)| *id != task);
     }

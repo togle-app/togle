@@ -90,7 +90,10 @@ if [ "$(cat "$cache/build-revision" 2>/dev/null || :)" != "$revision" ] || [ ! -
             [ -f "$cache/openssl/include/openssl/ssl.h" ] && [ -e "$cache/openssl/lib/libssl.so" ]; then
             export OPENSSL_DIR="$cache/openssl"
         fi
-        CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --target-dir "$cache/target" -p togle-native-host \
+        # Without optimization a key typed on another device takes a second longer to show.
+        CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}" \
+            CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-2}" \
+            cargo build --locked --target-dir "$cache/target" -p togle-native-host \
             --features reach-setup,agent-install,voice-transcription
     )
     printf '%s\n' "$revision" >"$incoming/revision"

@@ -144,6 +144,7 @@ fn progress_belongs_only_to_the_selected_link_and_device() {
             "Agent",
             None,
         ),
+        agent: None,
     };
     let rows = combined(vec![(&task, TaskStatus::Working)], vec![&shared], &stamps);
     assert!(rows[0].key == TaskTarget::Shared("b".into(), 1));
@@ -161,7 +162,7 @@ fn progress_belongs_only_to_the_selected_link_and_device() {
         rows[1]
             .caption(true, Some((2, "Unrelated")), false)
             .as_deref(),
-        Some("Working…")
+        None
     );
     let stale = combined(vec![(&task, TaskStatus::Open)], vec![], &stamps);
     assert_eq!(
@@ -213,11 +214,7 @@ fn narrow_desktop_list_paints_status_and_age_and_moves_only_for_reorders() {
     assert!(before["1m"].left() > before["Task 1"].right());
     assert!(before["1m"].right() <= 247.);
     assert!(before["Scheduled"].right() <= 181.);
-    assert!(
-        before
-            .keys()
-            .any(|s| s.starts_with("Working") && s.contains("·") && s.ends_with("Working…"))
-    );
+    assert!(before.contains_key("Working"));
     rows[1].waiting = 1;
     let start = draw(1.1, &rows);
     let middle = draw(1.16, &rows);
@@ -225,9 +222,86 @@ fn narrow_desktop_list_paints_status_and_age_and_moves_only_for_reorders() {
     assert!(start["Task 2"].top() > middle["Task 2"].top());
     assert!(middle["Task 2"].top() > end["Task 2"].top());
     assert!(end["Task 2"].top() < end["Task 1"].top());
-    ctx.style_mut(|style| style.animation_time = 0.);
+    // The end of a turn moves nothing.
     rows[0].working = false;
-    let reduced = draw(1.6, &rows);
+    let ready = draw(1.6, &rows);
+    assert_eq!(ready["Task 1"], end["Task 1"]);
+    assert_eq!(ready["Task 2"], end["Task 2"]);
+    ctx.style_mut(|style| style.animation_time = 0.);
+    rows[0].waiting = 1;
+    let reduced = draw(1.7, &rows);
     assert!(reduced["Task 1"].top() < reduced["Task 2"].top());
     assert_eq!(panel.selected, Some(1));
+}
+
+/// The ring of an agent that works keeps its own rhythm by these ids.
+#[test]
+fn a_row_keeps_its_ids_in_another_place() {
+    let ctx = egui::Context::default();
+    togle_native_terminal::theme::apply_desktop_style(&ctx);
+    ctx.style_mut(|style| style.animation_time = 0.);
+    ctx.enable_accesskit();
+    let mut panel = TaskPanel {
+        tasks: vec![task(1), task(2), task(3)],
+        ..TaskPanel::default()
+    };
+    let mut rows = [agent(1, 3_000), agent(2, 2_000), agent(3, 1_000)];
+    let mut draw = |rows: &[Session]| {
+        panel.observe_status(rows, &[]);
+        let place = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(256., 520.));
+        let input = egui::RawInput {
+            screen_rect: Some(place),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| panel.feed(ui, rows));
+        });
+        let update = out.platform_output.accesskit_update.unwrap();
+        let named = update.nodes.into_iter().filter_map(|(id, node)| {
+            let (name, _) = node.label()?.split_once(", ")?;
+            let name = name.strip_prefix("Task ")?.to_owned();
+            Some((name, (id, node.bounds()?.y0)))
+        });
+        named.collect::<BTreeMap<_, _>>()
+    };
+    let before = draw(&rows);
+    assert_eq!(before.len(), 3);
+    rows[2].waiting = 1;
+    let after = draw(&rows);
+    assert!(before["3"].1 > before["2"].1 && after["3"].1 < after["1"].1);
+    for (name, (id, _)) in &before {
+        assert_eq!(after[name].0, *id, "{name}");
+    }
+}
+
+#[test]
+fn an_agent_that_starts_or_finishes_its_work_keeps_its_place() {
+    let mut panel = TaskPanel {
+        tasks: vec![task(1), task(2), task(3)],
+        ..TaskPanel::default()
+    };
+    let mut rows = [agent(1, 3_000), agent(2, 2_000), agent(3, 1_000)];
+    let order = |panel: &mut TaskPanel, rows: &[Session]| {
+        panel.observe_status(rows, &[]);
+        let (local, _) = task_groups(&panel.tasks, rows, panel.scope());
+        let feed = combined(local, vec![], &panel.status_stamps);
+        feed.into_iter()
+            .map(|row| (row.key, row.updated > 1_000_000))
+            .collect::<Vec<_>>()
+    };
+    let local = TaskTarget::Local;
+    let first = vec![(local(1), false), (local(2), false), (local(3), false)];
+    assert_eq!(order(&mut panel, &rows), first);
+    // The time is new, the place is not.
+    let kept = vec![(local(1), false), (local(2), false), (local(3), true)];
+    for working in [false, true, false, true] {
+        rows[2].working = working;
+        assert_eq!(order(&mut panel, &rows), kept);
+    }
+    // Only a question brings it up, and the answer leaves it there.
+    let asked = vec![(local(3), true), (local(1), false), (local(2), false)];
+    for (waiting, working) in [(1, true), (0, true), (0, false)] {
+        (rows[2].waiting, rows[2].working) = (waiting, working);
+        assert_eq!(order(&mut panel, &rows), asked);
+    }
 }

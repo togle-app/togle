@@ -332,6 +332,23 @@ mod tests {
         let stop = live.clone();
         let error = serve(
             move |wire, _| {
+                // Someone who sees words of the answer stops it. Before that
+                // Codex may not have said which turn it is.
+                told(
+                    wire,
+                    "item/started",
+                    json!({"item":{"type":"agentMessage","id":"a"}}),
+                );
+                told(
+                    wire,
+                    "item/agentMessage/delta",
+                    json!({"itemId":"a","delta":"Let me"}),
+                );
+                let start = Instant::now();
+                while stop.progress().text.is_empty() {
+                    assert!(start.elapsed() < Duration::from_secs(10), "No words came");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 stop.stop();
                 let stop = read(wire);
                 assert_eq!(stop["method"], "turn/interrupt");

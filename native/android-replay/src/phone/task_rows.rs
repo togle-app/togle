@@ -1,6 +1,6 @@
 //! The phone and paired computers share one feed. The row key still identifies
 //! the owning list, even with the same task number on every device.
-use super::{DeviceFilter, PersonalTask, Report, TaskList};
+use super::{DeviceFilter, PersonalTask, Report, SessionLink, TaskList};
 use eframe::egui;
 use std::time::{SystemTime, UNIX_EPOCH};
 use togle_native_reach::DeviceTask;
@@ -22,6 +22,15 @@ pub(super) struct Row {
     server: bool,
     controls: TaskControls,
     pub activity: TaskActivity,
+    /// The agent that works on it, while its terminal can open.
+    agent: Option<SessionLink>,
+}
+
+/// What someone pressed that the list itself can't do.
+pub(super) enum Pressed {
+    /// This phone's task is done, or open again.
+    Check(u64, bool),
+    Agent(SessionLink),
 }
 
 impl OwnedTask for Row {
@@ -60,16 +69,23 @@ fn activity(done: bool, agent: Option<&DeviceTask>) -> TaskActivity {
     )
 }
 
+/// The way into the terminal of an agent.
+fn terminal(host: &str, agent: Option<&DeviceTask>) -> Option<SessionLink> {
+    let agent = agent.filter(|row| row.remote_terminal && row.state != "offline")?;
+    Some(SessionLink {
+        host: host.to_owned(),
+        session: agent.key.clone(),
+    })
+}
+
 pub(super) fn collect<'a>(
     reports: &[Report<'_>],
     personal: &[PersonalTask],
     agent: &impl Fn(&str, &str) -> Option<&'a DeviceTask>,
 ) -> Vec<Row> {
     let local = personal.iter().map(|item| {
-        let row = item
-            .link
-            .as_ref()
-            .and_then(|link| agent(&link.host, &link.session));
+        let link = item.link.as_ref();
+        let row = link.and_then(|link| agent(&link.host, &link.session));
         Row {
             key: Key::Phone(item.id),
             title: item.title.clone(),
@@ -81,6 +97,7 @@ pub(super) fn collect<'a>(
                 TaskControls::Check
             },
             activity: activity(item.done, row),
+            agent: link.and_then(|link| terminal(&link.host, row)),
         }
     });
     let paired = reports.iter().flat_map(Report::rows).map(|row| {
@@ -95,6 +112,7 @@ pub(super) fn collect<'a>(
             server: row.server,
             controls: TaskControls::Open,
             activity: activity(row.task.done, linked),
+            agent: terminal(row.device, linked),
         }
     });
     local.chain(paired).collect()
@@ -125,13 +143,12 @@ pub(super) fn groups(
 }
 
 impl TaskList {
-    /// Returns this phone's task that someone checked off or reopened.
     pub(super) fn show_tasks(
         &mut self,
         ui: &mut egui::Ui,
         mut rows: Vec<Row>,
         query: &str,
-    ) -> Option<(u64, bool)> {
+    ) -> Option<Pressed> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -153,7 +170,7 @@ impl TaskList {
             return None;
         }
         ui.spacing_mut().item_spacing.y = 0.;
-        let mut checked = None;
+        let mut pressed = None;
         let paired = |rows: &[Row]| rows.iter().any(|row| row.owner().paired());
         // The filter's own label already names a chosen device.
         let grouped = self.filter.all_devices() && (paired(&important) || paired(&resolved));
@@ -197,9 +214,15 @@ impl TaskList {
                             .show(ui, Density::Touch)
                         })
                         .inner;
+                    let opens = action == Some(TaskRowAction::Open);
+                    if let Some(agent) = row.agent.filter(|_| opens) {
+                        pressed = Some(Pressed::Agent(agent));
+                        continue;
+                    }
                     match (action, row.key) {
                         (Some(TaskRowAction::Toggle), Key::Phone(id)) => {
-                            checked = Some((id, row.activity.status != TaskStatus::Resolved));
+                            let done = row.activity.status != TaskStatus::Resolved;
+                            pressed = Some(Pressed::Check(id, done));
                         }
                         (Some(action), Key::Phone(id)) => {
                             self.selected = Some(id);
@@ -216,7 +239,7 @@ impl TaskList {
             }
             ui.add_space(16.);
         }
-        checked
+        pressed
     }
 }
 
@@ -272,6 +295,28 @@ mod tests {
                 .0
                 .is_empty()
         );
+        // A tap leads to the terminal of its agent, while that can open.
+        let way = |task: &DeviceTask| {
+            let rows = collect(&reports, &local, &|host, key| {
+                (host == target && key == "7").then_some(task)
+            });
+            let mut ways = rows
+                .into_iter()
+                .filter_map(|row| Some((row.key, row.agent?)));
+            let way = ways.next();
+            assert!(ways.next().is_none());
+            way
+        };
+        assert!(way(&task).is_none(), "only its conversation");
+        let mut shown = task.clone();
+        shown.remote_terminal = true;
+        let link = SessionLink {
+            host: target.into(),
+            session: "7".into(),
+        };
+        assert_eq!(way(&shown), Some((Key::Shared(target.into(), 1), link)));
+        shown.go_offline();
+        assert!(way(&shown).is_none());
         filter.project = None;
         filter.status = Some(TaskStatus::Resolved);
         let (active, done) = groups(rows(), &filter, "release");

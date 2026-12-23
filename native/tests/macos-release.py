@@ -62,6 +62,8 @@ def main():
             }
             if release and not missing_channel:
                 regular[contents + "Resources/native-channel"] = f"{channel}\n".encode()
+            if release:
+                regular[contents + "Resources/Togle.icns"] = b"Local fixture icon"
             if not missing_ticket:
                 regular[contents + "CodeResources"] = b"Local fixture ticket" + (b" alternate" if equivalent else b"")
             for name, payload in regular.items():
@@ -167,6 +169,7 @@ def main():
         assert published == channel_cache / revision / app_name
         marker = published / "Contents/Resources/native-channel"
         assert marker.read_text().strip() == channel
+        assert (published / "Contents/Resources/Togle.icns").read_bytes() == b"Local fixture icon"
 
         if sys.platform == "darwin":
             assert shell('mac_release_check_metadata "$@"', published, channel, release_tag).stdout.strip() == "10.2"

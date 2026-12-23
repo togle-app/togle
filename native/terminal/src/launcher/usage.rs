@@ -1,7 +1,7 @@
 //! Read usage only while the user is looking at it. No credentials or
 //! transcripts cross the wire, and remote reports are never written to disk.
 use crate::devices::{PairedSessions, UsageAccess};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, RichText, Ui, UiBuilder};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 use togle_native_host::Client;
@@ -15,6 +15,19 @@ const LOCAL: &str = "local";
 const POLL: Duration = Duration::from_millis(150);
 const REFRESH: Duration = Duration::from_secs(8);
 const EXPIRY: Duration = Duration::from_secs(20);
+/// The widest that the scroll bar over a list gets.
+const BAR: f32 = 10.;
+
+/// A list with its scroll bar in the margin of the panel, so that the bar
+/// never lies over the list. The caller keeps the list to the width that it
+/// had before.
+pub(super) fn beside_bar(ui: &mut Ui) -> Ui {
+    let list = ui.available_rect_before_wrap();
+    ui.advance_cursor_after_rect(list);
+    let mut place = list;
+    place.max.x += BAR;
+    ui.new_child(UiBuilder::new().max_rect(place))
+}
 
 #[derive(Default)]
 pub(super) struct UsagePane {
@@ -88,18 +101,36 @@ impl Entry {
         };
     }
 
-    fn remote_reading(&self, now: Instant) -> UsageReading<'_> {
+    /// `combined` is the page with every device.
+    fn remote_reading(&self, now: Instant, combined: bool) -> UsageReading<'_> {
         match self.access {
             UsageAccess::Offline => UsageReading::Unavailable,
             UsageAccess::Private => UsageReading::Private,
+            // Someone opened the list again. Its last reading stays until the
+            // next one is here.
+            _ if self.checked.is_some_and(|at| expired(at, now)) && self.waits(now, combined) => {
+                match &self.report {
+                    _ if self.private => UsageReading::Private,
+                    Some(report) => UsageReading::Report(report),
+                    None => UsageReading::Loading,
+                }
+            }
             _ => self.reading(now),
+        }
+    }
+
+    /// Whether an answer is on its way, or about to be asked for.
+    fn waits(&self, now: Instant, combined: bool) -> bool {
+        match self.ticket {
+            Some(_) => self.requested.is_some_and(|at| !expired(at, now)),
+            None => self.remote_due(now, combined),
         }
     }
 
     fn reading(&self, now: Instant) -> UsageReading<'_> {
         match self.checked {
             None => UsageReading::Loading,
-            Some(at) if now.saturating_duration_since(at) >= EXPIRY => UsageReading::Unavailable,
+            Some(at) if expired(at, now) => UsageReading::Unavailable,
             Some(_) if self.private => UsageReading::Private,
             _ => self
                 .report
@@ -107,6 +138,17 @@ impl Entry {
                 .map_or(UsageReading::Unavailable, UsageReading::Report),
         }
     }
+}
+
+fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn expired(at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(at) >= EXPIRY
 }
 
 impl UsagePane {
@@ -124,21 +166,41 @@ impl UsagePane {
             ui.label(RichText::new("Agent usage").font(semibold(14.)));
         });
         ui.separator();
+        let width = ui.available_width();
         egui::ScrollArea::vertical()
             .id_salt("usage-across-devices")
-            .show(ui, |ui| {
-                self.contents(ui, client);
+            .show(&mut beside_bar(ui), |ui| {
+                ui.set_max_width(width);
+                self.across(ui, client);
             });
         true
     }
 
+    /// The box over the sessions of this computer.
     pub fn local(&mut self, ui: &mut Ui, client: &mut Client) {
-        if client.supports_agent_usage() {
-            self.panel.heading(ui, Density::Desktop);
-            if self.panel.open {
-                self.contents(ui, client);
-                ui.add_space(6.);
+        if !client.supports_agent_usage() {
+            return;
+        }
+        let mut panel = self.panel;
+        let again = panel.section(ui, |panel, ui| {
+            let now = Instant::now();
+            if !self.read(client, now) {
+                return false;
             }
+            let source = UsageSource {
+                device: LOCAL,
+                name: "",
+                reading: self.local.reading(now),
+            };
+            panel.accounts(ui, &source, seconds())
+        });
+        self.panel = panel;
+        if again == Some(true) {
+            self.local = Entry::default();
+            ui.ctx().request_repaint();
+        }
+        if panel.open {
+            self.repaint(ui.ctx());
         }
     }
 
@@ -150,36 +212,30 @@ impl UsagePane {
             return;
         }
         let was = entry.panel.open;
-        entry.panel.heading(ui, Density::Desktop);
-        if was != entry.panel.open {
-            ui.ctx().request_repaint();
-        }
-        if entry.panel.open {
-            let mut panel = entry.panel;
+        let mut panel = entry.panel;
+        let again = panel.section(ui, |panel, ui| {
+            // A list that opens now has not asked for its reading yet.
+            entry.panel.open = true;
             let source = UsageSource {
                 device,
                 name: "",
-                reading: entry.remote_reading(Instant::now()),
+                reading: entry.remote_reading(Instant::now(), false),
             };
-            if panel
-                .show(ui, Density::Desktop, &[source], wall / 1000)
-                .is_some()
-            {
-                entry.requested = None;
-                entry.checked = None;
-                ui.ctx().request_repaint();
-            }
-            entry.panel = panel;
-            ui.add_space(6.);
+            panel.accounts(ui, &source, wall / 1000)
+        });
+        entry.panel = panel;
+        if again == Some(true) {
+            entry.requested = None;
+            entry.checked = None;
+        }
+        if again == Some(true) || was != panel.open {
+            ui.ctx().request_repaint();
         }
     }
 
-    fn contents(&mut self, ui: &mut Ui, client: &mut Client) {
-        if !client.supports_agent_usage() {
-            ui.weak("Waiting for the updated host.");
-            return;
-        }
-        let now = Instant::now();
+    /// Reads this computer when it is time. Says no when the host is another
+    /// one than before.
+    fn read(&mut self, client: &mut Client, now: Instant) -> bool {
         if self.generation != client.generation() {
             self.reset(client.generation());
         }
@@ -188,29 +244,36 @@ impl UsagePane {
             self.local
                 .receive(LOCAL, client.call(Action::AgentUsage).ok(), now);
         }
-        if self.generation != client.generation() {
+        let same = self.generation == client.generation();
+        if !same {
             self.reset(client.generation());
+        }
+        same
+    }
+
+    /// The page with every device.
+    fn across(&mut self, ui: &mut Ui, client: &mut Client) {
+        if !client.supports_agent_usage() {
+            ui.weak("Waiting for the updated host.");
+            return;
+        }
+        let now = Instant::now();
+        if !self.read(client, now) {
             return;
         }
         let mut sources = vec![UsageSource {
             device: LOCAL,
-            name: if self.active { "This computer" } else { "" },
+            name: "This computer",
             reading: self.local.reading(now),
         }];
-        if self.active {
-            for (id, source) in &self.devices {
-                sources.push(UsageSource {
-                    device: id,
-                    name: &source.name,
-                    reading: source.remote_reading(now),
-                });
-            }
+        for (id, source) in &self.devices {
+            sources.push(UsageSource {
+                device: id,
+                name: &source.name,
+                reading: source.remote_reading(now, true),
+            });
         }
-        let seconds = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        if let Some(retry) = self.panel.show(ui, Density::Desktop, &sources, seconds) {
+        if let Some(retry) = self.panel.devices(ui, &sources, seconds()) {
             if retry == LOCAL {
                 self.local = Entry::default();
             } else if let Some(device) = self.devices.get_mut(&retry) {
@@ -219,10 +282,16 @@ impl UsagePane {
             }
             ui.ctx().request_repaint();
         }
-        if self.local.report.as_ref().is_some_and(|r| r.pending)
-            || self.active && self.devices.values().any(|d| d.ticket.is_some())
-        {
+        self.repaint(ui.ctx());
+        if self.devices.values().any(|device| device.ticket.is_some()) {
             ui.ctx().request_repaint_after(POLL);
+        }
+    }
+
+    /// Looks again soon while the host still counts.
+    fn repaint(&self, ctx: &egui::Context) {
+        if self.local.report.as_ref().is_some_and(|r| r.pending) {
+            ctx.request_repaint_after(POLL);
         }
     }
 
@@ -337,7 +406,7 @@ mod tests {
         assert!(!pane.devices["two"].remote_due(now, true));
         assert!(!pane.devices["two"].remote_due(now, false));
         assert!(matches!(
-            pane.devices["two"].remote_reading(now),
+            pane.devices["two"].remote_reading(now, false),
             UsageReading::Private
         ));
         pane.replace_devices(both.into_iter(), true);
@@ -374,7 +443,8 @@ mod tests {
             );
             entry.panel.open = true;
             entry.ticket = Some((72, now));
-            assert!(matches!(entry.remote_reading(now), UsageReading::Report(_)));
+            let reading = entry.remote_reading(now, false);
+            assert!(matches!(reading, UsageReading::Report(_)));
             pane.replace_devices([(next, access, false)].into_iter(), false);
             let entry = &pane.devices["one"];
             assert!(entry.ticket.is_none() && entry.report.is_none() && !entry.panel.open);
@@ -403,5 +473,48 @@ mod tests {
         assert!(matches!(entry.reading(now), UsageReading::Private));
         entry.receive("A", reply("B", true), now);
         assert!(matches!(entry.reading(now), UsageReading::Unavailable));
+    }
+
+    #[test]
+    fn a_list_that_opens_again_keeps_its_last_reading_until_the_next_one() {
+        let now = Instant::now();
+        let one = host("one", "initial", false);
+        let mut pane = UsagePane::default();
+        pane.replace_devices([(&one, UsageAccess::Shared, false)].into_iter(), false);
+        let entry = pane.devices.get_mut("one").unwrap();
+        entry.panel.open = true;
+        let report = |shared: bool| {
+            Some(Reply::PairedAgentUsage {
+                device: "one".into(),
+                report: shared.then(AgentUsage::default),
+            })
+        };
+        let first = entry.remote_reading(now, false);
+        assert!(matches!(first, UsageReading::Loading));
+        entry.requested = Some(now);
+        entry.receive("one", report(true), now);
+
+        // Someone looks again much later. The old reading stays while the
+        // request waits its turn and while it runs.
+        let later = now + EXPIRY * 10;
+        let shown = |entry: &Entry, at| match entry.remote_reading(at, false) {
+            UsageReading::Report(_) => "report",
+            UsageReading::Loading => "loading",
+            UsageReading::Private => "private",
+            _ => "unavailable",
+        };
+        assert_eq!(shown(entry, later), "report");
+        (entry.requested, entry.ticket) = (Some(later), Some((7, later)));
+        assert_eq!(shown(entry, later), "report");
+        // It never outlasts a request without an answer.
+        assert_eq!(shown(entry, later + EXPIRY), "unavailable");
+        entry.receive("one", None, later);
+        assert_eq!(shown(entry, later), "unavailable");
+        entry.receive("one", report(false), later);
+        assert_eq!(shown(entry, later + EXPIRY), "private");
+        // A closed list asks for nothing, so nothing old stands for it.
+        entry.receive("one", report(true), later);
+        entry.panel.open = false;
+        assert_eq!(shown(entry, later + EXPIRY), "unavailable");
     }
 }

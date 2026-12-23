@@ -355,6 +355,14 @@ impl Vault {
     }
 }
 
+fn sealed_inside(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().ends_with(".sealed"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,14 +435,6 @@ fn concurrent_first_grants_reopen_in_the_same_workspace() -> Result<()> {
         Ok(())
     });
     result.and(vault.remove_test_key())
-}
-
-fn sealed_inside(folder: &Path) -> bool {
-    std::fs::read_dir(folder).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|entry| entry.file_name().to_string_lossy().ends_with(".sealed"))
-    })
 }
 
 fn bail_missing_key<T>() -> Result<T> {

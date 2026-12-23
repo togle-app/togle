@@ -21,6 +21,7 @@ hash2curve = "=0.14.0"
 hkdf = "0.12"
 hmac = "0.12"
 ml-kem = { version = "=0.3.8", features = ["getrandom", "zeroize"] }
+polling = "3.12"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

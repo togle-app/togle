@@ -375,6 +375,13 @@ impl Feeds {
         false
     }
 
+    /// The computer was slow, and someone needed the connection for another
+    /// one. It has its turn again later.
+    pub fn gave_way(&mut self) {
+        self.pending.take_if(|(_, write)| !*write);
+        self.last = Some(Instant::now());
+    }
+
     /// Failed writes are never submitted again by a refresh.
     pub fn failed(&mut self, message: &str) -> bool {
         let Some((device, write)) = self.pending.take() else {

@@ -1,9 +1,12 @@
 //! A run is a report. Reading it must never allocate a PTY, switch the
 //! selected agent, or send input to a process with a recycled title.
-use super::{date_label, state_label};
 use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
+use togle_native_terminal::ui::{
+    Density, entry_text,
+    page::{SmallStyle, Words, small_button},
+};
 use togle_session::{Action, ChatMessage, JobRun, JobState, Reply, Session};
 
 #[derive(Clone, Copy, Debug)]
@@ -39,10 +42,6 @@ fn last_answer(messages: Vec<ChatMessage>) -> Option<String> {
 }
 
 impl Report {
-    pub(super) fn id(&self) -> u64 {
-        self.run
-    }
-
     pub(super) fn select(job: u64, run: &JobRun) -> Option<Self> {
         Some(Self {
             run: run.id,
@@ -59,25 +58,18 @@ impl Report {
         self.source.job == job && self.run == run.id && Some(self.source.session) == run.session
     }
 
+    /// Draws the answer of the run and the way to its session.
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         run: &JobRun,
-        zone: &str,
         sessions: &[Session],
         client: &mut Client,
     ) -> Option<RunSession> {
-        ui.weak(format!(
-            "{} · {}",
-            date_label(run.at, zone),
-            state_label(run.state)
-        ));
-        if let Some(notice) = &run.notice {
-            ui.label(notice);
-        }
+        let density = Density::Desktop;
         let row = sessions.iter().find(|row| row.id == self.source.session);
         if row.is_some_and(|row| !self.source.matches(row)) {
-            ui.weak("This run is no longer available.");
+            Words::Note.show(ui, density, "This run is no longer available.");
             return None;
         }
         let refresh = self.fetched.is_none_or(|(at, state)| {
@@ -94,26 +86,27 @@ impl Report {
             };
             self.fetched = Some((Instant::now(), run.state));
         }
-        ui.add_space(8.0);
+        let note = |ui: &mut egui::Ui, text: &str| {
+            Words::Note.show(ui, density, text);
+        };
+        let small = |ui: &mut egui::Ui, label: &str| {
+            ui.add_space(8.);
+            small_button(ui, density, label, SmallStyle::Plain, true).clicked()
+        };
         match &self.body {
-            Ok(Some(text)) => {
-                ui.add(egui::Label::new(text).wrap().selectable(true));
-            }
+            Ok(Some(text)) => entry_text(ui, text),
             Ok(None) if run.state.active() => {
-                ui.weak("This page will update when the agent finishes.");
+                note(ui, "This page will update when the agent finishes.");
             }
-            Ok(None) => {
-                ui.weak("No report available.");
-            }
+            Ok(None) => note(ui, "No report available."),
             Err(()) => {
-                ui.weak("Could not read this result.");
-                if ui.button("Try again").clicked() {
+                note(ui, "Could not read this result.");
+                if small(ui, "Try again") {
                     self.fetched = None;
                 }
             }
         }
-        ui.add_space(12.0);
-        (row.is_some() && ui.button("Open session").clicked()).then_some(self.source)
+        (row.is_some() && small(ui, "Open session")).then_some(self.source)
     }
 }
 

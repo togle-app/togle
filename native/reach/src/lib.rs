@@ -2,6 +2,7 @@ mod account;
 mod cpace;
 mod group;
 mod identity;
+mod live;
 mod noise;
 mod pairing;
 mod peer;
@@ -17,6 +18,7 @@ pub use account::{Account, AccountSession};
 pub use cpace::{Confirmation, Invitation, Offer, PairRole};
 pub use group::GroupDraft;
 pub use identity::{DeviceKeys, Identity, RelayHello, RelayProof, verify_relay_proof};
+pub use live::{LiveRequest, LiveTerminal};
 pub use noise::{EncryptedBox, PeerChannel, PeerContext, PendingHandshake};
 pub use pairing::{
     Candidate, InviteExchange, InviteProgress, JoinExchange, JoinProgress, JoinedDevice,
@@ -28,15 +30,18 @@ pub use protocol::{DeviceUpdateRequired, check_device_protocol, stamp_device_pro
 pub use reader::{
     AppSignIn, ChatAttachment, ChatLine, DeviceAction, DeviceChat, DeviceInvite, DevicePane,
     DevicePermission, DevicePicture, DevicePrompt, DeviceReader, DeviceReplyReceipt,
-    DeviceReplyState, DeviceRequest, DeviceReview, DeviceTask, DeviceTasks, DeviceYolo, InviteStep,
-    NotShared, PictureFormat, PictureReply, PictureSubmission, ProjectCalendar, ProjectEvent,
-    ProjectInbox, ProjectInboxAgent, ProjectInboxItem, ProjectPrepare, ProjectSchedule,
-    ProjectTasks, Refused, SessionUsage, Standing, UsageLimit, YoloToken, inbox_suggestion_key,
-    matches_session_window, rests, session_rows,
+    DeviceReplyState, DeviceRequest, DeviceReview, DeviceTask, DeviceTasks, DeviceYolo, GaveWay,
+    InviteStep, NotShared, Patience, PictureFormat, PictureReply, PictureSubmission,
+    ProjectCalendar, ProjectEvent, ProjectInbox, ProjectInboxAgent, ProjectInboxItem,
+    ProjectPrepare, ProjectSchedule, ProjectTasks, Refused, SessionUsage, Standing, UsageLimit,
+    Way, YoloToken, inbox_suggestion_key, matches_session_window, rests, session_rows,
 };
 pub use relay::{
     Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization, RelayEndpoint,
-    RoomEvent,
+    RoomEvent, Waker,
 };
 pub use roster::{BookData, Pass, PresenceKey, Removal, Roster};
-pub use terminal::{ClosedPane, TerminalStream, TerminalUpdate, TerminalYolo};
+pub use terminal::{
+    ClosedPane, NoTerminalAccess, TerminalInUse, TerminalPlace, TerminalStream, TerminalUpdate,
+    TerminalYolo,
+};

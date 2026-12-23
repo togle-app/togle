@@ -16,7 +16,7 @@ final class TerminalCheck: XCTestCase {
     // An agent works, asks, and goes on after a yes.
     says("I'll read the page")
     picture("working")
-    XCTAssertTrue(app.buttons["Allow once"].waitForExistence(timeout: 40), "the question")
+    XCTAssertTrue(app.buttons["Approve once"].waitForExistence(timeout: 40), "the question")
     says("Do you want to proceed?")
     hasColumns(52)
     picture("asks")
@@ -26,7 +26,7 @@ final class TerminalCheck: XCTestCase {
     picture("scrolled back")
     app.buttons["Go to the end"].tap()
     says("tab to amend")
-    app.buttons["Allow once"].tap()
+    app.buttons["Approve once"].tap()
     says("accept edits on")
     picture("allowed")
 

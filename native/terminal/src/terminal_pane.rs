@@ -3,13 +3,19 @@
 mod live;
 mod screen;
 
-use crate::terminal_layout::{self, Command, Controls};
+use crate::{
+    chat::{self, Go, Vacancy},
+    terminal_layout::{self, Command, Controls},
+};
 use anyhow::Result;
 use eframe::egui::{self, Rect, Ui};
 pub(crate) use live::Live;
 pub(crate) use screen::{Files, Look, Screen, latest};
 use std::{path::Path, time::Duration};
-use togle_native_terminal::{Terminal, canvas};
+use togle_native_terminal::{
+    Frame, Terminal, canvas,
+    ui::{Density, Vacant},
+};
 use togle_session::{INPUT_BYTES, Session};
 
 /// More than anyone types, and more than an agent reads.
@@ -36,6 +42,8 @@ pub(crate) struct Pane {
     pub(crate) follow_failed: bool,
     /// The line that this terminal showed at the top when it was last open.
     look_back: Option<u64>,
+    /// The agent that has nothing on its screen yet.
+    opens: Option<&'static str>,
 }
 
 pub(crate) struct PaneView {
@@ -45,6 +53,22 @@ pub(crate) struct PaneView {
     pub(crate) focus: bool,
     pub(crate) zoom: Option<Command>,
     pub(crate) controls: Option<Controls>,
+    /// How its agent goes on, when it does not run here.
+    pub(crate) vacancy: Option<Vacancy>,
+}
+
+/// What a person did with a pane.
+#[derive(Default)]
+pub(crate) struct Shown {
+    /// The keyboard is here.
+    pub(crate) focused: bool,
+    pub(crate) command: Option<Command>,
+    pub(crate) go: Option<Go>,
+}
+
+fn blank(frame: &Frame) -> bool {
+    let mut cells = frame.rows.iter().flatten();
+    cells.all(|cell| cell.text.trim().is_empty())
 }
 
 impl Pane {
@@ -61,7 +85,13 @@ impl Pane {
             shell_title: None,
             follow_failed: false,
             look_back: None,
+            opens: None,
         })
+    }
+
+    /// Stands where the terminal of an agent goes once it runs.
+    pub(crate) fn vacant(ghostty: &Path) -> Result<Self> {
+        Self::new(unsafe { Terminal::load(ghostty, 80, 24)? }, None)
     }
 
     pub(crate) fn shell(ghostty: &Path, endpoint: &Path, session: &Session) -> Result<Self> {
@@ -73,7 +103,10 @@ impl Pane {
     pub(crate) fn attach(ghostty: &Path, endpoint: &Path, session: &Session) -> Result<Self> {
         let live = Live::connect(endpoint, session)?;
         let terminal = unsafe { Terminal::load(ghostty, 80, 24)? };
-        Self::new(terminal, Some(live))
+        let mut pane = Self::new(terminal, Some(live))?;
+        pane.opens =
+            (session.has_chat() && !session.ended).then(|| chat::provider(session).label());
+        Ok(pane)
     }
 
     /// Someone is typing here, or typed words are still on their way.
@@ -86,6 +119,7 @@ impl Pane {
             return;
         }
         let Some(live) = &mut self.live else { return };
+        live.rest(ctx.input(|input| input.focused));
         let first = live.revision.is_none() && self.screen.frame.is_none();
         if first {
             self.look_back = places(ctx, |places| places.get(&live.session).copied());
@@ -93,6 +127,9 @@ impl Pane {
         let update = live.refresh(&mut self.terminal).and_then(|frame| {
             if let Some(frame) = frame {
                 let view = live.view.clone().unwrap_or_default();
+                if !blank(&frame) {
+                    self.opens = None;
+                }
                 self.screen.set(frame, view);
                 if let Some(line) = self.look_back.take() {
                     live.look_back_to(line);
@@ -126,13 +163,18 @@ impl Pane {
         self.live.as_ref().is_some_and(|live| live.ended)
     }
 
-    /// Returns whether the pane has the keyboard, and what its header asked for.
-    pub(crate) fn show(
-        &mut self,
-        parent: &mut Ui,
-        bounds: Rect,
-        view: Option<PaneView>,
-    ) -> (bool, Option<Command>) {
+    /// The program is there and takes keys.
+    pub(crate) fn runs(&self) -> bool {
+        !self.follow_failed && self.live.as_ref().is_some_and(|live| !live.ended)
+    }
+
+    pub(crate) fn reconnect(&mut self) {
+        let again = self.live.as_mut().map(Live::reconnect);
+        self.message = again.and_then(Result::err).map(|error| error.to_string());
+        self.follow_failed = self.message.is_some();
+    }
+
+    pub(crate) fn show(&mut self, parent: &mut Ui, bounds: Rect, view: Option<PaneView>) -> Shown {
         let session = self
             .live
             .as_ref()
@@ -146,46 +188,34 @@ impl Pane {
         let ui = &mut child;
         let title = self.title(view.as_ref());
         let mut focus = view.as_ref().is_some_and(|view| view.focus);
-        let mut command = None;
-        let mut toggle = false;
-        let has_header = view.is_some();
+        let mut shown = Shown::default();
+        let mut vacancy = None;
         if let Some(view) = view {
-            let input = self
-                .live
-                .as_ref()
-                .filter(|live| !live.ended && !self.follow_failed)
-                .map(|live| live.input.is_some());
             let action = terminal_layout::pane_header(
                 ui,
                 view.master_title.unwrap_or(&title),
                 view.zoom,
                 view.controls,
-                input,
+                None,
             );
             focus |= action.focus;
-            command = action.command;
-            toggle = action.toggle_input;
-        } else if let Some(live) = self.live.as_ref().filter(|live| !live.ended)
-            && !self.follow_failed
-        {
-            let label = if live.input.is_some() {
-                "Release input"
-            } else {
-                "Take input"
-            };
-            toggle = ui.button(label).clicked();
+            shown.command = action.command;
+            vacancy = view.vacancy;
         }
-        if toggle && let Some(live) = &mut self.live {
-            if live.input.is_some() {
-                self.message = live.release().err().map(|error| error.to_string());
-            } else {
-                focus |= self.take_input();
-            }
+        if let Some(vacancy) = vacancy.take_if(|_| self.live.is_none()) {
+            let vacant = Vacant {
+                text: &vacancy.text,
+                problem: vacancy.problem.as_deref(),
+                busy: vacancy.busy,
+                buttons: vacancy.buttons,
+            };
+            shown.go = vacant.show(ui, Density::Desktop);
+            return shown;
         }
         let pane = ui.available_rect_before_wrap();
-        let has_focus = self.program(ui, &title, focus, command.is_some(), has_header);
-        self.overlay(ui, pane);
-        (has_focus, command)
+        shown.focused = self.program(ui, &title, focus, shown.command.is_some());
+        shown.go = self.overlay(ui, pane, vacancy);
+        shown
     }
 
     fn title(&self, view: Option<&PaneView>) -> String {
@@ -202,52 +232,44 @@ impl Pane {
         }
     }
 
-    /// Returns whether this window can type into the program now.
-    fn take_input(&mut self) -> bool {
-        let Some(live) = &mut self.live else {
-            return false;
-        };
-        self.message = live.take_input().err().map(|error| error.to_string());
-        self.message.is_none()
-    }
-
     /// The screen, and what someone typed, pasted or dropped on it.
-    fn program(
-        &mut self,
-        ui: &mut Ui,
-        title: &str,
-        focus: bool,
-        quiet: bool,
-        has_header: bool,
-    ) -> bool {
-        let running = !self.follow_failed && self.live.as_ref().is_some_and(|live| !live.ended);
-        let writable = running && self.live.as_ref().is_some_and(|live| live.input.is_some());
+    fn program(&mut self, ui: &mut Ui, title: &str, focus: bool, quiet: bool) -> bool {
+        let running = self.runs();
         let look = Look {
             title,
             fit: self.live.as_ref().is_some_and(|live| live.host_screen),
-            writable,
+            follows: true,
+            writable: running,
+            back: self.live.as_ref().map_or(0, |live| live.history_rows),
+            above: self.live.as_ref().and_then(Live::above),
             focus,
             quiet,
             files: running.then_some(true),
             away: false,
         };
+        let opens = self.opens.filter(|_| running).map(chat::opening);
+        let opening = |text| Vacant::<()> {
+            text,
+            problem: None,
+            busy: true,
+            buttons: Vec::new(),
+        };
         if self.screen.frame.is_none() {
-            let colors = togle_native_terminal::theme::palette(ui.visuals());
-            let words = egui::RichText::new("Opening the screen…").color(colors.muted);
-            ui.centered_and_justified(|ui| ui.label(words));
+            let words = opens.as_deref().unwrap_or("Opening the screen…");
+            opening(words).show(ui, Density::Desktop);
             return false;
         }
         let touched = self.screen.show(ui, &look);
-        if look.fit && writable {
+        if look.fit && running && touched.rests {
             let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(touched.room));
             self.resize(&mut grid);
         }
+        if let Some(words) = &opens {
+            opening(words).over(ui, touched.room, Density::Desktop);
+        }
         let response = touched.response;
         if response.clicked() {
-            let ready = writable || !running || !has_header || self.take_input();
-            if ready {
-                response.request_focus();
-            }
+            response.request_focus();
         }
         if touched.scroll != 0
             && let Some(live) = &mut self.live
@@ -258,18 +280,24 @@ impl Pane {
         let mut words = touched.words;
         if let Some(files) = touched.files {
             match files.line() {
-                Ok(paths) if writable || self.take_input() => {
+                Ok(paths) => {
                     let paste = togle_native_terminal::keyboard::paste;
                     words += &paste(&paths, self.screen.view.pastes);
                     response.request_focus();
                 }
-                Ok(_) => {}
                 Err(error) => self
                     .screen
                     .note("Couldn’t attach the file.", error.to_string()),
             }
         }
         self.send(ui.ctx(), &words);
+        // Without a note while someone else types there: nobody typed here.
+        if !touched.turns.is_empty()
+            && let Some(live) = &mut self.live
+            && live.take_keyboard().is_ok()
+        {
+            let _ = live.send(&touched.turns);
+        }
         response.has_focus()
     }
 
@@ -283,6 +311,10 @@ impl Pane {
             return;
         }
         live.history(0);
+        if let Err(error) = live.take_keyboard() {
+            self.screen.note("Can’t type here yet.", error.to_string());
+            return;
+        }
         let sent = live.send(words);
         self.message = None;
         match sent {
@@ -292,7 +324,7 @@ impl Pane {
         self.keep_place(ctx);
     }
 
-    /// The program gets the size of its pane while this window types into it.
+    /// The program gets the size of its pane.
     fn resize(&mut self, ui: &mut Ui) {
         if let Some(live) = &mut self.live {
             let (cols, rows) = canvas::fit(ui, live.large());
@@ -302,24 +334,37 @@ impl Pane {
         }
     }
 
-    /// What stands over the screen: how the connection is, and the way back
-    /// to the newest lines.
-    fn overlay(&mut self, ui: &mut Ui, pane: Rect) {
+    /// What stands over the screen: how the connection is, how an agent that
+    /// ended goes on, and the way back to the newest lines.
+    fn overlay(&mut self, ui: &mut Ui, pane: Rect, vacancy: Option<Vacancy>) -> Option<Go> {
         let failed = self.follow_failed;
+        let ended = !failed && self.ended();
+        let vacancy = vacancy.filter(|_| ended);
+        let next = vacancy.as_ref().and_then(|vacancy| vacancy.buttons.first());
+        let next = next.filter(|button| button.action == Go::Here);
         let banner = match (&self.message, failed) {
             (Some(message), true) => Some((message.clone(), Some("Reconnect"))),
             (None, true) => Some(("Disconnected".to_owned(), Some("Reconnect"))),
             (Some(message), false) => Some((message.clone(), None)),
-            (None, false) if self.ended() => Some(("Session ended".to_owned(), None)),
+            (None, false) if ended => {
+                let going = vacancy.as_ref().filter(|vacancy| vacancy.busy);
+                let words = match (going, vacancy.as_ref().and_then(|v| v.problem.as_ref())) {
+                    (Some(vacancy), _) => vacancy.text.clone(),
+                    (None, Some(problem)) => problem.clone(),
+                    (None, None) => "Session ended".to_owned(),
+                };
+                Some((words, next.map(|button| button.label)))
+            }
             _ => None,
         };
         let banner = banner
             .as_ref()
             .map(|(text, action)| (text.as_str(), *action));
         if self.screen.notes(ui, pane, banner) {
-            let again = self.live.as_mut().map(Live::reconnect);
-            self.message = again.and_then(Result::err).map(|error| error.to_string());
-            self.follow_failed = self.message.is_some();
+            if !failed {
+                return next.map(|button| button.action);
+            }
+            self.reconnect();
             ui.ctx().request_repaint();
         }
         let id = ui.id().with("terminal-latest");
@@ -330,6 +375,7 @@ impl Pane {
             live.history(0);
             self.keep_place(ui.ctx());
         }
+        None
     }
 
     /// Another look at this terminal starts at the same line.

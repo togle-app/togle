@@ -4,6 +4,7 @@ mod problem;
 mod request;
 mod standing;
 mod task_launch;
+mod way;
 use crate::{
     Courier, Identity, JoinedDevice, PeerExchange, PeerMessage, RelayAuthorization, RelayEndpoint,
 };
@@ -20,6 +21,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use togle_session::{PairedQueue, TerminalNeed};
+pub use way::{GaveWay, Patience, Way};
 
 #[derive(Clone, Deserialize)]
 pub struct DeviceTask {
@@ -668,7 +670,10 @@ pub struct DeviceReader {
     initial_report: Option<DeviceTasks>,
     session_window: togle_session::SessionWindow,
     geni_queries: bool,
+    way: Way,
 }
+
+const REGROUPED: &str = "The group membership changed. Refresh your devices.";
 
 /// What came in from the relay for this device.
 enum Arrived {
@@ -693,7 +698,7 @@ impl DeviceReader {
             joined,
             remote,
             account_access,
-            None,
+            Patience::default(),
             membership_changed,
         )
     }
@@ -704,7 +709,7 @@ impl DeviceReader {
         joined: JoinedDevice,
         remote: String,
         account_access: &str,
-        deadline: Option<Instant>,
+        patience: impl Into<Patience>,
         membership_changed: impl FnMut(&Identity, &JoinedDevice, u64) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
         let at = now()?;
@@ -734,18 +739,25 @@ impl DeviceReader {
             initial_report: None,
             session_window: Default::default(),
             geni_queries: false,
+            way: Way::default(),
         }
-        .establish(deadline)
+        .establish(patience.into())
     }
 
     /// Switch the foreground peer on a single authenticated relay connection.
     /// Only live peer channels are kept. Every switch obtains a new capability
     /// report from that host, even when its existing channel is still ready.
     pub fn select_device(self, remote: String) -> Result<Self> {
-        self.select_device_by(remote, None)
+        self.select_device_by(remote, Patience::default())
     }
 
-    pub fn select_device_by(mut self, remote: String, deadline: Option<Instant>) -> Result<Self> {
+    /// A request that gives way hands back the connection. It is turned to no
+    /// device then, and the next one has to select its own.
+    pub fn select_device_by(
+        mut self,
+        remote: String,
+        patience: impl Into<Patience>,
+    ) -> Result<Self> {
         let devices = self.relay.roster()?;
         let at = now()?;
         let available = |id: &str| {
@@ -779,13 +791,18 @@ impl DeviceReader {
         self.initial_report = None;
         self.session_window = Default::default();
         self.geni_queries = false;
-        self.establish(deadline)
+        self.establish(patience.into())
     }
 
-    fn establish(mut self, limit: Option<Instant>) -> Result<Self> {
+    fn establish(mut self, patience: Patience) -> Result<Self> {
+        let limit = patience.until;
+        self.way = patience.way;
         let deadline = limit.unwrap_or_else(|| Instant::now() + Duration::from_secs(22));
         let mut sent = Instant::now();
         while !self.peer.ready() {
+            if self.way.is_given() {
+                return Ok(self);
+            }
             self.receive(deadline)?;
             if !self.peer.ready() && sent.elapsed() >= Duration::from_secs(2) {
                 let hello = self.peer.greet(&self.joined.roster, now()?)?;
@@ -794,9 +811,17 @@ impl DeviceReader {
             }
         }
         // A read-only request establishes the wire version before sending any action.
-        let report = self.session_report(limit)?;
-        self.initial_report = Some(report);
+        match self.session_report(limit) {
+            Ok(report) => self.initial_report = Some(report),
+            Err(error) if error.is::<GaveWay>() => {}
+            Err(error) => return Err(error),
+        }
         Ok(self)
+    }
+
+    /// Lets the next requests give way, or ends that.
+    pub fn gives_way(&mut self, way: Way) {
+        self.way = way;
     }
 
     /// The page is specific to this device. Reuse the handshake list only
@@ -1322,27 +1347,62 @@ impl DeviceReader {
     }
 
     fn seal_request(&mut self, request: &Value) -> Result<crate::EncryptedBox> {
+        ensure!(!self.way.is_given(), GaveWay);
         self.initial_report = None;
         let mut request = request.clone();
         crate::stamp_device_protocol(&mut request);
         self.peer.seal(&request, &self.joined.roster, now()?)
     }
 
+    /// Ends a `listen` that waits, from any thread.
+    pub fn waker(&self) -> crate::Waker {
+        self.relay.waker()
+    }
+
+    /// Sends a request and goes on at once.
+    pub(crate) fn post(&mut self, request: &Value) -> Result<()> {
+        let packet = self.seal_request(request)?;
+        self.relay.post(packet)
+    }
+
+    /// How long until the relay takes so many messages more.
+    pub(crate) fn room_in(&mut self, messages: usize) -> Duration {
+        self.relay.spare_in(messages)
+    }
+
+    /// The next note of the host. None comes back once the time is over or
+    /// someone called.
+    pub(crate) fn listen(&mut self, limit: Duration) -> Result<Option<Value>> {
+        let packet = self.relay.wait(limit)?;
+        while let Some(device) = self.relay.undelivered() {
+            ensure!(device != self.remote, "This host is offline");
+            self.idle_peers.remove(&device);
+        }
+        match packet.map(|packet| self.open(packet)).transpose()? {
+            None | Some(Arrived::Nothing) => Ok(None),
+            Some(Arrived::Note(note)) => Ok(Some(note)),
+            Some(Arrived::Membership) => bail!(REGROUPED),
+        }
+    }
+
     pub(crate) fn receive(&mut self, deadline: Instant) -> Result<Option<Value>> {
         match self.arrive(deadline)? {
             Arrived::Nothing => Ok(None),
             Arrived::Note(note) => Ok(Some(note)),
-            Arrived::Membership => {
-                bail!("The group membership changed. Refresh your devices.")
-            }
+            Arrived::Membership => bail!(REGROUPED),
         }
     }
 
     fn arrive(&mut self, deadline: Instant) -> Result<Arrived> {
+        ensure!(!self.way.is_given(), GaveWay);
         ensure!(Instant::now() < deadline, "The host did not reply");
-        let Some(packet) = self.relay.next_packet()? else {
-            return Ok(Arrived::Nothing);
-        };
+        match self.relay.next_packet()? {
+            Some(packet) => self.open(packet),
+            None => Ok(Arrived::Nothing),
+        }
+    }
+
+    fn open(&mut self, packet: crate::EncryptedBox) -> Result<Arrived> {
         let source = packet.from.clone();
         let selected = source == self.remote;
         let message = if selected {
@@ -1424,8 +1484,103 @@ pub(crate) fn now() -> Result<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::{DeviceKind, roster::Roster};
+    use std::net::TcpStream;
+    use tungstenite::{Message, WebSocket};
+
+    /// The computer that a phone is paired with, and the relay between them.
+    pub(crate) struct Computer {
+        relay: WebSocket<TcpStream>,
+        own: Identity,
+        roster: Roster,
+        peer: PeerExchange,
+    }
+
+    impl Computer {
+        /// What the phone says next. Its relay takes everything at once.
+        pub fn hears(&mut self) -> Value {
+            loop {
+                if let Some(note) = self.next().unwrap() {
+                    return note;
+                }
+            }
+        }
+
+        /// Takes what comes until the phone is gone.
+        pub fn listens(&mut self) -> bool {
+            self.next().is_ok()
+        }
+
+        fn next(&mut self) -> Result<Option<Value>> {
+            let sent = self.relay.read()?.into_text()?;
+            let sent: Value = serde_json::from_str(sent.as_ref())?;
+            let taken = json!({"t": "ok", "id": sent["id"]});
+            self.relay.send(Message::text(taken.to_string()))?;
+            let packet = serde_json::from_value(sent["box"].clone())?;
+            match self.peer.receive(&self.own, &self.roster, now()?, packet)? {
+                PeerMessage::Application(note) => Ok(Some(note)),
+                _ => Ok(None),
+            }
+        }
+
+        pub fn says(&mut self, mut note: Value) {
+            crate::stamp_device_protocol(&mut note);
+            let sealed = self.peer.seal(&note, &self.roster, now().unwrap());
+            let packet = json!({"t": "box", "box": sealed.unwrap()});
+            self.relay.send(Message::text(packet.to_string())).unwrap();
+        }
+    }
+
+    /// A phone that already has its secure channel to a computer.
+    pub(crate) fn paired() -> (DeviceReader, Computer) {
+        let at = now().unwrap();
+        let (own, phone) = (Identity::fixture(9), Identity::fixture(23));
+        let book = || crate::roster::tests::fixture_at(&own, &phone, at).unwrap();
+        let (roster, joined) = (book(), book());
+        let (us, them) = (phone.public_keys().device, own.public_keys().device);
+        let (mut far, hello) = PeerExchange::begin(&own, &roster, &us, at).unwrap();
+        let (mut near, answer) = PeerExchange::begin(&phone, &joined, &them, at).unwrap();
+        let mut sent = std::collections::VecDeque::from([(true, hello), (false, answer)]);
+        while let Some((to_phone, packet)) = sent.pop_front() {
+            let event = match to_phone {
+                true => near.receive(&phone, &joined, at, packet).unwrap(),
+                false => far.receive(&own, &roster, at, packet).unwrap(),
+            };
+            if let PeerMessage::Send(packets) = event {
+                sent.extend(packets.into_iter().map(|packet| (!to_phone, packet)));
+            }
+        }
+        assert!(near.ready() && far.ready());
+        let (relay, socket) = crate::relay::tests::device(&us);
+        let relay_pass =
+            crate::relay::tests::pass(&own, &phone, DeviceKind::Phone, "account", at).unwrap();
+        let reader = DeviceReader {
+            local: phone,
+            joined: JoinedDevice {
+                roster: joined,
+                relay_pass,
+                acknowledgement: String::new(),
+            },
+            remote: them,
+            relay,
+            peer: near,
+            idle_peers: BTreeMap::new(),
+            membership_changed: Box::new(|_, _, _| Ok(())),
+            initial_report: None,
+            session_window: Default::default(),
+            geni_queries: false,
+            way: Way::default(),
+        };
+        let computer = Computer {
+            relay: socket,
+            own,
+            roster,
+            peer: far,
+        };
+        (reader, computer)
+    }
 
     #[test]
     fn a_session_page_never_invents_capabilities_for_an_older_host() {
@@ -1452,6 +1607,50 @@ mod tests {
         assert!(page.can_show(0) && !page.can_show(3));
         report["nativeSessionPage"] = json!({"page":2,"more":"yes"});
         assert!(DeviceTasks::from_reply(report).is_err());
+    }
+
+    #[test]
+    fn a_read_gives_way_and_its_connection_still_works() {
+        let (mut reader, mut computer) = paired();
+        let idle = Duration::from_millis(20);
+        reader.relay.set_idle_poll(idle).unwrap();
+        let device = std::thread::spawn(move || {
+            assert_eq!(computer.hears()["kind"], "want");
+            assert_eq!(computer.hears()["kind"], "want");
+            computer.says(json!({"kind": "tasks", "tasks": []}));
+            computer.listens();
+        });
+        let give = |way: &Way| {
+            let way = way.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(60));
+                way.give();
+            })
+        };
+        let way = Way::default();
+        reader.gives_way(way.clone());
+        let begun = Instant::now();
+        give(&way);
+        let error = reader.tasks().err().expect("nobody answered");
+        assert!(error.is::<GaveWay>(), "{error}");
+        assert!(begun.elapsed() < Duration::from_secs(5), "it waited on");
+        // Nothing goes out for a request that already gave way.
+        assert!(reader.tasks().is_err_and(|error| error.is::<GaveWay>()));
+        reader.gives_way(Way::default());
+        assert!(reader.tasks().unwrap().tasks.is_empty());
+
+        // The same goes for a device that never says hello.
+        let at = now().unwrap();
+        let (near, book) = (&reader.local, &reader.joined.roster);
+        let (peer, _) = PeerExchange::begin(near, book, &reader.remote, at).unwrap();
+        reader.peer = peer;
+        let way = Way::default();
+        give(&way);
+        let mut reader = reader.establish(Patience::new(None, way)).unwrap();
+        assert!(!reader.peer.ready());
+        assert!(reader.tasks().is_err_and(|error| error.is::<GaveWay>()));
+        drop(reader);
+        device.join().unwrap();
     }
 
     #[test]

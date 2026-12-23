@@ -53,6 +53,73 @@ fn a_posted_request_takes_the_place_of_the_prompt_in_the_terminal() {
     assert!(cli.journal.chat().working);
 }
 
+fn helper(command: &str) -> Value {
+    let mut event = runs(command);
+    event["agent_id"] = json!("a1b2");
+    event
+}
+
+#[test]
+fn a_helper_asks_apart_from_the_prompt_of_its_agent() {
+    let cli = Cli::new(Mode::Working);
+    let root = tempfile::tempdir().unwrap();
+    let address = Address::open(root.path(), folder(), &cli.requests).unwrap();
+    let asking = Asking::post(&address, &helper("cargo test"));
+    until(|| cli.requests.asks());
+    let id = cli.journal.chat().pending[0].id;
+    // The agent asks something too, and someone answers that in the terminal.
+    cli.act(|script| script.mode = Mode::Asking);
+    let own = Asking::post(&address, &runs("cargo doc"));
+    until(|| cli.journal.chat().pending.len() == 2);
+    cli.act(|script| script.mode = Mode::Working);
+    cli.requests.age(GOES);
+    assert_eq!(own.decision(), None);
+    // The helper still waits, and the agent goes on or rests meanwhile.
+    for mode in [Mode::Working, Mode::Idle, Mode::Working] {
+        cli.act(|script| script.mode = mode);
+        cli.requests.age(TAKES);
+        assert_eq!(cli.journal.chat().pending[0].id, id);
+        assert_eq!(cli.journal.live().waiting, 1);
+    }
+    cli.journal.decide(id, true, false).unwrap();
+    assert_eq!(asking.decision(), Some(json!({"behavior": "allow"})));
+    assert!(cli.journal.chat().working);
+}
+
+#[test]
+fn whoever_looks_at_the_terminal_finds_the_request_of_a_helper_there() {
+    let cli = Cli::new(Mode::Working);
+    let root = tempfile::tempdir().unwrap();
+    let address = Address::open(root.path(), folder(), &cli.requests).unwrap();
+    let asking = Asking::post(&address, &helper("cargo test"));
+    until(|| cli.requests.asks());
+    let (id, _) = cli.journal.attention().unwrap();
+    // The agent's own requests are in both places anyway.
+    let own = Asking::post(&address, &runs("cargo doc"));
+    until(|| cli.journal.chat().pending.len() == 2);
+    cli.journal.viewed();
+    assert_eq!(asking.decision(), None);
+    let pending = cli.journal.chat().pending;
+    assert_eq!(pending.len(), 1);
+    cli.journal.decide(pending[0].id, true, false).unwrap();
+    assert!(own.decision().is_some());
+    // Claude Code takes a moment to draw it. It waits all the time, under the
+    // same number.
+    assert_eq!(cli.journal.live().waiting, 1);
+    assert_eq!(cli.journal.attention(), Some((id, false)));
+    cli.act(|script| script.mode = Mode::Asking);
+    cli.requests.age(TAKES);
+    assert_eq!(cli.journal.attention(), Some((id, false)));
+    assert_eq!(cli.journal.chat().asks, Some(TerminalNeed::Approval));
+    // While the terminal is in view, the next one goes there at once.
+    cli.act(|script| script.mode = Mode::Working);
+    cli.journal.viewed();
+    assert_eq!(Asking::post(&address, &helper("ls")).decision(), None);
+    assert_eq!(cli.journal.live().waiting, 1);
+    cli.requests.age(DRAWS);
+    assert_eq!(cli.journal.live().waiting, 0, "it never came up");
+}
+
 #[test]
 fn a_question_is_answered_with_words() {
     let cli = Cli::new(Mode::Working);

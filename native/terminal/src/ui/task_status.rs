@@ -36,6 +36,15 @@ impl TaskStatus {
             || (self == Self::Open && !matches!(status, Self::Resolved | Self::NeedsInput))
     }
 
+    /// Whether the task moves up in its list when it goes from this state to
+    /// `next`. It does when someone has to act on it, or did. An agent that
+    /// starts, finishes or loses contact leaves every row in its place.
+    pub fn rises_to(self, next: Self) -> bool {
+        matches!(next, Self::NeedsInput | Self::Failed)
+            || matches!(self, Self::Open | Self::Resolved)
+            || matches!(next, Self::Open | Self::Resolved)
+    }
+
     pub const ALL: [Self; 5] = [
         Self::NeedsInput,
         Self::Working,
@@ -87,7 +96,8 @@ impl TaskStatus {
         let radius = 8. * unit;
         let color = self.color(ui);
         if self == Self::Working {
-            return working_ring(ui, center, radius, color);
+            // Each row and each page has a `Ui` of its own.
+            return working_ring(ui, ui.id().with("ring"), center, radius, color);
         }
         let line = |color| Stroke::new(1.7 * unit, color);
         let painter = ui.painter();

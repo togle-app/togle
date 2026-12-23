@@ -103,7 +103,7 @@ impl Shared<'_> {
         if !access.project(peer.book, peer.pass, self.folder, WorkspaceView::AgentUsage)? {
             return Ok(None);
         }
-        let mut report = self.meter.report();
+        let mut report = self.meter.look();
         for profile in &mut report.profiles {
             profile.name = redacted(&profile.name, 60);
         }

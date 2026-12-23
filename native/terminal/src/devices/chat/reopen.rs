@@ -1,6 +1,9 @@
 //! A conversation that Togle does not run on that device: the way to go on with
 //! it from here, or the reason why there is none.
-use super::view::{ChatPane, Pressed};
+use super::{
+    ChatControls,
+    view::{ChatPane, Pressed},
+};
 use eframe::egui::Ui;
 use togle_native_terminal::ui::{
     Background, ChatHost, Density, Icon, Reopen, ReplyNotice, continue_session, foot_line,
@@ -19,17 +22,30 @@ pub(in crate::devices) enum RunBy {
     Nobody,
 }
 
-impl ChatPane<'_> {
+impl ChatControls {
     /// The device can open it in Togle, and nothing ends for that.
-    pub(super) fn offer(&self) -> Option<&CliContinuation> {
-        let view = &self.chat.view;
+    pub fn offer(&self) -> Option<&CliContinuation> {
+        let view = &self.view;
         view.continuation.as_ref().filter(|offer| {
-            self.fresh()
-                && (view.background || !view.working)
+            (view.background || !view.working)
                 && !view.can_send
                 && view.pending.is_empty()
                 && offer.valid_for(view.conversation.as_deref())
         })
+    }
+
+    /// It opens over there at this moment.
+    pub fn opens(&self) -> bool {
+        matches!(
+            self.doing,
+            Some(PairedChatAction::Continue { .. } | PairedChatAction::TakeOver { .. })
+        )
+    }
+}
+
+impl ChatPane<'_> {
+    pub(super) fn offer(&self) -> Option<&CliContinuation> {
+        self.chat.offer().filter(|_| self.fresh())
     }
 
     /// Claude Code runs it in a terminal of that device.
@@ -46,11 +62,7 @@ impl ChatPane<'_> {
     }
 
     fn opening(&self) -> bool {
-        let opens = matches!(
-            self.chat.doing,
-            Some(PairedChatAction::Continue { .. } | PairedChatAction::TakeOver { .. })
-        );
-        self.chat.sending || opens
+        self.chat.sending || self.chat.opens()
     }
 
     /// The card itself.

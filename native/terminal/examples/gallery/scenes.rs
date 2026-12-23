@@ -20,8 +20,12 @@ mod phone;
 mod task_box;
 #[path = "tasks.rs"]
 mod tasks;
+#[path = "terminal.rs"]
+mod terminal;
 #[path = "thread.rs"]
 mod thread;
+#[path = "usage.rs"]
+mod usage;
 #[path = "voice.rs"]
 mod voice;
 
@@ -37,7 +41,9 @@ pub fn draw(studio: &Studio) {
     meetings::draw(studio);
     chat::draw(studio);
     thread::draw(studio);
+    usage::draw(studio);
     voice::draw(studio);
+    terminal::draw(studio);
 }
 
 fn marks(studio: &Studio) {

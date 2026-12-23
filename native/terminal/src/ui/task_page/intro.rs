@@ -32,7 +32,7 @@ pub struct TaskIntro<'a> {
 impl TaskIntro<'_> {
     /// `tools` stands after the last word of the name.
     pub fn show(self, ui: &mut Ui, page: TaskPage, tools: impl FnOnce(&mut Ui)) {
-        self.name(ui, tools);
+        name(ui, self.title, 30., tools);
         self.rest(ui, page);
     }
 
@@ -105,54 +105,13 @@ impl TaskIntro<'_> {
         inner
     }
 
-    fn name(&self, ui: &mut Ui, tools: impl FnOnce(&mut Ui)) {
-        let pane = ui.clip_rect().width();
-        let size = (pane * 0.0355).clamp(23., 29.);
-        let line = size * 1.2;
-        let (ink, width) = (palette(ui.visuals()).ink, ui.available_width());
-        let font = display(size);
-        let words = TextFormat {
-            extra_letter_spacing: -0.035 * size,
-            ..format(font.clone(), ink, line)
-        };
-        let mut words = LayoutJob::single_section(self.title.to_owned(), words);
-        words.wrap.max_width = width.max(1.);
-        let words = Passage::styled(ui, words, font, ink);
-        let side = 30.;
-        let end = words.end();
-        // Under the name when its last line leaves no room.
-        let tool = if end.x + 6. + side <= width {
-            end + vec2(6., -side / 2.)
-        } else {
-            vec2(0., words.height())
-        };
-        let height = words.height().max(tool.y + side);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        words.show(ui, rect.min, response.id.with("name"));
-        let place = Rect::from_min_size(rect.min + tool, Vec2::splat(side));
-        tools(&mut ui.new_child(UiBuilder::new().max_rect(place).id_salt("tools")));
-    }
-
     fn rest(&self, ui: &mut Ui, page: TaskPage) {
-        let colors = palette(ui.visuals());
         ui.spacing_mut().item_spacing.y = 0.;
-        if let Some(brief) = self.brief.filter(|brief| *brief != self.title) {
-            let (above, size, line) =
-                page.pick([(10., 15., 23.25), (10., 15., 23.25), (8., 14., 21.)]);
-            ui.add_space(above);
-            let ink = colors.muted.lerp_to_gamma(colors.ink, 0.66);
-            paragraph(ui, brief, FontId::proportional(size), ink, line);
-        }
+        brief(ui, page, self.brief.filter(|brief| *brief != self.title));
         ui.add_space(page.pick([12., 12., 9.]));
         self.standing(ui, 16., 18.2);
         if let Some((device, account)) = self.account {
-            ui.add_space(page.pick([12., 12., 9.]));
-            let row = ui.available_rect_before_wrap();
-            let row = Rect::from_min_size(row.min, vec2(row.width(), 18.));
-            let size = page.pick([12.5, 12.5, 12.]);
-            let id = ui.id().with("account");
-            who(ui, row, size, device, account, id);
-            ui.advance_cursor_after_rect(row);
+            tag(ui, page, device, account);
         }
         ui.add_space(11.);
     }
@@ -160,13 +119,7 @@ impl TaskIntro<'_> {
     /// The ring with its name, the time and the note.
     fn standing(&self, ui: &mut Ui, ring: f32, high: f32) {
         let muted = palette(ui.visuals()).muted;
-        let font = FontId::proportional(13.);
-        let line = |ui: &mut Ui, text: String, ink| {
-            let words = Passage::new(ui, text, font.clone(), ink, high, f32::INFINITY);
-            let size = vec2(words.width(), words.height());
-            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-            words.show(ui, rect.min, response.id.with("words"));
-        };
+        let line = |ui: &mut Ui, text, ink| standing_line(ui, text, ink, high);
         // The first row takes its height from this.
         ui.spacing_mut().interact_size.y = high;
         ui.horizontal_wrapped(|ui| {
@@ -185,8 +138,67 @@ impl TaskIntro<'_> {
     }
 }
 
+/// The name of a page. `tools` has a square of this side after its last word.
+pub(super) fn name(ui: &mut Ui, title: &str, side: f32, tools: impl FnOnce(&mut Ui)) {
+    let pane = ui.clip_rect().width();
+    let size = (pane * 0.0355).clamp(23., 29.);
+    let line = size * 1.2;
+    let (ink, width) = (palette(ui.visuals()).ink, ui.available_width());
+    let font = display(size);
+    let words = TextFormat {
+        extra_letter_spacing: -0.035 * size,
+        ..format(font.clone(), ink, line)
+    };
+    let mut words = LayoutJob::single_section(title.to_owned(), words);
+    words.wrap.max_width = width.max(1.);
+    let words = Passage::styled(ui, words, font, ink);
+    let end = words.end();
+    // Under the name when its last line leaves no room.
+    let tool = if end.x + 6. + side <= width {
+        end + vec2(6., -side / 2.)
+    } else {
+        vec2(0., words.height())
+    };
+    let height = words.height().max(tool.y + side);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    words.show(ui, rect.min, response.id.with("name"));
+    let place = Rect::from_min_size(rect.min + tool, Vec2::splat(side));
+    tools(&mut ui.new_child(UiBuilder::new().max_rect(place).id_salt("tools")));
+}
+
+/// What someone wrote about it, under the name.
+pub(super) fn brief(ui: &mut Ui, page: TaskPage, text: Option<&str>) {
+    let Some(text) = text else {
+        return;
+    };
+    let colors = palette(ui.visuals());
+    let (above, size, line) = page.pick([(10., 15., 23.25), (10., 15., 23.25), (8., 14., 21.)]);
+    ui.add_space(above);
+    let ink = colors.muted.lerp_to_gamma(colors.ink, 0.66);
+    paragraph(ui, text, FontId::proportional(size), ink, line);
+}
+
+/// Some words in the row that says how it stands.
+pub(super) fn standing_line(ui: &mut Ui, text: String, ink: egui::Color32, high: f32) {
+    let font = FontId::proportional(13.);
+    let words = Passage::new(ui, text, font, ink, high, f32::INFINITY);
+    let size = vec2(words.width(), words.height());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    words.show(ui, rect.min, response.id.with("words"));
+}
+
+/// The computer and the account in a row of their own.
+pub(super) fn tag(ui: &mut Ui, page: TaskPage, device: &str, account: &str) {
+    ui.add_space(page.pick([12., 12., 9.]));
+    let row = ui.available_rect_before_wrap();
+    let row = Rect::from_min_size(row.min, vec2(row.width(), 18.));
+    let size = page.pick([12.5, 12.5, 12.]);
+    who(ui, row, size, device, account, ui.id().with("account"));
+    ui.advance_cursor_after_rect(row);
+}
+
 /// The computer and the account, with a line between them. Long names end in
-/// an ellipsis. Returns where the row ends.
+/// an ellipsis. The account can be empty. Returns where the row ends.
 pub(super) fn who(ui: &Ui, row: Rect, size: f32, device: &str, account: &str, id: Id) -> f32 {
     const ICON: f32 = 15.;
     const GAP: f32 = 7.;
@@ -196,7 +208,9 @@ pub(super) fn who(ui: &Ui, row: Rect, size: f32, device: &str, account: &str, id
     let words =
         |text: &str, width: f32| Passage::clamped(ui, text, font.clone(), muted, 18., width, 1);
     let natural = [device, account].map(|text| words(text, f32::INFINITY).width().ceil());
-    let room = (row.width() - 2. * (ICON + GAP) - 25.).max(2.);
+    let alone = account.is_empty();
+    let beside = if alone { 0. } else { ICON + GAP + 25. };
+    let room = (row.width() - (ICON + GAP) - beside).max(2.);
     // The shorter name keeps all of its words.
     let half = room / 2.;
     let first = natural[0].min(half.max(room - natural[1]));
@@ -215,6 +229,9 @@ pub(super) fn who(ui: &Ui, row: Rect, size: f32, device: &str, account: &str, id
             .on_hover_text(format!("{kind} · {text}"));
     };
     name(x, device, first, "Device");
+    if alone {
+        return x + first;
+    }
     x += first + 12.;
     ui.painter()
         .vline(x, middle - 7.0..=middle + 7.0, rule(colors));

@@ -1,10 +1,12 @@
 use crate::{DeviceKeys, DeviceKind, EncryptedBox, Identity, Invitation};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use polling::{Event, Events, Poller};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{
@@ -18,6 +20,13 @@ const ROSTER_PURPOSE: &str = "togle-courier-roster-pass-v1";
 const ADMISSION_PURPOSE: &str = "togle-courier-device-admission-v1";
 const INVITE_PURPOSE: &str = "togle-courier-invitation-proof-v1";
 const ROOM_BYTES: usize = 16 * 1024;
+/// The relay takes 40 messages in a second from one device and drops the
+/// others. On the way they can come closer together than they left.
+const SECOND: Duration = Duration::from_secs(1);
+const MESSAGES: usize = 34;
+/// Messages whose arrival the relay has not confirmed yet.
+const POSTED: usize = 256;
+const MEMBERSHIP: &str = "The relay membership changed";
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 pub struct MemberPass {
@@ -320,16 +329,7 @@ impl RelayEndpoint {
                 pass.claim.kind == DeviceKind::Server && signed_parts(value, 512).is_ok()
             })
             .map(Zeroizing::new);
-        Ok(Courier {
-            socket,
-            next_id: 0,
-            device: pass.claim.keys.device.clone(),
-            packets: VecDeque::new(),
-            room: None,
-            room_events: VecDeque::new(),
-            invalidated: false,
-            registration,
-        })
+        Courier::new(socket, pass.claim.keys.device.clone(), registration)
     }
 
     pub fn enter_invitation(
@@ -453,6 +453,8 @@ impl RelayEndpoint {
         let stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
+        // A key must not wait until the one before it arrived.
+        stream.set_nodelay(true)?;
         #[cfg(target_os = "android")]
         let connector = Some(crate::tls::socket()?);
         #[cfg(not(target_os = "android"))]
@@ -619,15 +621,50 @@ enum Frame {
     Other,
 }
 
+/// Ends the wait of a connection from another thread.
+#[derive(Clone)]
+pub struct Waker(Arc<Poller>);
+
+impl Waker {
+    /// The wait that runs now ends. If none runs, the next one ends at once.
+    pub fn wake(&self) {
+        let _ = self.0.notify();
+    }
+}
+
 pub struct Courier {
     socket: Socket,
+    poller: Arc<Poller>,
+    events: Events,
     next_id: u64,
     device: String,
     packets: VecDeque<EncryptedBox>,
+    /// Packets that the relay has not confirmed yet.
+    posted: VecDeque<Posted>,
+    undelivered: VecDeque<String>,
+    /// When the last messages went out.
+    sent: VecDeque<Instant>,
+    asked: Option<(String, Instant)>,
+    presence: Option<Vec<DevicePresence>>,
     room: Option<String>,
     room_events: VecDeque<RoomEvent>,
     invalidated: bool,
     registration: Option<Zeroizing<String>>,
+}
+
+struct Posted {
+    id: String,
+    to: String,
+    at: Instant,
+}
+
+impl Drop for Courier {
+    fn drop(&mut self) {
+        // The poller must not outlive the socket that it watches.
+        if let Ok(stream) = tcp(&self.socket) {
+            let _ = self.poller.delete(stream);
+        }
+    }
 }
 
 pub enum RoomEvent {
@@ -643,15 +680,154 @@ struct CourierReply {
 }
 
 impl Courier {
+    fn new(
+        socket: Socket,
+        device: String,
+        registration: Option<Zeroizing<String>>,
+    ) -> Result<Self> {
+        let poller = Arc::new(Poller::new()?);
+        // Safety: `Drop` takes the socket out of the poller before it closes.
+        unsafe { poller.add(tcp(&socket)?, Event::none(0)) }?;
+        Ok(Self {
+            socket,
+            poller,
+            events: Events::new(),
+            next_id: 0,
+            device,
+            packets: VecDeque::new(),
+            posted: VecDeque::new(),
+            undelivered: VecDeque::new(),
+            sent: VecDeque::new(),
+            asked: None,
+            presence: None,
+            room: None,
+            room_events: VecDeque::new(),
+            invalidated: false,
+            registration,
+        })
+    }
+
+    pub fn waker(&self) -> Waker {
+        Waker(self.poller.clone())
+    }
+
+    /// The next packet. None comes back once the time is over, someone woke
+    /// this connection, or the relay said something else.
+    pub fn wait(&mut self, limit: Duration) -> Result<Option<EncryptedBox>> {
+        let deadline = Instant::now() + limit;
+        loop {
+            ensure!(!self.invalidated, MEMBERSHIP);
+            if let Some(packet) = self.packets.pop_front() {
+                return Ok(Some(packet));
+            }
+            // Bytes can wait in the socket's own buffers, where a poll does
+            // not see them. So first take all that is there.
+            tcp(&self.socket)?.set_nonblocking(true)?;
+            let frame = self.next_frame(Instant::now() + TIMEOUT);
+            tcp(&self.socket)?.set_nonblocking(false)?;
+            match frame {
+                Ok(Frame::Box { packet }) if self.for_us(&packet) => return Ok(Some(packet)),
+                Ok(_) => continue,
+                Err(error) if idle_socket(&error) => {}
+                Err(error) => return Err(error),
+            }
+            let oldest = self.posted.front().map(|posted| posted.at);
+            let oldest = oldest.or(self.asked.as_ref().map(|(_, at)| *at));
+            ensure!(
+                oldest.is_none_or(|at| at.elapsed() < TIMEOUT),
+                "The relay did not reply"
+            );
+            let left = if self.has_news() {
+                Duration::ZERO
+            } else {
+                deadline.saturating_duration_since(Instant::now())
+            };
+            let stream = tcp(&self.socket)?;
+            self.poller.modify(stream, Event::readable(0))?;
+            self.events.clear();
+            if left.is_zero() || self.poller.wait(&mut self.events, Some(left))? == 0 {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn has_news(&self) -> bool {
+        !self.undelivered.is_empty() || !self.room_events.is_empty() || self.presence.is_some()
+    }
+
+    fn for_us(&self, packet: &EncryptedBox) -> bool {
+        packet.to == self.device && valid_identifier(&packet.from, 22, 22)
+    }
+
+    /// How many messages more the relay takes right now.
+    pub fn spare(&mut self) -> usize {
+        self.spare_in(1);
+        MESSAGES - self.sent.len().min(MESSAGES)
+    }
+
+    /// How long until the relay takes so many messages more.
+    pub fn spare_in(&mut self, messages: usize) -> Duration {
+        while self.sent.front().is_some_and(|at| at.elapsed() >= SECOND) {
+            self.sent.pop_front();
+        }
+        let spare = MESSAGES.saturating_sub(self.sent.len());
+        let missing = messages.min(MESSAGES).saturating_sub(spare);
+        let at = missing.checked_sub(1).and_then(|at| self.sent.get(at));
+        at.map_or(Duration::ZERO, |at| SECOND.saturating_sub(at.elapsed()))
+    }
+
+    fn say(&mut self, text: String) -> Result<()> {
+        let pause = self.spare_in(1);
+        if !pause.is_zero() {
+            std::thread::sleep(pause);
+        }
+        self.sent.push_back(Instant::now());
+        self.socket.send(Message::text(text))?;
+        Ok(())
+    }
+
+    /// Sends a packet and goes on at once. `undelivered` names the device
+    /// later if the packet did not reach it.
+    pub fn post(&mut self, packet: EncryptedBox) -> Result<()> {
+        if self.posted.len() == POSTED {
+            self.invalidate();
+            bail!("The relay connection fell behind");
+        }
+        let to = packet.to.clone();
+        let id = self.forward(packet)?;
+        let at = Instant::now();
+        self.posted.push_back(Posted { id, to, at });
+        Ok(())
+    }
+
+    /// A device that did not get a packet. Its secure channel misses one now.
+    pub fn undelivered(&mut self) -> Option<String> {
+        self.undelivered.pop_front()
+    }
+
+    /// Asks who is online. `devices` has the answer once it is here.
+    pub fn ask_devices(&mut self) -> Result<()> {
+        if self.asked.is_none() {
+            let id = self.next_request()?;
+            self.say(format!(r#"{{"t":"devices","id":"{id}"}}"#))?;
+            self.asked = Some((id, Instant::now()));
+        }
+        Ok(())
+    }
+
+    pub fn devices(&mut self) -> Option<Vec<DevicePresence>> {
+        self.presence.take()
+    }
+
     pub fn open_invite(&mut self, session: &[u8; 16]) -> Result<(String, u64)> {
         ensure!(self.room.is_none(), "Close the current invitation first");
         let id = self.next_request()?;
-        self.socket.send(Message::text(
+        self.say(
             serde_json::json!({
                 "t": "invite-open", "id": id, "session": URL_SAFE_NO_PAD.encode(session)
             })
             .to_string(),
-        ))?;
+        )?;
         let reply = self.wait_reply(&id)?;
         let room = reply.room.context("The relay omitted the invitation")?;
         signed_parts(&room, 1017)?;
@@ -672,10 +848,7 @@ impl Courier {
             data.len() <= ROOM_BYTES,
             "The invitation message is too large"
         );
-        self.socket.send(Message::text(
-            serde_json::json!({ "t": "room-say", "room": room, "data": data }).to_string(),
-        ))?;
-        Ok(())
+        self.say(serde_json::json!({ "t": "room-say", "room": room, "data": data }).to_string())
     }
 
     pub fn next_room_event(&mut self) -> Option<RoomEvent> {
@@ -685,9 +858,7 @@ impl Courier {
     pub fn close_invite(&mut self) -> Result<()> {
         self.room_events.clear();
         if let Some(room) = self.room.take() {
-            self.socket.send(Message::text(
-                serde_json::json!({ "t": "room-close", "room": room }).to_string(),
-            ))?;
+            self.say(serde_json::json!({ "t": "room-close", "room": room }).to_string())?;
         }
         Ok(())
     }
@@ -721,7 +892,7 @@ impl Courier {
             request["room"] = room.into();
             request["approvedBy"] = inviter.into();
         }
-        self.socket.send(Message::text(request.to_string()))?;
+        self.say(request.to_string())?;
         self.wait_reply(&id)?;
         Ok(())
     }
@@ -732,12 +903,12 @@ impl Courier {
             "Choose a paired device"
         );
         let id = self.next_request()?;
-        self.socket.send(Message::text(
+        self.say(
             serde_json::json!({
                 "t": "forget", "id": id, "device": device,
             })
             .to_string(),
-        ))?;
+        )?;
         self.wait_reply(&id)?;
         Ok(())
     }
@@ -748,20 +919,8 @@ impl Courier {
     /// Presence is informational. It cannot confer a grant or authorize an action.
     pub fn roster(&mut self) -> Result<Vec<DevicePresence>> {
         let id = self.next_request()?;
-        self.socket
-            .send(Message::text(format!(r#"{{"t":"devices","id":"{id}"}}"#)))?;
-        let devices = self
-            .wait_reply(&id)?
-            .devices
-            .context("The relay omitted the device roster")?;
-        ensure!(
-            devices.len() <= 128
-                && devices
-                    .iter()
-                    .all(|device| valid_identifier(&device.device, 22, 22)),
-            "The relay returned an invalid device roster"
-        );
-        Ok(devices)
+        self.say(format!(r#"{{"t":"devices","id":"{id}"}}"#))?;
+        checked(self.wait_reply(&id)?.devices)
     }
 
     /// Only already-sealed peer records can be forwarded. Do not ask the relay to
@@ -778,6 +937,12 @@ impl Courier {
     ) -> Result<()> {
         ensure!(!canceled(), "The request was canceled");
         ensure!(Instant::now() < deadline, "The relay did not reply");
+        let id = self.forward(packet)?;
+        self.wait_reply_until(&id, deadline, canceled)?;
+        Ok(())
+    }
+
+    fn forward(&mut self, packet: EncryptedBox) -> Result<String> {
         ensure!(
             packet.from == self.device && valid_identifier(&packet.to, 22, 22),
             "The message does not belong to this relay device"
@@ -787,21 +952,19 @@ impl Courier {
             "t": "send", "id": id, "box": packet, "keep": false,
         }))?;
         ensure!(text.len() <= MAX_FRAME, "The device frame is too large");
-        self.socket.send(Message::text(text))?;
-        self.wait_reply_until(&id, deadline, canceled)?;
-        Ok(())
+        self.say(text)?;
+        Ok(id)
     }
 
     pub fn receive(&mut self) -> Result<EncryptedBox> {
-        ensure!(!self.invalidated, "The relay membership changed");
+        ensure!(!self.invalidated, MEMBERSHIP);
         if let Some(packet) = self.packets.pop_front() {
             return Ok(packet);
         }
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Frame::Box { packet } = self.next_frame(deadline)?
-                && packet.to == self.device
-                && valid_identifier(&packet.from, 22, 22)
+                && self.for_us(&packet)
             {
                 return Ok(packet);
             }
@@ -822,7 +985,7 @@ impl Courier {
     }
 
     fn next_request(&mut self) -> Result<String> {
-        ensure!(!self.invalidated, "The relay membership changed");
+        ensure!(!self.invalidated, MEMBERSHIP);
         self.next_id = self
             .next_id
             .checked_add(1)
@@ -864,9 +1027,7 @@ impl Courier {
                 Frame::Error { id: Some(reply) } if reply == id => {
                     bail!("The relay rejected the request")
                 }
-                Frame::Box { packet }
-                    if packet.to == self.device && valid_identifier(&packet.from, 22, 22) =>
-                {
+                Frame::Box { packet } if self.for_us(&packet) => {
                     if self.packets.len() == 32 {
                         self.invalidate();
                         bail!("The relay connection fell behind");
@@ -878,8 +1039,30 @@ impl Courier {
         }
     }
 
+    /// What the relay says about a packet that nobody waits for.
+    fn confirm(&mut self, frame: &mut Frame) -> Result<()> {
+        let (id, arrived) = match frame {
+            Frame::Ok { id, .. } => (id, true),
+            Frame::Error { id: Some(id) } => (id, false),
+            _ => return Ok(()),
+        };
+        if let Some(at) = self.posted.iter().position(|posted| posted.id == *id) {
+            let posted = self.posted.remove(at).expect("the packet was found");
+            if !arrived && !self.undelivered.contains(&posted.to) {
+                self.undelivered.push_back(posted.to);
+            }
+        } else if self.asked.as_ref().is_some_and(|(asked, _)| asked == id) {
+            self.asked = None;
+            if let Frame::Ok { devices, .. } = frame {
+                self.presence = Some(checked(devices.take())?);
+            }
+        }
+        Ok(())
+    }
+
     fn next_frame(&mut self, deadline: Instant) -> Result<Frame> {
-        let frame = frame_from(&mut self.socket, deadline)?;
+        let mut frame = frame_from(&mut self.socket, deadline)?;
+        self.confirm(&mut frame)?;
         let event = match &frame {
             Frame::RoomPeer { room } if self.room.as_ref() == Some(room) => Some(RoomEvent::Peer),
             Frame::RoomSay { room, data }
@@ -907,7 +1090,7 @@ impl Courier {
                 | Frame::Welcome { .. }
         ) {
             self.invalidate();
-            bail!("The relay membership changed");
+            bail!(MEMBERSHIP);
         }
         Ok(frame)
     }
@@ -917,6 +1100,16 @@ impl Courier {
         self.packets.clear();
         let _ = self.socket.close(None);
     }
+}
+
+fn checked(devices: Option<Vec<DevicePresence>>) -> Result<Vec<DevicePresence>> {
+    let devices = devices.context("The relay omitted the device roster")?;
+    let valid = |device: &DevicePresence| valid_identifier(&device.device, 22, 22);
+    ensure!(
+        devices.len() <= 128 && devices.iter().all(valid),
+        "The relay returned an invalid device roster"
+    );
+    Ok(devices)
 }
 
 fn idle_socket(error: &anyhow::Error) -> bool {
@@ -965,16 +1158,19 @@ fn prove<S: Read + Write>(
     frame_from(socket, deadline)
 }
 
-fn socket_read_timeout(socket: &Socket, interval: Duration) -> Result<()> {
-    let stream = match socket.get_ref() {
+fn tcp(socket: &Socket) -> Result<&TcpStream> {
+    Ok(match socket.get_ref() {
         MaybeTlsStream::Plain(stream) => stream,
         #[cfg(not(target_os = "android"))]
         MaybeTlsStream::NativeTls(stream) => stream.get_ref(),
         #[cfg(target_os = "android")]
         MaybeTlsStream::Rustls(stream) => stream.get_ref(),
         _ => bail!("This relay transport does not support idle polling"),
-    };
-    stream.set_read_timeout(Some(interval))?;
+    })
+}
+
+fn socket_read_timeout(socket: &Socket, interval: Duration) -> Result<()> {
+    tcp(socket)?.set_read_timeout(Some(interval))?;
     Ok(())
 }
 
@@ -1034,7 +1230,7 @@ fn now() -> Result<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1055,6 +1251,142 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "Pairing canceled");
         assert!(start.elapsed() < Duration::from_secs(3));
+        Ok(())
+    }
+
+    /// A device on a relay of its own. The test says what the relay does.
+    pub(crate) fn device(name: &str) -> (Courier, WebSocket<TcpStream>) {
+        use tungstenite::protocol::Role;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        socket.set_nodelay(true).unwrap();
+        let (relay, _) = listener.accept().unwrap();
+        relay.set_nodelay(true).unwrap();
+        let socket = WebSocket::from_raw_socket(MaybeTlsStream::Plain(socket), Role::Client, None);
+        let relay = WebSocket::from_raw_socket(relay, Role::Server, None);
+        (Courier::new(socket, name.into(), None).unwrap(), relay)
+    }
+
+    /// What the relay accepts this device with.
+    pub(crate) fn pass(
+        owner: &Identity,
+        device: &Identity,
+        kind: DeviceKind,
+        account: &str,
+        at: u64,
+    ) -> Result<MemberPass> {
+        let claim = Claim {
+            keys: device.public_keys(),
+            kind,
+            account: account.into(),
+            owner: owner.public_keys().device,
+            issued_at: at,
+            expires_at: at + 1000,
+        };
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claim)?);
+        let sign = owner.sign_text(&format!("{ROSTER_PURPOSE}\n{payload}"));
+        MemberPass::verify(
+            owner.public_keys(),
+            account.into(),
+            format!("{payload}.{sign}"),
+            device,
+            kind,
+            at,
+        )
+    }
+
+    const US: &str = "aaaaaaaaaaaaaaaaaaaaaa";
+    const THEM: &str = "bbbbbbbbbbbbbbbbbbbbbb";
+
+    fn packet(from: &str, to: &str) -> EncryptedBox {
+        serde_json::from_value(serde_json::json!({
+            "from": from, "to": to, "nonce": "0".repeat(16), "box": "sealed",
+        }))
+        .unwrap()
+    }
+
+    fn hears(relay: &mut WebSocket<TcpStream>) -> serde_json::Value {
+        serde_json::from_str(relay.read().unwrap().into_text().unwrap().as_ref()).unwrap()
+    }
+
+    #[test]
+    fn a_wait_ends_when_a_packet_comes_or_someone_calls() -> Result<()> {
+        let (mut us, mut relay) = device(US);
+        let long = Duration::from_secs(8);
+        let start = Instant::now();
+        assert!(us.wait(Duration::from_millis(30))?.is_none());
+        assert!(start.elapsed() >= Duration::from_millis(20));
+
+        let waker = us.waker();
+        // A call that came before the wait is not lost.
+        waker.wake();
+        assert!(us.wait(long)?.is_none());
+        let caller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            waker.wake();
+        });
+        assert!(us.wait(long)?.is_none());
+        caller.join().unwrap();
+
+        // Two packets can come in one piece.
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            let packet = serde_json::json!({"t": "box", "box": packet(THEM, US)}).to_string();
+            relay.write(Message::text(packet.clone())).unwrap();
+            relay.write(Message::text(packet)).unwrap();
+            relay.flush().unwrap();
+            relay
+        });
+        assert_eq!(us.wait(long)?.unwrap().from, THEM);
+        assert_eq!(us.wait(long)?.unwrap().from, THEM);
+        let _relay = sender.join().unwrap();
+        assert!(us.wait(Duration::from_millis(5))?.is_none());
+        assert!(start.elapsed() < Duration::from_secs(4));
+        Ok(())
+    }
+
+    #[test]
+    fn packets_go_out_together_and_a_lost_one_names_its_device() -> Result<()> {
+        let (mut us, mut relay) = device(US);
+        for _ in 0..3 {
+            us.post(packet(US, THEM))?;
+        }
+        us.ask_devices()?;
+        us.ask_devices()?;
+        let sent: Vec<_> = (0..4).map(|_| hears(&mut relay)).collect();
+        assert_eq!(sent[2]["t"], "send");
+        assert_eq!(sent[3]["t"], "devices");
+        for (at, message) in sent.iter().enumerate() {
+            let mut answer = serde_json::json!({"t": "ok", "id": message["id"]});
+            if at == 1 {
+                answer = serde_json::json!({"t": "error", "id": message["id"], "code": "later"});
+            } else if at == 3 {
+                answer["devices"] = serde_json::json!([]);
+            }
+            relay.send(Message::text(answer.to_string()))?;
+        }
+        while us.devices().is_none() {
+            assert!(us.wait(Duration::from_secs(5))?.is_none());
+        }
+        assert_eq!(us.undelivered().as_deref(), Some(THEM));
+        assert!(us.undelivered().is_none() && us.posted.is_empty() && us.asked.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn no_more_goes_out_in_a_second_than_the_relay_takes() -> Result<()> {
+        let (mut us, _relay) = device(US);
+        let start = Instant::now();
+        assert_eq!(us.spare_in(MESSAGES), Duration::ZERO);
+        assert_eq!(us.spare(), MESSAGES);
+        for _ in 0..MESSAGES {
+            us.post(packet(US, THEM))?;
+        }
+        assert!(start.elapsed() < Duration::from_millis(700));
+        assert!(us.spare_in(1) > Duration::ZERO && us.spare_in(9) >= us.spare_in(1));
+        assert_eq!(us.spare(), 0);
+        us.post(packet(US, THEM))?;
+        assert!(start.elapsed() >= Duration::from_millis(990));
         Ok(())
     }
 
