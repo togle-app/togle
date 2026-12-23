@@ -1,6 +1,5 @@
 //! The parts that Togle's pages share: words, cards, rows, fields and
-//! buttons. The phone has the sizes of `mobile/src/geni/Common.tsx` and the
-//! desktop those of `src/renderer/src/geni/geni.css`.
+//! buttons. The phone and the desktop have sizes of their own.
 use super::{Density, lines::Passage, paragraph, phone_gutter};
 use crate::theme::{Palette, bold, display, palette, semibold};
 use egui::{

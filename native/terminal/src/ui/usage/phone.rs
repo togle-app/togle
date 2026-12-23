@@ -1,5 +1,4 @@
-//! The panel on the phone's Agents page, as `DeviceUsage` in
-//! `mobile/src/Agents.tsx`.
+//! The panel on the phone's Agents page.
 use super::{Density, UsagePanel, UsageSource, heading};
 use crate::{
     theme::{palette, semibold},

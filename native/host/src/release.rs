@@ -15,7 +15,7 @@ use std::{
 };
 
 // The existing distribution and Native Dev verifier share one pinned public key.
-const RELEASE_KEY: &str = include_str!("../../../src/main/release-key.ts");
+const RELEASE_KEY: &str = include_str!("../../release-key.pub");
 const MANIFEST_LIMIT: u64 = 128 * 1024;
 const SIGNATURE_LIMIT: u64 = 1024;
 const INSTALLER_LIMIT: u64 = 2 * 1024 * 1024 * 1024;

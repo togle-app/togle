@@ -1,4 +1,4 @@
-// Keep this projection independent of Electron so tests never open private data.
+// Keep this projection apart from the encrypted file so tests never open private data.
 const { createHash } = require('node:crypto')
 
 const requireCondition = (ok, message) => {

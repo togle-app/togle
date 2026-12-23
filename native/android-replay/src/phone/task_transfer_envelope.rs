@@ -1,4 +1,4 @@
-//! Interoperates with mobile/src/task-transfer.ts. The private key stays in
+//! Takes over tasks from the earlier phone app. The private key stays in
 //! the destination app for one request. A response contains only ciphertext.
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,

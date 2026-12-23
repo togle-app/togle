@@ -1,5 +1,5 @@
 //! F8 Show: the screen as it was, to choose a part of it and to draw on it
-//! while talking. Sizes and rules of `src/renderer/src/ShowSurface.tsx`.
+//! while talking.
 use super::{glyph::Glyph, shadow::Shadow};
 use crate::theme::{self, palette, semibold};
 use egui::{

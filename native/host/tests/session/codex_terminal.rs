@@ -1,4 +1,4 @@
-//! Continue an Electron archive with a real master PTY and a disposable
+//! Continue an archive of the earlier app with a real master PTY and a disposable
 //! identity-only test service. The service never handles a conversation.
 use super::*;
 use serde_json::json;

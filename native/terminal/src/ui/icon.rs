@@ -57,7 +57,7 @@ macro_rules! icon {
     ($name:literal) => {
         (
             $name,
-            include_bytes!(concat!("../../../../mobile/assets/icons/", $name, ".png")) as &[u8],
+            include_bytes!(concat!("../../../assets/icons/", $name, ".png")) as &[u8],
         )
     };
 }

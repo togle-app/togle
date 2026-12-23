@@ -1,4 +1,4 @@
-//! Icons drawn as strokes on the 24-unit grid of `src/renderer/src/Icon.tsx`.
+//! Icons drawn as strokes on a grid of 24 units.
 use egui::{Color32, Painter, Rect, Shape, Stroke, StrokeKind, epaint::QuadraticBezierShape, vec2};
 
 #[derive(Clone, Copy, PartialEq)]

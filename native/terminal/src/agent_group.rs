@@ -36,8 +36,8 @@ pub(crate) fn breadcrumb(groups: &AgentGroups, session: &Session) -> (String, St
     (key, title)
 }
 
-// Keep the same unsigned 32-bit hash of UTF-16 code units as Tasks.tsx.
-// Names change with renames. The group key and its color stay together.
+// An unsigned 32-bit hash of UTF-16 code units. Names change with renames.
+// The group key and its color stay together.
 fn color(key: &str) -> Color32 {
     const TONES: [[u8; 3]; 5] = [
         [0xf2, 0x9a, 0xc6],
@@ -134,7 +134,7 @@ pub(crate) fn shared(row: &togle_session::SharedSession) -> (String, &str) {
 mod tests {
     use super::*;
     #[test]
-    fn electron_group_marks_use_utf16_and_the_first_letter_or_digit() {
+    fn group_marks_use_utf16_and_the_first_letter_or_digit() {
         assert_eq!(letter("... 🚀 10.0"), "1");
         assert_eq!(letter("🧪 élan"), "É");
         assert_eq!(letter("#@"), "?");

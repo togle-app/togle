@@ -183,7 +183,7 @@ impl Forms {
     ) -> (Fonts, bool) {
         if self.logo.is_none() {
             let png = image::load_from_memory_with_format(
-                include_bytes!("../../../../mobile/assets/togle.png"),
+                include_bytes!("../../../assets/togle.png"),
                 image::ImageFormat::Png,
             )
             .expect("bundled Togle logo is a PNG")

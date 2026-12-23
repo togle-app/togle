@@ -1,5 +1,5 @@
 //! A command as a person reads it, without the shell that Codex wraps around
-//! it. The patterns are those of process-tree.ts.
+//! it.
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;

@@ -196,7 +196,7 @@ function Copy-TogleNativeUpdateStream([IO.Stream] $InputStream, [string] $Destin
 function Assert-TogleNativeBootstrapSignature([string] $Tag, [string] $Bundle, [string] $Manifest, [string] $Signature) {
     # Bootstrap shares the existing release pin from a trusted local checkout.
     # The bundle and manifest never supply the verifier or its key.
-    $pin = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/main/release-key.ts'
+    $pin = Join-Path $PSScriptRoot 'release-key.pub'
     if (![IO.File]::Exists($pin)) { throw 'Run signed Native Dev bootstrap from a trusted Togle checkout.' }
     $keys = [regex]::Matches([IO.File]::ReadAllText($pin),
         '-----BEGIN PUBLIC KEY-----\s*([a-zA-Z0-9+/=\s]+?)-----END PUBLIC KEY-----')

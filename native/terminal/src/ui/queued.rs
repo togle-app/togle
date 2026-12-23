@@ -1,5 +1,4 @@
-//! Replies that wait on this phone until their computer is back, as
-//! `QueuedReplies` in `mobile/src/ChatDock.tsx`.
+//! Replies that wait on this phone until their computer is back.
 use super::{
     Density,
     lines::Passage,

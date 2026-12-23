@@ -165,7 +165,7 @@ pub fn draw(studio: &Studio) {
     }
 }
 
-/// The words of `docs/prototype/examples/tasks-list.png`, at its size.
+/// A sample task, at the size of the first design.
 fn design(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 0.;
     let bar = TaskToolbar {

@@ -86,7 +86,7 @@ async function apkFor({ root, get, sdk, ndk, target, signingTarget, config, sign
     if (!jdk) throw Error('Set JAVA_HOME to the Android build JDK.')
     if (!existsSync(ndk)) throw Error('Install NDK 27.1.12297006 or set ANDROID_NDK_HOME.')
     if (!existsSync(ghostty)) throw Error(`Set ${ghosttyKeys[abi]} to the verified Ghostty Android library or place it at ${ghostty}.`)
-    const { accountConfig } = await import('../src/main/account-config.ts')
+    const { accountConfig } = await import('./dev-config.mjs')
     const account = accountConfig(config.accountUrl, config.key, true)
     const buildEnv = {
       ...env, JAVA_HOME: path.resolve(root, jdk),

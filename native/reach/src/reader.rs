@@ -445,7 +445,7 @@ impl DeviceChat {
         conversation.map_or_else(|| task.to_owned(), |tag| format!("thread/{tag}"))
     }
     pub fn supports_quotes(&self) -> bool {
-        // The original Electron protocol supports the separate quote field.
+        // The original protocol supports the separate quote field.
         // Only early native hosts with receipts predate it.
         self.native_quotes || self.receipts.is_none()
     }

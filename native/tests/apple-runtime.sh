@@ -13,9 +13,8 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
     exit 2
 fi
 
-# Reuse the published Ghostty release and its checksum from the terminal dependency.
-ruby "$root/mobile/modules/terminal/ios/fetch.rb"
-engine="$root/mobile/modules/terminal/engine/1.1.0/ghostty-vt.xcframework"
+ruby "$root/native/ghostty/fetch-apple.rb" "$output/ghostty-apple-1.1.0"
+engine="$output/ghostty-apple-1.1.0/ghostty-vt.xcframework"
 
 case "$platform" in
     macos)

@@ -7,11 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 macro_rules! png {
     ($name:literal) => {
-        include_bytes!(concat!(
-            "../../../../../mobile/assets/icons/",
-            $name,
-            ".png"
-        ))
+        include_bytes!(concat!("../../../../assets/icons/", $name, ".png"))
     };
 }
 

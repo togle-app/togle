@@ -1,5 +1,5 @@
 //! The mark in front of an agent's name: its maker's drawing, or the first
-//! letter of its name. `resources/licenses/agent-icons.txt` names the source
+//! letter of its name. `native/assets/licenses/agent-icons.txt` names the source
 //! of each drawing.
 use super::icon::{Icon, decode};
 use crate::theme::{bold, palette};

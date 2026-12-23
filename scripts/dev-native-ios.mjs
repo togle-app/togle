@@ -3,8 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { accountConfig } from '../src/main/account-config.ts'
-import { devConfig } from '../src/main/dev-config.ts'
+import { accountConfig, devConfig } from './dev-config.mjs'
 import { watchNativePhone } from './dev-native-mobile-watch.mjs'
 
 const execute = promisify(execFile)
@@ -40,14 +39,14 @@ export function selectIosSimulator(devices, selector, onlyRunning = false) {
 }
 
 async function iosLibrary(root, target, options, runCommand, destination = 'simulator') {
-  const engine = path.join(root, 'mobile/modules/terminal')
+  const engine = path.join(target, 'ghostty-apple-1.1.0')
   const simulator = destination === 'simulator'
   const cache = path.join(target, `ghostty-ios-${destination}-1.1.0`)
   const library = path.join(cache, 'libghostty-vt.dylib')
   if (existsSync(library)) return library
 
-  await runCommand('ruby', [path.join(engine, 'ios/fetch.rb')], options)
-  const archive = path.join(engine, 'engine/1.1.0/ghostty-vt.xcframework',
+  await runCommand('ruby', [path.join(root, 'native/ghostty/fetch-apple.rb'), engine], options)
+  const archive = path.join(engine, 'ghostty-vt.xcframework',
     simulator ? 'ios-arm64-simulator' : 'ios-arm64', 'libghostty-vt-fat.a')
   await mkdir(cache, { recursive: true })
   const temporary = await mkdtemp(path.join(cache, '.link-'))

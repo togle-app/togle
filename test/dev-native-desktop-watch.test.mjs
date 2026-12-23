@@ -29,7 +29,7 @@ test('Native Dev watches source saves and replaces only its own clean window aft
   let builds = 0, activeBuilds = 0, maxBuilds = 0, fail = false, running, repeat = false
   try {
     for (const folder of ['native/.cargo', 'native/android-replay/vendor/eframe/src', 'build',
-      'mobile/android/app/src/main/assets/fonts', 'mobile/assets/icons', 'src/main/runners', 'src/main/geni/skills',
+      'native/assets/fonts', 'native/assets/icons', 'native/host',
       ...['ghostty', 'host', 'reach', 'session', 'terminal'].map(crate => 'native/' + crate + '/src')]) {
       await mkdir(path.join(root, folder), { recursive: true })
     }
@@ -119,7 +119,7 @@ test('Native Dev watches source saves and replaces only its own clean window aft
     await until(() => builds === 5 && activeBuilds === 0)
     await delay(150)
     assert.equal(existsSync(replacement.reload), false, 'an identical binary must not replace the running window')
-    await writeFile(path.join(root, 'mobile/assets/icons/claude.png'), 'updated shared icon')
+    await writeFile(path.join(root, 'native/assets/icons/claude.png'), 'updated shared icon')
     await until(() => builds === 6 && activeBuilds === 0)
     repeat = false
     await writeFile(path.join(source, 'frame.rs'), 'fail preparation')

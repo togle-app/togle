@@ -1,5 +1,4 @@
-//! The lists of choices that a button or a row opens on the desktop, with
-//! the look and the keys of `src/renderer/src/Menu.tsx`.
+//! The lists of choices that a button or a row opens on the desktop.
 use super::{Icon, lines::Passage};
 use crate::theme::palette;
 use egui::{

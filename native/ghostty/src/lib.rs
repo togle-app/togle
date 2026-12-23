@@ -28,8 +28,8 @@ const DATA_SCROLLBAR: c_int = 9;
 const SCROLL_BOTTOM: c_int = 1;
 const SCROLL_DELTA: c_int = 2;
 const MAX_REPLY_BYTES: usize = 16 * 1024;
-/// How many lines stay above the live screen, as in the Electron app. Ghostty
-/// keeps only a few hundred when nobody asks for more.
+/// How many lines stay above the live screen. Ghostty keeps only a few
+/// hundred when nobody asks for more.
 const LINES: usize = 5_000;
 /// Enough for so many lines of a very wide terminal.
 const LINE_BYTES: usize = 24 * 1024 * 1024;

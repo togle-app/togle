@@ -311,8 +311,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires Node and the repository's JavaScript dependencies for wire interoperability"]
-    fn opens_a_record_from_the_existing_typescript_responder() -> Result<()> {
+    #[ignore = "requires Git, Node and the installed npm packages"]
+    fn opens_a_record_from_the_apps_before_the_rust_version() -> Result<()> {
         let first = Identity::fixture(9);
         let second = Identity::fixture(23);
         let context = PeerContext {
@@ -323,12 +323,12 @@ mod tests {
         let (pending, offer) = PendingHandshake::offer(&first, &second.public_keys(), context)?;
         let program = r#"
             import { hkdfSync } from 'node:crypto';
-            import { readFileSync } from 'node:fs';
-            import { transformWithOxc } from 'vite';
-            const filename = './src/shared/noise.ts';
-            const source = readFileSync(filename, 'utf8')
+            import { execFileSync } from 'node:child_process';
+            import { transformSync } from 'rolldown/utils';
+            // The last commit that has the earlier apps.
+            const source = execFileSync('git', ['show', '67b3c08d0bf302d68001daef4fb05dea792489ae:src/shared/noise.ts'], { encoding: 'utf8' })
                 .replace('@noble/post-quantum/ml-kem.js', import.meta.resolve('@noble/post-quantum/ml-kem.js'));
-            const { code: compiled } = await transformWithOxc(source, filename);
+            const { code: compiled } = transformSync('noise.ts', source);
             const { answerHybridNoise, noiseIdentity, noiseEncrypt } =
                 await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'));
             const [local, remote, remoteAgreement, agree, flight] = process.argv.slice(1);
@@ -367,7 +367,7 @@ mod tests {
             .output()?;
         ensure!(
             output.status.success(),
-            "TypeScript responder failed: {}",
+            "The earlier responder failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         #[derive(Deserialize)]

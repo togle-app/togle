@@ -1,7 +1,6 @@
 //! The parts of the small box that opens over any app to give work to an
 //! agent: buttons that open a list, tags that can be taken out, and one field
-//! that grows with its words. The sizes are those of `.taskbox` in
-//! `src/renderer/src/design.css`.
+//! that grows with its words.
 use super::{
     Density, Icon,
     conversation::{editor::Editor, keys::submitted},

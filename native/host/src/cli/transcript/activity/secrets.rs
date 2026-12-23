@@ -1,6 +1,5 @@
 //! Takes keys, tokens and passwords out of what an agent printed or changed.
-//! Only the value goes: the line around it still says what happened. The
-//! rules are those of session-text.ts and secret-redaction.ts.
+//! Only the value goes: the line around it still says what happened.
 use regex::{Captures, Regex};
 use std::{borrow::Cow, sync::LazyLock};
 

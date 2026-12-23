@@ -18,8 +18,8 @@ fn valid_source(source: &str) -> bool {
             })
 }
 
-/// Mirror ChatGPTAuth.identity, sourceAccount, managerAccount and finally
-/// GeniHost.account. Both Electron digests take an array of arguments.
+/// The earlier app named the owner of a thread with two digests, first of the
+/// subscription and then of the account. Each takes an array of arguments.
 fn owner(source: &str, user: &str, email: &str) -> Result<String> {
     ensure!(
         valid_source(source) && !user.is_empty() && !email.is_empty(),
@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_source_identity_uses_electrons_two_digests() {
+    fn exact_source_identity_uses_the_earlier_apps_two_digests() {
         let (user, email, _) = identity();
         assert_eq!(owner(SOURCE, &user, &email).unwrap(), OWNER);
         assert_ne!(owner(SOURCE, "another", &email).unwrap(), OWNER);

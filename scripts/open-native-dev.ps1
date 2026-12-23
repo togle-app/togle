@@ -13,7 +13,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $folder = Join-Path $root "dist-native-dev\$Bundle"
 $logs = Join-Path $root 'dist-dev\native'
 $node = (Get-Command node.exe -CommandType Application).Source
-$options = @('--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', '--experimental-strip-types', 'scripts/dev.mjs')
+$options = @('scripts/dev.mjs')
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $endpoint = "togle-native-dev-$sid"
 

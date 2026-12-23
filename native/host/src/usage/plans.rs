@@ -1,7 +1,7 @@
 //! What is left of a Claude subscription. Claude Code writes that nowhere, so
-//! the installed program is asked, as `limits` in src/main/runners/claude.ts
-//! does it. The request starts no turn. Hooks, MCP servers and tools stay
-//! off, and Togle keeps only the figures of the answer, in memory.
+//! the installed program is asked. The request starts no turn. Hooks, MCP
+//! servers and tools stay off, and Togle keeps only the figures of the
+//! answer, in memory.
 use crate::local;
 use anyhow::{Context, Result, ensure};
 use chrono::DateTime;

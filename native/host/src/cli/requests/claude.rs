@@ -1,5 +1,5 @@
 //! What Claude Code asks, as a person reads it, and what it gets as an
-//! answer. The rules are the original's claude-requests.ts.
+//! answer.
 use super::danger;
 use serde_json::{Map, Value, json};
 use std::path::Path;

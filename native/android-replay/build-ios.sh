@@ -232,8 +232,8 @@ cat >"$output/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-# An iPhone takes its icon from a compiled catalog. The picture is the one of the earlier phone app.
-xcrun actool "$native/../mobile/ios/Togle/Images.xcassets" --compile "$output" --app-icon AppIcon \
+# An iPhone takes its icon from a compiled catalog.
+xcrun actool "$native/android-replay/ios/Images.xcassets" --compile "$output" --app-icon AppIcon \
     --platform "$sdk" --target-device iphone --minimum-deployment-target 15.0 \
     --output-partial-info-plist "$cache/$target/release/icon.plist" \
     --output-format human-readable-text --errors --warnings

@@ -61,9 +61,9 @@ test('iOS source watching updates and relaunches only the pinned simulator after
   for (const folder of ['.cargo', 'android-replay', 'ghostty', 'reach', 'session', 'terminal']) {
     mkdirSync(path.join(root, 'native', folder), { recursive: true })
   }
-  mkdirSync(path.join(root, 'mobile/android/app/src/main/assets/fonts'), { recursive: true })
-  mkdirSync(path.join(root, 'mobile/assets/icons'), { recursive: true })
-  const logo = path.join(root, 'mobile/assets/togle.png')
+  mkdirSync(path.join(root, 'native/assets/fonts'), { recursive: true })
+  mkdirSync(path.join(root, 'native/assets/icons'), { recursive: true })
+  const logo = path.join(root, 'native/assets/togle.png')
   writeFileSync(logo, 'fixture logo')
   const target = path.join(root, 'native/target/ios-watch')
   const ghostty = path.join(target, 'ghostty-ios-simulator-1.1.0')
@@ -86,7 +86,7 @@ test('iOS source watching updates and relaunches only the pinned simulator after
       if (program === 'sh') {
         assert.equal(options.env.CARGO_TARGET_DIR, target)
         if (++builds === 1) {
-          writeFileSync(path.join(root, 'mobile/assets/icons/claude.png'), 'updated shared icon')
+          writeFileSync(path.join(root, 'native/assets/icons/claude.png'), 'updated shared icon')
           throw Error('Fixture build failed.')
         }
         if (builds === 2) {

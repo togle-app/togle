@@ -11,8 +11,7 @@ fn engine() -> PathBuf {
 #[ignore = "requires the platform libghostty-vt 1.1.0 library"]
 fn renders_all_recorded_terminal_paths() {
     let library = engine();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../mobile/modules/terminal/recordings/terminal");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings");
     let mut paths = 0;
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();

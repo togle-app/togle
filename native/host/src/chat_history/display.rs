@@ -1,5 +1,5 @@
-//! Match the visible excerpts in src/shared/chat.ts. Count UTF-16 units
-//! for the UI and UTF-8 bytes for the relay, without cutting a code point.
+//! The excerpts that a chat shows. Count UTF-16 units for the UI and UTF-8
+//! bytes for the relay, without cutting a code point.
 use crate::credentials::redacted;
 
 const REPLY_UNITS: usize = 20_000;

@@ -1,25 +1,52 @@
-# Windows dictation insertion
+# Dictation
 
-Hold F9, speak, and release to enter text into the focused editable field. Recognition and cleanup still use the selected subscription. This change concerns delivery to the desktop editor.
+A voice build of the Togle desktop types what you say into the text field with the cursor. On Windows that field can belong to any app. On [macOS](macos.md) and [Linux](linux.md) it is a field in the Togle window. The [keys](../README.md#keys) table shows how to start and stop.
 
-## Editor compatibility
+## Speech recognition
 
-Editable fields receive one native paste, so the editor's own paste/input handlers process Unicode, paragraphs and tabs. Togle eagerly snapshots the existing clipboard's payload formats before publishing temporary text, then restores them after delivery. A clipboard sequence and an ownership marker prevent restoration from overwriting a newer copy. Temporary text opts out of Windows clipboard history and cloud clipboard upload. If the existing clipboard cannot be preserved, ordinary single-line text can use Unicode keyboard delivery without modifying it.
+Togle recognizes speech on your computer by default, and the sound stays there. It uses Parakeet TDT 0.6B v3 for 25 European languages. Whisper checks passages that Parakeet is unsure of and hears the other languages.
 
-Terminal destinations retain Unicode keyboard delivery. Everything goes in as one line: each line break or tab becomes a space before any terminal input is sent, and other control characters are rejected. Togle never presses Enter to submit a message or execute a command.
+The Rust app reads the speech programs and models that an installed released Togle downloaded. It cannot download them itself. In the released Togle, install them under **Settings → Voice**.
 
-A window that runs as administrator, while Togle does not, takes no typing or paste from Togle: Windows drops that input without saying so. Togle checks the process behind the front window first (its token, or whether its token can be read at all), and for such a window it puts the words on the clipboard and the bar says to press Ctrl+V. The check was tried against Togle's own process, Explorer and two SYSTEM processes, not yet against an administrator window of the person's own.
+| System | Folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\togle\speech` |
+| macOS | `~/Library/Application Support/togle/speech` |
+| Linux | `${XDG_DATA_HOME:-~/.local/share}/togle/speech` |
 
-Before delivery, Togle checks the original window, focused control and the exposed content/selection. It checks again after clipboard preparation. Changed destinations retain the recognized text for recovery. Delivery is a single attempt: an uncertain or rejected paste never triggers another paste or a second typing attempt.
+Set `TOGLE_SPEECH_HOME` to use another folder.
 
-Empty rich editors can expose a placeholder newline through Windows accessibility and remove it once input arrives. Virtualized Markdown editors can also change their accessible document representation on redraw. Confirmation uses the expected value and a bounded text range immediately behind the caret, including normalized paragraph boundaries, to avoid falsely reporting failure after successful input.
+Under **Settings → Voice → Speech is heard** you can choose OpenAI. Then the sound goes to OpenAI and a saved OpenAI key pays for it.
 
-## Verification
+**Clean up what I say** is on by default. The AI model that you connected for Geni gets the words without the sound. It adds punctuation, drops filler words and follows corrections that you make while you speak. If it takes longer than eight seconds or no model is connected, Togle types what it heard.
 
-Run `npm run test:dictation:editors` on an unlocked Windows desktop while leaving the keyboard idle for about 20 seconds. The suite uses a disposable Electron window with actual CodeMirror, native Windows input and the production insertion helper. It never opens a user vault or sends text to a real account.
+## Names and terms
 
-The 18 insertion cases cover empty and existing notes, selection replacement, mixed scripts/emoji, blank lines, paragraphs, CRLF, tabs, whole-note replacement, a large virtualized document, contenteditable/textbox/document roles, plaintext editing, shadow DOM, and an editor that rejects Unicode typing. Additional checks cover changed cursors, read-only editors, preserved clipboard payloads, copies made during delivery, a rejected paste, and the absence of Enter/Tab key presses. Clipboard assertions contain hashes rather than user clipboard content.
+**Settings → Voice → Names and terms** holds up to 100 words with the spelling that you want. Add a “heard as” form to a word that Togle keeps getting wrong. It also holds up to 50 snippets. Say the phrase of a snippet, such as “my work email”, and Togle inserts the saved text.
 
-`npm run test:dictation:native` additionally checks standard inputs, passwords/read-only fields, focus changes, the production bar, physical F9 release, and an isolated console input fixture that cannot execute commands.
+## How words reach a field on Windows
 
-These tests verify the insertion path and editor behavior, not every application or extension. The current Obsidian installation still needs a user check because desktop inspection is unavailable in this session. Controls that deliberately reject paste or expose no reliable editable surface can still require recovery.
+1. When you start to speak, Togle notes the field with the cursor, its text and its selection.
+2. Before it types, it reads the field again. If the cursor or the text changed, it types nothing and keeps the words ready to copy.
+3. It copies the words, sends one Ctrl+V and puts the earlier clipboard back in all its formats. If you copied something meanwhile, your copy stays. Togle keeps its own words out of the clipboard history and the cloud clipboard.
+4. It checks that the words arrived. If it cannot tell, it says so and never tries a second time.
+
+Some fields get other treatment.
+
+- **Terminals.** The words go in as one typed line. Line breaks and tabs become spaces. Togle never presses Enter.
+- **Windows of an administrator.** Windows drops keys that Togle sends there. The words go to the clipboard and you paste them.
+- **Passwords, read-only and disabled fields.** Togle types nothing there.
+- **A clipboard that Togle cannot save.** One line is typed instead. Longer text stays ready to copy.
+- **Pictures.** A picture that you took with Show goes in first and the words follow. A terminal gets its path in quotes.
+
+One dictation can hold 16,000 characters. Your last ten dictations stay in the tray menu under **Copy a recent dictation** until Togle closes.
+
+## Checks
+
+The rules above have tests in [field.rs](../native/terminal/src/voice/field.rs), [typist.rs](../native/terminal/src/voice/typist.rs) and the [Windows modules](../native/terminal/src/voice/windows/). Run them on Windows from `native/`.
+
+```sh
+cargo test --locked -p togle-native-terminal --features voice voice::
+```
+
+They use made-up fields and windows of their own. Single apps such as editors, browsers and remote desktops still need a check by a person.

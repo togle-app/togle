@@ -19,7 +19,7 @@ The VPS keeps the current revision running until its sessions are idle. The firs
 | Android emulator | `npm run dev:android -- --watch --serial emulator-5556` |
 | iPhone simulator | `npm run dev:ios -- --watch --simulator "iPhone 17"` |
 
-Use the serial or name of your development emulator or simulator. Source saves are grouped into a build. When the desktop build succeeds, the watcher's window waits for unsaved edits or recording to finish, then reopens the workspace. The host and its terminal sessions stay running. The update bar names the area holding up the reload. **Show edit** takes you back to the editor, including a draft hidden by another tab. It leaves the text and any pending approval unchanged. In Settings, **Revert unsaved changes** returns to the latest saved AI connection. Switching between the subscription and API tabs survives a Dev reload. Typing a key or model and changing the selected profile still protect the edit. **Clear setup form** asks before clearing local device fields and keeps your account and paired devices connected. Finish the indicated action and leave the editor to apply the build. The replacement window restores navigation and pane selection only when the host still reports the same session and process. Reload never replays keystrokes. If a build fails, the running app remains available.
+Use the serial or name of your development emulator or simulator. Source saves are grouped into a build. When the desktop build succeeds, the watcher's window waits for unsaved edits or recording to finish, then reopens the workspace. The host and its terminal sessions stay running. The update bar names the area holding up the reload. **Show edit** takes you back to the editor, including a draft hidden by another tab. It leaves the text and any pending approval unchanged. An unsaved API key or account name under **Settings → Accounts** also holds the reload. The list of AI connections stays open across it. **Clear setup form** asks before clearing local device fields and keeps your account and paired devices connected. Finish the indicated action and leave the editor to apply the build. The replacement window restores navigation and pane selection only when the host still reports the same session and process. Reload never replays keystrokes. If a build fails, the running app remains available.
 
 The desktop and phone watchers also check the source contents every 20 seconds. If the operating system misses a save or an editor replaces a folder, Dev picks up the change and reconnects the file watcher. Dev ignores build output and skips a rebuild when the source contents stay the same. A failed compilation waits for a new save.
 
@@ -31,7 +31,7 @@ Use **Ctrl+C** to stop watching. The desktop window and host stay open.
 
 ## Working with an agent and its terminals
 
-Choose **Agents → New session**, then choose the computer, project and CLI profile. The item owns one agent session. **Terminal** opens that CLI directly. **Chat** displays the same conversation. Answer trust and permission prompts in the CLI.
+Choose **Agents → New session**, then choose the computer, project and CLI profile. The item owns one agent session. **Terminal** opens that CLI directly. **Chat** displays the same conversation. Answer a permission request in Chat or in the CLI. Answer a trust prompt in the CLI.
 
 In **Agents**, expand a computer to see its projects. Right-click a local group or session, or focus it and press **Shift+F10**, to rename it or get more actions. Drag a session onto a group or choose **Move to group**. Hovering over a folded group opens it so you can check the destination before dropping. Both actions change the list and breadcrumb. The session keeps its original project folder, CLI conversation and extra terminals. Removing a group returns its members to their original projects. Use **New task** on the group to choose a CLI profile and review the working folder. If you already have a quick task draft, opening another group brings that draft back with its destination unchanged.
 
@@ -47,7 +47,7 @@ Each paired computer that shares usage has an **Agent usage** section. Expand it
 
 In desktop Agent Chat, the third question brings up a row of marks down the right edge. Hover over one to preview the question and click to go to it. Tab to the highlighted mark, use Up, Down, Home or End to choose another and press Enter to jump. When the marks fill the available height, scroll over them to see more.
 
-For interactive agents, Chat reads the CLI’s saved conversation. A single tick means the host accepted the message. Two ticks mean the CLI saved a matching entry. If the CLI does not publish a supported record, check the terminal before sending the same text again. During a turn you can draft your next reply. The Send button waits for an empty CLI prompt. Use Terminal for commands and decisions.
+For interactive agents, Chat reads the CLI’s saved conversation. A single tick means the host accepted the message. Two ticks mean the CLI saved a matching entry. If the CLI does not publish a supported record, check the terminal before sending the same text again. You can send a reply while the agent works. Togle keeps it in a queue above the reply box until the CLI can take it. There you can edit a waiting message, remove it, use **Send now**, or choose **Interrupt and send**. Stopping the agent pauses the queue. Use Terminal for the CLI’s own commands and menus.
 
 A linked task shows its short opening request under the title. Expand **Activity** or **Earlier steps** for the counts of commands, file activity, searches and tools. Select a web link to inspect its address before opening or copying it. Open **Message options** beside a reply. **Copy** keeps the reply’s source formatting. **Quote** puts a removable excerpt of the visible words above your draft. Switching between the linked task and Chat keeps the draft on the same conversation.
 
@@ -113,7 +113,7 @@ Run `npm run dev:ui` to open shared task rows, status marks, search, tabs, butto
 
 ## First run
 
-Install Node 24, npm and Rust. Set `TOGLE_GHOSTTY_VT` to the verified desktop Ghostty 1.1.0 library, in your shell or the ignored `dist-dev/tools.env` file. That file can also set `CARGO_TARGET_DIR` for build caches and `TOGLE_NATIVE_TOOLCHAIN_BIN` for a local compiler toolchain. On Windows, use the MSVC toolchain or a GNU toolchain with a working `dlltool`. [Native Dev setup](../native/README.md#open-native-dev)
+Install Node 24 and Rust. The Dev and build commands need no installed npm packages. Run `npm ci` before `npm run icons`, the local sign-in check, the offline signing kit or the Windows console test. Set `TOGLE_GHOSTTY_VT` to the verified desktop Ghostty 1.1.0 library, in your shell or the ignored `dist-dev/tools.env` file. That file can also set `CARGO_TARGET_DIR` for build caches and `TOGLE_NATIVE_TOOLCHAIN_BIN` for a local compiler toolchain. On Windows, use the MSVC toolchain or a GNU toolchain with a working `dlltool`. [Native Dev setup](../native/README.md#open-native-dev)
 
 Choose the service setup available to you.
 
@@ -151,7 +151,7 @@ Each review lasts three minutes and applies once. A pairing, project or permissi
 
 The phone and a standalone desktop show a setup guide. Enter an alias there to copy a Dev command. Neither the model nor the phone can select an SSH endpoint for the managing computer. An already running launcher needs a fresh start to pick up changes to the launcher script.
 
-Rust and legacy Dev installations have separate profiles and pairing records. Connect each Native installation once.
+Togle Native Dev keeps its profiles and pairing records apart from an installed Togle or Togle Beta. Connect each device once in Native Dev.
 
 ### Android
 
@@ -191,13 +191,9 @@ The Android build prints paths for both `arm64-v8a` and `x86_64`. To build just 
 
 For a connected iPhone build on a Mac, install the `aarch64-apple-ios` Rust target, set `TOGLE_NATIVE_IOS_SIGN_IDENTITY` and `TOGLE_NATIVE_IOS_PROVISION`, then run `npm run build:ios -- --device`. This builds and verifies the signed app without installing it. Use Dev services reachable from the phone.
 
-For the local sign-in check, install the root Node test dependencies with `npm ci`, build the Native host, and start the loopback services. The portable bundle launcher path prints when packaging finishes. On `build`, `npm run open` opens the Native workspace from the checkout.
+For the local sign-in check, run `npm ci`, build the Native host, and start the loopback services. The first run also builds the last desktop and phone app from before the Rust version, so the checkout needs commit `67b3c08`. The portable bundle launcher path prints when packaging finishes. On `build`, `npm run open` opens the Native workspace from the checkout.
 
 With local services, the watcher forwards account and relay ports 55431 and 18787 over SSH. A one-off sync needs `npm run dev:tunnel -- my-vps` running separately for the VPS to use the local account and relay. A server that you connect in the app gets the same tunnel from the desktop. Keep one tunnel per VPS user. After a network interruption the watcher and the standalone tunnel retry after 10 seconds. The standalone tunnel only forwards ports, so reconnecting it leaves the running host and agent sessions in place. **Ctrl+C** stops retries and closes the tunnel. Use `npm run dev:cli -- --host my-vps shutdown` to ask an idle VPS host to quit. Stop the local service containers with `npm run dev:services -- stop`.
-
-## Legacy Dev commands
-
-`npm run dev:legacy` opens the existing Electron workspace. `npm run dev:legacy:all -- my-vps` runs the Electron, Expo and legacy VPS workflow. Use `dev:legacy:android`, `dev:legacy:ios` and `dev:legacy:connect` with those Expo apps. Use `npm run build:legacy` before `npm run pack:legacy` for the portable Electron build. [Expo development setup](../mobile/README.md)
 
 ## Environments
 
@@ -206,5 +202,7 @@ With local services, the watcher forwards account and relay ports 55431 and 1878
 | `build` | Togle Native Dev | `togle-native-dev-workflow` | `app.togle.native.dev` on Android, `app.togle.native.dev.ios` on iOS | Local builds and SSH |
 | `beta` | Togle Beta | `togle-beta` | `app.togle.mobile` | Signed prereleases |
 | `main` | Togle | `togle` | `app.togle.mobile.production` | Stable releases |
+
+The published releases of Togle and Togle Beta still contain the earlier Electron and React Native apps. [Migration status](native-migration-status.md) lists what the Rust apps need before they replace them.
 
 The Beta retains its original mobile ID for in-place upgrades. [Release instructions](releasing.md) cover promotion and signing.

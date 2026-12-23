@@ -1,6 +1,5 @@
 //! The steps in the records of Codex. A call stands in the record while it
-//! runs, and a finished item tells how it went. The rules follow
-//! codex-history.ts.
+//! runs, and a finished item tells how it went.
 use super::{
     Scan,
     detail::{Holds, Place, marked},

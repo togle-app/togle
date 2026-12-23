@@ -53,11 +53,10 @@ const sources = [
   ['native/android-replay/vendor/eframe', false, /^Cargo\.toml$/],
   ['native/android-replay/vendor/eframe/src', true, /\.rs$/],
   ['build', false, /^icon\.ico$/],
-  ['mobile/assets/icons', false, /\.png$/i],
-  ['mobile/android/app/src/main/assets/fonts', false, /\.(?:ttf|otf|txt)$/],
-  ['src/main', false, /^release-key\.ts$/],
-  ['src/main/runners', false, /^agent-packages\.json$/],
-  ['src/main/geni/skills', true, /\.(?:md|json|ya?ml)$/]
+  ['native/assets/icons', false, /\.png$/i],
+  ['native/assets/fonts', false, /\.(?:ttf|otf|txt)$/],
+  ['native', false, /^release-key\.pub$/],
+  ['native/host', false, /^agent-packages\.json$/]
 ]
 
 export async function watchNativeDesktop({ root, target, signal, files, build, prepare, launch }) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -15,39 +15,18 @@ function scratch(t) {
   return dir
 }
 
-test('the Dev build and pack commands route to the Rust launcher without an Electron installation', t => {
-  const dir = scratch(t)
-  const scripts = path.join(dir, 'scripts')
-  mkdirSync(scripts)
-  for (const file of ['build.cjs', 'channels.cjs', 'build-tools.cjs']) {
-    copyFileSync(path.join(root, 'scripts', file), path.join(scripts, file))
+test('every npm command starts a script that is there', () => {
+  const { scripts } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+  const actions = readFileSync(path.join(root, 'scripts/dev.mjs'), 'utf8')
+  for (const [name, command] of Object.entries(scripts)) {
+    const [, action, file] = /^(?:npm run dev -- ([\w-]+)(?: --watch)?|node (scripts\/[\w-]+\.mjs)|node --test .+)$/.exec(command) ??
+      assert.fail(name + ' runs ' + command)
+    if (action) assert(actions.includes(`'${action}'`), name)
+    if (file) assert(existsSync(path.join(root, file)), name)
   }
-  writeFileSync(path.join(scripts, 'dev.mjs'), 'console.log(JSON.stringify(process.argv.slice(2)))')
-  const run = (...args) => spawnSync(process.execPath, ['scripts/build.cjs', ...args], {
-    cwd: dir, env: { ...process.env, TOGLE_RELEASE_CHANNEL: 'dev' }, windowsHide: true, encoding: 'utf8'
-  })
-  for (const [input, output] of [[['build'], ['build']], [['package', '--dir'], ['pack']]]) {
-    const result = run(...input)
-    assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(JSON.parse(result.stdout), output)
-  }
-  const publish = run('package', '--publish', 'always')
-  assert.equal(publish.status, 1)
-  assert.match(publish.stderr, /Dev is local/)
-})
-
-test('desktop and phone Dev commands keep the legacy apps explicitly selectable', () => {
-  const scripts = dir => JSON.parse(readFileSync(path.join(root, dir, 'package.json'), 'utf8')).scripts
-  const desktop = scripts('.')
-  assert.equal(desktop['dev:desktop'], 'npm run dev -- desktop')
-  assert.equal(desktop['dev:legacy'], 'npm run dev -- legacy-desktop')
-  assert.match(desktop['build:legacy'], /legacy-build/)
-  assert.match(desktop['pack:legacy'], /legacy-package/)
-  const phone = scripts('mobile')
-  for (const name of ['start', 'android', 'ios']) {
-    assert.equal(phone[name], 'npm --prefix .. run dev:' + (name === 'start' ? 'mobile' : name) + ' --')
-    assert.match(phone[name + ':legacy'], /^expo /)
-  }
+  const unknown = spawnSync(process.execPath, ['scripts/dev.mjs', 'no-such-command'], { cwd: root, windowsHide: true, encoding: 'utf8' })
+  assert.equal(unknown.status, 1)
+  assert.match(unknown.stderr, /Unknown Dev command/)
 })
 
 test('building Android without ADB produces both CPU packages, or an explicitly isolated fixture', async () => {

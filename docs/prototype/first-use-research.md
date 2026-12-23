@@ -17,7 +17,7 @@ A ticket someone owns belongs in Tasks. A Jira mention that just needs an answer
 
 ### Talk to a background agent
 
-In [Inbox](index.html#inbox), select **Email · Work** to ask a general question or select [Maya’s email](index.html#email) to discuss her release request. Both reach the same Work email agent. Its general conversation can point to several emails. Each email keeps its own history, draft and handled state. Desktop shows the list and conversation together. The phone opens one conversation at a time.
+In Inbox, select **Email · Work** to ask a general question or select Maya’s email to discuss her release request. Both reach the same Work email agent. Its general conversation can point to several emails. Each email keeps its own history, draft and handled state. Desktop shows the list and conversation together. The phone opens one conversation at a time.
 
 An agent represents an ongoing responsibility on one CLI profile. A schedule decides when it checks for updates. A report links the result to an individual source thread. The user can return through the report in **Tasks → Scheduled**, through Geni’s chat or directly from Inbox. Pausing a schedule leaves the agent and prior discussions available.
 
@@ -25,11 +25,11 @@ Opening an email or ticket leaves the coding session list unchanged. If a ticket
 
 Keep each discussion on its authorized device and profile. Store the reporting run ID on each finding. Keep both the sender and the agent visible. A follow-up can reopen a handled item. Keep an earlier draft separate from any later update so copying the draft includes only its text.
 
-In the production code, [role setup](../../src/main/geni/team.ts) currently replaces an earlier assignment for the same role on a Geni account. Supporting Work and Personal email together will require multiple assignments. [Scheduled checks](../../src/main/geni/jobs.ts) already collect private summaries. The prototype proposes linking each one to a source thread and a direct conversation. Real connectors will need stable source IDs, verified profile access and a way to retrieve the original message on demand. A scheduled read or a conversation with an agent grants no permission to send a message.
+In the production code, [role setup](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/src/main/geni/team.ts) currently replaces an earlier assignment for the same role on a Geni account. Supporting Work and Personal email together will require multiple assignments. [Scheduled checks](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/src/main/geni/jobs.ts) already collect private summaries. The prototype proposes linking each one to a source thread and a direct conversation. Real connectors will need stable source IDs, verified profile access and a way to retrieve the original message on demand. A scheduled read or a conversation with an agent grants no permission to send a message.
 
 ### How one item stays connected
 
-Open [Tasks](index.html#tasks) and select **EXP-42**. From there, open the original Slack message, the meeting decision or the agent session. Opening a message a second time leads back to the same task. A message without a task can become one with **Make task**. Both preview devices share the change.
+Open Tasks and select **EXP-42**. From there, open the original Slack message, the meeting decision or the agent session. Opening a message a second time leads back to the same task. A message without a task can become one with **Make task**. Both preview devices share the change.
 
 For a persistent implementation, keep these relationships alongside local Markdown tasks.
 
@@ -66,9 +66,9 @@ The execution target is a device plus a CLI profile. A person can use two Codex 
 | Explicit shared allowance from a provider or an owner-confirmed link | Count that limit once. A link affects usage accounting only. |
 | Ambiguous billing or API access | Show usage per profile when available. Avoid adding it up or promising extra capacity. Ask about shared limits only when that affects a decision. |
 
-**Current implementation.** [Sign-in detection](../../src/main/runners/account.ts) hashes a small set of public status fields on the host. [Account groups](../../src/shared/geni-accounts.ts) combine verified matches. [Usage routing](../../src/shared/geni-logic.ts) treats a verified match as one allowance by default and supports explicit links. This is a scheduling assumption. A user on a [Business plan](https://help.openai.com/en/articles/20001155-managing-credits-and-spend-controls-in-chatgpt-business) can have included usage and access to shared workspace credits at the same time. A single group cannot model both limits exactly.
+**Current implementation.** [Sign-in detection](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/src/main/runners/account.ts) hashes a small set of public status fields on the host. [Account groups](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/src/shared/geni-accounts.ts) combine verified matches. [Usage routing](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/src/shared/geni-logic.ts) treats a verified match as one allowance by default and supports explicit links. This is a scheduling assumption. A user on a [Business plan](https://help.openai.com/en/articles/20001155-managing-credits-and-spend-controls-in-chatgpt-business) can have included usage and access to shared workspace credits at the same time. A single group cannot model both limits exactly.
 
-**Provider checks, 17 December 2026.** The [Codex adapter](../../src/main/runners/codex.ts) passes only the nested account to the detector. The [public response](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/GetAccountResponse.ts) has an optional user ID alongside it. Version 0.177.4 exposes the [selected workspace ID](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/AccountSession.ts) through experimental account sessions. A future adapter could check both for the active session where supported. Do not rely on a workspace’s display name. The [Claude Code status command](https://code.claude.com/docs/en/cli-reference) on version 2.1.348 exposed an organization and plan here, with no stable user ID in that response. The [Claude adapter](../../src/main/runners/claude.ts) should leave that match unverified. These checks establish the shape of local status data. They do not verify any live pair of subscriptions.
+**Provider checks, 17 December 2026.** The [Codex adapter](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/src/main/runners/codex.ts) passes only the nested account to the detector. The [public response](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/GetAccountResponse.ts) has an optional user ID alongside it. Version 0.177.4 exposes the [selected workspace ID](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/AccountSession.ts) through experimental account sessions. A future adapter could check both for the active session where supported. Do not rely on a workspace’s display name. The [Claude Code status command](https://code.claude.com/docs/en/cli-reference) on version 2.1.348 exposed an organization and plan here, with no stable user ID in that response. The [Claude adapter](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/src/main/runners/claude.ts) should leave that match unverified. These checks establish the shape of local status data. They do not verify any live pair of subscriptions.
 
 **One limit of detection.** In a two-device test using the public Codex fields, the same email and plan with different workspace names produced equal tentative sign-in tags. Togle still kept the two profiles separate. On a single profile, a switch between those workspaces could go undetected. A saved profile label alone cannot authorize unattended use of sensitive sources. Check the service identity independently and pause a sensitive action when the expected identity cannot be verified.
 
@@ -78,7 +78,7 @@ If two device profiles may share usage, Geni can ask “Do Codex on Laptop and C
 
 ## The first conversation
 
-Keep the [Set up AI action](README.md#step-0--connect-ai) when Geni lacks a usable ChatGPT or API connection for Geni. A CLI profile may already have access to mail and calendars. Leave those sign-ins intact. A shared timeline is a local display. Only send the necessary, authorized context for each action to the selected model.
+Keep the [Set up AI action](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/docs/prototype/README.md#step-0--connect-ai) when Geni lacks a usable ChatGPT or API connection for Geni. A CLI profile may already have access to mail and calendars. Leave those sign-ins intact. A shared timeline is a local display. Only send the necessary, authorized context for each action to the selected model.
 
 Use the profile on the selected item, the user’s explicit instruction or a verified assignment for this job. Resolve conflicts before reading. If two mailboxes are eligible, ask once in chat. When asked for both, get each result under its own profile and present them together with attribution.
 
@@ -88,10 +88,10 @@ Start with the task. A user who asks “Check my email” has already answered t
 
 | What Togle knows | What Geni does |
 | --- | --- |
-| [No agent signed in](index.html#no-accounts) | Offer the sign-in for the installed CLI and a way to use an existing profile. Keep chat available. When the provider returns, check the actual account and resume the original request. |
-| [One usable account](index.html#one-account) | Name it with the first private result. Skip the account picker. If the user asked for Personal and only Work is available, leave Work untouched. |
-| [Several accounts](index.html#multiple-accounts) | Honor an explicit choice or a verified assignment for the task. Otherwise ask “Which inbox should I check?” Offer the relevant account names. Wait for a choice before opening mail. |
-| [Detection failed](index.html#unknown-accounts) | Say the check failed and offer to retry. Preserve existing profiles and the original task. |
+| No agent signed in | Offer the sign-in for the installed CLI and a way to use an existing profile. Keep chat available. When the provider returns, check the actual account and resume the original request. |
+| One usable account | Name it with the first private result. Skip the account picker. If the user asked for Personal and only Work is available, leave Work untouched. |
+| Several accounts | Honor an explicit choice or a verified assignment for the task. Otherwise ask “Which inbox should I check?” Offer the relevant account names. Wait for a choice before opening mail. |
+| Detection failed | Say the check failed and offer to retry. Preserve existing profiles and the original task. |
 
 **When there is no agent yet.** If the task only needs Geni, keep going. When a task needs a worker, guide the person through choosing an approved CLI, installing it if needed and signing in through the provider. If a company manages access, help them find the existing company setup. Never request a password, token or key in chat.
 
@@ -101,21 +101,21 @@ Start with the task. A user who asks “Check my email” has already answered t
 
 ### One calendar event, one Geni conversation
 
-The [calendar](index.html#calendar) lives in Meetings. Geni uses the same agenda and event editor the developer can open directly. A general request for today’s agenda can show both connected calendars. Inside a Work meeting, Geni shows Work titles and checks all connected calendars for conflicts. Personal commitments appear only as busy time. Calendar sign-in and permission to read agents are separate decisions.
+The calendar lives in Meetings. Geni uses the same agenda and event editor the developer can open directly. A general request for today’s agenda can show both connected calendars. Inside a Work meeting, Geni shows Work titles and checks all connected calendars for conflicts. Personal commitments appear only as busy time. Calendar sign-in and permission to read agents are separate decisions.
 
-**Example in the [export review](index.html#meeting-prep)**
+**Example in the export review**
 
 > **Developer** — Has the UTC fallback passed?
 >
 > **Geni** — The UTC fallback test is still running. I don’t have a passing result yet.
 
-The developer is trying to decide what to tell a customer. Geni combines test status from an existing Claude Code session with Maya’s email deadline. **Prepare brief** belongs to the meeting. It never creates a meeting agent. [Meeting sources](index.html#meeting-sources) lets the developer find existing sessions by project or CLI, add several mailbox agents together and check each summary before including it. The calendar’s account determines which profiles are eligible. Suggestions never grant access. A source count keeps the meeting view compact even with many agents.
+The developer is trying to decide what to tell a customer. Geni combines test status from an existing Claude Code session with Maya’s email deadline. **Prepare brief** belongs to the meeting. It never creates a meeting agent. Meeting sources lets the developer find existing sessions by project or CLI, add several mailbox agents together and check each summary before including it. The calendar’s account determines which profiles are eligible. Suggestions never grant access. A source count keeps the meeting view compact even with many agents.
 
 After everyone agrees, the developer can use Geni for live answers or take notes alone. A live question goes to Geni. A slower check can go to an existing agent while Geni stays available. Only the question the developer types goes to the chosen agent. **Use with Geni** adds the result to the live context.
 
 Stopping notes returns to the same meeting and conversation. The developer can ask what Geni suggested and accept a follow-up once. Private turns stay on the desktop that took notes. Moving the meeting keeps its history. A later occurrence starts a new conversation. **Volunteer planning** uses Personal email and the Volunteer site session. It has no access to the export review’s drafts or answers.
 
-See [the implementation notes](README.md#implementation-notes) for the current calendar and message contracts and the required changes to live context and private history.
+See [the implementation notes](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/docs/prototype/README.md#implementation-notes) for the current calendar and message contracts and the required changes to live context and private history.
 
 ## How setup should work
 
@@ -128,7 +128,7 @@ See [the implementation notes](README.md#implementation-notes) for the current c
 
 Review **one meeting from calendar to follow-up** first. Ask a developer to move a meeting around a personal appointment, find the source of a deadline, take notes with live AI off, then enable Geni and run a background check. Verify that they can tell who receives their question and what carries into the next meeting. Review email and communication separately. For “Where did I leave EXP-42?”, compare the ticket’s acceptance criteria with the last verified session update and identify the next decision. If the session is unavailable, explain what the ticket alone establishes.
 
-Togle already has [meeting preparation and follow-up](../geni.md#prepare-and-run-a-meeting) and [profile-based team skills](../geni.md#set-up-my-team) for email, Jira, Slack and GitHub. The combined brief and continuous private conversation are design proposals. The current [team assignment logic](../../src/main/geni/team.ts) selects one worker per role within a manager account and workspace. Using separate Work and Personal workspaces lets each have its own Email assignment. Two profiles in a single team cannot both hold that role today.
+Togle already has [meeting preparation and follow-up](../geni.md#prepare-and-run-a-meeting) and [profile-based team skills](../geni.md#set-up-my-team) for email, Jira, Slack and GitHub. The combined brief and continuous private conversation are design proposals. The current [team assignment logic](https://github.com/togle-app/togle/blob/67b3c08d0bf302d68001daef4fb05dea792489ae/src/main/geni/team.ts) selects one worker per role within a manager account and workspace. Using separate Work and Personal workspaces lets each have its own Email assignment. Two profiles in a single team cannot both hold that role today.
 
 ## Why focus on this work?
 
@@ -163,7 +163,7 @@ Each leading answer came from a minority. Use the task to guide the reply and sk
 
 ## What to test before approving a skill
 
-Use the [same chat prototype](index.html#geni) for the account examples and the [sample call](index.html#meeting-prep) for live help. Recruit developers with zero, one and several CLI sign-ins. Include two sign-ins to the same CLI, a contractor switching clients and a company account with restricted access. Before suggesting examples, ask what they needed for their last meeting or when resuming a ticket.
+Use the same chat prototype for the account examples and the sample call for live help. Recruit developers with zero, one and several CLI sign-ins. Include two sign-ins to the same CLI, a contractor switching clients and a company account with restricted access. Before suggesting examples, ask what they needed for their last meeting or when resuming a ticket.
 
 1. Ask the same question in Work and Personal. Give both accounts a meeting with the same title and different decisions. Every source and draft should belong to the selected account.
 2. With working connections, count unnecessary setup steps. The target is zero. Remove Work mail access in the fictional example. Geni should report the gap and still use available Work sources.

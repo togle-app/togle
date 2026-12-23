@@ -1,6 +1,6 @@
 //! The voice bar: a small pill above every app that shows when Togle listens,
 //! what happens to the words, and the words themselves when no field took
-//! them. It has the sizes of `src/renderer/src/dictation.css`.
+//! them.
 use super::{
     Density, Icon,
     keys::key_words,

@@ -3,29 +3,23 @@ use togle_session::assistant::DEFAULT_NAME;
 
 /// Setup guides that the model can open by name.
 pub(crate) const SKILLS: &[(&str, &str)] = &[
-    (
-        "team",
-        include_str!("../../../../../src/main/geni/skills/team/SKILL.md"),
-    ),
+    ("team", include_str!("../skills/team/SKILL.md")),
     (
         "connect-profile",
-        include_str!("../../../../../src/main/geni/skills/connect-profile/SKILL.md"),
+        include_str!("../skills/connect-profile/SKILL.md"),
     ),
     (
         "email-agent",
-        include_str!("../../../../../src/main/geni/skills/email-agent/SKILL.md"),
+        include_str!("../skills/email-agent/SKILL.md"),
     ),
     (
         "slack-agent",
-        include_str!("../../../../../src/main/geni/skills/slack-agent/SKILL.md"),
+        include_str!("../skills/slack-agent/SKILL.md"),
     ),
-    (
-        "jira-agent",
-        include_str!("../../../../../src/main/geni/skills/jira-agent/SKILL.md"),
-    ),
+    ("jira-agent", include_str!("../skills/jira-agent/SKILL.md")),
     (
         "github-agent",
-        include_str!("../../../../../src/main/geni/skills/github-agent/SKILL.md"),
+        include_str!("../skills/github-agent/SKILL.md"),
     ),
 ];
 

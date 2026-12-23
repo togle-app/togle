@@ -374,8 +374,7 @@ fn sizes(ui: &mut Ui, density: Density, look: &mut TerminalLook) {
     }
 }
 
-/// The product's own colors, from `src/shared/terminal-colors.ts`. The cursor
-/// has the accent.
+/// The product's own colors. The cursor has the accent.
 const TOGLE_DARK: Palette = Palette::dark(
     [0x0f1217, 0xe6e8ee, 0x98a5ff, 0x3b4a6b],
     [

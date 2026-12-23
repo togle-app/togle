@@ -1,6 +1,5 @@
 //! The frame of the phone's list pages: their background, the room at both
-//! sides and their heading. The sizes are those of `ListPage` in
-//! `mobile/src/Workspace.tsx` and of `mobile/src/ui.tsx`.
+//! sides and their heading.
 use super::{
     Icon,
     lines::{Passage, format, paragraph},

@@ -100,7 +100,7 @@ const ACCOUNT: Option<&str> = option_env!("TOGLE_NATIVE_ACCOUNT_URL");
 const PUBLIC: Option<&str> = option_env!("TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY");
 const RELAY: Option<&str> = option_env!("TOGLE_NATIVE_RELAY_URL");
 const DRAFT_LIMIT: usize = 32;
-// Expo Beta pins both services in mobile/scripts/configure.mjs.
+// The earlier Beta app, made with Expo, saved its pairing for these two services.
 const EXPO_BETA_SCOPE: &str =
     "native-beta|https://ipqnsfzjepjhdbbpwjfu.supabase.co|wss://togle-courier.togle.app/v1";
 

@@ -7,11 +7,7 @@ use winit::platform::android::activity::AndroidApp;
 
 macro_rules! sample {
     ($name:literal) => {
-        include_str!(concat!(
-            "../../../mobile/modules/terminal/recordings/terminal/",
-            $name,
-            ".json"
-        ))
+        include_str!(concat!("../../terminal/tests/recordings/", $name, ".json"))
     };
 }
 

@@ -1,7 +1,12 @@
-// Synthetic fixtures only. Neither Electron nor a provider is involved.
+// Synthetic fixtures only. No provider is involved.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { createCipheriv, createHash, pbkdf2Sync, randomBytes } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
+import copies from '../tools/legacy-copy.cjs'
 import legacy from '../tools/legacy-geni.cjs'
 
 const source = 'chatgpt-default'
@@ -25,7 +30,7 @@ function data() {
   }
 }
 
-test('exact Electron owner and ordinary chat only, preserving historical model labels', () => {
+test('exact original owner and ordinary chat only, preserving historical model labels', () => {
   assert.equal(owner, '31680a35edfa7ed2e7eb6e8fe528db31')
   const result = legacy.project(data(), owner)
   assert.deepEqual(result.turns.map(({question, answer, model, at})=>[question,answer,model,at]),[
@@ -136,4 +141,80 @@ test('the local reader retains only plain page links and detects changes to the 
       return {status:'preview',count:2,links:accepted ? 1 : 0,review}
     }})
   }
+})
+
+// A made-up installation of the earlier desktop.
+const note = { format: 1, note: 'Made-up 個人 note' }
+const refused = /original OS user and app name/
+
+function windowsFile(key) {
+  const nonce = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, nonce)
+  return Buffer.concat([Buffer.from('v10'), nonce, cipher.update(JSON.stringify(note)), cipher.final(), cipher.getAuthTag()])
+}
+
+function unixFile(format, password, rounds) {
+  const key = pbkdf2Sync(password, 'saltysalt', rounds, 16, 'sha1')
+  const cipher = createCipheriv('aes-128-cbc', key, Buffer.alloc(16, ' '))
+  return Buffer.concat([Buffer.from(format), cipher.update(JSON.stringify(note)), cipher.final()])
+}
+
+// Windows guards the key for the current user, as it did for the earlier desktop.
+function localState(key) {
+  const protect = `$null = [Reflection.Assembly]::LoadWithPartialName('System.Security')
+    $key = [Convert]::FromBase64String([Console]::In.ReadToEnd())
+    [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($key, $null, 'CurrentUser'))`
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const guarded = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', protect],
+    { input: key.toString('base64'), encoding: 'utf8', windowsHide: true })
+  const bytes = Buffer.concat([Buffer.from('DPAPI'), Buffer.from(guarded, 'base64')])
+  return JSON.stringify({ os_crypt: { encrypted_key: bytes.toString('base64') } })
+}
+
+async function folder(t) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'togle-legacy-copy-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  return directory
+}
+
+test('a Windows copy opens with its own Local State and with no other', { skip: process.platform !== 'win32' }, async t => {
+  const directory = await folder(t)
+  const copy = path.join(directory, 'geni.bin')
+  const key = randomBytes(32)
+  await writeFile(copy, windowsFile(key))
+  await assert.rejects(copies.decryptCopy(copy, 'geni.bin', 'Togle Dev'), refused)
+  await writeFile(path.join(directory, 'Local State'), localState(key))
+  assert.deepEqual(await copies.decryptCopy(copy, 'geni.bin', 'Togle Dev'), note)
+  await writeFile(path.join(directory, 'Local State'), localState(randomBytes(32)))
+  await assert.rejects(copies.decryptCopy(copy, 'geni.bin', 'Togle Dev'), refused)
+})
+
+test('a Linux copy opens without a keyring', { skip: process.platform !== 'linux' }, async t => {
+  const copy = path.join(await folder(t), 'geni.bin')
+  await writeFile(copy, unixFile('v10', 'peanuts', 1))
+  assert.deepEqual(await copies.decryptCopy(copy, 'geni.bin', 'Togle Dev'), note)
+})
+
+test('each system has its own format', () => {
+  const key = randomBytes(32)
+  const cases = [
+    ['win32', windowsFile(key), key],
+    ['darwin', unixFile('v10', 'made-up password', 1003), 'made-up password'],
+    ['linux', unixFile('v11', 'made-up password', 1), 'made-up password'],
+    ['linux', unixFile('v10', 'peanuts', 1), 'peanuts']
+  ]
+  for (const [platform, file, secret] of cases) {
+    assert.deepEqual(JSON.parse(copies.open(file, secret, platform)), note)
+    assert.throws(() => copies.open(file.subarray(0, 20), secret, platform))
+  }
+  assert.throws(() => copies.open(unixFile('v11', 'made-up password', 1003), 'made-up password', 'darwin'))
+  assert.throws(() => copies.open(Buffer.from('v20 is another format'), key, 'win32'))
+})
+
+test('the tools take only a copy with its original name and app', async t => {
+  const copy = path.join(await folder(t), 'other.bin')
+  await writeFile(copy, windowsFile(randomBytes(32)))
+  await assert.rejects(copies.decryptCopy(copy, 'geni.bin', 'Togle Dev'), /copied Togle data file/)
+  await assert.rejects(copies.decryptCopy(copy, 'other.bin', 'Another app'), /copied Togle data file/)
+  await assert.rejects(copies.readCopy(copy, 'other.bin', 'relative.json', 'Togle', []), /new absolute JSON path/)
 })

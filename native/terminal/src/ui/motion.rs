@@ -1,6 +1,6 @@
-//! How things move on the phone, as in `mobile/src/motion.tsx`. A page gives
-//! way to the next, a sheet rises, a new line settles. A press counts at once
-//! and the movement follows it. With "Remove animations" nothing moves.
+//! How things move on the phone. A page gives way to the next, a sheet rises,
+//! a new line settles. A press counts at once and the movement follows it.
+//! With "Remove animations" nothing moves.
 use egui::{Context, Id, emath::lerp};
 
 /// An arrow turns or a mark changes.

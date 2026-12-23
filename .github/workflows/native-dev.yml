@@ -5,55 +5,21 @@ on:
     branches: [build]
     paths:
       - 'native/**'
-      - 'mobile/android/app/src/main/assets/fonts/**'
-      - 'mobile/assets/togle.png'
-      - 'mobile/assets/icons/*.png'
-      - 'src/renderer/src/design.css'
-      - 'mobile/modules/terminal/recordings/**'
-      - 'mobile/modules/terminal/ios/fetch.rb'
-      - 'install/install.ps1'
-      - 'install/install.sh'
-      - 'scripts/release-key.mjs'
-      - 'scripts/dev*.mjs'
-      - 'scripts/dev-native-host.sh'
-      - 'scripts/open-app.cjs'
-      - 'package.json'
-      - 'test/dev-native-*.test.mjs'
-      - 'test/install-scripts.test.mjs'
-      - 'src/main/geni/skills/**'
-      - 'src/main/release-key.ts'
-      - 'src/main/runners/agent-packages.json'
+      - 'install/**'
+      - 'scripts/**'
+      - 'test/**'
       - 'build/icon.*'
-      - 'mobile/ios/Togle/Images.xcassets/AppIcon.appiconset/**'
-      - 'scripts/android-icon.cjs'
-      - 'test/native-icons.test.mjs'
+      - 'package.json'
       - '.github/workflows/native-dev.yml'
   pull_request:
     branches: [build]
     paths:
       - 'native/**'
-      - 'mobile/android/app/src/main/assets/fonts/**'
-      - 'mobile/assets/togle.png'
-      - 'mobile/assets/icons/*.png'
-      - 'src/renderer/src/design.css'
-      - 'mobile/modules/terminal/recordings/**'
-      - 'mobile/modules/terminal/ios/fetch.rb'
-      - 'install/install.ps1'
-      - 'install/install.sh'
-      - 'scripts/release-key.mjs'
-      - 'scripts/dev*.mjs'
-      - 'scripts/dev-native-host.sh'
-      - 'scripts/open-app.cjs'
-      - 'package.json'
-      - 'test/dev-native-*.test.mjs'
-      - 'test/install-scripts.test.mjs'
-      - 'src/main/geni/skills/**'
-      - 'src/main/release-key.ts'
-      - 'src/main/runners/agent-packages.json'
+      - 'install/**'
+      - 'scripts/**'
+      - 'test/**'
       - 'build/icon.*'
-      - 'mobile/ios/Togle/Images.xcassets/AppIcon.appiconset/**'
-      - 'scripts/android-icon.cjs'
-      - 'test/native-icons.test.mjs'
+      - 'package.json'
       - '.github/workflows/native-dev.yml'
   workflow_dispatch:
 
@@ -79,6 +45,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --features togle-native-terminal/window -- -D warnings
       - run: cargo test --locked --workspace --features togle-native-terminal/window
       - run: node tests/legacy-claude.cjs
+      - if: runner.os != 'macOS'
+        run: node --test tests/legacy-geni.test.mjs
       - run: cargo test --locked -p togle-native-host release::tests::verifies_a_compatible_signed_update_and_rejects_changes -- --ignored --exact
       - if: runner.os == 'Windows'
         run: node --test ../test/install-scripts.test.mjs
@@ -126,7 +94,7 @@ jobs:
       - name: Check generated installers and icons
         run: node --test test/install-scripts.test.mjs test/native-icons.test.mjs
       - name: Check Native Dev launchers
-        run: node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/dev-native-android.test.mjs test/dev-native-ios.test.mjs test/dev-native-vps.test.mjs
+        run: node --test test/dev-*.test.mjs
       - name: Build pinned Ghostty library
         run: bash native/tests/build-linux-ghostty.sh "$RUNNER_TEMP/togle-ghostty"
       - name: Build disposable signed desktop fixtures
@@ -203,11 +171,11 @@ jobs:
         run: |
           output="$RUNNER_TEMP/togle-native-apple"
           fixture=$(mktemp -d "$RUNNER_TEMP/togle-mac-signed.XXXXXXXX")
-          cp src/main/release-key.ts "$fixture/original-key.ts"
-          trap 'cp "$fixture/original-key.ts" src/main/release-key.ts; rm -rf -- "$fixture"' EXIT
+          cp native/release-key.pub "$fixture/original-key.pub"
+          trap 'cp "$fixture/original-key.pub" native/release-key.pub; rm -rf -- "$fixture"' EXIT
           mkdir "$fixture/signing"
           node scripts/release-key.mjs keygen "$fixture/signing"
-          cp "$fixture/signing/togle-release.pub" src/main/release-key.ts
+          cp "$fixture/signing/togle-release.pub" native/release-key.pub
           cargo build --locked --manifest-path native/Cargo.toml -p togle-native-host --target-dir "$output/target"
           python3 native/tests/macos-release.py "$output/target/debug/togle-native-host" \
             "$output/libghostty-vt.dylib" "$fixture/signing/togle-release.key" "$fixture/staging"

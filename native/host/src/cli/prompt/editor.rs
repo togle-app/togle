@@ -1,7 +1,6 @@
 //! The program's own input box at the foot of its screen. Earlier messages,
 //! lists and questions start with the same mark. Only the box itself, between
 //! the lines the program draws around it, says what is typed now.
-//! The shapes follow the original's claude-editor.ts and codex-editor.ts.
 use super::{Provider, hermes, rows};
 use std::ops::Range;
 use togle_session::{Cell, CellStyle, Frame};

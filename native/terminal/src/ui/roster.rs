@@ -1,6 +1,5 @@
-//! The phone's Agents page: every session under the device that runs it. The
-//! words and the sizes are those of `mobile/src/Agents.tsx`. It only draws
-//! what the phone knows and returns what someone pressed.
+//! The phone's Agents page: every session under the device that runs it. It
+//! only draws what the phone knows and returns what someone pressed.
 use super::{
     Density, Icon, SessionFilter, SessionStatus, UsagePanel, UsageReading,
     lines::Passage,
@@ -83,8 +82,7 @@ impl RosterDevice<'_> {
     }
 }
 
-/// What brings back a device that runs another version, in the words of
-/// `src/shared/product.ts`.
+/// What brings back a device that runs another version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpdateHelp {
     pub computer: &'static str,

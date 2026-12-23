@@ -7,9 +7,9 @@ const sources = [
   ...['ghostty', 'reach', 'session'].map(crate => ['native/' + crate, true, /\.(?:rs|toml|h)$/]),
   // Only the terminal library is compiled into a phone, never the desktop binary.
   ['native/terminal', true, /^(?:Cargo\.toml|src[/\\](?:agent_setup|canvas|keyboard|theme|ui|lib)(?:\.rs|[/\\].*\.rs))$/],
-  ['mobile/assets/icons', false, /\.png$/i],
-  ['mobile/android/app/src/main/assets/fonts', false, /\.(?:ttf|otf|txt)$/i],
-  ['mobile/assets', false, /^togle\.png$/i]
+  ['native/assets/icons', false, /\.png$/i],
+  ['native/assets/fonts', false, /\.(?:ttf|otf|txt)$/i],
+  ['native/assets', false, /^togle\.png$/i]
 ]
 
 export function watchNativePhone(root, signal, rebuild, options) {

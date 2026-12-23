@@ -1,6 +1,5 @@
 //! Replies that wait on this phone while their computer is away. Each
-//! computer gets them in their order and one at a time, as
-//! `src/shared/reply-outbox.ts` does it in the original.
+//! computer gets them in their order and one at a time.
 use super::{
     super::{ChatDraft, OutgoingReply, Phone, agents::Agents, chat_draft::QUEUED, now},
     contact::Contact,

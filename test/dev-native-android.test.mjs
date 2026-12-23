@@ -184,10 +184,10 @@ test('Android source saves coalesce and apply only to the pinned emulator', { ti
   for (const folder of ['.cargo', 'android-replay', 'ghostty', 'reach', 'session', 'terminal']) {
     mkdirSync(path.join(fixture, 'native', folder), { recursive: true })
   }
-  const fonts = path.join(fixture, 'mobile/android/app/src/main/assets/fonts')
+  const fonts = path.join(fixture, 'native/assets/fonts')
   mkdirSync(fonts, { recursive: true })
-  mkdirSync(path.join(fixture, 'mobile/assets/icons'), { recursive: true })
-  const icon = path.join(fixture, 'mobile/assets/icons/usage.png')
+  mkdirSync(path.join(fixture, 'native/assets/icons'), { recursive: true })
+  const icon = path.join(fixture, 'native/assets/icons/usage.png')
   const source = path.join(fixture, 'native/android-replay/ui.rs')
   const keyboard = path.join(fixture, 'native/terminal/src/keyboard.rs')
   mkdirSync(path.dirname(keyboard), { recursive: true })
@@ -257,8 +257,8 @@ test('LDPlayer watch recovers after ADB timeouts without another save or duplica
   for (const folder of ['.cargo', 'android-replay', 'ghostty', 'reach', 'session', 'terminal']) {
     mkdirSync(path.join(fixture, 'native', folder), { recursive: true })
   }
-  mkdirSync(path.join(fixture, 'mobile/android/app/src/main/assets/fonts'), { recursive: true })
-  mkdirSync(path.join(fixture, 'mobile/assets/icons'), { recursive: true })
+  mkdirSync(path.join(fixture, 'native/assets/fonts'), { recursive: true })
+  mkdirSync(path.join(fixture, 'native/assets/icons'), { recursive: true })
   writeFileSync(path.join(fixture, 'native/android-replay/ui.rs'), '// only save')
   const timer = globalThis.setTimeout
   t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => timer(fn, ms === 15_000 ? 10 : ms, ...args))

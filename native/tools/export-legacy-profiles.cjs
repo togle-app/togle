@@ -1,4 +1,3 @@
-const { app } = require('electron')
 const assert = require('node:assert/strict')
 const { readCopy, writeCopy } = require('./legacy-copy.cjs')
 
@@ -27,7 +26,7 @@ async function exportProfiles() {
   console.log(`Exported ${profiles.length + Object.keys(defaultNames).length} account names and IDs.`)
 }
 
-exportProfiles().then(() => app.exit(0), (error) => {
+exportProfiles().catch(error => {
   console.error(error.message)
-  app.exit(1)
+  process.exitCode = 1
 })

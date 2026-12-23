@@ -518,7 +518,7 @@ fn paired_chat_renders_clickable_send_and_review_controls() {
             ((control.y0 + control.y1) * 0.5) as f32,
         );
         if label == "Send" {
-            // The desktop composer uses the same round button as Electron.
+            // The desktop composer has a round button.
             assert!(output.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Circle(button)
                     if button.center.distance(position) < 1. && button.radius <= 15.

@@ -1,6 +1,6 @@
 //! Claude Code writes one file per conversation, in a folder per project.
-//! The rules follow the original's claude-sessions.ts: the start says where it
-//! ran and what was asked first, the end has the name it goes by now.
+//! The start says where it ran and what was asked first, the end has the name
+//! it goes by now.
 use super::{Head, Heads, Record, Row, heads, millis, number, open, stamp, title};
 use crate::cli::{legacy_claude, transcript::claude::asked};
 use serde_json::Value;

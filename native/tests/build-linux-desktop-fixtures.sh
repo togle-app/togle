@@ -11,13 +11,18 @@ mkdir "$output/signing" "$output/previous" "$output/candidate"
 node "$root/scripts/release-key.mjs" keygen "$output/signing"
 
 build_fixture() {
-    local source=$1 destination=$2
+    local source=$1 destination=$2 key=native/release-key.pub
+    local -a files=(native build/icon.ico)
+    # The baseline is older than the move of the key, icons, fonts and skills into native/.
+    if ! git -C "$source" cat-file -e "HEAD:$key" 2>/dev/null; then
+        key=src/main/release-key.ts
+        files+=(mobile/assets mobile/android/app/src/main/assets/fonts src/main/geni/skills
+            src/main/runners/agent-packages.json "$key")
+    fi
     # Embed the disposable key in private source copies. Keep separate Cargo
     # targets so the second revision cannot reuse the first revision's binaries.
-    git -C "$source" archive HEAD native build/icon.ico mobile/assets \
-        mobile/android/app/src/main/assets/fonts src/main/geni/skills \
-        src/main/release-key.ts src/main/runners/agent-packages.json | tar -x -C "$destination"
-    cp "$output/signing/togle-release.pub" "$destination/src/main/release-key.ts"
+    git -C "$source" archive HEAD "${files[@]}" | tar -x -C "$destination"
+    cp "$output/signing/togle-release.pub" "$destination/$key"
     (
         cd "$destination/native"
         cargo build --locked --target-dir "$destination/target" \

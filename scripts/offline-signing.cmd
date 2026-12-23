@@ -45,7 +45,7 @@ if errorlevel 1 goto :failed
 "%kitNode%" "%kitTool%" verify "%publicKey%" "%~f1"
 if errorlevel 1 goto :badSignature
 echo.
-echo Return "%~f1.sig" with the exact installer you signed.
+echo Return "%~f1.sig" with the exact package you signed.
 goto :done
 
 :incomplete
@@ -61,10 +61,10 @@ goto :failed
 echo Windows could not locate your local user profile.
 goto :failed
 :oneFile
-echo Drag one finished installer onto this launcher to sign it.
+echo Drag one finished release package onto this launcher to sign it.
 goto :failed
 :badSignature
-echo The existing signature did not verify. Check the installer and key before distributing it.
+echo The existing signature did not verify. Check the package and key before distributing it.
 :failed
 echo.
 pause

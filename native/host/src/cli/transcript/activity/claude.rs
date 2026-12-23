@@ -1,6 +1,5 @@
 //! The steps in the records of Claude Code. Each part of an answer has a
-//! record of its own, and so has each result. The rules follow
-//! claude-sessions.ts.
+//! record of its own, and so has each result.
 use super::{
     Scan,
     detail::{Holds, Place, clean, marked},

@@ -65,7 +65,7 @@ fn logo(ctx: &Context) -> TextureHandle {
     if let Some(logo) = ctx.data(|data| data.get_temp::<TextureHandle>(id)) {
         return logo;
     }
-    let png = include_bytes!("../../../../mobile/assets/togle.png");
+    let png = include_bytes!("../../../assets/togle.png");
     let png = image::load_from_memory(png).unwrap().into_rgba8();
     let size = [png.width() as usize, png.height() as usize];
     let picture = ColorImage::from_rgba_unmultiplied(size, png.as_raw());

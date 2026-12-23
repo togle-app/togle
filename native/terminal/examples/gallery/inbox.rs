@@ -1,4 +1,4 @@
-//! The same people, words and times as docs/prototype/examples/inbox-*.png.
+//! The people, words and times of the first design.
 use super::super::{Shot, Studio, blocks, theme};
 use blocks::inbox_rows::{Sections, UpdateRow, inbox_rule, section_label, source_row};
 use blocks::{

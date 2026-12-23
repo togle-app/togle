@@ -1,4 +1,3 @@
-const { app } = require('electron')
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
 const { readCopy, writeCopy } = require('./legacy-copy.cjs')
@@ -21,8 +20,8 @@ async function exportOwner(provider) {
 }
 
 exports.run = provider => {
-  exportOwner(provider).then(() => app.exit(0), (error) => {
+  exportOwner(provider).catch(error => {
     console.error(error.message)
-    app.exit(1)
+    process.exitCode = 1
   })
 }

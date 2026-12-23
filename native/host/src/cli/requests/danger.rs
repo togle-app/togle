@@ -1,7 +1,6 @@
 //! Whether a command that an agent wants to run looks dangerous, and why. It
 //! is a hint for the person who reads the request. It never lets a command
-//! run. The rules are the original's runner-command.ts. Git's also know the
-//! folder of `git -C`.
+//! run. Git's rules also know the folder of `git -C`.
 use regex::Regex;
 use std::sync::LazyLock;
 

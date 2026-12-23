@@ -1,4 +1,3 @@
-const { app } = require('electron')
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const { readCopy, writeCopy } = require('./legacy-copy.cjs')
@@ -57,7 +56,7 @@ async function exportSchedules() {
   console.log(`Exported ${schedules.length} paused schedules. ${needsReview} need review in the previous installation.`)
 }
 
-exportSchedules().then(() => app.exit(0), (error) => {
+exportSchedules().catch(error => {
   console.error(error.message)
-  app.exit(1)
+  process.exitCode = 1
 })

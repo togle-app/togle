@@ -1150,7 +1150,7 @@ fn activity(
     mut attachments: impl FnMut(&ChatMessage) -> Vec<Value>,
 ) -> (Vec<Value>, usize) {
     // Keep a contiguous suffix. Reserve room for receipts, prompts and
-    // the encrypted relay envelope, just like reach/phone-report.ts.
+    // the encrypted relay envelope.
     const BUDGET: usize = 115 * 1024;
     let size = |row: &Value| serde_json::to_vec(row).map_or(BUDGET, |data| data.len() + 1);
     let count = if shown.cursors { 24 } else { 16 } - taken.len().min(12);

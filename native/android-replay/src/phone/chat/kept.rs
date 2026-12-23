@@ -1,6 +1,6 @@
 //! The conversations that this phone showed last. They stay in memory while
 //! the app runs, so a page opens with what was read last and someone can read
-//! on while a computer is away, as `ReportUsage.tsx` does in the original.
+//! on while a computer is away.
 use super::History;
 use togle_native_reach::{DeviceChat, DeviceTasks};
 

@@ -119,10 +119,8 @@ fn package(provider: Provider) -> Option<Package> {
         _ => return None,
     };
     let platform = format!("{platform}-{arch}");
-    let releases: BTreeMap<String, Release> = serde_json::from_str(include_str!(
-        "../../../src/main/runners/agent-packages.json"
-    ))
-    .ok()?;
+    let releases: BTreeMap<String, Release> =
+        serde_json::from_str(include_str!("../agent-packages.json")).ok()?;
     let release = releases.get(provider.key())?;
     let digest = release.sha512.get(&platform)?.clone();
     let version = release.version.clone();

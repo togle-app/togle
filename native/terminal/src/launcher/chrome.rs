@@ -431,7 +431,7 @@ pub(super) fn navigation(
         }
         ui.spacing_mut().item_spacing.y = 2.0;
         let mut chosen = false;
-        // These are the four places in the Electron shell. Settings stays at the rail's foot.
+        // Settings stays at the rail's foot.
         for (destination, label, icon, badge) in [
             (
                 Page::Tasks,
@@ -673,7 +673,7 @@ fn geni_button(ui: &mut Ui, mark: GeniMark, unread: usize) -> bool {
 }
 
 fn brand(painter: &Painter, origin: Pos2) {
-    // WindowBar.tsx's Togle mark at its 16 px titlebar size.
+    // The Togle mark at its 16 px titlebar size.
     let point = |x: f32, y: f32| origin + vec2(x / 64.0, y / 64.0);
     painter.rect_filled(
         Rect::from_min_max(point(48.0, 48.0), point(976.0, 976.0)),
@@ -692,7 +692,7 @@ fn brand(painter: &Painter, origin: Pos2) {
 }
 
 fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
-    // The shell uses the product's 24-unit navigation glyphs from Icon.tsx.
+    // The glyphs are drawn on a grid of 24 units.
     let scale = rect.width() / 24.0;
     let point = |x: f32, y: f32| rect.min + vec2(x, y) * scale;
     let stroke = Stroke::new(1.25_f32, color);

@@ -25,9 +25,9 @@ zip.file('Read me.txt', [
   'The private key stays in your Windows profile, in %LOCALAPPDATA%\\Togle Release Signing.',
   'Keep a separate backup of that key folder offline.',
   '',
-  'When the Windows installer is built, take it to the same offline PC.',
-  'Drag the installer onto Togle release signing.cmd. Wait for good signature.',
-  'Return the .sig file with the exact installer. Customers download the installer and its signature.',
+  'When a release package is built, take it to the same offline PC.',
+  'Drag the package onto Togle release signing.cmd. Wait for good signature.',
+  'Return the .sig file with the exact package. Customers download the package and its signature.',
   '', `This maintainer kit includes Node ${process.version} for Windows ${process.arch}.`, ''
 ].join('\r\n'))
 

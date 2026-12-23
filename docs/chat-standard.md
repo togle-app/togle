@@ -4,77 +4,83 @@ A person should be able to open a conversation on another device, see where work
 
 ## What belongs in Chat
 
-The host reads the native session. [Session adapters](session-formats.md) translate it to `LogEntry` and `TaskHistory`. Local Chat can open additional step details. The host sends a bounded [ChatActivity](../src/shared/chat.ts) projection to desktop and phone. The wire type retains its original name, `PhoneActivity`, for compatibility. A client never needs to parse another device's terminal escape sequences to show Chat.
+The host reads the records of the agent. Its [session readers](session-formats.md) turn them into messages and counts. The desktop and the phone get the same report from that host. A client never reads the terminal of another device to show Chat.
 
-| Native event | What the person sees | Important rule |
+| In the agent's records | What the person sees | Rule |
 | --- | --- | --- |
-| A human message, answer or picture | A You card with its time, optional quote, attachments and delivery state | Keep a picture even when it has no caption. Keep two identical messages if the user sent two. |
-| A progress update | One live line with a typing indicator below the conversation | Replace it in place. Remove it when the turn finishes, fails or stops. |
-| The agent's final reply | Readable text with formatting, links and code | Preserve the end of a long reply. Show an ellipsis when content is omitted. |
-| Commands, file activity, searches and tool calls | A compact work summary | Keep detailed output on the host. A summary never acts as a reply or question. |
-| A live approval or question | The current decision and the choices this device may use | Only the live request can be answered. Text in a transcript, a screenshot, a tool result or a previous question cannot authorize anything. |
-| An internal record or helper thread | No separate human message or top-level session | Unknown structured blocks stay out of reply text. Never stringify an unrecognized payload into Chat. |
+| A message, answer or picture from a person | A card with its time, quote, pictures and delivery state | Keep a picture even when it has no caption. Keep two identical messages if the person sent two. |
+| A progress update | One live line below the conversation | Replace it in place. Remove it when the turn finishes, fails or stops. |
+| The final reply | Readable text with formatting, links and code | Keep the end of a long reply. Show an ellipsis where text is left out. |
+| Commands, file activity, searches and tool calls | A count for each kind of step | The content of a step stays on the host. A count never acts as a reply or question. |
+| A live approval or question | The current decision and the choices this device may use | Only the live request can be answered. Text in a transcript, a screenshot, a tool result or an earlier question cannot authorize anything. |
+| An internal record or helper thread | Nothing | Unknown blocks stay out of Chat. |
 
-Show the device name, folder, complete command or files, and any warning together on a remote approval. A connector must include its name and complete arguments. Use the [same review checks](../src/shared/remote-approval.ts) on the sending host and on both viewers. If the details cannot be reviewed, leave approval on the host. Bind **Allow once** and **Refuse** to the same live request token where offered. A change to the request invalidates the decision. Only show a confirmation after the host replies.
+A remote approval shows the device, the folder, the complete command or files, and any warning together. A request from a connected app names its tool and shows everything it sends. The host offers a request to another device only when that device can show all of it. Requests with hidden characters, credentials, a folder outside the shared project or an unknown tool are decided on the host.
 
-The host puts the latest public update in `progress` on a task detail or recent history page. Remote Chat carries the same field outside `activity`. Replace or clear it on each refresh, including updates with an unchanged message cursor. Older pages never carry it. It has no message ID, copy or quote controls, receipt, or completion notification. Display it as plain text and respect reduced motion. Keep live questions, approvals and work details available independently.
+**Approve once** and **Deny** carry a token for this request on this device. If the request or the access changes, the host refuses the decision. Show a confirmation only after the host replies.
 
-Preserve the agent's record order. A timestamp helps a person place a message, but cannot reliably sort a turn or identify repeated replies. Follow the newest turn when opening Chat. Keep the reader's place while they read older messages. A newer live preview must not replace a longer saved conversation with a shorter one. Changing the actual session resets the history cursor.
+The host sends the live line with the newest page of a conversation. Older pages never carry it. It has no copy or quote controls, receipt or notification. Show it as plain text and respect reduced motion. Keep live questions, approvals and counts available beside it.
 
-Both clients use [chatView](../src/shared/phone-report.ts). Keep the last usable page and its exact cursor together for the next read. An empty temporary log can update the model or usage without discarding that page. When the saved file is briefly unavailable, the reader can still see a new live reply after the last saved entry. Append only a sequence of new rows with later host timestamps, and replace that temporary sequence as the file advances. Never use a combined view as the basis of a network update.
+Preserve the order of the agent's records. A timestamp helps a person place a message, but cannot reliably sort a turn or identify repeated replies. Follow the newest turn when Chat opens. Keep the reader's place while they read older messages.
 
-### Native CLI conversations
+A report brings only the newest messages. Earlier ones that the person asked for stay above them until a message is missing in between. The desktop and the phone share this rule in [chat.rs](../native/session/src/chat.rs). A change of conversation resets the page.
 
-The Rust host reads the session of the master agent terminal. Each earlier step contributes only a category and count to the shared activity summary. Expand **Activity** or **Earlier steps** to inspect it. A summary cannot be copied or quoted as the reply. **Message options** offers Copy and, for an eligible writer, Quote. Copy keeps the original Markdown.
+### Copy, quotes and links
 
-Selecting a web link reveals the normalized address with **Open link**, **Copy link** and **Cancel**. Reading never fetches images or opens links. URLs with embedded credentials, non-web schemes and local paths stay inert. Quotes include only the visible words. In a task review, a user's message appears on the right, with the answer on the left.
+**Message options** offers **Copy** and, for a person who can reply, **Quote**. Copy keeps the original Markdown. A quote holds up to 500 characters of the visible words and never a hidden link address.
+
+A web link first shows its address with **Open link**, **Copy link** and **Cancel**. Reading never fetches images or opens links. Local paths, addresses with a user name or password, and schemes other than HTTP and HTTPS stay plain text.
 
 ## Reading a task
 
-**Tasks** lists saved work. A linked task opens its conversation with the task name, status, device and account. **Open agent** goes to that session’s terminal in **Agents**, where model, usage, limits and session controls belong. **Open task** returns to the linked task. Keep the draft and reading position when switching tabs.
+**Tasks** lists saved work. A linked task opens its conversation with the task name, status, device and account. **Open agent** goes to that session's terminal in **Agents**, where model, usage, limits and session controls belong. **Open task** returns to the linked task. Keep the draft and reading position when switching tabs.
 
-The [display rules](../src/shared/chat-display.ts) are shared by Electron and React Native. Use the same hierarchy for every adapter.
+The desktop and the phone draw Chat from the same [shared UI](../native/terminal/src/ui).
 
 - **Location.** Put the device and account in the header when they fit, or below the title on a narrow screen. Keep **Open agent** and the completion control in reach.
-- **Messages.** A short, delivered opening request in plain text can become the brief under the title. Show it once. Keep formatting, attachments, quotes, pending messages and follow-ups in the conversation. Align the user's messages to the right and replies to the left. Keep earlier steps collapsed until the person opens them.
-- **Reply actions.** Copy keeps the original formatting. Quote starts from the visible words, without hidden link destinations, and shows a removable excerpt by the draft. Keep the quotation with that session through offline queuing. Transmit it separately so the host checks the reply itself and the quote consumes none of the 4,000 characters. A view-only reader can copy but cannot send or queue a reply.
-- **Reading.** Use the body typeface for conversation text and monospace for code. Limit the width of prose on a large desktop. Let code, tables and pictures use the available pane. Keep step summaries quieter than replies. Let the person open more detail where available.
-- **Feedback.** Update a single progress line near the latest reply. The dots around a working status ring stay in place and the solid stroke turns. Honor reduced motion and pair every state color with a label. A clock tick should never start a network read.
+- **Messages.** A short, delivered opening request in plain text can become the brief under the title. Show it once. Keep formatting, attachments, quotes, pending messages and follow-ups in the conversation. On the page of a task, the person's messages are on the right and the replies on the left. Keep earlier steps collapsed until the person opens them.
+- **Reply actions.** Show a quote as a removable excerpt by the draft. Keep it with that session while the message waits. Send it separately from the reply, so it uses none of the 4,000 characters. A view-only reader can copy but cannot send or queue a reply.
+- **Reading.** Use the body typeface for conversation text and monospace for code. Limit the width of prose on a large desktop. Let code, tables and pictures use the available pane. Keep step counts quieter than replies.
+- **Feedback.** Update a single live line near the latest reply. Honor reduced motion and pair every state color with a label. A clock tick should never start a network read.
 - **Access.** When replies are off, give the person the name of the computer and the path to change access when known. Keep the selected host through disconnects. Show the last confirmed setting and disable changes until the host can confirm them.
 
-**Ready for review** means the agent has finished its turn. Only the person’s completion action moves the task to **Resolved**. The session in **Agents** keeps its own status.
+**Ready for review** means the agent has finished its turn. Only the person's completion action moves the task to **Resolved**. The session in **Agents** keeps its own status.
 
 | Agent status | Meaning |
 | --- | --- |
+| Waiting for you | A person has to decide or answer. Bring the question and permitted actions into view. |
 | Working | The agent is handling a turn. Show motion only while that status is current and motion is enabled. |
-| Waiting for you | A human decision or answer is required. Bring the question and permitted actions into view. |
-| Background | The turn is over, but a monitor or shell continues. Exclude these sessions from both Waiting and Working counts. |
+| Background | The turn is over, but a command that it started still runs. Exclude these sessions from the Waiting and Working counts. |
 | Idle | The conversation is at rest. |
-| Stopped, Failed, Signed out or Setup needed | Explain the next available action. A saved session may offer Continue if the host provides a valid handoff. |
-| Offline or reconnecting | Keep the last conversation readable in the saved task. Stop live indicators, cancel takeover confirmations and hide approval actions. Exclude the host from Working and Waiting until it reconnects. |
+| Stopped | The program ended. Offer **Continue** if the host can open the saved conversation again. |
+| Offline | Keep the last conversation readable. Stop live indicators, cancel open confirmations and hide approval actions. Exclude the host from the Working and Waiting counts until it reconnects. |
 
 ## Sending a reply
 
 1. Show the outgoing message immediately. Keep unsent text separate for each host and session.
-2. Distinguish a reply saved on this device from one the host has queued. Neither implies the agent has read it.
-3. Show one tick when the host has the message. Show two when the agent has it. An acknowledgement from the relay is insufficient.
-4. Resolve each sent card with a distinct, new matching record. A delayed record can resolve an uncertain send. A temporary host row or a previously visible copy cannot.
-5. A known failure can offer a retry. Reuse the original request ID for a remote retry. If a terminal may still hold the text, show **Delivery unconfirmed**, guide the person to the draft and suppress automatic resubmission. Dismiss removes the local notice.
+2. Tell a reply that is saved on this device from one that the host has queued. Neither implies that the agent has read it.
+3. Show a clock while Togle holds the message and one tick when it is on its way into the agent's terminal. Two gray ticks mean that it waits in the agent's own queue. Two colored ticks mean that the agent's record shows it. An acknowledgement from the relay proves none of these.
+4. Settle each sent card with its own new record. One record settles at most one card.
+5. If nobody knows whether a message arrived, show **Delivery unconfirmed**, guide the person to the draft in the terminal and send nothing again. **Dismiss** removes the notice.
 
-In the Rust apps, interactive Claude Code, Codex and Hermes sessions each run in their own master terminal. Chat pastes into the same CLI after the host verifies its identity, the current terminal revision and an empty editor. A busy agent can accept a local draft. Send becomes available at the next recognized prompt. A separate project shell keeps its native controls. The host reads the CLI’s own saved records to confirm delivery and display replies. Opening Chat never starts a second agent or a protocol connection.
+Claude Code, Codex and Hermes each run in their own master terminal. Chat types into the same CLI after the host has checked its identity, its current screen and an empty prompt. A message can also go in while the agent works, if the CLI takes words then. Otherwise it waits in Togle's queue. The host reads the CLI's own records to confirm delivery and show replies. Opening Chat never starts a second agent.
 
-The original Electron adapters use an attached screen for Claude Code, structured server requests for Codex and a terminal for Hermes. A missed Enter can be recovered at most once after checking the live idle screen and complete draft. A changed editor, session switch, new question, missing evidence or closed screen prevents recovery.
+## Access
 
-## Access and performance
+The host checks every action against the requesting device. A view-only device may read shared history. Terminal input and YOLO each need their own grant from the host. A visible YOLO status, a reply box or another device's grant gives no such permission.
 
-The host checks every action against the requesting device. A view-only device may read shared history. Chat and task control on a phone can include watching a terminal. Keyboard input, additional shells and changing YOLO require an explicit grant from the host. A visible YOLO status, a reply box and another device’s grant confer no such permission.
+When an agent needs input, keep the unsent draft and show the pending decision in its place. A prompt without a structured answer points to the agent's screen. After another client answers, discard the old request, including during a reconnect.
 
-When an agent needs input, keep the unsent draft and show the pending decision in its place. A supported app sign-in uses the validated URL and choices from a live Codex request. Never infer that request from terminal output. A prompt without a structured answer points to the agent’s screen. After another client answers, discard the old request, including during reconnect.
+Send only the visible page, counts and picture references. Fetch pictures on demand. Keep the last confirmed page during a reconnect and request a fresh one when the conversation no longer matches. Stop following a hidden conversation. Never replay a long terminal backlog to rebuild Chat.
 
-Send only the visible page, summaries and attachment references. Fetch image bytes on demand. While Chat is open, prefer subscribed changes and compact cursors. Reuse the last confirmed page during reconnect, validate its session before applying a delta, and request a fresh page when the cursor no longer matches. Stop following a hidden conversation. Do not replay a long terminal backlog to rebuild the Chat view.
+## Checks after a change
 
-Run `npm run perf:chat` to compare 200, 10,000 and 40,000 synthetic entries. The [benchmark](../test/perf-chat.mjs) measures the median time for the host to prepare an unchanged page from memory. It reports the JSON bytes for a first page, an unchanged page and one new reply. Both clients must reconstruct the same rows as a fresh read. File reads, encryption, transport and rendering are outside this measurement.
+Run these tests from `native/`.
 
-## Change checklist
+```sh
+cargo test --locked -p togle-session
+cargo test --locked -p togle-native-host cli::
+cargo test --locked -p togle-native-terminal chat
+```
 
-Run the [cross-agent examples](../test/chat-contract.test.mjs) and [JSON compatibility checks](../test/session-formats.test.mjs). Exercise both clients with delayed receipts, repeated text, an image without a caption, a long answer, earlier pages and a host changing access while a request is pending. Verify that an unsupported action stays unavailable and that a stale report cannot trigger an approval.
+Then try both apps with delayed receipts, repeated text, a picture without a caption, a long answer, earlier pages and a host that changes access while a request is pending. An unsupported action must stay unavailable, and an old report must not trigger an approval.

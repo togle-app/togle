@@ -1,6 +1,3 @@
-import { watch } from 'node:fs/promises'
-import { join } from 'node:path'
-
 // Coalesce saves while an upload is in flight. A busy host gets the newest bundle once it can hand off.
 export function syncQueue(sync, signal, { debounce = 400, retry = 15_000, onError = console.error } = {}) {
   let timer, active = false, requested = false
@@ -27,24 +24,4 @@ export function syncQueue(sync, signal, { debounce = 400, retry = 15_000, onErro
     requested = true
     schedule(immediate ? 0 : debounce)
   }
-}
-
-export async function follow(root, signal, { phone, host }) {
-  const refreshPhone = phone && syncQueue(phone, signal)
-  const refreshHost = host && syncQueue(host, signal)
-  async function observe(folder) {
-    try {
-      for await (const { filename } of watch(join(root, folder), { recursive: true, signal })) {
-        if (!filename || !/\.(?:[mc]?js|tsx?)$/.test(filename)) continue
-        // The mobile device library bundles parts of desktop Reach as well as the shared protocol.
-        if (refreshPhone && (folder !== 'src/main' || /^reach[/\\]/.test(filename))) refreshPhone()
-        if (refreshHost && folder !== 'mobile/device-core') refreshHost()
-      }
-    } catch (error) { if (!signal.aborted) throw error }
-  }
-  const folders = ['src/main', 'src/shared']
-  if (phone) folders.push('mobile/device-core')
-  const watchers = folders.map(observe)
-  refreshHost?.(true)
-  await Promise.all(watchers)
 }

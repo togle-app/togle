@@ -152,7 +152,6 @@ fn line(text: &str) -> bool {
     matches!(text.chars().next(), Some('\u{2500}'..='\u{257f}'))
 }
 
-// Same 8-step search and rounding as mobile/modules/terminal/core/readable.h.
 fn luminance(color: Color32) -> f64 {
     let linear = |byte| {
         let c = f64::from(byte) / 255.0;

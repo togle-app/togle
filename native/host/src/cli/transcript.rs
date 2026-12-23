@@ -75,7 +75,7 @@ impl Archive {
     pub(super) fn original_hermes_thread(&self, source: &ResumeRecord) -> Result<String> {
         hermes::verify(source, &self.progress.cursor)
     }
-    // The first part of a staged Electron rollout is already present in
+    // The first part of a rollout staged by the earlier app is already in
     // the imported archive. Native checkpoints need their public rows
     // restored from the beginning, after the verified metadata record.
     pub(super) fn load_codex_history(

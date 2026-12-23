@@ -1,41 +1,37 @@
-# Togle on Ubuntu
+# Togle on Linux
 
-Build on Ubuntu with Node 24 (`.nvmrc`) and the target CPU architecture's native dependencies. Togle hears the other
-side of a call through the monitor of the speakers that PulseAudio, or PipeWire's PulseAudio service, lists as an input;
-no audio driver or module is added.
+This page covers the Rust version of Togle. It has a desktop app for X11 and Wayland and a host for servers without a screen.
 
-```sh
-npm ci
-node node_modules/electron/install.js
-npm run dist -- --linux
-```
+## Desktop
 
-Outputs include a `.deb`, an AppImage and `dist/linux-unpacked`. Do not relabel an x64 build as arm64. Current Ubuntu CI
-targets x64.
+You need Node 24, Rust 1.92 or later, C and C++ build tools, `pkg-config` and the OpenSSL development headers. A voice build also needs the ALSA development headers. On Ubuntu these are `libssl-dev` and `libasound2-dev`.
 
-When a call starts in Zoom, Teams for Linux, Webex, Slack or Skype, Togle offers to write it down: it sees which
-programs record from the microphone in what PulseAudio or PipeWire lists (`pactl list source-outputs`). A call in a
-browser is told by the browser window's title, read with `wmctrl -lx` when it is installed; on Wayland that sees only
-programs running under XWayland. This was written against pactl's and wmctrl's output and has not been tried on a Linux
-desktop yet.
-
-Removing background noise from your microphone for every call app is Togle Studio's job, a separate app. When it's
-installed, Togle finds it by itself, shows whether it's on, and can turn it on for calls (Settings → Togle Studio).
+Togle draws its terminals with Ghostty 1.1.0, which it loads as `libghostty-vt.so`. This script downloads the sources and builds the library on an x86-64 computer.
 
 ```sh
-# Requires an ordinary desktop or Xvfb and a working audio service.
-npm run test:linux
+bash native/tests/build-linux-ghostty.sh dist-dev/ghostty-linux
 ```
 
-The Ubuntu workflow runs with PulseAudio and with PipeWire. It checks the build, unit tests, the UI and native IPC, the
-tray and the dictation UI, and the packaged app. Logs, reports, installers and failure screenshots are workflow
-artifacts. Require every check to pass, `complete: true` and `sourceUnchanged: true`. Verification reports are separate
-from installers and retained for 14 days. Installers are uploaded only after every check passes.
+Set `TOGLE_GHOSTTY_VT` to the absolute path of `dist-dev/ghostty-linux/install/lib/libghostty-vt.so` in `dist-dev/tools.env`, then start Togle.
 
-The desktop fixtures use synthetic audio and silent output. Physical USB/Bluetooth devices, hotplug, permissions and
-Wayland desktop capture still need native hardware checks.
+```sh
+npm run dev
+```
 
-Dictation on X11: hold F9, talk and let go. Togle pastes the words through the XTest extension (Ctrl+V, or Ctrl+Shift+V in
-a terminal, where they go in as one line) and puts back what was on the clipboard. On Wayland an app can't hold a key or
-type into another app, so there F9 starts and stops and Togle copies the words for you to paste. Neither was tried on a
-Linux desktop yet.
+`npm run pack` makes a folder with the desktop, the host and the library, and prints the path of its `togle-native-dev` launcher. Set `TOGLE_NATIVE_VOICE=1` to include voice. [Native Dev setup](../native/README.md#open-native-dev)
+
+## What works differently from Windows
+
+- **Keys.** The [keys](../README.md#keys) work while the Togle window is in front. **Enable system quick-task shortcut** in Settings asks the desktop to register a shortcut for the task box. The desktop needs the Global Shortcuts portal for that.
+- **Notifications.** Waiting agents send one grouped notification through the Notification portal. It opens Ask Geni.
+- **Dictation.** One press starts it and the next one ends it. **Settings → Voice** can change that to holding the key. The words go into fields of the Togle window.
+- **Screenshots.** F8 in Chat asks for a picture through the Screenshot portal. You can crop it before you attach it.
+- **Saved keys.** The host keeps the key for its encrypted records in the Secret Service, for example GNOME Keyring.
+
+## Servers
+
+A server runs the same host without a window. `npm run dev:vps -- my-vps` builds it on a server that you reach over SSH and starts it as a systemd user service. [Linux without a desktop](reach.md#linux-without-a-desktop) covers pairing and permissions. [Install scripts](releasing.md#native-desktop-previews) cover signed packages.
+
+## Checks
+
+The tests under [native/tests](../native/tests) whose names start with `linux` need a disposable X11 display such as Xvfb. The Native Dev workflow installs, upgrades and rolls back a signed desktop package. `python3 native/tests/linux-audio.py <voice-enabled-host>` checks recording and playback with virtual audio devices. A physical microphone still needs a check.

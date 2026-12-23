@@ -1,8 +1,8 @@
-// Build test/rolldown.config.mjs before running this generator. All inputs are public fixture values.
+// Prints legacy-phone-fixture.json. The earlier desktop and phone app write the
+// records from public fixture values.
 import assert from 'node:assert/strict'
 import { createPrivateKey, createPublicKey } from 'node:crypto'
-import { Book, deviceId, issuePass, issueRelayPass, publicKeys } from '../../../test/.build/togle.mjs'
-import { Reach } from '../../../test/.build/phone-reach.mjs'
+import { Book, deviceId, issuePass, issueRelayPass, PhoneReach, publicKeys } from '../../tests/old-peers.mjs'
 
 const issuedAt = Date.UTC(2026, 0, 1)
 const account = 'fixture-account'
@@ -34,14 +34,14 @@ async function legacyBook(role) {
   book.remove(manager, removed.device, issuedAt)
 
   let record
-  const reach = new Reach({
+  const reach = new PhoneReach({
     kind: 'phone', name: () => 'Fixture phone', courier: relay, deviceSessions: false,
     store: { read: async () => null, write: async (name, value) => {
       assert.equal(name, 'reach-book')
       record = value
     } }
   })
-  // Use the Expo storage writer without starting a connection.
+  // Use the storage writer of the earlier phone without starting a connection.
   await reach.saveBook(book, issueRelayPass(manager, account, member))
   return record
 }

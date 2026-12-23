@@ -1,5 +1,3 @@
 * text=auto
 *.sh text eol=lf
-resources/bin/togle text eol=lf
-resources/bin/togle.cmd text eol=crlf
-bin/togle.cjs text eol=lf
+native/release-key.pub text eol=lf

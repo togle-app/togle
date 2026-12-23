@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 mod motion;
 pub use motion::set_reduced_motion;
 
-/// The product palette in `src/renderer/src/design.css`.
+/// The product palette.
 pub struct Palette {
     pub bg: Color32,
     pub surface: Color32,
@@ -69,7 +69,7 @@ pub fn palette(visuals: &Visuals) -> &'static Palette {
 }
 
 /// Fill and text of a main action. The phone uses ink in both themes. The
-/// desktop's light theme uses the accent, as in design.css.
+/// desktop's light theme uses the accent.
 pub fn primary(visuals: &Visuals, desktop: bool, hovered: bool) -> (Color32, Color32) {
     let colors = palette(visuals);
     match (desktop, visuals.dark_mode, hovered) {
@@ -142,9 +142,9 @@ static BOLD_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(BOL
 static DISPLAY_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(DISPLAY.into()));
 
 pub const FONT_LICENSES: &str = concat!(
-    include_str!("../../../mobile/android/app/src/main/assets/fonts/OFL-Inter.txt"),
+    include_str!("../../assets/fonts/OFL-Inter.txt"),
     "\n",
-    include_str!("../../../mobile/android/app/src/main/assets/fonts/OFL-Bricolage-Grotesque.txt"),
+    include_str!("../../assets/fonts/OFL-Bricolage-Grotesque.txt"),
 );
 
 pub fn semibold(size: f32) -> FontId {
@@ -177,29 +177,19 @@ pub fn register_fonts(ctx: &Context) {
     for (name, bytes) in [
         (
             BODY,
-            include_bytes!(
-                "../../../mobile/android/app/src/main/assets/fonts/Togle-Text-Regular.ttf"
-            )
-            .as_slice(),
+            include_bytes!("../../assets/fonts/Togle-Text-Regular.ttf").as_slice(),
         ),
         (
             SEMIBOLD,
-            include_bytes!(
-                "../../../mobile/android/app/src/main/assets/fonts/Togle-Text-Semibold.ttf"
-            )
-            .as_slice(),
+            include_bytes!("../../assets/fonts/Togle-Text-Semibold.ttf").as_slice(),
         ),
         (
             BOLD,
-            include_bytes!("../../../mobile/android/app/src/main/assets/fonts/Togle-Text-Bold.ttf")
-                .as_slice(),
+            include_bytes!("../../assets/fonts/Togle-Text-Bold.ttf").as_slice(),
         ),
         (
             DISPLAY,
-            include_bytes!(
-                "../../../mobile/android/app/src/main/assets/fonts/Togle-Display-Bold.ttf"
-            )
-            .as_slice(),
+            include_bytes!("../../assets/fonts/Togle-Display-Bold.ttf").as_slice(),
         ),
     ] {
         fonts
@@ -426,45 +416,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn palette_matches_the_electron_product_design() {
-        let css = include_str!("../../../src/renderer/src/design.css");
-        let (dark_css, light_css) = css
-            .split_once("@media (prefers-color-scheme: light)")
-            .unwrap();
-        for (palette, css) in [(&DARK, dark_css), (&LIGHT, light_css)] {
-            let (_, root) = css.split_once(":root {").unwrap();
-            let (declarations, _) = root.split_once('}').unwrap();
-            for (token, color) in [
-                ("bg", palette.bg),
-                ("surface", palette.surface),
-                ("stage", palette.stage),
-                ("ink", palette.ink),
-                ("muted", palette.muted),
-                ("line", palette.line),
-                ("togle", palette.accent),
-                ("togle-soft", palette.accent_soft),
-                ("wait", palette.wait),
-                ("wait-soft", palette.wait_soft),
-                ("ok", palette.ok),
-                ("ok-soft", palette.ok_soft),
-                ("raised", palette.raised),
-                ("danger", palette.danger),
-                ("danger-soft", palette.danger_soft),
-            ] {
-                let token = format!("--{token}:");
-                let declaration = declarations
-                    .lines()
-                    .find_map(|line| line.trim_start().strip_prefix(&token))
-                    .unwrap();
-                let expected = declaration.trim().trim_end_matches(';');
-                let actual = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
-                assert_eq!(actual, expected, "{token}");
-            }
-        }
-        // Light alone names a hover color other than white.
-        let hover = LIGHT_PRIMARY_HOVER;
-        let hover = format!("#{:02x}{:02x}{:02x}", hover.r(), hover.g(), hover.b());
-        assert!(light_css.contains(&format!("--primary-hover: {hover};")));
+    fn the_main_button_has_the_accent_on_a_light_desktop() {
         let light = Visuals::light();
         assert_eq!(primary(&light, true, false).0, LIGHT.accent);
         assert_eq!(primary(&light, false, false).0, LIGHT.ink);

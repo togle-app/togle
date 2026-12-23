@@ -1353,14 +1353,14 @@ mod tests {
         let read = || std::fs::read_to_string(file.path()).expect("read local task record");
         let save = |text: &str| std::fs::write(file.path(), text).is_ok();
         let source = r#"[
-            {"id":"one","title":"Review Expo release","done":false,"session":"remote:host-1:session:7"},
-            {"id":"two","title":"Ship Expo release","done":true}
+            {"id":"one","title":"Review the release","done":false,"session":"remote:host-1:session:7"},
+            {"id":"two","title":"Ship the release","done":true}
         ]"#;
         let mut tasks = PersonalTasks::new("beta/project".into(), "account-a".into());
         tasks.load(None);
         tasks.import_expo(source, save);
         assert_eq!(tasks.items().len(), 2);
-        assert_eq!(tasks.items()[0].title, "Review Expo release");
+        assert_eq!(tasks.items()[0].title, "Review the release");
         let link = SessionLink {
             host: "host-1".into(),
             session: "session:7".into(),

@@ -1,5 +1,4 @@
 //! Incremental counters for Togle-managed Codex and Claude profiles.
-//! See src/main/runners/transcript-usage.ts for the Electron record formats.
 use chrono::DateTime;
 use std::{
     collections::BTreeMap,

@@ -1,23 +1,21 @@
-# Installs Togle on Windows for the person who runs it, with no administrator rights: a release from GitHub,
-# checked against Togle's release key before it runs. The key is written in when the script is published; it is the
-# same key every update is checked with.
-#   Stable: powershell -NoProfile -Command "iex (irm https://togle.app/stable/install.ps1 -ErrorAction Stop)"
-#   Beta:   powershell -NoProfile -Command "iex (irm https://togle.app/beta/install.ps1 -ErrorAction Stop)"
+# Installs Togle Native Preview for the person who runs it, with no administrator rights. The package comes from a
+# GitHub release and is checked against Togle's release key before anything in it runs. Every update is checked with
+# the same key.
+# scripts/release-key.mjs native-windows-installer writes the key, the release and the updater into this script and
+# saves it as install-native-windows.ps1.
 & {
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
   $Modulus = '__TOGLE_RELEASE_MODULUS__'
   $Exponent = '__TOGLE_RELEASE_EXPONENT__'
-  $NativeDesktop = '__TOGLE_RELEASE_WINDOWS_MODE__' -eq 'native-desktop'
   $ChannelUrl = 'https://api.github.com/repos/togle-app/togle/releases/__TOGLE_RELEASE_TARGET__'
-  $ProductName = if ($NativeDesktop) { 'Togle Native Preview' }
-    elseif ('__TOGLE_RELEASE_INSTALL_CHANNEL__' -eq 'beta') { 'Togle Beta' } else { 'Togle' }
+  $ProductName = 'Togle Native Preview'
   $Stable = $ChannelUrl.EndsWith('/releases/latest')
   $Releases = if ($env:TOGLE_INSTALL_RELEASES) { $env:TOGLE_INSTALL_RELEASES } else { $ChannelUrl }
-  $NoStable = 'No stable Windows release of Togle Free is available yet. For the Windows beta, use https://togle.app/beta/install.ps1.'
+  $NoStable = 'No stable Windows release of Togle is available yet.'
   $Headers = @{ 'User-Agent' = 'togle-install' }
 
-  if ($Modulus.StartsWith('__')) { throw 'This install script has no release key written in. Get install.ps1 from a published Togle Free release.' }
+  if ($Modulus.StartsWith('__')) { throw 'This install script has no release key written in. Get it from a published Togle release.' }
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
   # RSA-3072, SHA-256, PKCS #1 v1.5: the signature release-key.mjs makes.
@@ -34,8 +32,8 @@
 
   function Install-NativeDesktop([string] $Folder, [string] $Tag, [string] $Bundle, [string] $Manifest, [string] $Signature) {
     $bootstrap = Join-Path $Folder 'bootstrap'
-    $worker = Join-Path $bootstrap 'native/update-windows.ps1'
-    $pin = Join-Path $bootstrap 'src/main/release-key.ts'
+    $worker = Join-Path $bootstrap 'update-windows.ps1'
+    $pin = Join-Path $bootstrap 'release-key.pub'
     $encoding = [Text.UTF8Encoding]::new($true)
     $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__TOGLE_RELEASE_WINDOWS_WORKER__'))
     $install = Join-Path $env:LOCALAPPDATA 'togle-native-preview'
@@ -51,8 +49,7 @@
           }
         }
       }
-      [IO.Directory]::CreateDirectory((Split-Path -Parent $worker)) | Out-Null
-      [IO.Directory]::CreateDirectory((Split-Path -Parent $pin)) | Out-Null
+      [IO.Directory]::CreateDirectory($bootstrap) | Out-Null
       [IO.File]::WriteAllText($worker, $source, $encoding)
       [IO.File]::WriteAllText($pin, '__TOGLE_RELEASE_WINDOWS_PUBLIC_KEY__')
       . $worker
@@ -97,9 +94,7 @@ try {
       foreach ($path in @($worker, $pin)) {
         if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
       }
-      foreach ($path in @((Split-Path -Parent $worker), (Split-Path -Parent $pin), (Join-Path $bootstrap 'src'), $bootstrap)) {
-        if ([IO.Directory]::Exists($path)) { [IO.Directory]::Delete($path) }
-      }
+      if ([IO.Directory]::Exists($bootstrap)) { [IO.Directory]::Delete($bootstrap) }
     }
   }
 
@@ -155,12 +150,10 @@ try {
     if ($tag -cne $pinned) { throw "Expected Togle $pinned, but the release listing returned $tag." }
   }
   $version = $tag.Substring(1)
-  $names = if ($NativeDesktop) {
-    $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-    if ($architecture -notin 'x64', 'arm64') { throw 'Togle Native Desktop has no build for this Windows architecture.' }
-    @("Togle-Native-$version-windows-$architecture-desktop.zip")
-  } else { @("Togle.Setup.$version.exe", "Togle Setup $version.exe") }
-  $installer = $release.assets | Where-Object { $_.name -cin $names } | Select-Object -First 1
+  $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+  if ($architecture -notin 'x64', 'arm64') { throw 'Togle Native Desktop has no build for this Windows architecture.' }
+  $name = "Togle-Native-$version-windows-$architecture-desktop.zip"
+  $installer = $release.assets | Where-Object { $_.name -ceq $name } | Select-Object -First 1
   if (-not $installer) { throw "Togle $tag has no Windows installer." }
   $manifest = $release.assets | Where-Object { $_.name -ceq 'togle-update.json' } | Select-Object -First 1
   $signature = $release.assets | Where-Object { $_.name -ceq 'togle-update.json.sig' } | Select-Object -First 1
@@ -168,7 +161,7 @@ try {
 
   $folder = Join-Path ([IO.Path]::GetTempPath()) ('togle-install-' + [Guid]::NewGuid())
   New-Item -ItemType Directory -Path $folder | Out-Null
-  $file = Join-Path $folder $(if ($NativeDesktop) { $installer.name } else { 'TogleSetup.exe' })
+  $file = Join-Path $folder $name
   $manifestFile = Join-Path $folder 'togle-update.json'
   $signatureFile = $manifestFile + '.sig'
   try {
@@ -180,27 +173,21 @@ try {
     }
     $details = [Text.Encoding]::UTF8.GetString($signed) | ConvertFrom-Json
     if ($details.tag -cne $tag) { throw 'The signed release version does not match the selected release.' }
-    $asset = if ($details.assets) { $details.assets.PSObject.Properties[$installer.name] }
+    $asset = if ($details.assets) { $details.assets.PSObject.Properties[$name] }
     $entry = $asset.Value
-    if ($details.schema -ne 1 -or $asset.Name -cne $installer.name -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+    if ($details.schema -ne 1 -or $asset.Name -cne $name -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
         ($entry.size -isnot [int] -and $entry.size -isnot [long]) -or $entry.size -le 0) {
       throw 'The signed release details do not describe this installer.'
     }
-    if ($NativeDesktop -and $entry.size -gt 896MB) { throw 'The signed Native Desktop bundle is too large.' }
+    if ($entry.size -gt 896MB) { throw 'The signed Native Desktop bundle is too large.' }
     Write-Host "Downloading $ProductName $tag..."
     Save-ReleaseAsset $installer $file -Resume -expected $entry.size
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256) {
       throw 'The installer does not match the signed release.'
     }
     Write-Host 'Signature checked.'
-    if ($env:TOGLE_INSTALL_DRY_RUN -eq '1') { Write-Host "Checked, not installed: $($installer.name)"; return }
-    if ($NativeDesktop) {
-      Install-NativeDesktop $folder $tag $file $manifestFile $signatureFile
-      return
-    }
-    $process = Start-Process -FilePath $file -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "The installer stopped with code $($process.ExitCode)." }
-    Write-Host "$ProductName is installed. Open it from the Start menu, then hold F9 and talk."
+    if ($env:TOGLE_INSTALL_DRY_RUN -eq '1') { Write-Host "Checked, not installed: $name"; return }
+    Install-NativeDesktop $folder $tag $file $manifestFile $signatureFile
   } finally {
     Remove-Item -LiteralPath $file, $manifestFile, $signatureFile -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $folder -ErrorAction SilentlyContinue

@@ -1,5 +1,5 @@
 //! What a step opens to: what a command printed, how a file changed or what
-//! the agent thought. It is made fit to show, following step-detail.ts.
+//! the agent thought. It is made fit to show here.
 use super::secrets;
 use regex::Regex;
 use std::{fmt, sync::LazyLock};

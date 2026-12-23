@@ -1,5 +1,4 @@
-//! Geni's mark on both clients. `scripts/render-geni.cjs` renders these layers
-//! from the desktop styles. Each ring turns at its own speed.
+//! Geni's mark on both clients, in layers. Each ring turns at its own speed.
 mod atlas;
 
 use crate::theme::palette;

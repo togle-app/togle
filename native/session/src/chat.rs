@@ -76,7 +76,7 @@ pub fn keep_older<T>(
     true
 }
 
-// Limits negotiated by longReplies in shared/phone-report.ts.
+// Limits for devices that ask for longReplies.
 pub const PAIRED_REPLY_UNITS: usize = 18_000;
 pub const PAIRED_MESSAGE_UNITS: usize = 6_000;
 
@@ -177,7 +177,7 @@ impl ChatMeta {
 
     /// Only a plain, confirmed opening request can move into the task
     /// heading. Keep formatting and every interactive card in the thread.
-    /// This follows the same UTF-16 limit as shared/chat-display.ts.
+    /// The limit counts UTF-16 units.
     pub fn brief<'a>(&self, text: &'a str, attached: bool) -> Option<&'a str> {
         let content = text.trim();
         if attached

@@ -24,7 +24,15 @@ async function project(t) {
     read: () => readFile(file, 'utf8'),
     save: async text => {
       await writeFile(file + '.tmp', text)
-      await rename(file + '.tmp', file)
+      // Windows refuses to replace a file while another program reads it.
+      for (let left = 20; ; left--) {
+        try {
+          return await rename(file + '.tmp', file)
+        } catch (error) {
+          if (error.code !== 'EPERM' || !left) throw error
+          await delay(5)
+        }
+      }
     },
     start: (compile, options) => {
       running = watchNativeSources(root, sources, controller.signal, compile, {

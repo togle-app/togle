@@ -12,7 +12,7 @@ const read = name => readFileSync(join(root, name), 'utf8')
 const uri = (filename,mime='image/png')=>'data:'+mime+';base64,'+readFileSync(join(root,filename)).toString('base64')
 const icon=uri('build/icon.svg','image/svg+xml')
 const assets={icon}
-for(const id of ['geniBase','geniInner','geniOrbit','geniOuter','geniSpark','codex','claude','slack']) assets[id]=uri('mobile/assets/icons/'+id+'.png')
+for(const id of ['geniBase','geniInner','geniOrbit','geniOuter','geniSpark','codex','claude','slack']) assets[id]=uri('native/assets/icons/'+id+'.png')
 const output=await build({
  root:here,configFile:false,plugins:[react()],logLevel:'error',define:{__art:JSON.stringify(assets),'process.env.NODE_ENV':JSON.stringify('production')},
  build:{target:'es2022',write:false,minify:true,cssCodeSplit:false,lib:{entry:join(here,'main.jsx'),formats:['iife'],name:'Astra'},rolldownOptions:{output:{codeSplitting:false}}}

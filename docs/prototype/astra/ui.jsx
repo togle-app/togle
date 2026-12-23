@@ -1,5 +1,5 @@
 import React,{useRef,useEffect,useState,useContext,createContext} from 'react'
-import {Icon} from '../../../src/renderer/src/Icon.tsx'
+import {Icon} from './Icon.tsx'
 import {accounts,people,hosts,states} from './model'
 export const Desk=createContext(null)
 export const useDesk=()=>useContext(Desk)

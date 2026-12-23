@@ -30,7 +30,7 @@ test('the Mac icon names each picture by its size', () => {
 })
 
 test('the iPhone icon has no alpha channel, which the App Store refuses', () => {
-  const picture = read('mobile/ios/Togle/Images.xcassets/AppIcon.appiconset/Togle.png')
+  const picture = read('native/android-replay/ios/Images.xcassets/AppIcon.appiconset/Togle.png')
   assert.deepEqual([picture.readUInt32BE(16), picture.readUInt32BE(20)], [1024, 1024])
   assert.equal(picture[25], 2, 'RGB')
 })

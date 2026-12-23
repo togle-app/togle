@@ -6,9 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
-import { accountConfig } from '../src/main/account-config.ts'
-import { devConfig } from '../src/main/dev-config.ts'
-import { destination } from './dev-vps.mjs'
+import { accountConfig, devConfig } from './dev-config.mjs'
 import { digestNativeFiles } from './dev-native-sources.mjs'
 
 const checkout = path.resolve(import.meta.dirname, '..')
@@ -23,13 +21,18 @@ const inputs = [
   'native/terminal/src/bin', 'native/terminal/examples/gallery.rs',
   'native/android-replay/Cargo.toml', 'native/android-replay/src/lib.rs',
   'native/android-replay/src/ios.rs', 'native/android-replay/src/fixtures',
-  'native/android-replay/vendor', 'src/main/geni/skills', 'src/main/release-key.ts',
-  'src/main/runners/agent-packages.json'
+  'native/android-replay/vendor', 'native/host/agent-packages.json', 'native/release-key.pub'
 ]
 const exec = promisify(execFile)
 const compress = promisify(gzip)
 const systemSsh = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=30', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3']
 const quoted = value => "'" + value.replaceAll("'", "'\\''") + "'"
+
+export function destination(target) {
+  if (!/^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9_][\w.-]*$/.test(target ?? ''))
+    throw Error('Specify the SSH alias of your Dev host, e.g. npm run dev:vps -- my-dev-box')
+  return target
+}
 
 function childResult(child) {
   return new Promise((resolve, reject) => {

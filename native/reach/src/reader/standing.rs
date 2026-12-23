@@ -1,6 +1,5 @@
-//! How a session stands, in the words of `src/shared/session-status.ts`.
-//! Only a computer that this phone reaches can say it. Old news never tells
-//! that an agent works or waits.
+//! How a session stands, in words. Only a computer that this phone reaches
+//! can say it. Old news never tells that an agent works or waits.
 use super::{DevicePrompt, DeviceTask};
 use serde::{Deserialize, de::IgnoredAny};
 use std::borrow::Cow;

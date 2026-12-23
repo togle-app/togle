@@ -1,6 +1,6 @@
 //! What a Claude Code record says. Claude Code adds reminders, notices and
 //! tags of its own to a person's words, and it records what waits in its own
-//! queue. The rules follow the original's claude-sessions.ts.
+//! queue.
 use super::{ResumeRecord, activity, merge::Message, turn::Phase};
 use anyhow::{Result, ensure};
 use serde_json::Value;
