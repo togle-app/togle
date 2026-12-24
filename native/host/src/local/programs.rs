@@ -9,7 +9,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
-use togle_session::Provider;
+use togle_session::{ManagedAgentVersion, Provider};
 
 #[cfg(windows)]
 mod registry;
@@ -17,6 +17,28 @@ mod registry;
 mod shell;
 
 pub fn executable(provider: Provider) -> Option<PathBuf> {
+    resolve(provider).0
+}
+
+pub(crate) fn agent(provider: Provider) -> (Option<PathBuf>, Option<ManagedAgentVersion>) {
+    let (path, managed) = resolve(provider);
+    (path, managed.cloned())
+}
+
+// Keep the source of the winning path. An override is still an override
+// even if it names a file inside the host's managed directory.
+fn resolve(provider: Provider) -> (Option<PathBuf>, Option<&'static ManagedAgentVersion>) {
+    let program = external(provider);
+    #[cfg(feature = "agent-install")]
+    if program.is_none()
+        && let Some((path, version)) = crate::install::installed(provider)
+    {
+        return (Some(path), Some(version));
+    }
+    (program, None)
+}
+
+fn external(provider: Provider) -> Option<PathBuf> {
     let variable = format!("TOGLE_NATIVE_{}", provider.key().to_ascii_uppercase());
     if let Some(configured) = std::env::var_os(variable) {
         let configured = PathBuf::from(configured);
@@ -24,17 +46,11 @@ pub fn executable(provider: Provider) -> Option<PathBuf> {
             return Some(configured);
         }
     }
-    let external = installed(provider, &usual_folders()).or_else(|| {
+    installed(provider, &usual_folders()).or_else(|| {
         accounts::enabled()
             .then(|| installed(provider, &terminal_folders()))
             .flatten()
-    });
-    #[cfg(feature = "agent-install")]
-    {
-        external.or_else(|| crate::install::installed(provider))
-    }
-    #[cfg(not(feature = "agent-install"))]
-    external
+    })
 }
 
 fn installed(provider: Provider, folders: &[PathBuf]) -> Option<PathBuf> {
@@ -215,7 +231,29 @@ fn npm_executable(provider: Provider, root: &Path) -> Option<PathBuf> {
             }
             modules.join(relative)
         }
-        Provider::Claude => modules.join("@anthropic-ai/claude-code/bin/claude.exe"),
+        Provider::Claude => {
+            let scope = modules.join("@anthropic-ai");
+            if !scope.is_dir() {
+                return None;
+            }
+            let cli = scope.join("claude-code");
+            let direct = cli.join("bin/claude.exe");
+            if is_executable(&direct) {
+                return Some(direct);
+            }
+            // npm can nest the platform package or hoist it beside the CLI.
+            // Resolve its native executable without running a command shim.
+            let package = match std::env::consts::ARCH {
+                "x86_64" => "claude-code-win32-x64/claude.exe",
+                "aarch64" => "claude-code-win32-arm64/claude.exe",
+                _ => return None,
+            };
+            let nested = cli.join("node_modules/@anthropic-ai").join(package);
+            if is_executable(&nested) {
+                return Some(nested);
+            }
+            scope.join(package)
+        }
         Provider::Hermes => return None,
     };
     is_executable(&path).then_some(path)
@@ -283,6 +321,39 @@ mod tests {
         );
         assert_eq!(find_in("goose", &folders), None);
         assert_eq!(find(r"tools\gemini", &[]), None);
+    }
+
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn claude_finds_the_native_npm_package_for_this_machine_before_managed_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let scope = root.join("node_modules/@anthropic-ai");
+        let cli = scope.join("claude-code");
+        let (arch, other) = if cfg!(target_arch = "x86_64") {
+            ("x64", "arm64")
+        } else {
+            ("arm64", "x64")
+        };
+        let package = |arch| format!("claude-code-win32-{arch}/claude.exe");
+        let folders = [root.to_owned()];
+        let found = || installed(Provider::Claude, &folders);
+        let place = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"fixture").unwrap();
+            path
+        };
+        place(root.join("claude.cmd"));
+        place(scope.join(package(other)));
+        assert_eq!(found(), None);
+        let hoisted = place(scope.join(package(arch)));
+        assert_eq!(found(), Some(hoisted));
+        let nested = place(cli.join("node_modules/@anthropic-ai").join(package(arch)));
+        assert_eq!(found(), Some(nested));
+        let direct = place(cli.join("bin/claude.exe"));
+        assert_eq!(found(), Some(direct));
+        let standalone = place(root.join("claude.exe"));
+        assert_eq!(found(), Some(standalone));
     }
 
     #[test]

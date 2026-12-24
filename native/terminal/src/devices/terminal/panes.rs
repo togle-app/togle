@@ -183,6 +183,20 @@ impl Terminals {
             self.change(id, command);
             ui.ctx().request_repaint();
         }
+        let warning = super::interrupted_input();
+        if ui
+            .data(|data| data.get_temp::<bool>(warning))
+            .unwrap_or(false)
+            && togle_native_terminal::ui::toast(
+                ui.ctx(),
+                warning,
+                viewport,
+                "The previous terminal disconnected. Check whether the last input arrived before retrying.",
+                Some("Dismiss"),
+            )
+        {
+            ui.data_mut(|data| data.remove_temp::<bool>(warning));
+        }
     }
 }
 

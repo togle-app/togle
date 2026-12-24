@@ -11,6 +11,7 @@ use super::{
 use anyhow::{Result, anyhow};
 use eframe::egui;
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -23,7 +24,7 @@ use togle_native_reach::{
     ClosedPane, NoTerminalAccess, TerminalInUse, TerminalPlace, TerminalStream, TerminalUpdate,
 };
 use togle_native_terminal::{Terminal, canvas::ScreenPlace};
-use togle_session::{Provider, Wheel};
+use togle_session::{Provider, TerminalMarks, Wheel};
 
 /// The size of a terminal until its host says how large it is.
 const COLUMNS: u16 = 52;
@@ -75,13 +76,6 @@ impl Shared {
     pub fn say(&self, notice: impl Into<String>) {
         *self.notice() = Some(notice.into());
         self.wake();
-    }
-
-    /// What was said before is over.
-    fn hush(&self) {
-        if self.notice().take().is_some() {
-            self.wake();
-        }
     }
 
     /// The page was drawn, or kept its stream behind another page.
@@ -154,11 +148,86 @@ struct Reading {
     pace: Pace,
     /// How many of the typed bytes the program had time to show.
     taken: Option<u64>,
-    /// Receipts of keys that the host may not have yet.
-    keys: Vec<Arc<()>>,
+    keys: Writes,
     added: Option<String>,
     closed: Option<String>,
     edited: bool,
+}
+
+#[derive(Default)]
+struct Writes {
+    /// One receipt per complete gesture or key group, even if a relay write
+    /// combines several of them or splits one between two packets.
+    sent: VecDeque<(u64, Option<Arc<()>>)>,
+    bytes: u64,
+    /// The stream had no room for this chunk. It still owns its receipt and
+    /// must go in before another command, including a pane switch.
+    pending: Option<Delivery>,
+}
+
+impl Writes {
+    fn offer(
+        &mut self,
+        pane: Option<String>,
+        bytes: String,
+        receipt: Option<Arc<()>>,
+        post: impl FnOnce(&str) -> Result<Option<Duration>>,
+    ) -> Result<Option<Duration>> {
+        let wait = post(&bytes)?;
+        if wait.is_some() {
+            self.pending = Some((Message::Keys { pane, bytes }, receipt));
+        } else {
+            self.accepted(bytes.len(), receipt);
+        }
+        Ok(wait)
+    }
+
+    fn accepted(&mut self, length: usize, receipt: Option<Arc<()>>) {
+        let bytes = length as u64;
+        self.bytes += bytes;
+        self.sent.push_back((bytes, receipt));
+    }
+
+    fn confirm(&mut self, pending: u64) -> bool {
+        let before = self.sent.len();
+        while let Some(&(bytes, _)) = self.sent.front() {
+            if self.bytes - bytes < pending {
+                break;
+            }
+            self.bytes -= bytes;
+            self.sent.pop_front();
+        }
+        self.sent.len() != before
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    changed: bool,
+    marks: TerminalMarks,
+    frame_taken: Option<u64>,
+    taken: Option<u64>,
+}
+
+/// A full screen replaces the ones before it. Receipts can arrive on
+/// either side of that screen and only describe the keys the host took.
+fn apply_batch(
+    updates: Vec<TerminalUpdate>,
+    mut draw: impl FnMut(&TerminalUpdate) -> Result<()>,
+) -> Result<Batch> {
+    let newest = updates.iter().rposition(|update| update.reset);
+    let mut batch = Batch::default();
+    for (index, update) in updates.into_iter().enumerate() {
+        batch.taken = batch.taken.max(update.taken);
+        let shows = update.reset || !update.bytes.is_empty();
+        if shows && newest.is_none_or(|newest| index >= newest) {
+            draw(&update)?;
+            batch.frame_taken = update.taken;
+            batch.marks = update.marks;
+            batch.changed = true;
+        }
+    }
+    Ok(batch)
 }
 
 impl Worker {
@@ -220,7 +289,7 @@ impl Worker {
             history: 0,
             pace: Pace::new(Instant::now()),
             taken: None,
-            keys: Vec::new(),
+            keys: Writes::default(),
             added: None,
             closed: None,
             edited: false,
@@ -253,7 +322,7 @@ impl Worker {
                 }
                 seen = Some(says);
             }
-            let command = self.command(&reading);
+            let command = self.command(&mut reading);
             if self.paused() {
                 reading.stream.close();
                 return Ok(None);
@@ -285,7 +354,10 @@ impl Worker {
     }
 
     /// What the page wants next. A timeout says that the screen has its turn.
-    fn command(&self, reading: &Reading) -> Result<Delivery, RecvTimeoutError> {
+    fn command(&self, reading: &mut Reading) -> Result<Delivery, RecvTimeoutError> {
+        if let Some(write) = reading.keys.pending.take() {
+            return Ok(write);
+        }
         if reading.stream.is_live() {
             // The bell ends the wait for the screen, so commands wait here.
             return self.input.recv_timeout(Duration::ZERO);
@@ -299,9 +371,13 @@ impl Worker {
 
     /// Hands back the receipts of keys once the host has them.
     fn confirm(&self, reading: &mut Reading) {
-        if !reading.keys.is_empty() && !reading.stream.typing() {
-            reading.keys.clear();
-            self.shared.hush();
+        if reading.keys.confirm(reading.stream.pending_bytes()) {
+            if reading.keys.sent.is_empty() {
+                *self.shared.notice() = None;
+            }
+            // Another swipe can go through before the rest of this burst
+            // arrives, even if the acknowledgement had no screen.
+            self.shared.wake();
         }
         if let Some(notice) = reading.stream.take_notice() {
             self.shared.say(notice);
@@ -310,7 +386,7 @@ impl Worker {
 
     /// The host turned the last keys away, and the terminal is still there.
     fn refused(&self, reading: &mut Reading, error: &anyhow::Error) {
-        reading.keys.clear();
+        reading.keys = Writes::default();
         self.shared.mailbox().refused = true;
         self.shared.say(error.to_string());
     }
@@ -327,7 +403,7 @@ impl Worker {
                 Ok(_) => {}
             }
         }
-        reading.keys.clear();
+        reading.keys = Writes::default();
         Ok(!reading.stream.typing())
     }
 
@@ -337,19 +413,11 @@ impl Worker {
     }
 
     fn publish(&self, reading: &mut Reading, updates: Vec<TerminalUpdate>) -> Result<()> {
-        let newest = updates.iter().rposition(|update| update.reset);
-        let mut changed = !reading.published;
-        for (index, update) in updates.into_iter().enumerate() {
-            reading.taken = reading.taken.max(update.taken);
-            // Some only say what the program has read. A whole screen takes
-            // the place of all before it.
-            let shows = update.reset || !update.bytes.is_empty();
-            if shows && newest.is_none_or(|newest| index >= newest) {
-                reading.place = apply(&mut reading.renderer, update, self.agent())?;
-                changed = true;
-            }
-        }
-        let frame = if changed {
+        let batch = apply_batch(updates, |update| {
+            reading.place = apply(&mut reading.renderer, update, self.agent())?;
+            Ok(())
+        })?;
+        let frame = if !reading.published || batch.changed {
             let frame = reading.renderer.frame()?;
             if let Some(place) = &mut reading.place {
                 place.cursor = reading.renderer.cursor_shape()?;
@@ -359,10 +427,13 @@ impl Worker {
         } else {
             None
         };
+        reading.taken = reading.taken.max(batch.taken);
         let result = Rendered {
             pane: self.pane.clone(),
             frame,
+            marks: batch.marks,
             place: reading.place,
+            frame_taken: batch.frame_taken,
             taken: reading.taken,
             instant: reading.stream.is_live(),
             history: reading.history,
@@ -392,7 +463,7 @@ impl Worker {
         reading.history = 0;
         reading.pace = Pace::new(Instant::now());
         reading.taken = None;
-        reading.keys.clear();
+        reading.keys = Writes::default();
         Ok(updates)
     }
 
@@ -437,13 +508,20 @@ impl Worker {
                 if reading.history != 0 || pane != self.pane || (pane.is_none() && ended) {
                     return Ok(Vec::new());
                 }
-                reading.keys.extend(receipt);
                 if reading.stream.is_live() {
-                    // The next keys do not wait until the host has these.
-                    reading.stream.type_keys(&bytes)?;
+                    let held = bytes.len();
+                    let wait = reading.keys.offer(pane, bytes, receipt, |keys| {
+                        reading.stream.try_type_keys(keys)
+                    })?;
+                    if let Some(wait) = wait {
+                        // Keep publishing screens and handle revocations while
+                        // the relay makes room. The page can wake this wait.
+                        return reading.stream.follow_blocked(wait.min(LISTENS), held);
+                    }
                     return Ok(Vec::new());
                 }
                 let updates = reading.stream.input(&bytes)?;
+                reading.keys.accepted(bytes.len(), receipt);
                 reading.pace.typed(Instant::now());
                 Ok(updates)
             }
@@ -534,7 +612,7 @@ pub(super) fn place(
 /// is known.
 fn apply(
     renderer: &mut Terminal,
-    update: TerminalUpdate,
+    update: &TerminalUpdate,
     agent: Option<Provider>,
 ) -> Result<Option<ScreenPlace>> {
     if let Some((cols, rows)) = update.size {
@@ -552,8 +630,142 @@ fn apply(
 fn drawn(
     update: TerminalUpdate,
     agent: Option<Provider>,
-) -> Result<Option<(togle_native_terminal::Frame, ScreenPlace)>> {
+) -> Result<Option<(togle_native_terminal::Frame, ScreenPlace, TerminalMarks)>> {
     let mut renderer = new_renderer(COLUMNS, ROWS)?;
-    let stands = apply(&mut renderer, update, agent)?;
-    stands.map(|at| Ok((renderer.frame()?, at))).transpose()
+    let stands = apply(&mut renderer, &update, agent)?;
+    stands
+        .map(|at| Ok((renderer.frame()?, at, update.marks)))
+        .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backpressure_keeps_the_unaccepted_chunk_and_its_receipt_in_order() {
+        let mut writes = Writes::default();
+        let earlier = Arc::new(());
+        let last = Arc::new(());
+        writes.accepted(2, Some(earlier.clone()));
+        let delay = Duration::from_millis(32);
+        let wait = writes
+            .offer(
+                Some("shell".into()),
+                "tail\r".into(),
+                Some(last.clone()),
+                |_| Ok(Some(delay)),
+            )
+            .unwrap();
+        assert_eq!(wait, Some(delay));
+        // The host can acknowledge the prefix before the suffix has room.
+        assert!(writes.confirm(0));
+        assert_eq!(Arc::strong_count(&earlier), 1);
+        assert_eq!(Arc::strong_count(&last), 2);
+        let (Message::Keys { pane, bytes }, receipt) = writes.pending.take().unwrap() else {
+            panic!("Expected the original keys");
+        };
+        assert_eq!(pane.as_deref(), Some("shell"));
+        let mut accepted = Vec::new();
+        let wait = writes
+            .offer(pane, bytes, receipt, |keys| {
+                accepted.push(keys.to_owned());
+                Ok(None)
+            })
+            .unwrap();
+        assert!(wait.is_none() && writes.pending.is_none());
+        assert_eq!(accepted, ["tail\r"]);
+        assert!(!writes.confirm(1));
+        assert_eq!(Arc::strong_count(&last), 2);
+        assert!(writes.confirm(0));
+        assert_eq!(Arc::strong_count(&last), 1);
+    }
+
+    #[test]
+    fn a_partial_acknowledgement_frees_a_swipe_before_the_whole_burst_arrives() {
+        let mut writes = Writes::default();
+        let gestures = [Arc::new(()), Arc::new(()), Arc::new(())];
+        for (gesture, length) in gestures.iter().zip([12, 18, 8]) {
+            writes.accepted(length, Some(gesture.clone()));
+        }
+        assert!(!writes.confirm(38));
+        assert!(writes.confirm(26));
+        assert_eq!(Arc::strong_count(&gestures[0]), 1);
+        assert_eq!(Arc::strong_count(&gestures[1]), 2);
+        // The second gesture is still missing one byte. A fourth one fits.
+        assert!(!writes.confirm(9));
+        writes.accepted(15, None);
+        assert!(writes.confirm(23));
+        assert_eq!(Arc::strong_count(&gestures[1]), 1);
+        assert_eq!(Arc::strong_count(&gestures[2]), 2);
+        assert!(!writes.confirm(23));
+        assert!(writes.confirm(0));
+        assert_eq!(Arc::strong_count(&gestures[2]), 1);
+        assert!(writes.sent.is_empty());
+    }
+
+    #[test]
+    fn an_ambiguous_write_is_never_queued_for_retry() {
+        let mut writes = Writes::default();
+        let result = writes.offer(None, "run\r".into(), None, |_| {
+            Err(anyhow!("Connection lost after posting"))
+        });
+        assert!(result.is_err());
+        assert!(writes.pending.is_none());
+    }
+
+    fn update(text: &str, taken: Option<u64>) -> TerminalUpdate {
+        TerminalUpdate {
+            bytes: text.as_bytes().to_vec(),
+            marks: TerminalMarks::default(),
+            size: None,
+            reset: !text.is_empty(),
+            place: None,
+            above: None,
+            taken,
+        }
+    }
+
+    #[test]
+    fn a_screen_never_inherits_an_enter_receipt_from_another_update() {
+        for taken in [None, Some(0)] {
+            for receipt_first in [false, true] {
+                let mut updates = vec![update("before Enter", taken), update("", Some(1))];
+                if receipt_first {
+                    updates.reverse();
+                }
+                let mut drawn = 0;
+                let batch = apply_batch(updates, |update| {
+                    assert_eq!(update.bytes.as_slice(), b"before Enter");
+                    drawn += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(drawn, 1);
+                assert!(batch.changed);
+                assert_eq!(batch.frame_taken, taken);
+                assert_eq!(batch.taken, Some(1));
+            }
+        }
+        let only = apply_batch(vec![update("", Some(2))], |_| panic!()).unwrap();
+        assert!(!only.changed);
+        assert_eq!((only.frame_taken, only.taken), (None, Some(2)));
+    }
+
+    #[test]
+    fn a_failed_redraw_cannot_publish_a_receipt_for_the_previous_screen() {
+        let updates = vec![
+            update("replaced", Some(1)),
+            update("", Some(3)),
+            update("broken", Some(2)),
+        ];
+        let mut drawn = 0;
+        let result = apply_batch(updates, |update| {
+            assert_eq!(update.bytes.as_slice(), b"broken");
+            drawn += 1;
+            Err(anyhow!("Failed to draw the screen"))
+        });
+        assert_eq!(drawn, 1);
+        assert!(result.is_err());
+    }
 }

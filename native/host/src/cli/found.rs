@@ -21,6 +21,10 @@ mod claude;
 mod codex;
 mod hermes;
 mod open;
+#[cfg(windows)]
+pub(super) fn started(pid: u32) -> Option<u64> {
+    open::alive(pid).filter(|at| *at > 0)
+}
 pub(in crate::cli) use open::{program, said};
 pub(in crate::cli) mod pictures;
 mod reader;

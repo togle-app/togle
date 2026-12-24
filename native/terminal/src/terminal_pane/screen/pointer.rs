@@ -2,7 +2,10 @@
 //! on a live cell can become a click.
 use super::Touched;
 use eframe::egui::{self, Event, PointerButton, Pos2, Rect, Ui, Vec2};
-use togle_native_terminal::{Frame, canvas::TouchMotion};
+use togle_native_terminal::{
+    Frame,
+    canvas::{LinkAction, TouchMotion},
+};
 use togle_session::Wheel;
 
 #[derive(Default)]
@@ -11,6 +14,7 @@ pub(super) struct Gestures {
     touch: bool,
     swipe_target: Option<Wheel>,
     reserved: bool,
+    caught: bool,
     button: Option<Press>,
     flash: Option<(Rect, f64)>,
 }
@@ -22,6 +26,16 @@ struct Press {
 }
 
 impl Gestures {
+    /// A link uses both halves of the click. The finger that stopped a
+    /// fling must lift before it can activate anything.
+    pub fn link(&mut self, link: LinkAction) -> Option<String> {
+        if link.claimed {
+            self.button = None;
+            self.flash = None;
+        }
+        link.opened.filter(|_| !self.caught)
+    }
+
     /// Decide who owns this press once. Moving across a pane or releasing
     /// Shift mid-drag must never turn a selection into program input.
     pub fn begin(&mut self, ui: &Ui, room: Rect, mouse: Option<Wheel>, wheel: Wheel) -> bool {
@@ -37,12 +51,15 @@ impl Gestures {
                 } = event
                 {
                     self.touch = finger && room.contains(*pos);
-                    let catch = self.motion.glides();
+                    self.caught = self.motion.glides();
                     self.motion = TouchMotion::default();
                     self.swipe_target = self.touch.then_some(wheel);
                     self.button = mouse
                         .filter(|_| {
-                            room.contains(*pos) && !catch && !modifiers.shift && !modifiers.command
+                            room.contains(*pos)
+                                && !self.caught
+                                && !modifiers.shift
+                                && !modifiers.command
                         })
                         .map(|mode| Press {
                             mode,
@@ -149,6 +166,7 @@ impl Gestures {
             self.button = None;
             self.reserved = false;
             self.touch = false;
+            self.caught = false;
         }
         // A momentary highlight acknowledges the local gesture without
         // altering a host cell, advancing the cursor, or assuming a result.

@@ -8,11 +8,14 @@ use super::{Archive, prompt::Prompt};
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::PathBuf,
     time::{Duration, Instant, SystemTime},
 };
-use togle_session::Provider;
+use togle_session::{
+    Provider,
+    codex_questions::{self, Pending, Questions},
+};
 
 /// How often the program's own record is read.
 const LOOK: Duration = Duration::from_millis(120);
@@ -26,8 +29,10 @@ const SOON: Duration = Duration::from_millis(300);
 const LATE: Duration = Duration::from_secs(3);
 /// How long a message may take to begin a turn.
 const BEGINS: Duration = Duration::from_secs(2);
-/// The most of a record that is read at once.
+/// The most of a single line held while following a rollout.
 const MOST: u64 = 4 * 1024 * 1024;
+/// Bound the cost of joining a turn or catching up after a large burst.
+const CATCH_UP: u64 = 16 * MOST;
 
 /// What the program itself says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +170,29 @@ impl Evidence {
         Some(if works { Said::Works } else { Said::Rests })
     }
 
+    pub(super) fn questions(&self) -> &[Pending] {
+        self.turns
+            .as_ref()
+            .map_or(&[], |turns| turns.questions.pending())
+    }
+
+    pub(super) fn hide_question_copies(&self, chat: &mut super::Chat) {
+        if let Some(turns) = &self.turns {
+            turns.hide_question_copies(chat);
+        }
+    }
+
+    /// Refresh again at the point of sending. A stale card or the first part
+    /// of a reply is never enough to press a key.
+    pub(super) fn still_asks(&mut self, question: &Pending) -> bool {
+        let Some(turns) = &mut self.turns else {
+            return false;
+        };
+        turns.follow(self.since).is_ok()
+            && turns.complete
+            && turns.questions.pending().contains(question)
+    }
+
     /// Togle sent a message.
     pub(super) fn begins(&mut self) {
         self.began = Some(Instant::now());
@@ -260,22 +288,34 @@ impl Evidence {
 
 /// The turns in the record that Codex keeps of a conversation. It writes a
 /// line when a turn begins and when it ends.
-struct Turns {
+pub(super) struct Turns {
     path: PathBuf,
     thread: String,
     after: u64,
     at: u64,
     report: Option<Report>,
+    questions: Questions,
+    displayed: Vec<Displayed>,
+    complete: bool,
+}
+
+struct Displayed {
+    at: u64,
+    text: String,
+    ids: Vec<String>,
 }
 
 impl Turns {
-    fn new(path: PathBuf, thread: &str, after: u64) -> Self {
+    pub(super) fn new(path: PathBuf, thread: &str, after: u64) -> Self {
         Self {
             path,
             thread: thread.to_owned(),
             at: after,
             after,
             report: None,
+            questions: Questions::default(),
+            displayed: Vec::new(),
+            complete: false,
         }
     }
 
@@ -284,69 +324,159 @@ impl Turns {
         if self.follow(since).is_err() {
             // Another program holds the file for a moment, or it moved.
             self.at = self.after;
+            self.questions = Questions::default();
+            self.displayed.clear();
         }
         self.report.map(|report| report.event == Event::Work)
     }
 
     fn follow(&mut self, since: u64) -> std::io::Result<()> {
+        self.follow_bytes(since, if self.at == 0 { MOST } else { CATCH_UP })
+    }
+
+    /// A newer Windows viewer can join a turn already in progress on a
+    /// previous host. Read a larger tail once, then only the appended bytes.
+    #[cfg(windows)]
+    pub(super) fn current_questions(&mut self, since: u64) -> std::io::Result<(&[Pending], bool)> {
+        self.follow_bytes(since, CATCH_UP)?;
+        Ok((self.questions.pending(), self.complete))
+    }
+
+    fn follow_bytes(&mut self, since: u64, limit: u64) -> std::io::Result<()> {
+        self.complete = false;
         let mut file = File::open(&self.path)?;
         let size = file.seek(SeekFrom::End(0))?;
         if size < self.at {
             (self.at, self.report) = (self.after, None);
+            self.questions = Questions::default();
+            self.displayed.clear();
             if size < self.after {
                 return Ok(());
             }
         }
-        let from = self.at.max(size.saturating_sub(MOST));
+        let from = self.at.max(size.saturating_sub(limit));
         if from == size {
+            self.complete = true;
             return Ok(());
         }
         file.seek(SeekFrom::Start(from))?;
-        let mut bytes = Vec::new();
-        file.take(size - from).read_to_end(&mut bytes)?;
-        // The last line can still be on its way.
-        let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else {
-            return Ok(());
-        };
-        let mut lines = bytes[..end].split(|byte| *byte == b'\n');
+        let mut file = BufReader::with_capacity(64 * 1024, file.take(size - from));
+        let mut position = from;
         if from > self.at {
-            lines.next();
+            // A skipped region could contain a reply or the end of the turn.
+            self.questions = Questions::default();
+            self.displayed.clear();
+            position += file.skip_until(b'\n')? as u64;
+            if position >= size {
+                return Ok(());
+            }
         }
-        self.at = from + end as u64 + 1;
-        let mut offset = from + end as u64;
-        if let Some(report) = lines.rev().find_map(|line| {
-            let position = offset.saturating_sub(line.len() as u64);
-            offset = position.saturating_sub(1);
-            turn(line, &self.thread, since, position)
-        }) {
-            self.report = report;
+        let mut line = Vec::new();
+        'rows: while position < size {
+            // A single image or tool result can be larger than MOST. Consume
+            // it in chunks, but never advance past an incomplete record.
+            let mut length = 0;
+            loop {
+                line.clear();
+                let n = file.by_ref().take(MOST).read_until(b'\n', &mut line)? as u64;
+                length += n;
+                if line.last() == Some(&b'\n') {
+                    break;
+                }
+                if n < MOST {
+                    break 'rows;
+                }
+            }
+            if length <= MOST && codex_questions::relevant(&line) {
+                self.record(&line, since, position);
+            }
+            position += length;
         }
+        self.at = position;
+        self.complete = position == size;
         Ok(())
     }
-}
 
-/// Whether this line begins a turn or ends one. The turns of an earlier
-/// program are over, however its record ends.
-fn turn(line: &[u8], thread: &str, since: u64, position: u64) -> Option<Option<Report>> {
-    let names = |word: &[u8]| line.windows(word.len()).any(|part| part == word);
-    if !names(b"\"event_msg\"")
-        || !(names(b"\"task_") || names(b"\"turn_") || names(b"\"shutdown_complete\""))
-    {
-        return None;
+    /// An earlier program's turn is over, however its record ends.
+    fn record(&mut self, line: &[u8], since: u64, position: u64) {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if [&row["thread_id"], &row["payload"]["thread_id"]]
+            .into_iter()
+            .any(|id| !id.is_null() && id != &self.thread)
+        {
+            return;
+        }
+        let Some(at) = row["timestamp"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
+        else {
+            return;
+        };
+        let current = at.saturating_add(2_000) >= since;
+        if current {
+            self.questions.record(&row, &self.thread);
+            if !self.displayed.is_empty() {
+                self.displayed.retain(|copy| {
+                    copy.ids
+                        .iter()
+                        .all(|id| self.questions.pending().iter().any(|q| q.id() == *id))
+                });
+            }
+            if row["type"] == "event_msg"
+                && row["payload"]["type"] == "item_completed"
+                && let Some((text, ids)) = self.questions.displayed(&row["payload"]["item"])
+                && !self.displayed.iter().any(|copy| copy.ids == ids)
+            {
+                self.displayed.push(Displayed {
+                    at,
+                    text: text.to_owned(),
+                    ids,
+                });
+            }
+        }
+        if row["type"] == "event_msg"
+            && let Some(event) = status::codex_turn(&row["payload"])
+        {
+            self.report = current.then_some(Report {
+                event,
+                at,
+                position,
+            });
+        }
     }
-    let row: Value = serde_json::from_slice(line).ok()?;
-    let other = &row["payload"]["thread_id"];
-    if row["type"] != "event_msg" || !other.is_null() && other != thread {
-        return None;
+
+    /// Edit only the copy returned to this viewer. The original transcript
+    /// stays visible once the cards have been answered or dismissed.
+    pub(super) fn hide_question_copies(&self, chat: &mut super::Chat) {
+        if self.displayed.is_empty() || chat.pending.is_empty() {
+            return;
+        }
+        let offered = |id: &String| {
+            chat.pending.iter().any(|request| {
+                matches!(&request.prompt, togle_session::Prompt::Questions { questions }
+                if questions.iter().any(|q| q.id == *id))
+            })
+        };
+        chat.messages.retain_mut(|message| {
+            if message.user
+                || !message.images.is_empty()
+                || !self.displayed.iter().any(|copy| {
+                    message.meta.at == Some(copy.at)
+                        && message.text == copy.text
+                        && copy.ids.iter().all(offered)
+                })
+            {
+                return true;
+            }
+            // The transcript often attaches the preceding tool activity to
+            // this very row. Keep a steps-only row with its stable page id.
+            message.text.clear();
+            !message.meta.steps.is_empty()
+        });
     }
-    let event = status::codex_turn(&row["payload"])?;
-    let at = chrono::DateTime::parse_from_rfc3339(row["timestamp"].as_str()?).ok()?;
-    let at = u64::try_from(at.timestamp_millis()).ok()?;
-    Some((at.saturating_add(2_000) >= since).then_some(Report {
-        event,
-        at,
-        position,
-    }))
 }
 
 #[cfg(test)]
@@ -647,6 +777,74 @@ mod tests {
             })),
             None
         );
+        Ok(())
+    }
+
+    #[test]
+    fn codex_async_questions_follow_complete_lines_from_this_run_only() -> anyhow::Result<()> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        let row = |payload: Value| json!({"type":"response_item","timestamp":"1970-01-01T00:01:42Z","payload":payload});
+        let call = |id: &str| {
+            row(
+                json!({"type":"function_call","name":"request_user_input_async",
+            "arguments":r#"{"questions":[{"title":"Which device?","options":["Desktop","Phone"]}]}"#,
+            "call_id":id}),
+            )
+        };
+        writeln!(file, "{}", call("before"))?;
+        let after = file.as_file().metadata()?.len();
+        let mut evidence = Evidence {
+            since: 100_000,
+            turns: Some(Turns::new(file.path().to_owned(), "main", after)),
+            ..Evidence::default()
+        };
+        let poll = |evidence: &mut Evidence| {
+            evidence.turns.as_mut().unwrap().look(evidence.since);
+        };
+        let mut old = call("old");
+        old["timestamp"] = json!("1970-01-01T00:00:12Z");
+        writeln!(file, "{old}")?;
+        write!(file, "{}", call("current"))?;
+        poll(&mut evidence);
+        assert!(evidence.questions().is_empty());
+        writeln!(file)?;
+        writeln!(
+            file,
+            "{}",
+            row(json!({"type":"function_call_output","call_id":"current",
+            "output":r#"{"accepted":true}"#}))
+        )?;
+        // An unrelated result pushes the question well out of a small tail.
+        writeln!(
+            file,
+            "{}",
+            row(json!({"type":"function_call_output","call_id":"other",
+            "output":"x".repeat(MOST as usize + 512)}))
+        )?;
+        poll(&mut evidence);
+        let [current] = evidence.questions() else {
+            panic!("one live question")
+        };
+        let current = current.clone();
+        assert!(current.id().contains("current"));
+        assert!(evidence.still_asks(&current));
+        let reply = row(json!({"type":"message","role":"user",
+            "content":[{"type":"input_text","text":current.reply("Phone")}]}));
+        write!(file, "{reply}")?;
+        assert!(
+            !evidence.still_asks(&current),
+            "a partial line prevents input"
+        );
+        assert_eq!(evidence.questions().len(), 1, "no premature dismissal");
+        writeln!(file)?;
+        assert!(!evidence.still_asks(&current));
+        assert!(evidence.questions().is_empty());
+        writeln!(file, "{}", call("again"))?;
+        poll(&mut evidence);
+        assert_eq!(evidence.questions().len(), 1);
+        file.as_file().set_len(0)?;
+        poll(&mut evidence);
+        assert!(evidence.questions().is_empty());
         Ok(())
     }
 

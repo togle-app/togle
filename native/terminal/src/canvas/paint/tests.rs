@@ -54,9 +54,14 @@ impl Screen {
                 .show(ctx, |ui| {
                     let rect = ui.max_rect();
                     ui.set_clip_rect(self.clip);
-                    grid(ui, rect, &self.frame, &self.style, |x, y, selected| {
-                        selected || self.marked == Some((x, y))
-                    });
+                    grid(
+                        ui,
+                        rect,
+                        &self.frame,
+                        self.frame.cursor,
+                        &self.style,
+                        |x, y, selected| selected || self.marked == Some((x, y)),
+                    );
                     page = Page::current(ui);
                 });
         });
@@ -65,17 +70,18 @@ impl Screen {
 }
 
 #[test]
-fn blink_repaints_only_the_block_row_and_keeps_both_halves_of_a_wide_cell() {
+fn blink_reuses_every_row_and_clips_the_overlay_to_both_halves_of_a_wide_cell() {
     let mut screen = Screen::new(&["top", "", "bottom"]);
     screen.frame.rows[1] = vec![cell("雪"), cell(""), cell("e\u{301}")];
     screen.frame.cursor = Some((1, 1));
-    let (on, _) = screen.draw();
-    assert_eq!(on.rows[1].block, 0..2);
+    let (on, visible) = screen.draw();
     screen.style.show_cursor = false;
     let (off, hidden) = screen.draw();
-    assert!(off.rows[1].block.is_empty());
+    let span = Rect::from_min_size(pos2(0., 15.), vec2(16., 15.));
+    assert!(visible.len() > hidden.len());
+    assert!(visible[hidden.len()..].iter().all(|s| s.clip_rect == span));
     for y in 0..3 {
-        assert_eq!(Arc::ptr_eq(&on.rows[y], &off.rows[y]), y != 1);
+        assert!(Arc::ptr_eq(&on.rows[y], &off.rows[y]));
     }
     for (shape, solid) in [
         (CursorShape::Bar, true),
@@ -114,9 +120,9 @@ fn cached_letters_move_with_scrollback_in_either_direction() {
 fn unchanged_bytes_with_different_cell_boundaries_or_ink_are_a_new_row() {
     let mut cells = vec![cell("e\u{301}"), cell(""), cell("private")];
     cells[2].style.flags = CellStyle::HIDDEN;
-    let row = Row::new(&cells, 0..0, |_| false, 0., 12.);
+    let row = Row::new(&cells, |_| false, 0., 12.);
     assert_eq!(row.text(0..3), "e\u{301}");
-    let same = |cells: &[Cell]| row.matches(cells, &(0..0), |_| false, 12.);
+    let same = |cells: &[Cell]| row.matches(cells, |_| false, 12.);
     assert!(same(&cells));
     cells[0] = cell("e");
     cells[1] = cell("\u{301}");

@@ -1,11 +1,15 @@
 //! What this computer keeps about the Chat of an agent on a paired device: its
 //! last report, the draft and the reply that is on its way.
+mod answers;
 mod history;
 mod reopen;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::editing_answer;
 mod view;
 
+use answers::Answers;
 use history::History;
 pub(super) use reopen::RunBy;
 use togle_session::{
@@ -42,6 +46,7 @@ pub(super) struct LocalChat {
     local_reply: Option<LocalReply>,
     pub saved: Option<PairedChatDraft>,
     pub changed_scope: bool,
+    answers: Answers,
 }
 
 impl LocalChat {
@@ -49,9 +54,19 @@ impl LocalChat {
         !self.draft.is_empty() || self.quote.is_some()
     }
     pub fn unsaved(&self) -> bool {
-        self.saved
-            .as_ref()
-            .map_or_else(|| self.has_draft(), |saved| self.differs(saved))
+        self.answers.unfinished()
+            || self
+                .saved
+                .as_ref()
+                .map_or_else(|| self.has_draft(), |saved| self.differs(saved))
+    }
+
+    pub(super) fn discard_answers(&mut self) {
+        self.answers = Answers::default();
+    }
+
+    pub(super) fn answering(&self) -> bool {
+        self.answers.unfinished()
     }
     fn differs(&self, saved: &PairedChatDraft) -> bool {
         saved.text != self.draft || saved.quote != self.quote
@@ -98,6 +113,7 @@ impl ChatControls {
             self.use_snapshot(saved, !keep_edit);
             self.check_send = false;
         }
+        self.local.answers.confirm(&view);
         if (verified || self.local.saved.is_none())
             && let Some(local) = &mut self.local.local_reply
             && let Some(receipt) = view
@@ -123,6 +139,10 @@ impl ChatControls {
 
     /// Nothing that the device shared before may show any longer.
     pub fn withdraw(&mut self) {
+        self.local.discard_answers();
+        if matches!(self.doing, Some(PairedChatAction::Answer(_))) {
+            self.doing = None;
+        }
         self.view = PairedChat::default();
         self.history = History::default();
     }
@@ -153,6 +173,13 @@ impl ChatControls {
     }
 
     pub fn use_snapshot(&mut self, saved: PairedChatDraft, restore_text: bool) {
+        if self.local.saved.as_ref().is_some_and(|previous| {
+            previous.scope != saved.scope
+                || previous.conversation != saved.conversation
+                || previous.runner != saved.runner
+        }) {
+            self.local.discard_answers();
+        }
         if restore_text {
             self.local.draft.clone_from(&saved.text);
             self.local.quote.clone_from(&saved.quote);
@@ -206,6 +233,7 @@ impl ChatControls {
 
     pub fn leave(&mut self) -> Option<LocalChat> {
         let mut local = std::mem::take(self).local;
+        local.answers.forget_empty();
         if let Some(reply) = local
             .local_reply
             .as_mut()
@@ -214,6 +242,7 @@ impl ChatControls {
             reply.status = LocalDelivery::Unconfirmed;
         }
         (local.has_draft()
+            || local.answers.unfinished()
             || local.local_reply.is_some()
             || local
                 .saved
@@ -237,6 +266,9 @@ impl ChatControls {
             };
         }
         if error.is_some() {
+            self.doing = None;
+        } else if let Some(PairedChatAction::Answer(answer)) = &self.doing {
+            self.local.answers.sent(answer);
             self.doing = None;
         }
         self.notice = error;

@@ -11,6 +11,7 @@ use std::{
 };
 use togle_session::{Cell, CellStyle, Frame};
 
+mod echo;
 mod keys;
 mod pace;
 mod picture;
@@ -20,6 +21,7 @@ mod spot;
 #[cfg(test)]
 mod tests;
 mod words;
+use echo::Echo;
 use keys::Key;
 use pace::Pace;
 use picture::Picture;
@@ -43,12 +45,20 @@ pub struct Ahead {
     /// has surely read.
     sent: u64,
     taken: Option<u64>,
+    /// The receipt that came with the pixels. A newer receipt alone can't
+    /// tell us that Enter cleared the box.
+    shown: Option<u64>,
     /// Goes up with every key that can change what typing means.
     run: u32,
     /// The place of the cursor on the newest real screen that has one.
     base: Option<Spot>,
     /// Since when the newest screens are half drawn. `base` is older.
     torn: Option<Instant>,
+    /// An exact run of letters already seen at the end of the input line.
+    echo: Option<Echo>,
+    /// The actual row during a redraw that temporarily shows a shorter
+    /// prefix of those letters.
+    shorter: Option<Vec<Cell>>,
     /// Which of the open keys that screen can have. There is more than one
     /// answer as long as it isn't clear.
     ways: Vec<Way>,
@@ -67,8 +77,8 @@ pub struct Ahead {
     /// When the newest screen came.
     came: Option<Instant>,
     picture: Option<Picture>,
-    /// The picture has more in it than the cursor of an earlier screen.
-    guess: bool,
+    /// The first key responsible for a visible change in the picture.
+    guess: Option<Open>,
     /// When the picture is no longer true without a real screen that says so.
     until: Option<Instant>,
 }
@@ -82,6 +92,9 @@ struct Open {
     run: u32,
     /// An input box was there when it was typed.
     boxed: bool,
+    /// An entire line submitted in one operation can go straight into
+    /// history. Never invent an intermediate editor frame in that case.
+    wait_for_echo: bool,
 }
 
 impl Open {
@@ -117,8 +130,25 @@ impl Ahead {
     /// `keys` is exactly what goes to the program: text, "\x7f", "\r", escape
     /// sequences, pasted words.
     pub fn typed(&mut self, frame: &Frame, keys: &str, now: Instant) {
+        let mut wait_for_echo = false;
         let keys = if self.look(frame, now) {
-            keys::read(keys)
+            // A phone IME or a busy desktop can commit the last word
+            // together with Enter. Preserve the rest of the same edit.
+            if let Some(text) = keys.strip_suffix('\r')
+                && !text.is_empty()
+                && !text.ends_with('\\')
+                && !text.chars().any(char::is_control)
+                && self.base.as_ref().is_some_and(|base| self.trusts(base))
+                && !self.open.iter().any(|key| key.run != self.run)
+            {
+                wait_for_echo = self.open.is_empty()
+                    && self.base.as_ref().is_some_and(|base| base.words.is_empty());
+                let mut letters = keys::read(text);
+                letters.push((Key::Enter, 1));
+                letters
+            } else {
+                keys::read(keys)
+            }
         } else {
             // Keep byte receipts aligned without retaining private input.
             vec![(Key::Other, keys.len())]
@@ -138,6 +168,7 @@ impl Ahead {
                 at: now,
                 run: self.run,
                 boxed,
+                wait_for_echo: std::mem::take(&mut wait_for_echo),
             });
             let words = matches!(key, Key::Letter(_) | Key::Wide(_) | Key::Back | Key::Left);
             let same = words || matches!(key, Key::Right | Key::Still);
@@ -150,10 +181,32 @@ impl Ahead {
     /// the program has had for at least 80 ms when this screen was read. An
     /// older computer says nothing: None.
     pub fn came(&mut self, frame: &Frame, taken: Option<u64>, now: Instant) {
-        self.taken = taken.map(|taken| taken.max(self.taken.unwrap_or(0)));
+        // A receipt can precede pixels from an older host. Forgetting it
+        // here would restart the timeout every time those pixels arrived.
+        // Zero alone acknowledges no key, so a peer that then omits counts
+        // still gets the ordinary timeout for uncounted input.
+        self.taken = taken.max(self.taken.filter(|&bytes| bytes != 0));
+        // Only the count attached to these pixels can confirm Enter.
+        self.shown = taken;
         self.came = Some(now);
         self.look(frame, now);
         self.draw(now);
+    }
+
+    /// A receipt with no new screen. Start the ordinary timeout, but never
+    /// interpret the previous screen as the result of a more recent key.
+    pub fn receipt(&mut self, taken: Option<u64>, now: Instant) {
+        let Some(read) = taken.filter(|read| Some(*read) > self.taken) else {
+            return;
+        };
+        self.taken = Some(read);
+        if let Some(open) = self.guess.filter(|open| open.end <= read)
+            && self.late.is_none_or(|(end, _)| end != open.end)
+        {
+            self.late = Some((open.end, now));
+            let due = self.due(&open, now);
+            self.until = Some(self.until.map_or(due, |until| until.min(due)));
+        }
     }
 
     /// The screen to draw: `frame` with what was typed. None when there is
@@ -178,17 +231,27 @@ impl Ahead {
         let base = self.base.as_ref()?;
         let same = |(a, b): (&Cell, &Cell)| a.text == b.text && !a.style.has(CellStyle::HIDDEN);
         let row = frame.rows.get(picture.row)?;
-        let real = row.len() == base.cells.len() && row.iter().zip(&base.cells).all(same);
+        let expected = self.shorter.as_ref().unwrap_or(&base.cells);
+        let real = frame.rows.len() == base.size.1
+            && row.len() == expected.len()
+            && row.iter().zip(expected).all(same);
         if !real || self.until.is_some_and(|until| now >= until) {
+            return None;
+        }
+        // An inverse-video caret is already in the predicted cells. During
+        // a partial redraw the terminal may also report an earlier column.
+        // A cursor on another row belongs to the real screen instead.
+        if base.drawn
+            && frame
+                .cursor
+                .is_some_and(|(_, y)| usize::from(y) != picture.row)
+        {
             return None;
         }
         Some(Line {
             row: picture.row,
             cells: &picture.cells,
-            cursor: match base.drawn {
-                true => frame.cursor,
-                false => Some((picture.col as u16, picture.row as u16)),
-            },
+            cursor: (!base.drawn).then_some((picture.col as u16, picture.row as u16)),
         })
     }
 
@@ -254,14 +317,22 @@ impl Ahead {
         }));
         self.ways.clear();
         self.late = None;
+        self.echo = None;
+        self.shorter = None;
     }
 
     /// How many of the open keys the newest screen must have.
     fn read(&self, now: Instant) -> usize {
-        self.open.partition_point(|open| match self.taken {
-            Some(taken) => open.end <= taken,
-            None => now >= self.limit(open),
-        })
+        match self.taken {
+            Some(taken) => self.open.partition_point(|open| open.end <= taken),
+            // A progressing burst can have a longer deadline than a key
+            // typed just after it. Always settle keys in their original order.
+            None => self
+                .open
+                .iter()
+                .take_while(|open| now >= self.limit(open))
+                .count(),
+        }
     }
 
     /// When a key has to be on the screen of a computer that doesn't say what
@@ -271,12 +342,13 @@ impl Ahead {
         let silent = self
             .came
             .is_none_or(|came| came < open.at + self.pace.usual());
-        open.at
+        let limit = open.at
             + if silent {
                 pace::MOST
             } else {
                 self.pace.limit()
-            }
+            };
+        self.echo_limit(open, limit)
     }
 
     /// Whether the keys surely go into this box, and show up in it.
@@ -285,9 +357,55 @@ impl Ahead {
         !self.doubt && spot.place().is_some_and(sure)
     }
 
+    /// A split can move the editor before a burst arrives. Keep only an
+    /// active, literal append to the same complete, single-line prompt.
+    fn resized_edit(&self, old: &Spot, new: &Spot, now: Instant) -> bool {
+        let (Some(a), Some(b)) = (old.place(), new.place()) else {
+            return false;
+        };
+        let Some(echo) = new.words.before.strip_prefix(old.words.before.as_slice()) else {
+            return false;
+        };
+        let complete = |spot: &Spot, place: &spot::Place| {
+            self.trusts(spot)
+                && spot.col.is_some()
+                && spot.words.after.is_empty()
+                && place.top + 1 == place.bottom
+                && !place.cut
+        };
+        // Placeholder text is omitted from the editable words. A changed
+        // placeholder could be a different question in an otherwise empty box.
+        fn label(cells: &[Cell]) -> impl Iterator<Item = &str> {
+            cells
+                .iter()
+                .filter(|cell| !spot::blank(cell))
+                .map(|cell| cell.text.as_str())
+        }
+        self.guess.is_some()
+            && self.until.is_none_or(|until| now < until)
+            && self.ways.len() == 1
+            && complete(old, a)
+            && complete(new, b)
+            && a.opens == b.opens
+            && a.inserts == b.inserts
+            && a.shell == b.shell
+            && old.cells[a.left - 2].text == new.cells[b.left - 2].text
+            && (!b.hint || a.hint && label(&old.cells[a.left..]).eq(label(&new.cells[b.left..])))
+            && self
+                .open
+                .iter()
+                .all(|open| matches!(open.key, Key::Letter(_)))
+            && echo.len() <= self.open.len()
+            && echo
+                .iter()
+                .zip(&self.open)
+                .all(|(&c, open)| open.key == Key::Letter(c))
+    }
+
     /// Finds out how many open keys the screen has. False at a private
     /// prompt, even if a previously trusted box is still on screen.
     fn look(&mut self, frame: &Frame, now: Instant) -> bool {
+        self.shorter = None;
         // When a shell starts another program the previous prompt may
         // remain on screen, even with its typed text intact. Once output
         // appears underneath, never apply new keys to that older prompt.
@@ -313,22 +431,38 @@ impl Ahead {
             self.clear();
             return false;
         }
+        let size = (frame.rows.first().map_or(0, Vec::len), frame.rows.len());
+        if let Some(old) = &self.base
+            && old.size != size
+            && next
+                .as_ref()
+                .is_none_or(|new| !self.resized_edit(old, new, now))
+        {
+            self.clear();
+        }
         let base = self.base.take();
         let read = self.read(now);
-        let size = |spot: &Spot| {
-            let cols = frame.rows.first().map_or(0, Vec::len);
-            spot.size == (cols, frame.rows.len())
-        };
-        let known = base
-            .as_ref()
-            .filter(|base| size(base) && !self.ways.is_empty());
+        let known = base.as_ref().filter(|_| !self.ways.is_empty());
+        if let (Some(old), Some(new)) = (known, &next)
+            && self.redrawing(old, new, now)
+            && now < *self.torn.get_or_insert(now) + DRAWS
+        {
+            self.shorter = next.map(|new| new.cells);
+            self.base = base;
+            return true;
+        }
         let mut settled = match (known, &next) {
             (Some(base), Some(next)) => self.settle(base, next, read, now),
             _ => false,
         };
+        let mut lagging = None;
         if !settled && self.waits(known.is_some(), next.as_ref(), now) {
             // The cursor is often the last thing that gets to its place.
             let loose = next.filter(|next| next.col.is_some() && !next.words.marked());
+            lagging = loose
+                .as_ref()
+                .filter(|next| next.drawn)
+                .and_then(|next| next.col.map(|col| (next.row, col)));
             let loose = loose.map(|next| next.loose());
             next =
                 loose.filter(|loose| known.is_some_and(|base| self.settle(base, loose, read, now)));
@@ -343,6 +477,7 @@ impl Ahead {
         let Some(mut next) = next else {
             self.ways.clear();
             self.proven = None;
+            self.echo = None;
             return false;
         };
         if !settled {
@@ -361,24 +496,41 @@ impl Ahead {
         if next.col.is_none()
             && let Some(way) = self.ways.first()
         {
-            next.drawn = base.is_some_and(|base| base.drawn);
-            next.point(&frame.rows, &way.words);
+            next.drawn |= frame.cursor.is_none() && base.as_ref().is_some_and(|base| base.drawn);
+            if next.point(&frame.rows, &way.words)
+                && let Some((row, col)) = lagging
+                && row == next.row
+            {
+                // Move the program's inverse-video cursor along with the
+                // prediction. Leaving it on its old letter draws two.
+                next.cells[col].style.flags &= !CellStyle::INVERSE;
+            }
         }
-        self.base = Some(next);
         // The oldest keys are settled when no way leaves them open.
-        let known = self.ways.iter().map(|way| way.keys).min().unwrap_or(0);
+        let used = self.ways.iter().map(|way| way.keys).min().unwrap_or(0);
+        self.echo = known
+            .filter(|_| settled && self.ways.len() == 1)
+            .and_then(|old| self.confirmed(old, &next, used, now));
+        if used > 0 && self.echo.is_some() {
+            // A cursor can lag behind a whole series of advancing frames.
+            self.torn = None;
+            self.hidden = self.hidden.map(|_| now);
+        }
         // An empty box may only be the redraw between Enter and a question.
-        // Without a byte receipt a queued answer needs its own echo first.
-        if self.taken.is_none()
-            && known < self.open.len()
-            && self.open.range(..known).any(|open| open.key == Key::Enter)
+        // Without a receipt for Enter, an answer needs its own echo even
+        // when it was typed just after that empty frame arrived.
+        if (used < self.open.len() || next.words.is_empty())
+            && self.open.range(..used).any(|open| {
+                open.key == Key::Enter && self.shown.is_none_or(|shown| shown < open.end)
+            })
         {
             self.doubt = true;
             self.proven = None;
         }
-        self.open.drain(..known);
+        self.base = Some(next);
+        self.open.drain(..used);
         for way in &mut self.ways {
-            way.keys -= known;
+            way.keys -= used;
         }
         true
     }
@@ -388,7 +540,7 @@ impl Ahead {
     fn waits(&mut self, known: bool, next: Option<&Spot>, now: Instant) -> bool {
         // An empty box is whole. It is there again after a question.
         let whole = next.is_some_and(|next| self.trusts(next) && next.words.is_empty());
-        let holds = known && (self.guess || self.proven == Some(self.run));
+        let holds = known && (self.guess.is_some() || self.proven == Some(self.run));
         holds && !whole && now < *self.torn.get_or_insert(now) + DRAWS
     }
 
@@ -431,6 +583,15 @@ impl Ahead {
             let Some(open) = self.open.get(keys) else {
                 break;
             };
+            // The same empty box fits both the start of a burst and its
+            // submission. A partial receipt cannot choose the latter.
+            if steps.way.is_some()
+                && open.key == Key::Enter
+                && self.taken.is_some()
+                && self.shown.is_none_or(|shown| shown < open.end)
+            {
+                break;
+            }
             let effect = words.press(open.key(base), &base.area);
             // Each program breaks a full row in its own way.
             let full = base.place().is_none() && words.before.len() + 1 >= base.size.0;
@@ -532,7 +693,12 @@ impl Ahead {
         let since = self.late.filter(|(end, _)| *end == open.end);
         let since = since.map_or(now, |(_, since)| since);
         self.late = Some((open.end, since));
-        let patient = self.taken.is_some() || next.col.is_none();
+        let patient = self.taken.is_some()
+            || next.col.is_none()
+            || (self.guess.is_some()
+                && short.len() == 1
+                && short[0].keys > 0
+                && self.confirmed(base, next, short[0].keys, now).is_some());
         if patient && now < self.due(&open, since) {
             self.ways = short;
             return true;
@@ -546,13 +712,14 @@ impl Ahead {
         true
     }
 
-    /// When a key that the program has read since then is given up. Without
-    /// word from the other computer, only a half-drawn screen gets more time.
+    /// When a key that the program has read since then is given up. A redraw
+    /// or a progressing echo can keep the rest of a burst alive.
     fn due(&self, open: &Open, since: Instant) -> Instant {
-        match self.taken {
+        let due = match self.taken {
             Some(_) => (since + BUSY).max(open.at + self.pace.confirmed()),
             None => since + DRAWS,
-        }
+        };
+        self.echo_limit(open, due)
     }
 
     /// The ways to this screen when the program takes some keys as commands
@@ -662,7 +829,7 @@ impl Ahead {
     /// Prepares the picture with everything that can be shown now.
     fn draw(&mut self, now: Instant) {
         self.picture = None;
-        self.guess = false;
+        self.guess = None;
         self.until = None;
         let Some(base) = &self.base else {
             return;
@@ -672,7 +839,7 @@ impl Ahead {
         };
         // Most updates have a single interpretation. Don't simulate a long
         // queue twice, or copy an unchanged row when nothing is pending.
-        if (way.keys == self.open.len() && self.hidden.is_none())
+        if (way.keys == self.open.len() && self.hidden.is_none() && self.shorter.is_none())
             || (self.ways.len() > 1 && !self.agree(base))
         {
             return;
@@ -684,7 +851,8 @@ impl Ahead {
         let mut words = way.words.clone();
         let mut first = None;
         for open in self.open.range(way.keys..) {
-            if !trusted && self.proven != Some(open.run)
+            if open.wait_for_echo
+                || !trusted && self.proven != Some(open.run)
                 || words.press(open.key(base), &base.area) != Effect::Known
                 || !picture.press(open.key)
             {
@@ -697,7 +865,7 @@ impl Ahead {
                 first = Some(*open);
             }
         }
-        self.guess = first.is_some();
+        self.guess = first;
         let hint = base.place().is_some_and(|place| place.hint);
         let until = match (first, self.hidden) {
             (Some(open), _) => match (self.taken, self.late) {
@@ -705,6 +873,7 @@ impl Ahead {
                 (None, _) => Some(self.limit(&open)),
                 _ => None,
             },
+            (None, _) if self.shorter.is_some() => self.torn.map(|since| since + DRAWS),
             // The cursor would go away for a moment at every letter.
             (None, Some(since)) if !hint && !base.drawn && now < since + DRAWS => {
                 Some(since + DRAWS)

@@ -12,6 +12,7 @@ pub use chat::{
 pub mod assistant;
 pub mod calls;
 pub mod checks;
+pub mod codex_questions;
 pub mod credentials;
 mod display_names;
 pub use display_names::DisplayNames;
@@ -64,7 +65,7 @@ pub mod group_reports;
 mod project;
 mod queue;
 mod requests;
-pub use requests::{RequestDetails, connector_title};
+pub use requests::{QuestionAnswer, RequestDetails, connector_title};
 pub mod quote;
 pub use queue::{PairedQueue, QueueState, Taken, TerminalNeed, TurnControl, confirms_delivery};
 pub use quote::Quote;
@@ -764,6 +765,8 @@ pub struct UpdateBlocker {
     pub title: String,
     pub folder: Option<PathBuf>,
     pub terminal: Option<UpdateTerminal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -987,10 +990,20 @@ pub struct InstallProgress {
     pub total: Option<u64>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ManagedAgentVersion {
+    pub installed: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct InstalledAgent {
     pub provider: Provider,
     pub executable: Option<PathBuf>,
+    /// Present only when the active program is maintained by this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<ManagedAgentVersion>,
     #[serde(default)]
     pub can_install: bool,
     #[serde(default)]
@@ -2129,6 +2142,13 @@ pub enum Reply {
         chat_quotes: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_directory: bool,
+        /// The host can edit a CLI command without terminating its live
+        /// sessions and checks for pending input before offering to close.
+        #[serde(default, skip_serializing_if = "is_false")]
+        session_safe_updates: bool,
+        /// The host follows individual asynchronous Codex questions itself.
+        #[serde(default, skip_serializing_if = "is_false")]
+        codex_async_questions: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_start: bool,
         #[serde(default, skip_serializing_if = "is_false")]
@@ -2509,7 +2529,7 @@ pub struct PairedTerminalView {
     /// The other device sends each new screen by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub live: bool,
-    /// How many bytes of this window the program had time to show.
+    /// Latest input receipt. A later one can overtake this view's screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<u64>,
 }
@@ -2519,6 +2539,10 @@ pub struct PairedTerminalScreen {
     pub cols: u16,
     pub rows: u16,
     pub history: u32,
+    /// How many bytes the program had time to show when these cells were read.
+    /// Earlier hosts only provide the receipt on the view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<u64>,
     /// How many rows ever scrolled out above the live screen.
     #[serde(default)]
     pub scrolled: u64,
@@ -2613,6 +2637,8 @@ pub enum PairedChatAction {
         request: String,
         index: usize,
     },
+    /// A direct answer to one current question, never a queued message.
+    Answer(QuestionAnswer),
     Decide {
         request: String,
         approval: SecretText,
@@ -2761,6 +2787,13 @@ pub enum PairedChatPrompt {
     Question {
         question: String,
         choices: Vec<String>,
+        /// Offered only by a host that can accept a scoped text answer.
+        #[serde(
+            default,
+            rename = "nativeAnswer",
+            skip_serializing_if = "Option::is_none"
+        )]
+        answer: Option<SecretText>,
     },
     Command {
         command: String,

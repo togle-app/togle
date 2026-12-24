@@ -5,7 +5,7 @@ use togle_native_terminal::{Cell, Frame};
 
 /// The row that takes the place of a real one while a frame is drawn.
 pub(super) struct Row {
-    place: usize,
+    pub(super) place: usize,
     cells: Vec<Cell>,
     cursor: Option<(u16, u16)>,
 }
@@ -23,13 +23,16 @@ impl Row {
 }
 
 impl Pane {
-    /// The screen shows the newest real line, or the program has read more of
-    /// the keys.
-    pub(super) fn real(&mut self) {
+    /// Only newly received terminal pixels can confirm a visible edit.
+    pub(super) fn real(&mut self, frame_taken: Option<u64>) {
         if self.history == 0
             && let Some(frame) = &self.screen.frame
         {
-            self.ahead.came(frame, self.live.taken, Instant::now());
+            let now = Instant::now();
+            self.ahead.came(frame, frame_taken, now);
+            // An earlier host can only say how many bytes it has read by
+            // now. It cannot tell us that this screen already shows Enter.
+            self.ahead.receipt(self.live.taken, now);
         }
     }
 
@@ -66,5 +69,86 @@ impl Pane {
             cursor: line.cursor,
         });
         (row, self.ahead.changes_in(now))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use togle_session::Rgb;
+
+    fn prompt(words: &str) -> Frame {
+        let background = Rgb(0, 0, 0);
+        let row = |text: &str| {
+            text.chars()
+                .chain(std::iter::repeat(' '))
+                .take(24)
+                .map(|ch| Cell {
+                    text: ch.to_string(),
+                    style: Default::default(),
+                    foreground: Rgb(255, 255, 255),
+                    background,
+                    selected: false,
+                })
+                .collect()
+        };
+        let rule = "─".repeat(24);
+        Frame {
+            rows: vec![
+                row(&rule),
+                row(&format!("› {words}")),
+                row(&rule),
+                row("  ? for shortcuts"),
+            ],
+            cursor: Some((2 + words.len() as u16, 1)),
+            background,
+        }
+    }
+
+    #[test]
+    fn only_a_screen_after_enter_allows_the_next_answer_to_show() {
+        for taken in [None, Some(0), Some(1)] {
+            let mut pane = Pane {
+                handle: Some(5),
+                ..Pane::default()
+            };
+            pane.screen.frame = Some(prompt("run"));
+            pane.real(Some(0));
+            pane.input.push('\r');
+            pane.foresee();
+            pane.live.taken = Some(1);
+            pane.screen.frame = Some(prompt(""));
+            pane.real(taken);
+            pane.input.push_str("yes");
+            pane.foresee();
+            assert_eq!(pane.ahead().0.is_some(), taken == Some(1), "{taken:?}");
+        }
+    }
+
+    #[test]
+    fn an_older_empty_screen_keeps_the_pending_line_but_the_latest_receipt_limits_it() {
+        for taken in [None, Some(0)] {
+            let mut pane = Pane {
+                handle: Some(5),
+                ..Pane::default()
+            };
+            pane.screen.frame = Some(prompt(""));
+            pane.real(Some(0));
+            pane.input.push('r');
+            pane.foresee();
+            pane.input.push_str("un\r");
+            pane.foresee();
+            assert_eq!(
+                pane.ahead().0.unwrap().cells[2..5]
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<String>(),
+                "run"
+            );
+            pane.live.taken = Some(4);
+            pane.real(taken);
+            let (row, expires) = pane.ahead();
+            assert!(row.is_some() && expires.is_some(), "{taken:?}");
+        }
     }
 }

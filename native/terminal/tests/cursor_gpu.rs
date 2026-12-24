@@ -8,7 +8,7 @@ use togle_native_terminal::{
     Cell, Frame, Rgb,
     canvas::{Grid, Selection, draw_selectable_terminal},
 };
-use togle_session::{CursorShape, TerminalMarks};
+use togle_session::{CellStyle, CursorShape, TerminalMarks};
 use wgpu::*;
 
 const WIDTH: u32 = 640;
@@ -131,6 +131,17 @@ impl Surface {
 #[ignore = "requires a wgpu adapter"]
 fn only_the_cursor_blinks_at_every_display_scale() {
     let mut surface = Surface::new();
+    for (glyph, flags, fitted) in [
+        ("M", 0, false),
+        ("W", CellStyle::BOLD | CellStyle::ITALIC, false),
+        ("f", CellStyle::BOLD | CellStyle::ITALIC, true),
+        ("雪", 0, true),
+    ] {
+        check(&mut surface, glyph, flags, fitted);
+    }
+}
+
+fn check(surface: &mut Surface, glyph: &str, flags: u16, fitted: bool) {
     let row = "> ready More text on this line"
         .chars()
         .map(|c| Cell {
@@ -141,11 +152,17 @@ fn only_the_cursor_blinks_at_every_display_scale() {
             selected: false,
         })
         .collect::<Vec<_>>();
-    let frame = Frame {
+    let mut frame = Frame {
         cursor: Some((8, 3)),
         background: Rgb::default(),
         rows: vec![row; 7],
     };
+    frame.rows[3][8].text = glyph.to_owned();
+    frame.rows[3][8].style.flags = flags;
+    let wide = glyph == "雪";
+    if wide {
+        frame.rows[3][9].text.clear();
+    }
     let ctx = egui::Context::default();
     togle_native_terminal::theme::apply(&ctx);
     let mut selection = Selection::default();
@@ -154,7 +171,8 @@ fn only_the_cursor_blinks_at_every_display_scale() {
         ctx.set_pixels_per_point(scale);
         for cursor in [CursorShape::Block, CursorShape::Bar, CursorShape::Underline] {
             let mut cell = Rect::NOTHING;
-            let mut render = |time: f64| {
+            let mut render = |time: f64, visible: bool| {
+                frame.cursor = visible.then_some((8, 3));
                 let input = RawInput {
                     screen_rect: Some(Rect::from_min_size(
                         Pos2::ZERO,
@@ -169,7 +187,7 @@ fn only_the_cursor_blinks_at_every_display_scale() {
                         let grid = Grid {
                             frame: &frame,
                             marks: &TerminalMarks::default(),
-                            room: None,
+                            room: fitted.then_some(vec2(178., 100.)),
                             title: "Terminal",
                             typing: true,
                             cursor,
@@ -179,16 +197,26 @@ fn only_the_cursor_blinks_at_every_display_scale() {
                         response.request_focus();
                         let size = grid.cell(ui);
                         let corner = |at| ((response.rect.min + at * size) * scale).round();
-                        cell = Rect::from_min_max(corner(vec2(8., 3.)), corner(vec2(9., 4.)));
+                        let right = if wide { 10. } else { 9. };
+                        cell = Rect::from_min_max(corner(vec2(8., 3.)), corner(vec2(right, 4.)));
                     });
                 });
                 surface.paint(&ctx, output)
             };
-            render(0.);
-            render(0.01);
-            let on = render(0.05);
-            let off = render(0.56);
-            assert!(on == render(1.06) && off == render(1.56) && on == render(2.06));
+            render(0., true);
+            render(0.01, true);
+            let on = render(0.05, true);
+            // The CLI hides the cursor across a split redraw. No pixel
+            // should change and the local blink clock must keep running.
+            assert!(on == render(0.09, false));
+            assert!(on == render(0.132, false));
+            assert!(on == render(0.14, true));
+            let off = render(0.56, true);
+            assert!(off == render(0.61, false));
+            assert!(off == render(0.65, true));
+            assert!(
+                on == render(1.06, true) && off == render(1.56, true) && on == render(2.06, true)
+            );
             let mut bounds = Rect::NOTHING;
             let (visible, _) = on.as_chunks::<4>();
             let (hidden, _) = off.as_chunks::<4>();
@@ -200,7 +228,7 @@ fn only_the_cursor_blinks_at_every_display_scale() {
                     bounds.extend_with(Pos2::new(x + 1., y + 1.));
                 }
             }
-            println!("scale {scale} {cursor:?} changed {bounds:?} in {cell:?}");
+            println!("glyph {glyph} scale {scale} {cursor:?} changed {bounds:?} in {cell:?}");
             assert!(bounds.is_positive() && cell.contains_rect(bounds));
             match cursor {
                 CursorShape::Block => assert_eq!(bounds, cell),

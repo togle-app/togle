@@ -10,6 +10,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read as _, Seek, SeekFrom},
 };
+use togle_session::codex_questions;
 
 const SCAN: u64 = 12 * 1024 * 1024;
 pub(super) const RECORD: usize = 2 * 1024 * 1024;
@@ -116,6 +117,7 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
                     || w == b"phase\""
                     || w == b"_call_" && cursor.report.is_some_and(|r| r.event.waiting())
             })
+            && !codex_questions::may_contain_reply(&line)
         {
             continue;
         }
@@ -154,6 +156,15 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
             Report::record(&mut cursor.report, event, at, position);
         }
         if let Some(mut message) = next {
+            if provider == Provider::Codex
+                && row["type"] == "event_msg"
+                && message.user
+                && message.images == 0
+                && let Some(key) = codex_questions::reply_key(&message.text)
+                && !cursor.first_reply(&key)
+            {
+                continue;
+            }
             if let Some((at, whole)) = timestamp {
                 message.at = at;
                 message.whole_seconds = whole;
@@ -180,6 +191,21 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
             || words >= 2 * 1024 * 1024);
     cursor.anchor = anchor(file, cursor.offset)?;
     Ok(())
+}
+
+impl Cursor {
+    fn first_reply(&mut self, key: &str) -> bool {
+        let digest = Sha256::digest(key.as_bytes());
+        let fingerprint = u64::from_le_bytes(digest[..8].try_into().unwrap());
+        if self.codex_replies.contains(&fingerprint) {
+            return false;
+        }
+        if self.codex_replies.len() >= 32 {
+            self.codex_replies.remove(0);
+        }
+        self.codex_replies.push(fingerprint);
+        true
+    }
 }
 
 fn codex(
@@ -212,6 +238,13 @@ fn codex(
         return Ok(None);
     }
     if row["type"] == "response_item" && (p["thread_id"].is_null() || p["thread_id"] == thread) {
+        if let Some((text, key)) = codex_questions::response_reply(row, thread) {
+            return Ok(if cursor.first_reply(&key) {
+                Message::new(true, text.to_owned(), 0)
+            } else {
+                None
+            });
+        }
         return Ok(activity::codex_call(p));
     }
     if row["type"] != "event_msg" {

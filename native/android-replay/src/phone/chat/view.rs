@@ -23,7 +23,9 @@ use togle_native_reach::{
 use togle_native_terminal::ui::{
     Asks, AttachedPicture, Background, ChatHost, Density, Icon, MessageAction, MessageQueue,
     PictureAction, QueueAction, Reopen, ReplyBox, ReplyDock, ReplyNotice, TerminalQuestion, Ticks,
-    Turn, Waiting, continue_session,
+    Turn, Waiting,
+    answer::paired_answer,
+    continue_session,
     page::Words,
     provider_for, queued_replies, quote_bar,
     roster::UpdateHelp,
@@ -324,7 +326,12 @@ impl<'a> ChatPane<'a> {
     fn state(&self) -> &'a str {
         let state = self.chat.state.as_deref();
         let state = state.or(self.row.map(|row| row.state.as_str()));
-        state.unwrap_or_default()
+        let state = state.unwrap_or_default();
+        if !self.requests().is_empty() {
+            togle_session::AgentStatus::from_report(state, true).as_str()
+        } else {
+            state
+        }
     }
 
     fn listed(&self) -> &'a [DeviceRequest] {
@@ -358,6 +365,15 @@ impl<'a> ChatPane<'a> {
 
     fn can_send(&self) -> bool {
         self.contact.is_reachable() && self.may_send()
+    }
+
+    /// Only a current Chat report grants a direct answer on this phone.
+    fn answer_token(&self, request: &'a DeviceRequest) -> Option<&'a togle_session::SecretText> {
+        if !self.mine() || !self.contact.is_current() || self.chat.can_send != Some(true) {
+            return None;
+        }
+        self.chat.pending.as_ref()?;
+        request.answer_token()
     }
 
     /// The replies that wait on this phone for this conversation.
@@ -398,9 +414,9 @@ impl<'a> ChatPane<'a> {
         }
         let mut requests = self.requests().iter();
         let unknown = requests.find_map(|request| match &request.prompt {
-            DevicePrompt::Question { choices, .. } => {
-                choices.is_empty().then_some(TerminalNeed::Answer)
-            }
+            DevicePrompt::Question { choices, .. } => (choices.is_empty()
+                && self.answer_token(request).is_none())
+            .then_some(TerminalNeed::Answer),
             DevicePrompt::Command(_) | DevicePrompt::Edit(_) => {
                 let review = request.review();
                 review.is_none().then_some(TerminalNeed::Approval)
@@ -519,7 +535,8 @@ impl<'a> ChatPane<'a> {
         }
         self.waiting(ui, event);
         for request in self.requests() {
-            ui.push_id(&request.id, |ui| self.request(ui, request, event));
+            let token = request.answer_token().map(|token| &token.0);
+            ui.push_id((&request.id, token), |ui| self.request(ui, request, event));
         }
         let setup = self.row.and_then(DeviceTask::setup);
         if let Some(setup) = setup.filter(|_| self.contact.is_reachable()) {
@@ -616,11 +633,14 @@ impl<'a> ChatPane<'a> {
             let DevicePrompt::Question { choices, .. } = &request.prompt else {
                 return None;
             };
-            let (index, taken) = self.presses.answer(&request.id)?;
+            let (text, taken) = self.presses.typed_answer(request).or_else(|| {
+                let (index, taken) = self.presses.answer(&request.id)?;
+                Some((choices.get(index)?.as_str(), taken))
+            })?;
             let ticks = if taken { Ticks::Sent } else { Ticks::Waiting };
             Some(Line::You(Yours {
                 key: &request.id,
-                text: choices.get(index)?,
+                text,
                 reached: Reached::Ticks(ticks),
                 ..Yours::default()
             }))
@@ -658,7 +678,7 @@ impl<'a> ChatPane<'a> {
     }
 
     /// Something that this phone can answer in place of the agent's screen.
-    fn request(&self, ui: &mut Ui, request: &DeviceRequest, event: &mut Option<Event>) {
+    fn request(&self, ui: &mut Ui, request: &'a DeviceRequest, event: &mut Option<Event>) {
         if self
             .sign_in()
             .is_some_and(|(asks, _)| asks.id == request.id)
@@ -675,19 +695,37 @@ impl<'a> ChatPane<'a> {
             let answers = &choices[..choices.len().min(ANSWERS)];
             let blank = question.trim().is_empty() && answers.is_empty();
             // An answer stands with the messages.
-            if blank || self.presses.answer(&request.id).is_some() {
+            if blank
+                || self.presses.answer(&request.id).is_some()
+                || self.presses.typed_answer(request).is_some()
+            {
                 return;
             }
+            let token = self.answer_token(request);
             let card = QuestionCard {
                 host,
                 question,
                 answers,
-                can_answer: self.mine() && !answers.is_empty(),
+                can_answer: token.is_some()
+                    || request.answer_token().is_none() && self.mine() && !answers.is_empty(),
                 leads: answers.is_empty(),
                 busy: false,
                 problem,
             };
-            if let Some(index) = card.show(ui) {
+            if let Some(token) = token {
+                let mut typed = None;
+                let picked = card.show_with(ui, |ui| {
+                    typed = paired_answer(ui, TOUCH, &request.id, token, true);
+                });
+                let picked = picked.map(|index| togle_session::QuestionAnswer {
+                    request: request.id.clone(),
+                    token: token.clone(),
+                    text: answers[index].clone(),
+                });
+                if let Some(answer) = typed.or(picked) {
+                    *event = Some(Event::Act(DeviceAction::Answer(answer)));
+                }
+            } else if let Some(index) = card.show(ui) {
                 let request = request.id.clone();
                 *event = Some(Event::Act(DeviceAction::Choice { request, index }));
             }
@@ -843,7 +881,13 @@ impl<'a> ChatPane<'a> {
             can_attach: attaches && self.chat.native_image_upload,
             attached: self.image.is_some(),
             can_send: ready,
-            waits: queues || self.chat.holds || self.state() == "waiting",
+            waits: queues
+                || self.chat.holds
+                || (self.state() == "waiting"
+                    && !self
+                        .requests()
+                        .iter()
+                        .any(|request| self.answer_token(request).is_some())),
             turn: self.stop().map(|stopping| Turn {
                 stopping,
                 interrupts: false,

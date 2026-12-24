@@ -42,6 +42,10 @@ struct Cursor {
     /// transcript must not present an old answer as a newly finished turn.
     #[serde(skip)]
     report: Option<super::status::Report>,
+    /// Codex can repeat one answer in both response_item and event_msg.
+    /// Preserve only recent fingerprints across incremental reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    codex_replies: Vec<u64>,
     /// What the records before `offset` say about the use of the agent.
     #[serde(default, skip_serializing_if = "Figures::is_empty")]
     usage: Figures,

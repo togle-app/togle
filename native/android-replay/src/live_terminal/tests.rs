@@ -9,7 +9,7 @@ use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 use serde_json::{Value, json};
 use togle_native_reach::TerminalPlace;
 use togle_native_terminal::{Cell, Frame, Rgb, canvas::ScreenPlace};
-use togle_session::{PaneOffer, Provider, SharedTerminalPane, Wheel};
+use togle_session::{PaneOffer, Provider, SharedTerminalPane, TerminalLink, TerminalMarks, Wheel};
 
 const COLUMNS: usize = 40;
 const ROWS: usize = 50;
@@ -77,6 +77,18 @@ fn shell(words: &str) -> Frame {
     frame
 }
 
+fn link(url: &str) -> TerminalMarks {
+    TerminalMarks {
+        links: vec![TerminalLink {
+            row: 0,
+            from: 0,
+            to: 4,
+            url: url.into(),
+        }],
+        ..Default::default()
+    }
+}
+
 fn place(back: u32, wheel: Wheel) -> Option<ScreenPlace> {
     Some(ScreenPlace {
         scrolled: 1_000,
@@ -98,6 +110,8 @@ struct Page {
     keys: String,
     /// What the last frame showed.
     seen: Vec<String>,
+    /// URLs handed to the platform, without starting a browser.
+    opened: Vec<String>,
 }
 
 impl Page {
@@ -114,6 +128,7 @@ impl Page {
             commands: None,
             keys: String::new(),
             seen: Vec::new(),
+            opened: Vec::new(),
         };
         page.draw(Vec::new());
         page
@@ -139,7 +154,9 @@ impl Page {
         self.page.shared.mailbox().result = Some(Ok(Rendered {
             pane: self.page.selected_pane(),
             frame: Some(screen(first)),
+            marks: Default::default(),
             place,
+            frame_taken: None,
             taken: None,
             instant: false,
             history,
@@ -155,7 +172,9 @@ impl Page {
         self.page.shared.mailbox().result = Some(Ok(Rendered {
             pane: self.page.selected_pane(),
             frame: Some(shell(words)),
+            marks: Default::default(),
             place: place(0, Wheel::History),
+            frame_taken: Some(taken),
             taken: Some(taken),
             instant: true,
             history: 0,
@@ -163,6 +182,30 @@ impl Page {
             offer: Some(offer(&["a", "b"])),
             agent_status: None,
         }));
+        self.draw(Vec::new());
+    }
+
+    /// A program that takes mouse clicks, with one line at the top.
+    fn line(&mut self, text: &str, marks: TerminalMarks) {
+        let mut frame = shell(text);
+        frame.rows.truncate(1);
+        self.page.shared.mailbox().publish(Rendered {
+            pane: None,
+            frame: Some(frame),
+            marks,
+            place: Some(ScreenPlace {
+                wheel: Wheel::Mouse,
+                mouse: Some(Wheel::Mouse),
+                ..Default::default()
+            }),
+            frame_taken: None,
+            taken: None,
+            instant: true,
+            history: 0,
+            yolo: None,
+            offer: self.page.offer.clone(),
+            agent_status: None,
+        });
         self.draw(Vec::new());
     }
 
@@ -206,6 +249,11 @@ impl Page {
                 page.flush_input(ui, false);
             });
         });
+        for command in output.platform_output.commands {
+            if let egui::OutputCommand::OpenUrl(url) = command {
+                self.opened.push(url.url);
+            }
+        }
         let update = output.platform_output.accesskit_update.unwrap();
         let words = |(_, node): &(_, egui::accesskit::Node)| {
             let words = node.label().or_else(|| node.value())?;
@@ -426,7 +474,7 @@ fn a_hidden_terminal_forgets_a_denial_before_a_reopen_and_keeps_chat_online() {
     page.page.hide();
     page.page.shared.mailbox().lines = Some(Lines {
         pane: None,
-        page: place(24, Wheel::History).map(|at| (screen(976), at)),
+        page: place(24, Wheel::History).map(|at| (screen(976), at, Default::default())),
     });
     page.page
         .shared
@@ -449,7 +497,9 @@ fn chat_follows_a_hidden_agent_without_consuming_its_new_screen() {
     page.page.shared.mailbox().publish(Rendered {
         pane: None,
         frame: Some(frame),
+        marks: Default::default(),
         place: None,
+        frame_taken: None,
         taken: None,
         instant: true,
         history: 0,
@@ -514,7 +564,9 @@ fn a_status_only_update_keeps_the_screen_and_pending_local_edit() {
     let update = |status| Rendered {
         pane: None,
         frame: None,
+        marks: Default::default(),
         place: None,
+        frame_taken: None,
         taken: Some(1),
         instant: true,
         history: 0,
@@ -546,7 +598,9 @@ fn a_quick_receipt_never_overwrites_an_unpainted_screen_or_crosses_tabs() {
     let update = |frame| Rendered {
         pane: None,
         frame,
+        marks: Default::default(),
         place: place(0, Wheel::History),
+        frame_taken: None,
         taken: Some(1),
         instant: true,
         history: 0,
@@ -556,19 +610,65 @@ fn a_quick_receipt_never_overwrites_an_unpainted_screen_or_crosses_tabs() {
     };
     let frame = screen(1_000);
     let host = frame.rows[0].as_ptr();
-    queued.publish(update(Some(frame)));
+    queued.publish(Rendered {
+        marks: link("https://example.org/docs"),
+        frame_taken: Some(1),
+        ..update(Some(frame))
+    });
     queued.publish(Rendered {
         taken: Some(2),
         ..update(None)
     });
     let latest = queued.result.as_ref().unwrap().as_ref().unwrap();
     assert_eq!(latest.taken, Some(2));
+    assert_eq!(latest.frame_taken, Some(1));
+    assert_eq!(latest.marks, link("https://example.org/docs"));
     assert_eq!(latest.frame.as_ref().unwrap().rows[0].as_ptr(), host);
     queued.publish(Rendered {
         pane: Some(pane("a")),
         ..update(None)
     });
-    assert!(queued.result.unwrap().unwrap().frame.is_none());
+    let other = queued.result.unwrap().unwrap();
+    assert!(other.frame.is_none() && other.marks.links.is_empty());
+    assert_eq!(other.frame_taken, None);
+}
+
+#[test]
+fn a_burst_stays_in_the_mobile_prompt_as_the_host_draws_one_letter_at_a_time() {
+    let mut page = Page::typing(&KeptScreens::default());
+    page.types(" -la");
+    let wanted = "$ ls -la";
+    assert!(page.shows(wanted));
+    for (text, count) in [
+        ("$ ls", 2),
+        ("$ l", 2),
+        ("$ ls ", 3),
+        ("$ ls -", 4),
+        ("$ ls -l", 5),
+        (wanted, 6),
+    ] {
+        let update = |frame, frame_taken, taken| Rendered {
+            pane: None,
+            frame,
+            marks: Default::default(),
+            place: place(0, Wheel::History),
+            frame_taken,
+            taken: Some(taken),
+            instant: true,
+            history: 0,
+            yolo: None,
+            offer: Some(offer(&["a", "b"])),
+            agent_status: None,
+        };
+        {
+            let mut mailbox = page.page.shared.mailbox();
+            mailbox.publish(update(Some(shell(text)), Some(count), count));
+            mailbox.publish(update(None, None, 6));
+        }
+        page.draw(Vec::new());
+        assert!(page.shows(wanted), "after {text:?}: {:?}", page.seen);
+    }
+    assert!(!page.page.typed.shows);
 }
 
 #[test]
@@ -656,7 +756,7 @@ fn earlier_lines_come_while_the_terminal_stays_free() {
     let first = 1_000 - u64::from(rows);
     let lines = |pane| Lines {
         pane,
-        page: place(rows, Wheel::History).map(|at| (screen(first), at)),
+        page: place(rows, Wheel::History).map(|at| (screen(first), at, Default::default())),
     };
     page.page.shared.mailbox().lines = Some(lines(Some(pane("a"))));
     page.swipe(300.);
@@ -719,6 +819,46 @@ fn an_arrow_keeps_its_escape_sequence_after_a_large_paste() {
     page.types("\x1b[A");
     let keys: Vec<_> = page.sent().into_iter().map(|(bytes, _)| bytes).collect();
     assert_eq!(keys, [text, "\x1b[A".to_owned()]);
+}
+
+#[test]
+fn tapping_a_link_opens_it_on_the_phone_instead_of_clicking_the_program() {
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.keys.active = true;
+    let at = pos2(13., TOP + 8.);
+    let url = "https://example.org/docs";
+    page.line("Docs", link(url));
+    assert!(page.opened.is_empty());
+    assert!(!page.tap(at));
+    assert_eq!(page.opened, [url]);
+    assert!(page.commands().is_empty());
+
+    // Redrawing the same letters without OSC 8 removes the old target.
+    page.line("Docs", Default::default());
+    assert!(!page.tap(at));
+    assert_eq!(page.opened, [url]);
+    assert!(matches!(page.commands().as_slice(), [Message::Keys { .. }]));
+}
+
+#[test]
+fn a_read_only_terminal_opens_web_addresses_and_ignores_non_web_targets() {
+    let mut page = Page::open(
+        &KeptScreens::default(),
+        agent(json!({"nativePanes": null})),
+        None,
+    );
+    page.connect();
+    let at = pos2(13., TOP + 8.);
+    let url = "https://example.org/path?q=phone";
+    page.line(url, Default::default());
+    assert!(!page.page.writable());
+    assert!(!page.tap(at));
+    assert_eq!(page.opened, [url]);
+
+    page.line("Docs", link("file:///private/data"));
+    page.tap(at);
+    assert_eq!(page.opened, [url]);
+    assert!(page.commands().is_empty());
 }
 
 #[test]
@@ -904,7 +1044,9 @@ fn a_host_that_shares_only_the_screen_gets_nothing() {
     page.page.shared.mailbox().result = Some(Ok(Rendered {
         pane: None,
         frame: Some(screen(1_000)),
+        marks: Default::default(),
         place: None,
+        frame_taken: None,
         taken: None,
         instant: false,
         history: 0,

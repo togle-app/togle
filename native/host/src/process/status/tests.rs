@@ -118,6 +118,130 @@ fn screen(monitor: &mut Monitor, rows: &[&str], cursor: Option<u16>) -> AgentSta
 }
 
 #[test]
+fn update_close_requires_the_same_prompt_and_no_pending_terminal_input() {
+    let mut output = Transcript::default();
+    output.append(b"prompt", None);
+    let prompt = Some(output.revision);
+    assert!(output.idle_for_update(prompt, true));
+    output.append(b"new output", None);
+    assert!(!output.idle_for_update(prompt, true));
+    assert!(output.idle_for_update(None, false));
+    output.pending_input = true;
+    assert!(!output.idle_for_update(None, false));
+    output.pending_input = false;
+    output.manual_edit = true;
+    assert!(!output.idle_for_update(None, false));
+}
+
+#[test]
+fn update_close_protects_terminal_only_agents_and_partial_pastes() {
+    let mut output = Transcript {
+        monitor: Some(Monitor::new("custom", false)),
+        ..Transcript::default()
+    };
+    for status in [
+        Idle, Ready, Working, Waiting, Watching, Failed, Stopped, Offline,
+    ] {
+        output.monitor.as_mut().unwrap().turn.status = status;
+        assert_eq!(
+            output.idle_for_update(None, true),
+            matches!(status, Idle | Ready)
+        );
+    }
+    output.monitor.as_mut().unwrap().turn.status = Idle;
+    for keys in [b"\x1b[200~".as_slice(), b"unfinished", b"\x1b[201~"] {
+        sent(output.monitor.as_mut().unwrap(), keys);
+        assert!(!output.idle_for_update(None, true));
+    }
+    sent(output.monitor.as_mut().unwrap(), b"\x15");
+    assert!(output.idle_for_update(None, true));
+    assert!(output.idle_for_update(None, false));
+    sent(output.monitor.as_mut().unwrap(), b"Run a task\r");
+    assert!(!output.idle_for_update(None, true));
+}
+
+#[test]
+fn update_close_requires_positive_evidence_even_when_the_status_stays_idle() {
+    let mut output = Transcript {
+        monitor: Some(Monitor::new("gemini", false)),
+        ..Transcript::default()
+    };
+    let now = Instant::now();
+    output.append(b"editor", None);
+    assert!(!output.idle_for_update(None, false));
+    let (first, _) = output.probe(now).unwrap();
+    output.sample(first, Some(Evidence::Prompt(None)));
+    assert!(output.idle_for_update(None, true));
+
+    output.append(b"unrecognized dialog", None);
+    let (next, _) = output.probe(now + Duration::from_millis(200)).unwrap();
+    // A foreground inspection releases the transcript lock before sampling.
+    assert!(!output.idle_for_update(None, true));
+    output.sample(next, Some(Evidence::Unknown));
+    let turn = output.monitor.as_ref().unwrap().turn;
+    assert_eq!(turn.status, Idle);
+    assert_eq!(turn.last, Evidence::Prompt(None));
+    assert!(!output.idle_for_update(None, true));
+
+    output.append(b"editor again", None);
+    let (last, _) = output.probe(now + Duration::from_millis(400)).unwrap();
+    output.sample(last, None);
+    assert!(!output.idle_for_update(None, true));
+    let (retry, _) = output.probe(now + Duration::from_millis(600)).unwrap();
+    output.sample(retry, Some(Evidence::Prompt(None)));
+    assert!(output.idle_for_update(None, true));
+}
+
+#[test]
+fn update_close_waits_for_current_screen_evidence_or_an_idle_report() {
+    let mut output = Transcript {
+        monitor: Some(Monitor::new("agy", false)),
+        ..Transcript::default()
+    };
+    output.append(b"editor", None);
+    assert!(!output.idle_for_update(None, true));
+    let (revision, _) = output.probe(Instant::now()).unwrap();
+    output.sample(revision, Some(Evidence::Prompt(None)));
+    assert!(output.idle_for_update(None, true));
+    output.append(b"new screen", None);
+    assert!(!output.idle_for_update(None, true));
+    output.append(b"\x1b]7501;state=blocked\x07", None);
+    assert!(!output.idle_for_update(None, true));
+    output.append(b"\x1b]7501;state=done\x07", None);
+    assert!(output.idle_for_update(None, true));
+    output.manual_edit = true;
+    assert!(!output.idle_for_update(None, true));
+}
+
+#[test]
+fn update_close_waits_for_a_fresh_structured_report_after_submit() {
+    for (keys, report, expected) in [
+        (b"new task\r".as_slice(), "done", Ready),
+        (b"\n".as_slice(), "idle", Idle),
+    ] {
+        let mut output = Transcript {
+            monitor: Some(Monitor::new("agy", false)),
+            ..Transcript::default()
+        };
+        output.append(b"\x1b]7501;state=done\x07", None);
+        // A rejected write leaves the confirmed idle state intact.
+        let _ = output.monitor.as_ref().unwrap().after_keys(keys);
+        assert!(output.idle_for_update(None, true));
+        sent(output.monitor.as_mut().unwrap(), keys);
+        output.pending_input = true;
+        output.append(b"echo and redraw", None);
+        assert!(!output.idle_for_update(None, true));
+        let turn = output.monitor.as_ref().unwrap().turn;
+        assert_eq!(turn.display(Instant::now()), Ready);
+        output.append(b"\x1b]7501;state=done:id=helper\x07", None);
+        assert!(!output.idle_for_update(None, true));
+        output.append(format!("\x1b]7501;state={report}\x07").as_bytes(), None);
+        assert!(output.idle_for_update(None, true));
+        assert_eq!(output.monitor.as_ref().unwrap().turn.status, expected);
+    }
+}
+
+#[test]
 fn only_antigravity_requests_brief_structured_reporting() {
     let name = "AGY_CLI_OSC7501";
     let detail = "AGY_CLI_OSC7501_MESSAGES";

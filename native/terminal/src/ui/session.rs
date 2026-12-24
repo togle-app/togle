@@ -51,7 +51,9 @@ impl SessionStatus {
     }
 
     pub fn from_local(row: &togle_session::Session) -> Self {
-        row.agent_status().into()
+        // A question can stay open while its turn keeps working. A
+        // stopped, failed or disconnected session still takes precedence.
+        Self::from_report(row.agent_status().as_str(), row.waiting > 0)
     }
 
     pub fn heading(self) -> &'static str {
@@ -358,6 +360,10 @@ mod tests {
         assert_eq!(state(busy), SessionStatus::Working);
         let asks = json(r#"{"outside":"window","working":true,"waiting":1}"#);
         assert_eq!(state(asks), SessionStatus::Waiting);
+        let asks = json(r#"{"ended":false,"agent_status":"working","working":true,"waiting":1}"#);
+        assert_eq!(state(asks), SessionStatus::Waiting);
+        let ended = json(r#"{"agent_status":"working","working":true,"waiting":1}"#);
+        assert_eq!(state(ended), SessionStatus::Stopped);
     }
 
     #[test]

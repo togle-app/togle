@@ -1,6 +1,6 @@
 //! A Windows Dev window can be newer than the host that owns active
-//! terminals. Use its bundled readers only for local, external transcripts
-//! until the host switches. No additional server or second agent is needed.
+//! terminals. Supplement the older host's local reads until it switches.
+//! The original host keeps ownership of all terminal input.
 use crate::{
     cli::{self, found},
     dev_home, local, server,
@@ -39,9 +39,22 @@ pub(super) fn root(endpoint: &Path, info: &Reply) -> Option<PathBuf> {
     dev_home().ok()
 }
 
-pub(super) fn display(root: &Path, mut reply: Reply) -> Reply {
+pub(super) fn display(
+    root: &Path,
+    session: Option<u64>,
+    mut reply: Reply,
+    legacy_questions: bool,
+) -> Reply {
     match &mut reply {
-        Reply::Sessions(rows) => found::refresh_external(root, rows),
+        Reply::Sessions(rows) => {
+            found::refresh_external(root, rows);
+            if legacy_questions {
+                cli::pending_questions::status(root, rows);
+            }
+        }
+        Reply::Chat(chat) if legacy_questions && let Some(id) = session => {
+            cli::pending_questions::show(root, id, chat);
+        }
         Reply::LocalSetup(setup) => {
             // Start the first scan while the window is being built.
             found::first_look(root, Duration::ZERO);
@@ -54,6 +67,45 @@ pub(super) fn display(root: &Path, mut reply: Reply) -> Reply {
         _ => {}
     }
     reply
+}
+
+/// Only a local card issued by this running window can take this path.
+/// Let the original host deliver it through its regular, non-interrupting
+/// chat action. Never acquire a terminal lease or inject keystrokes.
+pub(super) fn answer(
+    client: &mut crate::Client,
+    session: u64,
+    request: u64,
+    answers: &[(String, String)],
+) -> std::io::Result<Reply> {
+    let Reply::Sessions(rows) = client.exchange(Action::List)? else {
+        return Ok(Reply::Error("Could not verify the running session.".into()));
+    };
+    let Reply::Chat(chat) = client.exchange(Action::CodexChat { session })? else {
+        return Ok(Reply::Error(
+            "Could not verify the current question.".into(),
+        ));
+    };
+    let Some(root) = client.pending_desktop.clone() else {
+        return Ok(Reply::Error(
+            "Reopen this conversation after the update.".into(),
+        ));
+    };
+    let text = match cli::pending_questions::answer(&root, session, request, answers, &rows, &chat)
+    {
+        Ok(text) => text,
+        Err(error) => return Ok(Reply::Error(error.to_string())),
+    };
+    let reply = client.exchange(Action::CodexSend {
+        session,
+        text,
+        quote: None,
+        draft_version: None,
+    })?;
+    if matches!(reply, Reply::Error(_)) {
+        cli::pending_questions::refused(&root, session, request);
+    }
+    client.check_version_error(reply)
 }
 
 /// Writes, agent controls, native sessions and all requests from paired

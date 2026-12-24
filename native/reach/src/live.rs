@@ -55,7 +55,8 @@ struct Waiting {
 
 struct Keys {
     number: u64,
-    bytes: u64,
+    /// Position before this request, excluding bytes the host refused.
+    before: u64,
 }
 
 /// A request for the host. `id` comes back with its answer.
@@ -111,6 +112,14 @@ impl LiveTerminal {
         !self.typed.is_empty() || self.waiting.iter().any(|sent| sent.keys.is_some())
     }
 
+    /// Bytes after the last contiguous acknowledgement. A later reply alone
+    /// cannot release a receipt while an earlier request is outstanding.
+    pub(crate) fn pending_bytes(&self) -> u64 {
+        let first = self.waiting.iter().find_map(|sent| sent.keys.as_ref());
+        let posted = first.map_or(0, |keys| self.sent - keys.before);
+        posted + self.typed.len() as u64
+    }
+
     /// The columns and rows that this viewer has room for.
     pub fn resize(&mut self, size: Option<(u16, u16)>) {
         self.size = size;
@@ -128,15 +137,15 @@ impl LiveTerminal {
         let keys = if !self.typed.is_empty() {
             let end = terminal_chunk_len(&self.typed);
             let words: String = self.typed.drain(..end).collect();
-            let bytes = words.len() as u64;
+            let before = self.sent;
             self.sequence += 1;
-            self.sent += bytes;
+            self.sent += words.len() as u64;
             request["op"] = json!("sync");
             request["input"] = json!(words);
             request["sequence"] = json!(self.sequence);
             Some(Keys {
                 number: self.sequence,
-                bytes,
+                before,
             })
         } else if self.wait(now).is_zero() {
             request["op"] = json!("keep");
@@ -211,6 +220,21 @@ impl LiveTerminal {
         taken + self.skipped
     }
 
+    /// The viewer already counted a chunk it held outside the full queue.
+    /// A refusal discards it at the same boundary as the rejected suffix.
+    pub(crate) fn discarded(&mut self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        if let Some((before, dropped)) = self.refused.back_mut()
+            && *before == self.sent
+        {
+            *dropped += bytes;
+        } else {
+            self.refused.push_back((self.sent, bytes));
+        }
+    }
+
     /// Whether this answers a request from here.
     pub fn answers(&mut self, id: &str) -> bool {
         let place = self.waiting.iter().position(|sent| sent.id == id);
@@ -223,21 +247,16 @@ impl LiveTerminal {
         let Some(place) = self.waiting.iter().position(|sent| sent.id == id) else {
             return false;
         };
-        let Some(first) = self.waiting[place].keys.as_ref().map(|keys| keys.number) else {
+        let Some(keys) = self.waiting[place].keys.as_ref() else {
             return true;
         };
-        let keys = |sent: &Waiting| sent.keys.as_ref().map(|keys| (keys.number, keys.bytes));
-        let gone = self.waiting.iter().filter_map(keys);
-        let gone: u64 = gone
-            .filter(|(number, _)| *number >= first)
-            .map(|keys| keys.1)
-            .sum();
+        let (first, before) = (keys.number, keys.before);
+        let dropped = self.sent - before + self.typed.len() as u64;
         self.waiting
-            .retain(|sent| keys(sent).is_none_or(|(number, _)| number < first));
+            .retain(|sent| sent.keys.as_ref().is_none_or(|keys| keys.number < first));
         self.sequence = first - 1;
-        self.sent -= gone;
-        let dropped = gone + self.typed.len() as u64;
-        self.refused.push_back((self.sent, dropped));
+        self.sent = before;
+        self.discarded(dropped);
         self.typed.clear();
         true
     }
@@ -278,6 +297,31 @@ mod tests {
         live.came(Some(7), Some(3), start);
         assert!(!live.typing());
         live.check(start + ANSWERS).unwrap();
+    }
+
+    #[test]
+    fn partial_receipts_release_only_a_contiguous_prefix_and_count_unsent_bytes() {
+        let start = Instant::now();
+        let mut live = LiveTerminal::new("a".into(), 0, start);
+        let mut ids = Vec::new();
+        for key in ["a", "é", "xyz"] {
+            assert!(live.type_keys(key));
+            ids.push(live.due(start).unwrap().unwrap().id);
+        }
+        assert!(live.type_keys("!"));
+        assert_eq!(live.pending_bytes(), 7);
+        // A later request can answer first, leaving a gap.
+        assert!(live.answers(&ids[1]));
+        assert_eq!(live.pending_bytes(), 7);
+        live.came(None, Some(1), start);
+        assert_eq!(live.pending_bytes(), 4);
+        live.came(None, Some(3), start);
+        assert_eq!(live.pending_bytes(), 1);
+        live.came(None, Some(2), start);
+        assert_eq!(live.pending_bytes(), 1);
+        let last = live.due(start).unwrap().unwrap();
+        assert!(live.answers(&last.id));
+        assert_eq!(live.pending_bytes(), 0);
     }
 
     #[test]
@@ -353,6 +397,33 @@ mod tests {
     }
 
     #[test]
+    fn discarded_local_bytes_wait_for_the_accepted_prefix_and_stay_on_this_lease() {
+        let start = Instant::now();
+        let mut live = LiveTerminal::new("first".into(), 0, start);
+        assert!(live.type_keys("ok"));
+        let _prefix = live.due(start).unwrap().unwrap();
+        assert!(live.type_keys("bad"));
+        let refused = live.due(start).unwrap().unwrap();
+        assert!(live.type_keys("more"));
+        assert!(live.turned_away(&refused.id));
+        live.discarded("tail\r".len() as u64);
+        assert_eq!(live.pending_bytes(), 2);
+        assert_eq!(live.read(1), 1);
+        live.came(None, Some(1), start);
+        assert_eq!(live.read(2), 14);
+        assert_eq!(live.read(2), 14);
+        assert!(all(&mut live, start).is_empty());
+        assert!(live.type_keys("x"));
+        let sent = all(&mut live, start);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].request["input"], "x");
+        assert_eq!(sent[0].request["sequence"], 2);
+        assert_eq!(live.read(3), 15);
+        let mut other = LiveTerminal::new("second".into(), 0, start);
+        assert_eq!(other.read(1), 1);
+    }
+
+    #[test]
     fn keys_that_the_host_turned_away_are_gone_and_later_ones_count_on() {
         let start = Instant::now();
         let mut live = LiveTerminal::new("a".into(), 0, start);
@@ -364,10 +435,12 @@ mod tests {
         live.type_keys("d");
         assert!(!live.turned_away("other") && live.unsent());
         assert!(live.turned_away(&ids[1]) && !live.unsent());
+        assert_eq!(live.pending_bytes(), 1);
         // The host took the first one. Its next screen says so.
         assert!(live.typing() && live.read(0) == 0);
         live.came(None, Some(1), start);
         assert!(!live.typing() && all(&mut live, start).is_empty());
+        assert_eq!(live.pending_bytes(), 0);
         // The three others are done with as soon as the first one is.
         assert_eq!(live.read(1), 4);
         live.type_keys("e");

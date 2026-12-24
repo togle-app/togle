@@ -382,7 +382,17 @@ impl DeviceChat {
         else {
             return;
         };
-        let status = self.state.as_deref().and_then(reported_status);
+        let status = self
+            .state
+            .as_deref()
+            .and_then(reported_status)
+            .map(|status| {
+                let pending = self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|requests| !requests.is_empty());
+                AgentStatus::from_report(status.as_str(), pending)
+            });
         if row.elsewhere {
             // Only the list of sessions says when someone closed it there.
             if let Some(status) = status.filter(|status| *status != AgentStatus::Stopped) {
@@ -506,6 +516,7 @@ pub enum DeviceAction {
         request: String,
         index: usize,
     },
+    Answer(togle_session::QuestionAnswer),
     Decide {
         request: String,
         approval: String,
@@ -587,6 +598,13 @@ impl DeviceAction {
                     "Invalid answer"
                 );
                 json!({"what": "reply-choice", "task": task, "request": request, "choice": index})
+            }
+            Self::Answer(answer) => {
+                ensure!(
+                    answer.valid(),
+                    "Check the current question and your answer."
+                );
+                answer.action(task)
             }
             Self::Decide {
                 request,
@@ -1109,6 +1127,7 @@ impl DeviceReader {
         } else {
             query["native_receipts"] = json!(true);
             query["native_continue"] = json!(true);
+            query["native_answers"] = json!(true);
         }
         let request = json!({"kind": "phone-read", "n": id, "at": now()?, "query": query});
         let reply = self.query(&request, |note| {
@@ -1722,6 +1741,32 @@ pub(crate) mod tests {
         assert_eq!(chat.state.as_deref(), Some("offline"));
         assert!(chat.asks(Some(&row)).is_none() && chat.pending.as_ref().unwrap().is_empty());
         assert!(row.accepts_replies() && !row.can_stop);
+    }
+
+    #[test]
+    fn an_answer_stays_visible_while_the_host_reports_other_work() {
+        let row = json!({"key":"7","state":"working","folder":"","title":"Agent","canRead":true});
+        let mut rows: Vec<DeviceTask> = serde_json::from_value(json!([row])).unwrap();
+        let report = json!({
+            "task":"7","state":"working","working":true,"canSend":true,"activity":[],
+            "pending":[{"id":"5","kind":"question","question":"Where?","nativeAnswer":"x".repeat(43)}]});
+        let mut chat: DeviceChat = serde_json::from_value(report).unwrap();
+        chat.update_session(&mut rows);
+        assert_eq!(rows[0].state, "waiting");
+        assert_eq!(rows[0].standing().says.as_deref(), Some("Question for you"));
+        let question = &chat.pending.as_ref().unwrap()[0];
+        let answer = DeviceAction::Answer(togle_session::QuestionAnswer {
+            request: question.id.clone(),
+            token: question.answer_token().unwrap().clone(),
+            text: "Here".into(),
+        });
+        let wire = answer.request("7", Some("thread")).unwrap();
+        assert_eq!(wire["what"], "reply-text");
+        assert_eq!(wire["conversation"], "thread");
+        assert_eq!(wire["request"], "5");
+        chat.pending = Some(Vec::new());
+        chat.update_session(&mut rows);
+        assert_eq!(rows[0].standing().state, "working");
     }
 
     #[test]

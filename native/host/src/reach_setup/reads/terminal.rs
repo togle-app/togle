@@ -76,7 +76,9 @@ impl Response {
         self.input_refused |= earlier.input_refused;
         self.added_pane = self.added_pane.take().or(earlier.added_pane);
         self.sequence = self.sequence.or(earlier.sequence);
-        self.taken = self.taken.or(earlier.taken);
+        // The newest receipt can come without any pixels. The count for
+        // the screen stays with it even when the two arrive out of order.
+        self.taken = self.taken.max(earlier.taken);
     }
 
     fn view(self, handle: u64) -> Reply {
@@ -458,6 +460,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
         .filter(|revision| Some(*revision) == frame["end"].as_u64())
         .context("Invalid terminal revision")?;
     let data = frame["data"].as_str().context("Invalid terminal output")?;
+    let taken = frame["taken"].as_u64();
     let screen = if frame["reset"] == true {
         let dimension = |field| {
             frame["size"][field]
@@ -487,6 +490,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
             cols: dimension("cols")?,
             rows: dimension("rows")?,
             history,
+            taken,
             scrolled: frame["scrolled"].as_u64().unwrap_or_default(),
             kept: frame["kept"].as_u64(),
             wheel: Wheel::deserialize(&frame["wheel"]).unwrap_or_default(),
@@ -540,7 +544,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
         files: frame["files"] == true,
         live: frame["live"] == true,
         sequence: frame["sequence"].as_u64(),
-        taken: frame["taken"].as_u64(),
+        taken,
     })
 }
 
@@ -595,6 +599,34 @@ mod tests {
         assert_eq!(shown.handle, 99);
         assert!(shown.screen.is_none());
         assert!(shown.panes.is_none() && !shown.files);
+    }
+
+    #[test]
+    fn a_legacy_view_only_has_a_receipt_and_new_views_keep_both_counts() {
+        let old = json!({"handle":7,"taken":1,
+            "screen":{"cols":20,"rows":4,"history":0,"ansi":"before Enter"}});
+        let view: PairedTerminalView = serde_json::from_value(old).unwrap();
+        assert_eq!(view.taken, Some(1));
+        assert_eq!(view.screen.unwrap().taken, None);
+
+        let mut packet = frame();
+        packet["reset"] = json!(true);
+        packet["size"] = json!({"cols":20,"rows":4});
+        packet["historyRows"] = json!(0);
+        packet["taken"] = json!(0);
+        let mut combined = response(&packet).unwrap();
+        let mut receipt = frame();
+        receipt["taken"] = json!(1);
+        combined.add(response(&receipt).unwrap());
+        let Reply::PairedTerminal(view) = combined.view(7) else {
+            panic!()
+        };
+        let wire = json!(view);
+        assert_eq!(wire["taken"], 1);
+        assert_eq!(wire["screen"]["taken"], 0);
+        let view: PairedTerminalView = serde_json::from_value(wire).unwrap();
+        assert_eq!(view.taken, Some(1));
+        assert_eq!(view.screen.unwrap().taken, Some(0));
     }
 
     #[test]

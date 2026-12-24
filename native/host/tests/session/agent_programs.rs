@@ -46,10 +46,10 @@ fn an_added_agent_runs_in_a_terminal_until_someone_ends_it() {
     let id = "term-pretend-agent";
     assert!(saved.program(id).unwrap().installed && saved.program(id).unwrap().added);
 
-    let start = |client: &mut Client, task: &str| {
+    let start = |client: &mut Client, folder: &std::path::Path, task: &str| {
         let action = Action::StartAgentProgram {
             id: id.into(),
-            folder: dir.path().into(),
+            folder: folder.into(),
             task: task.into(),
         };
         match client.call(action).unwrap() {
@@ -57,7 +57,7 @@ fn an_added_agent_runs_in_a_terminal_until_someone_ends_it() {
             reply => panic!("Expected the agent to start, got {reply:?}"),
         }
     };
-    let first = start(&mut client, "First line\nand second");
+    let first = start(&mut client, dir.path(), "First line\nand second");
     assert!(first.agent_item() && !first.has_chat());
     assert_eq!(first.label.as_deref(), Some("First line and second"));
     let log = dir.path().join("deliveries.txt");
@@ -91,26 +91,49 @@ fn an_added_agent_runs_in_a_terminal_until_someone_ends_it() {
         (text.trim() == "First line and second").then_some(())
     });
 
-    // A new command ends what runs with the old one.
+    // Saving another command must not interrupt a task in progress.
     assert_eq!(
         row(&mut client, session).agent_status(),
         AgentStatus::Working
     );
-    directory(&mut client, save(Some(id), "--exact {task} --nocapture"));
-    let ended = until(|| {
-        let row = row(&mut client, session);
-        row.ended.then_some(row)
-    });
-    assert!(!ended.working);
-    assert_eq!(ended.agent_status(), AgentStatus::Stopped);
-    assert_eq!(ended.program.unwrap().exit, Some(ProgramExit::Stopped));
+    let command = "--exact {task} --nocapture";
+    let updated = directory(&mut client, save(Some(id), command));
+    assert_eq!(updated.program(id).unwrap().command, line(command));
+    let running = row(&mut client, session);
+    assert!(!running.ended);
+    assert_eq!(running.pid, first.pid);
+    assert_eq!(running.agent_status(), AgentStatus::Working);
+    assert_eq!(running.program.unwrap().exit, None);
 
-    // With a place for them, the words of a task start the agent.
-    std::fs::remove_file(&log).unwrap();
-    let second = start(&mut client, "pty_fixture");
+    // The next launch uses the new task placeholder. Use a separate
+    // project so each process has its own delivery log.
+    let project = dir.path().join("next");
+    std::fs::create_dir(&project).unwrap();
+    let second = start(&mut client, &project, "pty_fixture");
+    assert_ne!(second.id, first.id);
+    assert_ne!(second.pid, first.pid);
     assert_eq!(second.agent_status(), AgentStatus::Working);
     assert!(second.program.unwrap().words.is_none());
-    until(|| log.is_file().then_some(()));
+    let second_log = project.join("deliveries.txt");
+    until(|| second_log.is_file().then_some(()));
+
+    // The old owner can still type without acquiring the terminal again
+    // or restarting its input sequence. No input goes to the new process.
+    let more = Action::Input {
+        session,
+        sequence: 1,
+        bytes: b"still running\r".to_vec(),
+    };
+    assert!(matches!(client.call(more).unwrap(), Reply::Queued));
+    until(|| {
+        let text = std::fs::read_to_string(&log).unwrap();
+        text.lines()
+            .eq(["First line and second", "still running"])
+            .then_some(())
+    });
+    assert!(std::fs::read_to_string(second_log).unwrap().is_empty());
+
+    // Removing the agent explicitly still stops both generations.
     let gone = directory(
         &mut client,
         Action::ListAgent {
@@ -119,11 +142,19 @@ fn an_added_agent_runs_in_a_terminal_until_someone_ends_it() {
         },
     );
     assert!(gone.program(id).is_none());
-    until(|| row(&mut client, second.id).ended.then_some(()));
+    for session in [first.id, second.id] {
+        let ended = until(|| {
+            let row = row(&mut client, session);
+            row.ended.then_some(row)
+        });
+        assert!(!ended.working);
+        assert_eq!(ended.agent_status(), AgentStatus::Stopped);
+        assert_eq!(ended.program.unwrap().exit, Some(ProgramExit::Stopped));
+    }
 
     // A program that ends by itself keeps its exit code.
     directory(&mut client, save(None, "--no-such-flag"));
-    let third = start(&mut client, "");
+    let third = start(&mut client, dir.path(), "");
     let failed = until(|| {
         let row = row(&mut client, third.id);
         row.ended.then_some(row)

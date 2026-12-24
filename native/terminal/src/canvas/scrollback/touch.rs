@@ -1,5 +1,6 @@
 //! One contact starts typing, clicks a live program, or marks a word.
 use super::{Scrollback, Viewed, Viewer, page::Target};
+use crate::canvas::links::Link;
 use egui::{Event, InputState, Pos2, Rect, Response, TouchPhase, Ui, Vec2};
 
 const HOLD: f64 = 0.45;
@@ -8,6 +9,7 @@ const PULSE: f64 = 0.18;
 struct Press {
     at: Pos2,
     since: f64,
+    link: Option<Link>,
     target: Option<Target>,
 }
 
@@ -63,13 +65,39 @@ impl Scrollback {
             let (x, y) = index(at);
             self.page.click_at(x, y)
         };
+        let link = |at: Pos2| {
+            if !tap.enabled() || !area.contains(at) || !tap.rect.contains(at) {
+                return None;
+            }
+            let (x, y) = index(at);
+            self.page.link_at(x, y)
+        };
         let touch = &mut self.touch;
         if pressed {
             touch.blocked = false;
-            touch.press = tap.interact_pointer_pos().map(|at| Press {
-                at,
-                since: now,
-                target: target(at),
+            touch.press = tap.interact_pointer_pos().map(|at| {
+                // A fast tap can arrive in one input batch. Anchor it at
+                // the actual press, even when the release shifted a cell.
+                let at = ui
+                    .input(|input| {
+                        input.events.iter().rev().find_map(|event| match event {
+                            Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                ..
+                            } => Some(*pos),
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or(at);
+                let link = link(at);
+                Press {
+                    at,
+                    since: now,
+                    target: if link.is_none() { target(at) } else { None },
+                    link,
+                }
             });
         }
         // A finger that stops momentum, zooms or starts a swipe cannot
@@ -94,12 +122,17 @@ impl Scrollback {
                 ui.ctx().request_repaint_after_secs(left as f32);
             }
         }
-        if tap.clicked() && !touch.blocked {
-            viewed.click = touch.press.as_ref().and_then(|press| {
-                let target = press.target.as_ref()?;
-                target.mode.click(target.cell)
-            });
-            viewed.tapped = viewed.click.is_none();
+        if tap.clicked()
+            && !touch.blocked
+            && let Some(press) = &touch.press
+            && press.link == tap.interact_pointer_pos().and_then(link)
+        {
+            viewed.link = press.link.as_ref().map(|link| link.url.to_string());
+            viewed.click = press
+                .target
+                .as_ref()
+                .and_then(|target| target.mode.click(target.cell));
+            viewed.tapped = viewed.click.is_none() && viewed.link.is_none();
             if let Some(at) = tap.interact_pointer_pos() {
                 touch.pulse = Some((at, now));
             }

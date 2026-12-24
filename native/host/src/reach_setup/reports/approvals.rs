@@ -15,6 +15,7 @@ pub(super) const NO_ACCESS: &str = "This host has not granted approval access to
 
 pub(super) enum Decision<'a> {
     Choice(usize),
+    Answer(&'a togle_session::QuestionAnswer),
     Approve(&'a str),
     Refuse(&'a str),
 }
@@ -37,10 +38,18 @@ impl Approvals {
         root: &Path,
         session: u64,
         pending: &[ChatRequest],
+        typed: bool,
     ) -> Vec<Value> {
         let offers = pending.iter().filter_map(|request| {
             let mut row = if let Some(question) = question(request) {
-                json!({"kind": "question", "question": question.text, "choices": question.options})
+                let mut row = json!({"kind": "question", "question": question.text, "choices": question.options});
+                if typed && let Some(token) = self.answer_token(peer, session, request.id, question) {
+                    row["nativeAnswer"] = json!(token);
+                } else if question.options.is_empty() {
+                    // Earlier clients can only answer a list of choices.
+                    return None;
+                }
+                row
             } else {
                 let mut row = review(request, root)?;
                 row["approval"] = json!(self.token(peer, session, request.id, &row)?);
@@ -61,6 +70,20 @@ impl Approvals {
         Some(URL_SAFE_NO_PAD.encode(hash.finalize()))
     }
 
+    fn answer_token(
+        &self,
+        peer: &Peer<'_>,
+        session: u64,
+        id: u64,
+        question: &Question,
+    ) -> Option<String> {
+        if !takes_text(question) {
+            return None;
+        }
+        // Cover the original call and item ID as well as its visible words.
+        self.token(peer, session, id, &json!({"answer": question}))
+    }
+
     pub fn decide(
         &self,
         peer: &Peer<'_>,
@@ -79,6 +102,18 @@ impl Approvals {
                 let answer = question.options.get(choice);
                 let answer = answer.context("Select one of the answers shown.")?;
                 return agent.answer(id, &[(question.id.clone(), answer.clone())]);
+            }
+            Decision::Answer(answer) => {
+                let changed = "That question changed. Check the conversation and try again.";
+                let question = question(request).context(changed)?;
+                let token = self.answer_token(peer, agent.session.id, id, question);
+                ensure!(
+                    answer.valid()
+                        && answer.request == id.to_string()
+                        && token.as_ref() == Some(&answer.token.0),
+                    changed
+                );
+                return agent.answer(id, &[(question.id.clone(), answer.text.clone())]);
             }
             Decision::Approve(token) => (token, true),
             Decision::Refuse(token) => (token, false),
@@ -114,6 +149,13 @@ fn readable(text: &str, most: usize, lines: bool) -> bool {
         && !contains_secret(text)
 }
 
+fn takes_text(question: &Question) -> bool {
+    question.free
+        && !question.secret
+        && !question.plan
+        && togle_session::codex_questions::is_async(&question.id)
+}
+
 /// One question with answers that a device can show as they are.
 fn question(request: &ChatRequest) -> Option<&Question> {
     let Prompt::Questions { questions } = &request.prompt else {
@@ -124,7 +166,8 @@ fn question(request: &ChatRequest) -> Option<&Question> {
     };
     (!question.secret
         && readable(&question.text, 1_000, true)
-        && (1..=10).contains(&question.options.len())
+        && (!question.options.is_empty() || takes_text(question))
+        && question.options.len() <= 10
         && question
             .options
             .iter()
@@ -245,6 +288,48 @@ mod tests {
             asks(root.parent().unwrap(), "ls", plain()),
         ] {
             assert_eq!(review(&request, &root), None);
+        }
+    }
+
+    #[test]
+    fn typed_answers_require_a_single_free_nonsecret_codex_item() {
+        let question = Question {
+            id: r#"["request_user_input_async","call_3",0]"#.into(),
+            text: "Which branch?".into(),
+            options: vec![],
+            free: true,
+            secret: false,
+            plan: false,
+        };
+        let offered = |questions| {
+            let prompt = Prompt::Questions { questions };
+            super::question(&ChatRequest { id: 5, prompt }).is_some_and(takes_text)
+        };
+        assert!(offered(vec![question.clone()]));
+        assert!(!offered(vec![question.clone(), question.clone()]));
+        for refused in [
+            Question {
+                secret: true,
+                ..question.clone()
+            },
+            Question {
+                plan: true,
+                ..question.clone()
+            },
+            Question {
+                free: false,
+                ..question.clone()
+            },
+            Question {
+                id: "0".into(),
+                ..question.clone()
+            },
+            Question {
+                text: "Which\u{202e} branch?".into(),
+                ..question.clone()
+            },
+        ] {
+            assert!(!offered(vec![refused]));
         }
     }
 

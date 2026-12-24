@@ -7,7 +7,10 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
 };
-use togle_session::Outside;
+use togle_session::{
+    Outside,
+    codex_questions::{self, Questions},
+};
 
 /// Some older writers and platforms do not advertise a lock. A recent,
 /// explicit turn event can inhibit Continue briefly, never grant control.
@@ -33,7 +36,9 @@ fn latest(record: &Record) -> Option<(Event, Option<u64>)> {
         lines.next_back();
         let mut completed = None;
         let mut replies = Vec::new();
+        let mut work = None;
         for line in lines
+            .clone()
             .rev()
             .filter(|line| !line.is_empty() && line.len() <= 256 * 1024)
         {
@@ -59,12 +64,41 @@ fn latest(record: &Record) -> Option<(Event, Option<u64>)> {
             if turn.waiting() && !replies.iter().any(|reply| turn.answered_by(*reply)) {
                 return Some((turn, at));
             }
-            if !turn.ended()
-                && let Some(finished_at) = completed
-            {
-                return Some((Event::Work, finished_at.or(at)));
+            if turn.ended() {
+                return Some((turn, at));
             }
-            return Some((turn, at));
+            work = Some(completed.flatten().or(at));
+            break;
+        }
+        if let Some(at) = work {
+            // A writer can continue working while its question waits. Only
+            // examine the already-read tail of an active turn. No card or
+            // ability to reply is granted for someone else's terminal.
+            let mut questions = Questions::default();
+            let mut boundary = false;
+            for line in lines.filter(|line| codex_questions::relevant(line)) {
+                let Ok(row) = serde_json::from_slice::<Value>(line) else {
+                    continue;
+                };
+                let payload = &row["payload"];
+                if row["type"] == "event_msg"
+                    && (payload["thread_id"].is_null() || payload["thread_id"] == record.thread)
+                    && status::codex_turn(payload).is_some()
+                {
+                    boundary = true;
+                }
+                questions.record(&row, &record.thread);
+            }
+            if from == 0 || boundary || span == 4 * 1024 * 1024 {
+                // A public card at the end can be a replay of an earlier
+                // answered call just outside the first, small tail.
+                let event = if questions.pending().is_empty() {
+                    Event::Work
+                } else {
+                    Event::Question(None)
+                };
+                return Some((event, at));
+            }
         }
         if from == 0 {
             break;
@@ -159,6 +193,71 @@ mod tests {
             };
             assert_eq!(stopped.status(), expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_discovered_async_question_waits_across_activity_without_offering_control()
+    -> anyhow::Result<()> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        let path = file.path().to_owned();
+        let observed = || -> anyhow::Result<Open> {
+            let record = Record {
+                path: path.clone(),
+                thread: "main".into(),
+                stamp: Stamp {
+                    size: path.metadata()?.len(),
+                    changed: SystemTime::UNIX_EPOCH,
+                },
+            };
+            Ok(read(&record, false, true, 100_000).0.unwrap())
+        };
+        let row = |payload: Value| json!({"type":"response_item","payload":payload});
+        let ask = row(
+            json!({"type":"function_call","name":"request_user_input_async",
+            "call_id":"call_1", "arguments":r#"{"questions":[{"title":"Which device?"}]}"#}),
+        );
+        writeln!(file, "{ask}")?;
+        let public = json!({"type":"event_msg","payload":{"type":"item_completed",
+            "thread_id":"main","item":{"type":"AgentMessage","id":"call_1",
+            "phase":"final_answer","delivery":"async","questions":[{"title":"Which device?"}]}}});
+        writeln!(file, "{public}")?;
+        assert!(observed()?.waiting);
+        writeln!(
+            file,
+            "{}",
+            row(json!({"type":"function_call_output","call_id":"call_1",
+            "output":r#"{"accepted":true}"#}))
+        )?;
+        writeln!(
+            file,
+            "{}",
+            row(json!({"type":"function_call_output","call_id":"other",
+            "output":"x".repeat(120_000)}))
+        )?;
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"exec_command_begin"}})
+        )?;
+        let active = observed()?;
+        assert_eq!(active.status(), AgentStatus::Waiting);
+        assert_eq!(
+            (active.how, active.pid, active.job),
+            (Outside::Terminal, 0, None)
+        );
+        let mut tracker = Questions::default();
+        tracker.record(&ask, "main");
+        let answer = tracker.pending()[0].reply("Phone");
+        let user = row(json!({"type":"message","role":"user","content":[
+            {"type":"input_text","text":answer}
+        ]}));
+        write!(file, "{user}")?;
+        assert!(observed()?.waiting);
+        writeln!(file)?;
+        assert!(observed()?.working);
+        writeln!(file, "{public}")?;
+        assert!(observed()?.working);
         Ok(())
     }
 

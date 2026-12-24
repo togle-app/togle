@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use togle_session::{InstalledAgent, Provider};
+use togle_session::{InstalledAgent, ManagedAgentVersion, Provider};
 
 mod download;
+mod pins;
+#[cfg(test)]
+mod upgrades;
 use download::{Progress, download};
+use pins::{Catalog, catalog};
 
 struct Pending {
     result: Receiver<Result<()>>,
@@ -45,7 +49,7 @@ impl Installer {
 
     pub fn start(&mut self, provider: Provider) -> Result<()> {
         ensure!(
-            package(provider).is_some(),
+            catalog(provider).is_some(),
             "This platform has no managed installer for that agent"
         );
         self.finish(provider);
@@ -53,7 +57,8 @@ impl Installer {
             !self.pending.contains_key(&provider),
             "This agent is already being installed"
         );
-        if crate::local::executable(provider).is_some() {
+        let (executable, managed) = crate::local::programs::agent(provider);
+        if !needs_install(executable.as_deref(), managed.as_ref()) {
             return Ok(());
         }
         let (finished, receiver) = std::sync::mpsc::sync_channel(1);
@@ -74,102 +79,67 @@ impl Installer {
 
     pub fn status(&mut self, agent: &mut InstalledAgent) {
         let provider = agent.provider;
-        self.finish(provider);
-        agent.can_install = package(provider).is_some();
+        if self.finish(provider) {
+            // The worker may have published the new version since setup
+            // resolved the executable. Respect overrides on this lookup too.
+            (agent.executable, agent.managed) = crate::local::programs::agent(provider);
+        }
+        agent.can_install = catalog(provider).is_some()
+            && needs_install(agent.executable.as_deref(), agent.managed.as_ref());
         agent.installing = self.pending.contains_key(&provider);
         agent.install_progress = self
             .pending
             .get(&provider)
             .map(|pending| pending.progress.snapshot());
-        agent.install_error = self.errors.get(&provider).cloned();
-        if agent.executable.is_none() && !agent.installing && agent.install_error.is_none() {
-            agent.executable = installed(provider);
+        if !agent.can_install {
+            // A previously failed install no longer describes the selected
+            // program after an external CLI or an up-to-date copy takes over.
+            self.errors.remove(&provider);
         }
+        agent.install_error = self.errors.get(&provider).cloned();
     }
 
-    fn finish(&mut self, provider: Provider) {
+    fn finish(&mut self, provider: Provider) -> bool {
         let Some(pending) = self.pending.get(&provider) else {
-            return;
+            return false;
         };
         let result = match pending.result.try_recv() {
             Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Err(anyhow!("The installer stopped")),
         };
         self.pending.remove(&provider);
         if let Err(error) = result {
             self.errors.insert(provider, error.to_string());
+            return false;
         }
+        true
     }
 }
 
-fn package(provider: Provider) -> Option<Package> {
-    if provider == Provider::Hermes {
-        return None;
-    }
-    let (platform, family) = match std::env::consts::OS {
-        "windows" => ("win32", "pc-windows-msvc"),
-        "macos" => ("darwin", "apple-darwin"),
-        "linux" => ("linux", "unknown-linux-musl"),
-        _ => return None,
-    };
-    let (arch, triple) = match std::env::consts::ARCH {
-        "x86_64" => ("x64", "x86_64"),
-        "aarch64" => ("arm64", "aarch64"),
-        _ => return None,
-    };
-    let platform = format!("{platform}-{arch}");
-    let releases: BTreeMap<String, Release> =
-        serde_json::from_str(include_str!("../agent-packages.json")).ok()?;
-    let release = releases.get(provider.key())?;
-    let digest = release.sha512.get(&platform)?.clone();
-    let version = release.version.clone();
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let (url, binary) = if provider == Provider::Codex {
-        (
-            format!("https://registry.npmjs.org/@openai/codex/-/codex-{version}-{platform}.tgz"),
-            PathBuf::from(format!("vendor/{triple}-{family}/bin/codex{suffix}")),
-        )
-    } else {
-        let name = format!("claude-code-{platform}");
-        (
-            format!("https://registry.npmjs.org/@anthropic-ai/{name}/-/{name}-{version}.tgz"),
-            PathBuf::from(format!("claude{suffix}")),
-        )
-    };
-    Some(Package {
-        version,
-        url,
-        digest,
-        binary,
-    })
+fn needs_install(executable: Option<&Path>, managed: Option<&ManagedAgentVersion>) -> bool {
+    executable.is_none() || managed.is_some_and(|version| version.available.is_some())
 }
 
-pub fn installed(provider: Provider) -> Option<PathBuf> {
-    let package = package(provider)?;
-    let directory = install_root()
-        .ok()?
-        .join(format!("{}-{}", provider.key(), package.version));
-    contained_binary(&directory, &package.binary)
+pub fn installed(provider: Provider) -> Option<(PathBuf, &'static ManagedAgentVersion)> {
+    catalog(provider)?.active(&install_root().ok()?)
 }
 
 fn install_root() -> Result<PathBuf> {
     Ok(crate::codex::dev_home()?.join("agent-programs"))
 }
 
-fn contained_binary(root: &Path, relative: &Path) -> Option<PathBuf> {
-    if !root.symlink_metadata().ok()?.is_dir() {
-        return None;
-    }
+fn contained_binary(root: &Path, relative: &Path) -> Option<(PathBuf, fs::Metadata)> {
     let candidate = root.join(relative);
-    if !candidate.symlink_metadata().ok()?.is_file() {
+    let metadata = candidate.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() == 0 || !root.symlink_metadata().ok()?.is_dir() {
         return None;
     }
-    candidate
-        .canonicalize()
-        .ok()?
-        .starts_with(root.canonicalize().ok()?)
-        .then_some(candidate)
+    // Require the exact expected file. A link in a version directory must
+    // not redirect us to an external binary or another managed version.
+    let canonical = candidate.canonicalize().ok()?;
+    (canonical.strip_prefix(root.canonicalize().ok()?).ok()? == relative)
+        .then_some((candidate, metadata))
 }
 
 fn install(provider: Provider, progress: &Progress) -> Result<()> {
@@ -177,16 +147,46 @@ fn install(provider: Provider, progress: &Progress) -> Result<()> {
 }
 
 fn install_at(provider: Provider, root: &Path, progress: &Progress) -> Result<PathBuf> {
-    let package = package(provider).context("No verified package is available")?;
+    let releases = catalog(provider).context("No verified package is available")?;
+    publish(releases, root, |stage| {
+        let archive = stage.join("package.tgz");
+        download(&releases.target, &archive, progress)?;
+        unpack(&archive, stage)
+    })
+}
+
+fn publish(
+    releases: &Catalog,
+    root: &Path,
+    extract: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    if let Some((path, version)) = releases.active(root)
+        && version.available.is_none()
+    {
+        return Ok(path);
+    }
     fs::create_dir_all(root)?;
+    ensure!(
+        root.symlink_metadata()?.is_dir(),
+        "Invalid managed package folder"
+    );
+    let destination = root.join(&releases.destination);
+    let vacant = || -> Result<()> {
+        ensure!(
+            destination
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "This managed package directory already exists or is inaccessible"
+        );
+        Ok(())
+    };
+    vacant()?;
     let stage = tempfile::Builder::new()
         .prefix(".download-")
         .tempdir_in(root)?;
-    let archive = stage.path().join("package.tgz");
-    download(&package, &archive, progress)?;
-    unpack(&archive, stage.path())?;
+    extract(stage.path())?;
     let unpacked = stage.path().join("package");
-    let binary = contained_binary(&unpacked, &package.binary)
+    let (binary, _) = contained_binary(&unpacked, &releases.target.binary)
         .context("The verified archive has no agent executable")?;
     #[cfg(unix)]
     {
@@ -195,14 +195,11 @@ fn install_at(provider: Provider, root: &Path, progress: &Progress) -> Result<Pa
     }
     #[cfg(windows)]
     let _ = binary;
-    let destination = root.join(format!("{}-{}", provider.key(), package.version));
-    ensure!(
-        !destination.exists(),
-        "This managed package directory already exists"
-    );
+    // The old directory is never changed or removed. Running terminals can
+    // continue using the executable and its siblings for their entire lifetime.
+    vacant()?;
     fs::rename(unpacked, &destination)?;
-    contained_binary(&destination, &package.binary)
-        .context("The installed agent executable is unavailable")
+    Ok(destination.join(&releases.target.binary))
 }
 
 fn unpack(archive: &Path, into: &Path) -> Result<()> {
@@ -249,7 +246,7 @@ mod tests {
     fn check_install(provider: Provider) {
         let directory = tempfile::tempdir().unwrap();
         let program = install_at(provider, directory.path(), &Progress::default()).unwrap();
-        let release = package(provider).unwrap();
+        let release = &catalog(provider).unwrap().target;
         let mut command = Command::new(program);
         for name in crate::local::ambient_credentials() {
             command.env_remove(name);

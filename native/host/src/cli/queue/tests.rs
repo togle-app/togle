@@ -13,6 +13,66 @@ impl Cli {
 }
 
 #[test]
+fn update_confirmation_rechecks_the_live_prompt() {
+    for mode in [Mode::Working, Mode::Asking] {
+        let cli = Cli::new(Mode::Idle);
+        cli.journal.check_update_idle().unwrap();
+        // The screen changes after review, without a Chat or List poll.
+        cli.program.act(|script| script.mode = mode);
+        assert!(cli.journal.check_update_idle().is_err());
+        cli.act(|script| script.mode = Mode::Idle);
+        cli.journal.check_update_idle().unwrap();
+        cli.program.act(|script| script.typed = "unfinished".into());
+        assert!(cli.journal.check_update_idle().is_err());
+        assert!(cli.sent().is_empty());
+    }
+}
+
+#[test]
+fn an_async_question_blocks_an_update_even_at_an_empty_prompt() {
+    use serde_json::json;
+    use togle_session::codex_questions::Questions;
+    let cli = Cli::new(Mode::Idle);
+    let mut questions = Questions::default();
+    let input = json!({"questions":[{"title":"Which folder?"}]});
+    questions.record(
+        &json!({"type":"response_item","payload":{
+            "type":"function_call","name":"request_user_input_async","call_id":"call_one",
+            "arguments":input.to_string()}}),
+        "main",
+    );
+    cli.requests.codex(questions.pending());
+    let reason = cli.journal.check_update_idle().unwrap_err();
+    assert!(reason.to_string().contains("waiting for an answer"));
+    assert!(cli.requests.asks());
+    cli.requests.codex(&[]);
+    cli.journal.check_update_idle().unwrap();
+}
+
+#[test]
+fn update_review_preserves_the_queue_drafts_and_in_progress_writes() {
+    let cli = Cli::new(Mode::Asking);
+    cli.say("Keep this message").unwrap();
+    cli.act(|script| script.mode = Mode::Idle);
+    let journal = &cli.journal;
+    let reason = journal.check_update_idle().unwrap_err();
+    assert!(reason.to_string().contains("queued messages"));
+    assert_eq!(cli.queued(), ["Keep this message"]);
+    cli.control(TurnControl::RemoveAll).unwrap();
+    journal.check_update_idle().unwrap();
+    let quote = Quote::from_visible_text("Earlier reply");
+    let draft = journal.draft(String::new(), quote, 0).unwrap();
+    let reason = journal.check_update_idle().unwrap_err();
+    assert!(reason.to_string().contains("unsent draft"));
+    let draft = journal.draft("Unsent".into(), None, draft.version).unwrap();
+    assert!(journal.check_update_idle().is_err());
+    journal.draft(String::new(), None, draft.version).unwrap();
+    journal.check_update_idle().unwrap();
+    let _writing = journal.state.lock().unwrap();
+    assert!(journal.check_update_idle().is_err());
+}
+
+#[test]
 fn an_agent_at_its_prompt_gets_a_message_at_once() {
     let cli = Cli::new(Mode::Idle);
     assert!(!cli.journal.chat().queue.holds);

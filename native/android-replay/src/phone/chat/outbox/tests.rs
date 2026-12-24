@@ -68,6 +68,37 @@ fn only_a_message_waits_longer_than_the_person() {
 }
 
 #[test]
+fn a_text_answer_expires_when_the_card_changes_or_the_person_leaves() {
+    let current = |token: &str, send| {
+        report(json!({
+        "canSend":send, "pending":[{"id":"7","kind":"question","question":"Which one?",
+        "nativeAnswer":token.repeat(43)}]}))
+    };
+    let answer = togle_session::QuestionAnswer {
+        request: "7".into(),
+        token: togle_session::SecretText("a".repeat(43)),
+        text: "Use the first one".into(),
+    };
+    let press = press(DeviceAction::Answer(answer));
+    let chat = current("a", true);
+    assert_eq!(press.may_go(Some(&chat), true, 4), Go::Now);
+    assert_eq!(press.may_go(Some(&chat), false, 4), Go::Later);
+    assert_eq!(
+        press.may_go(Some(&current("b", true)), true, 4),
+        Go::Never(CHANGED)
+    );
+    assert_eq!(
+        press.may_go(Some(&current("a", false)), true, 4),
+        Go::Never(CHANGED)
+    );
+    assert_eq!(press.may_go(None, true, 4), Go::Never(NOT_SENT));
+    let mut outbox = Outbox::default();
+    outbox.add(press);
+    outbox.leave("pc", &chat.task);
+    assert!(outbox.next().is_none());
+}
+
+#[test]
 fn a_saved_session_opens_only_with_the_offer_that_someone_read() {
     let conversation = "c".repeat(64);
     let offer = |token: &str| {

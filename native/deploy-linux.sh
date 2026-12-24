@@ -452,6 +452,7 @@ if "$running"; then
             'Host has active sessions'|'Device pairing is still in progress'|\
             'Codex sign-in is still in progress'|'An agent installation is running'|\
             'Meeting audio is still in progress'|'Paired meeting audio is still in progress'|\
+            'A call is being written down'|'Meeting notes are being written'|'A calendar is being changed'|\
             'An Inbox agent is still answering'|'Geni is still answering') ;;
             *) fail "Could not stop Native Dev safely. $reason" ;;
         esac

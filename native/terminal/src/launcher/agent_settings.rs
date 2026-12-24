@@ -1,12 +1,15 @@
 //! Settings → Agents: every agent of this computer, what a person takes off
 //! Togle's lists or puts back, and the command that starts an added one.
-use super::{Launcher, Provider, Reply};
+use super::{Launcher, Reply};
 use eframe::egui::{self, Id, ScrollArea, Ui};
+use std::time::{Duration, Instant};
 use togle_native_terminal::ui::{
     AgentChoice, AgentLine, AgentMark, Answer, Answers, Density, Dialog, LineAction,
     page::{ButtonStyle, Field, SmallStyle, Words, small_button},
 };
-use togle_session::{Action, AgentDirectory, ListedAgent, TASK_WORDS, TerminalAgent};
+use togle_session::{
+    Action, AgentDirectory, InstalledAgent, ListedAgent, TASK_WORDS, TerminalAgent,
+};
 
 const DESK: Density = Density::Desktop;
 
@@ -15,6 +18,7 @@ pub(super) struct AgentSettings {
     form: Option<Form>,
     removing: Option<(ListedAgent, String)>,
     error: Option<String>,
+    install_checked: Option<Instant>,
 }
 
 enum Form {
@@ -57,22 +61,65 @@ impl AgentSettings {
         &mut self,
         ui: &mut Ui,
         directory: &AgentDirectory,
-        providers: &[(Provider, bool)],
+        providers: &[InstalledAgent],
+        safe_edits: bool,
     ) -> Option<Wish> {
         let mut wish = None;
-        for (provider, installed) in providers {
+        for agent in providers {
+            let provider = agent.provider;
             let name = provider.label();
+            let installed = agent.executable.is_some();
+            let managed = agent.managed.as_ref().filter(|_| installed);
+            let upgrade = managed
+                .and_then(|version| version.available.as_deref())
+                .filter(|_| agent.can_install);
+            let mut actions = Vec::new();
+            let label;
+            if let Some(next) = upgrade {
+                label = format!("Update to {next}");
+                actions.push((label.as_str(), format!("Update {name} to {next}")));
+            } else if !installed && agent.can_install {
+                actions.push(("Install", format!("Install {name}")));
+            }
+            actions.push(("Remove", format!("Remove {name}")));
+            let state = if let Some(version) = managed {
+                version.installed.as_str()
+            } else if installed {
+                "System"
+            } else {
+                "Not found"
+            };
             let line = AgentLine {
-                mark: (*provider).into(),
+                mark: provider.into(),
                 name,
                 rename: None,
-                state: if *installed { "Found" } else { "Not found" },
-                actions: &[("Remove", format!("Remove {name}"))],
-                enabled: true,
+                state,
+                actions: &actions,
+                enabled: !agent.installing,
             };
-            if line.show(ui) == Some(LineAction::Press(0)) {
-                self.removing = Some((ListedAgent::Provider(*provider), name.into()));
+            if let Some(LineAction::Press(index)) = line.show(ui) {
                 self.error = None;
+                if actions[index].0 == "Remove" {
+                    self.removing = Some((ListedAgent::Provider(provider), name.into()));
+                } else {
+                    wish = Some(Wish::Call(Action::InstallAgent { provider }));
+                }
+            }
+            if agent.installing {
+                togle_native_terminal::agent_setup::install_status(
+                    ui,
+                    provider,
+                    agent.install_progress,
+                );
+            } else if let Some(error) = &agent.install_error {
+                Words::Problem.show(ui, DESK, error);
+            }
+            if upgrade.is_some() {
+                Words::Note.show(
+                    ui,
+                    DESK,
+                    "New sessions use the update. Running terminals keep their version.",
+                );
             }
         }
         for provider in &directory.removed {
@@ -116,17 +163,13 @@ impl AgentSettings {
             let listed = ListedAgent::Program(agent.id.clone());
             self.error = None;
             match (actions[place].0, agent.added) {
+                ("Edit", _) if !safe_edits => {
+                    self.error = Some("Let the Togle update finish before editing this command. Your terminals are still running.".into());
+                }
                 ("Edit", _) => {
                     wish = Some(Wish::Form(Form::Edit {
                         agent: agent.clone(),
                         command: agent.command.clone(),
-                    }));
-                }
-                // The person added this one, so it goes without a question.
-                (_, true) => {
-                    wish = Some(Wish::Call(Action::ListAgent {
-                        agent: listed,
-                        listed: false,
                     }));
                 }
                 _ => self.removing = Some((listed, agent.name.clone())),
@@ -140,14 +183,12 @@ impl AgentSettings {
         let answer = Dialog::new(Id::new("remove-agent"), DESK)
             .show(ctx, |ui| {
                 Words::Title.show(ui, DESK, format!("Remove {name} from Togle?"));
-                Words::Note.show(
-                    ui,
-                    DESK,
-                    format!(
-                        "Togle stops showing {name}’s tasks. They keep running in {name}, which stays installed, and you can add it back here."
-                    ),
-                );
-                Answers::new("Remove", ButtonStyle::Primary)
+                let detail = match agent {
+                    ListedAgent::Program(_) => format!("This closes all {name} terminals in Togle. Running commands stop and unsaved input can be lost."),
+                    ListedAgent::Provider(_) => format!("Togle stops showing {name}’s tasks. They keep running in {name}, which stays installed, and you can add it back here."),
+                };
+                Words::Note.show(ui, DESK, detail);
+                Answers::new("Remove", ButtonStyle::Danger)
                     .cancel("Keep")
                     .show(ui, DESK)
             });
@@ -323,7 +364,7 @@ fn edit(ui: &mut Ui, agent: &TerminalAgent, command: &mut String) -> Option<Wish
     Words::Note.show(
         ui,
         DESK,
-        "This agent runs in Terminal under Agents. Saving a new command stops this agent’s running tasks.",
+        "New sessions will use this command. Running tasks keep their current command.",
     );
     let next = command.trim();
     let ready = !next.is_empty() && next != agent.command;
@@ -366,16 +407,27 @@ impl Launcher {
             );
             return;
         }
-        let providers: Vec<_> = self
-            .setup
-            .agents
-            .iter()
-            .map(|agent| (agent.provider, agent.executable.is_some()))
-            .collect();
+        if self.setup.agents.iter().any(|agent| agent.installing) {
+            let every = Duration::from_millis(750);
+            ui.ctx().request_repaint_after(every);
+            if self
+                .agent_settings
+                .install_checked
+                .is_none_or(|seen| seen.elapsed() >= every)
+            {
+                self.agent_settings.install_checked = Some(Instant::now());
+                if let Err(error) = self.reload_setup() {
+                    self.agent_settings.error = Some(error.to_string());
+                }
+            }
+        }
+        let safe_edits = self.client.supports_session_safe_updates();
+        let providers = &self.setup.agents;
         let mut wish = ui
             .scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
-                self.agent_settings.rows(ui, &self.directory, &providers)
+                self.agent_settings
+                    .rows(ui, &self.directory, providers, safe_edits)
             })
             .inner;
         if providers.is_empty() && self.directory.programs.is_empty() {
@@ -424,7 +476,12 @@ impl Launcher {
     }
 
     fn change_agents(&mut self, action: Action) -> Result<(), String> {
+        let installing = matches!(action, Action::InstallAgent { .. });
         match self.client.call(action) {
+            Ok(Reply::Ok) if installing => {
+                self.agent_settings.install_checked = Some(Instant::now());
+                self.reload_setup().map_err(|error| error.to_string())
+            }
             Ok(Reply::AgentDirectory(directory)) => {
                 self.directory = directory;
                 self.refreshed = None;
@@ -441,6 +498,7 @@ impl Launcher {
 mod tests {
     use super::*;
     use egui::{Context, RawInput, accesskit};
+    use togle_session::Provider;
 
     fn agent(id: &str, name: &str, description: &str, added: bool) -> TerminalAgent {
         TerminalAgent {
@@ -469,6 +527,8 @@ mod tests {
         ctx: Context,
         settings: AgentSettings,
         wish: Option<Wish>,
+        providers: Vec<InstalledAgent>,
+        safe_edits: bool,
     }
 
     impl Desk {
@@ -480,6 +540,16 @@ mod tests {
                 ctx,
                 settings: AgentSettings::default(),
                 wish: None,
+                providers: vec![InstalledAgent {
+                    provider: Provider::Claude,
+                    executable: Some("claude".into()),
+                    managed: None,
+                    can_install: false,
+                    installing: false,
+                    install_progress: None,
+                    install_error: None,
+                }],
+                safe_edits: true,
             }
         }
 
@@ -491,7 +561,7 @@ mod tests {
             let (settings, wish) = (&mut self.settings, &mut self.wish);
             let output = self.ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let rows = settings.rows(ui, &directory(), &[(Provider::Claude, true)]);
+                    let rows = settings.rows(ui, &directory(), &self.providers, self.safe_edits);
                     let next = settings
                         .question(ctx)
                         .or_else(|| settings.forms(ctx, &directory()))
@@ -534,10 +604,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_found_agent_asks_before_it_leaves_the_lists() {
+    fn removing_an_agent_always_asks_before_stopping_terminals() {
         let mut desk = Desk::new();
-        let Some(Wish::Call(Action::ListAgent { agent, listed })) = desk.press("Remove Mine")
-        else {
+        assert!(desk.press("Remove Mine").is_none());
+        assert!(desk.press("Keep").is_none());
+        assert!(desk.settings.removing.is_none());
+        assert!(desk.press("Remove Mine").is_none());
+        let Some(Wish::Call(Action::ListAgent { agent, listed })) = desk.press("Remove") else {
             panic!()
         };
         assert_eq!(agent, ListedAgent::Program("term-mine".into()));
@@ -556,6 +629,31 @@ mod tests {
             panic!()
         };
         assert!(listed && agent == ListedAgent::Provider(Provider::Hermes));
+    }
+
+    #[test]
+    fn updates_apply_to_managed_programs_and_legacy_hosts_cannot_stop_a_running_command() {
+        let mut desk = Desk::new();
+        assert!(
+            !desk
+                .frame(Vec::new())
+                .iter()
+                .any(|(_, label)| label.starts_with("Update Claude"))
+        );
+        desk.providers[0].managed = Some(togle_session::ManagedAgentVersion {
+            installed: "2.0.0".into(),
+            available: Some("2.1.0".into()),
+        });
+        desk.providers[0].can_install = true;
+        assert!(matches!(
+            desk.press("Update Claude Code to 2.1.0"),
+            Some(Wish::Call(Action::InstallAgent {
+                provider: Provider::Claude
+            }))
+        ));
+        desk.safe_edits = false;
+        assert!(desk.press("Edit Mine").is_none());
+        assert!(desk.settings.form.is_none() && desk.settings.error.is_some());
     }
 
     #[test]

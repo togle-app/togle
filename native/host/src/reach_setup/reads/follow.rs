@@ -258,6 +258,10 @@ impl Follow {
         }
         self.live.came(screen, news.sequence, now);
         news.taken = news.taken.map(|taken| self.live.read(taken));
+        if let Some(screen) = &mut news.screen {
+            // Include locally counted refusals before merging other pushes.
+            screen.taken = news.taken;
+        }
         match &mut self.news {
             Some(earlier) => earlier.add(news),
             None => self.news = Some(news),
@@ -325,6 +329,36 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_and_a_screen_keep_their_own_counts_in_either_order() {
+        let now = Instant::now();
+        for receipt_first in [false, true] {
+            let follows = follows(now);
+            let pixels = screen(2, "before Enter", json!({"taken": 0}));
+            let receipt = json!({"kind":"terminal-output", "frame":{
+                "lease":LEASE, "next":2, "end":2, "data":"", "live":true, "taken":1
+            }});
+            let pair = if receipt_first {
+                [&receipt, &pixels]
+            } else {
+                [&pixels, &receipt]
+            };
+            for note in pair {
+                assert!(follows.receive(DEVICE, note, now));
+            }
+            let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
+            assert_eq!(news.taken, Some(1));
+            let frame = news.screen.unwrap();
+            assert_eq!(frame.ansi, "before Enter");
+            assert_eq!(frame.taken, Some(0));
+            assert!(follows.take(LEASE, None, now).unwrap().0.is_none());
+            let next = screen(3, "after Enter", json!({"taken": 1}));
+            assert!(follows.receive(DEVICE, &next, now));
+            let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
+            assert_eq!(news.screen.unwrap().taken, Some(1));
+        }
+    }
+
+    #[test]
     fn keys_go_out_with_the_next_turn_and_a_refusal_keeps_the_view() {
         let now = Instant::now();
         let follows = follows(now);
@@ -340,14 +374,17 @@ mod tests {
         assert!(follows.receive(DEVICE, &refusal, now));
         // New output coalesces with the pending refusal, even if it
         // contains a routine advisory about a single key.
-        let later = screen(2, "new", json!({"inputNotice": "Navigation"}));
+        let later = screen(2, "new", json!({"inputNotice": "Navigation", "taken": 0}));
         assert!(follows.receive(DEVICE, &later, now));
         assert!(!follows.type_keys(LEASE, "tail").unwrap());
         let (news, _) = follows.take(LEASE, None, now).unwrap();
         let news = news.unwrap();
         assert!(news.input_refused);
         assert_eq!(news.input_notice.as_deref(), Some("In use"));
-        assert_eq!(news.screen.unwrap().ansi, "new");
+        let shown = news.screen.unwrap();
+        assert_eq!(shown.ansi, "new");
+        assert_eq!(shown.taken, Some(2));
+        assert_eq!(news.taken, shown.taken);
         assert!(follows.type_keys(LEASE, "x").unwrap());
         let request = &due(&follows, now)[0].2;
         assert_eq!(request["sequence"], 1);

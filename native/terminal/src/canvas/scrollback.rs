@@ -11,7 +11,7 @@ use egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, emath::GuiRounding as _, l
 use loading::Loading;
 pub use motion::Motion;
 use page::{Page, Room};
-use togle_session::Wheel;
+use togle_session::{TerminalMarks, Wheel};
 
 mod kept;
 mod lines;
@@ -73,6 +73,8 @@ pub struct Viewer {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Viewed {
     pub tapped: bool,
+    /// A web address to open on this device, without typing or sending a click.
+    pub link: Option<String>,
     /// An explicit click on a live program, separate from a tap to start typing.
     pub click: Option<String>,
     /// Cell of the frozen screen under a long press.
@@ -140,12 +142,23 @@ impl Scrollback {
         place: Option<ScreenPlace>,
         input: Option<crate::ahead::Line<'_>>,
     ) {
+        self.receive_marked(frame, place, TerminalMarks::default(), input);
+    }
+
+    /// Link spans and soft wraps belong to the host grid before reflow.
+    pub fn receive_marked(
+        &mut self,
+        frame: Frame,
+        place: Option<ScreenPlace>,
+        marks: TerminalMarks,
+        input: Option<crate::ahead::Line<'_>>,
+    ) {
         if self.page.wheel() != place.unwrap_or_default().wheel {
             self.left = 0.;
             self.motion.cancel();
             self.touch = touch::Touch::default();
         }
-        self.page.receive(frame, place, input);
+        self.page.receive(frame, place, marks, input);
     }
 
     /// Typing changes one line. It does not deliver another host screen.
@@ -155,7 +168,12 @@ impl Scrollback {
 
     /// The lines that `Viewed::load` asked for.
     pub fn add(&mut self, frame: Frame, place: ScreenPlace) {
-        let news = self.page.add(frame, place);
+        self.add_marked(frame, place, TerminalMarks::default());
+    }
+
+    /// The host may send explicit links in an earlier page too.
+    pub fn add_marked(&mut self, frame: Frame, place: ScreenPlace, marks: TerminalMarks) {
+        let news = self.page.add(frame, place, marks);
         self.loading.answered(place.scrolled, news);
     }
 

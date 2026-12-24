@@ -77,6 +77,7 @@ pub struct Launcher {
     navigation: chrome::Navigation,
     tasks: crate::tasks::TaskPanel,
     previous_tasks: previous::PreviousTasks,
+    host_update: crate::host_update::HostUpdate,
     geni: crate::geni::Geni,
     inbox: crate::services::ServicePanel,
     meetings: crate::services::ServicePanel,
@@ -138,7 +139,7 @@ impl Launcher {
             _ => bail!("Could not read local agents and profiles"),
         };
         let mut geni = crate::geni::Geni::default();
-        geni.set_host_update_record(update_record);
+        geni.load_dock();
         let mut window = Self {
             client,
             generation: 0,
@@ -153,6 +154,7 @@ impl Launcher {
             navigation: chrome::Navigation::load(),
             tasks: crate::tasks::TaskPanel::default(),
             previous_tasks: previous::PreviousTasks::default(),
+            host_update: crate::host_update::HostUpdate::new(update_record),
             geni,
             inbox: crate::services::ServicePanel::default(),
             meetings: crate::services::ServicePanel::default(),
@@ -345,6 +347,7 @@ impl Launcher {
         }
         let agents = settings_card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            self.host_update.show(ui, &mut self.client);
             self.agent_settings(ui);
         });
         if jump == Some(SettingsSection::Agents) {
@@ -651,6 +654,7 @@ impl eframe::App for Launcher {
             self.desk.clear();
             self.refreshed = None;
             self.agents.reconnected();
+            self.host_update.reset();
             self.geni.host_reconnected();
             self.error = self.reload_setup().err().map(|error| error.to_string());
         }
@@ -923,6 +927,7 @@ impl eframe::App for Launcher {
         ctx.request_repaint_after(interval);
         let session_list_max = (ctx.available_rect().width() - 320.0).clamp(140.0, 560.0);
         let palette = togle_native_terminal::theme::palette(&ctx.style().visuals);
+        let mut review_update = false;
         let panel = egui::SidePanel::left("native-sessions")
             .default_width(256.0_f32.min(session_list_max))
             .width_range(256.0_f32.min(session_list_max)..=session_list_max)
@@ -933,6 +938,7 @@ impl eframe::App for Launcher {
                     .inner_margin(egui::Margin::symmetric(16, 18)),
             )
             .show(ctx, |ui| {
+                review_update = self.host_update.indicator(ui);
                 self.agents.show(
                     ui,
                     &mut self.client,
@@ -958,6 +964,13 @@ impl eframe::App for Launcher {
             2.,
             palette.muted.gamma_multiply(0.55),
         );
+        if review_update {
+            self.geni.reveal_destination(ctx);
+            self.page = Page::AiConnection;
+            self.settings_jump = Some(SettingsSection::Agents);
+            ctx.request_repaint();
+            return;
+        }
         if let Some(next) = panel.inner {
             use agents::Destination;
             self.geni.reveal_destination(ctx);

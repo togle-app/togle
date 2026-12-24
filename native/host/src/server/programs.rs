@@ -51,10 +51,9 @@ impl Host {
         match action {
             Action::AgentDirectory => list(),
             Action::SaveAgentProgram { id, name, command } => {
+                // The directory supplies the command for the next launch.
+                // Each live terminal keeps its process, input owner and task.
                 directory.save(id.as_deref(), &name, &command)?;
-                if let Some(id) = id {
-                    self.stop_agent(&id)?;
-                }
                 list()
             }
             Action::ListAgent { agent, listed } => {
@@ -127,7 +126,8 @@ impl Host {
         Ok(Reply::Ok)
     }
 
-    /// A changed or removed agent can't go on with its old command.
+    /// Explicit removal ends every running session of this program,
+    /// including sessions started with an earlier command.
     fn stop_agent(&mut self, id: &str) -> Result<()> {
         for state in self.sessions.values_mut() {
             let same = |program: &AgentProgram| program.id == id;

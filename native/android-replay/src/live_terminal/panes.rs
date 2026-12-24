@@ -3,7 +3,7 @@
 use super::{DevicePane, LiveTerminal, Message, TerminalYolo};
 use eframe::egui::Ui;
 use togle_native_terminal::{Frame, canvas::ScreenPlace};
-use togle_session::{AgentStatus, PaneOffer};
+use togle_session::{AgentStatus, PaneOffer, TerminalMarks};
 
 #[derive(Default)]
 pub(super) struct Mailbox {
@@ -24,10 +24,14 @@ pub(super) struct Rendered {
     pub pane: Option<String>,
     /// None for an input receipt or a status change on the same screen.
     pub frame: Option<Frame>,
+    /// Explicit links and wrapped lines belong to these exact cells.
+    pub marks: TerminalMarks,
     /// None from an older host.
     pub place: Option<ScreenPlace>,
-    /// How many of the typed bytes the program had time to show, if the host
-    /// says so.
+    /// Byte count that accompanied the actual pixels. A later receipt
+    /// can arrive in the same batch, before the phone paints this screen.
+    pub frame_taken: Option<u64>,
+    /// Latest input receipt, even if there is no new screen.
     pub taken: Option<u64>,
     /// The host takes keys while others are on their way.
     pub instant: bool,
@@ -62,7 +66,10 @@ impl Mailbox {
             && next.history == previous.history
         {
             next.frame = previous.frame;
+            next.frame_taken = previous.frame_taken;
             next.place = previous.place;
+            next.marks = previous.marks;
+            next.taken = next.taken.max(previous.taken);
         }
         self.result = Some(Ok(next));
     }
@@ -71,7 +78,7 @@ impl Mailbox {
 /// Earlier lines, unless the host had none to send.
 pub(super) struct Lines {
     pub pane: Option<String>,
-    pub page: Option<(Frame, ScreenPlace)>,
+    pub page: Option<(Frame, ScreenPlace, TerminalMarks)>,
 }
 
 fn reconcile(
@@ -196,13 +203,14 @@ impl LiveTerminal {
                 if let Some(frame) = render.frame {
                     self.rows = frame.rows.len();
                     if render.history == 0 {
-                        self.came(frame, render.place, render.taken);
+                        self.came(frame, render.place, render.marks, render.frame_taken);
                     } else {
-                        self.came_earlier(frame);
+                        self.came_earlier(frame, render.marks);
                     }
                     self.live = true;
                     self.history = render.history;
-                } else if render.history == 0 {
+                }
+                if render.history == 0 {
                     self.receipt(render.taken);
                 }
                 self.yolo = render.yolo;
@@ -239,7 +247,7 @@ impl LiveTerminal {
             && lines.pane == self.selected_pane()
         {
             match lines.page {
-                Some((frame, place)) => self.screen.add(frame, place),
+                Some((frame, place, marks)) => self.screen.add_marked(frame, place, marks),
                 None => self.screen.unanswered(),
             }
         }

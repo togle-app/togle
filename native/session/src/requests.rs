@@ -1,6 +1,45 @@
 //! What a person should know before they let an agent go on.
 use serde::{Deserialize, Serialize};
 
+/// The host binds this offer to a device, session, and the exact question.
+/// An ordinary message must never be interpreted as this action.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub request: String,
+    pub token: crate::SecretText,
+    pub text: String,
+}
+
+impl QuestionAnswer {
+    pub fn valid_text(text: &str) -> bool {
+        !text.trim().is_empty()
+            && crate::quote::fits_reply(text)
+            && text
+                .chars()
+                .all(|ch| !ch.is_control() || matches!(ch, '\t' | '\n'))
+    }
+
+    pub fn offered(request: &str, token: &crate::SecretText) -> bool {
+        request
+            .parse::<u64>()
+            .is_ok_and(|id| id.to_string() == request)
+            && token.0.len() == 43
+            && token
+                .0
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    }
+
+    pub fn valid(&self) -> bool {
+        Self::offered(&self.request, &self.token) && Self::valid_text(&self.text)
+    }
+
+    pub fn action(&self, task: &str) -> serde_json::Value {
+        serde_json::json!({"what": "reply-text", "task": task, "request": self.request,
+            "token": self.token, "text": self.text})
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestDetails {
     /// The files that would change. A command names none.
@@ -63,6 +102,30 @@ fn spaced(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::{Prompt, Question, Yolo};
+
+    #[test]
+    fn a_question_answer_never_serializes_as_an_ordinary_send() {
+        let answer = QuestionAnswer {
+            request: "7".into(),
+            token: crate::SecretText("a".repeat(43)),
+            text: "One\nTwo".into(),
+        };
+        assert!(answer.valid());
+        assert_eq!(answer.action("3")["what"], "reply-text");
+        let sent = serde_json::to_value(crate::PairedChatAction::Answer(answer)).unwrap();
+        assert_eq!(sent["kind"], "answer");
+        let restored: crate::PairedChatAction = serde_json::from_value(sent).unwrap();
+        assert!(matches!(restored, crate::PairedChatAction::Answer(answer) if answer.valid()));
+        for text in ["", " \n\t", "\x1b[2J", "\0", &"🦀".repeat(2001)] {
+            assert!(!QuestionAnswer::valid_text(text));
+        }
+        for (request, token) in [("07", "a"), ("1", "!"), ("", "x")] {
+            assert!(!QuestionAnswer::offered(
+                request,
+                &crate::SecretText(token.repeat(43))
+            ));
+        }
+    }
 
     #[test]
     fn a_request_from_an_older_host_still_reads() {

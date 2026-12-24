@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_terminal::ui::{
+    answer::answer_field,
     page::Field,
     request::{Asker, Decision, Offered, RequestCard},
 };
@@ -64,12 +65,19 @@ pub(super) struct Asked<'a> {
     pub reveal: Reveal,
 }
 
-/// The first question that waits. The reply box answers it.
+/// Blocking questions take over the reply box. An asynchronous question
+/// owns a field on its card while the person can still steer the turn.
 pub(super) fn question(pending: &[ChatRequest]) -> Option<(u64, &[Question])> {
     pending.iter().find_map(|request| match &request.prompt {
+        Prompt::Questions { questions } if asynchronous(questions) => None,
         Prompt::Questions { questions } => Some((request.id, questions.as_slice())),
         Prompt::Command { .. } => None,
     })
+}
+
+fn asynchronous(questions: &[Question]) -> bool {
+    matches!(questions, [one] if one.free && !one.secret && !one.plan
+        && togle_session::codex_questions::is_async(&one.id))
 }
 
 impl Requests {
@@ -179,7 +187,12 @@ impl Requests {
 
     pub fn show(&mut self, ui: &mut Ui, asked: Asked<'_>, pressed: &mut Pressed) {
         for request in asked.pending {
-            ui.push_id(("pending-request", request.id), |ui| {
+            // A press on a listed answer belongs to this exact question.
+            let item = match &request.prompt {
+                Prompt::Questions { questions } => questions.first().map(|one| &one.id),
+                Prompt::Command { .. } => None,
+            };
+            ui.push_id(("pending-request", request.id, item), |ui| {
                 match &request.prompt {
                     Prompt::Questions { questions } => {
                         self.questions(ui, asked, request.id, questions, pressed);
@@ -207,7 +220,7 @@ impl Requests {
             reveal: asked.reveal == Reveal::Scroll(request),
             ..RequestCard::default()
         };
-        // The reply box takes any other answer to a single question.
+        // Only a blocking question takes over the ordinary reply box.
         if let [only] = questions
             && !only.secret
         {
@@ -215,9 +228,17 @@ impl Requests {
                 Some(Press::Listed(index)) => Some(index),
                 _ => None,
             };
+            let mut typed = None;
             let index = card.show(ui, |ui| {
                 card.question(ui, &only.text, only.plan);
-                card.answers(ui, &only.options, listed, sent.is_none())
+                let chosen = card.answers(ui, &only.options, listed, sent.is_none());
+                if asynchronous(questions) {
+                    let draft = self.answers.entry((request, only.id.clone())).or_default();
+                    if answer_field(ui, DESKTOP, draft, sent.is_none()) {
+                        typed = Some(draft.trim().to_owned());
+                    }
+                }
+                chosen
             });
             if let Some(index) = index {
                 self.press(request, Press::Listed(index));
@@ -225,6 +246,13 @@ impl Requests {
                     session,
                     request,
                     answers: vec![(only.id.clone(), only.options[index].clone())],
+                });
+            } else if let Some(text) = typed {
+                self.press(request, Press::Reply);
+                pressed.act(Action::CodexAnswer {
+                    session,
+                    request,
+                    answers: vec![(only.id.clone(), text)],
                 });
             }
             return;
@@ -470,6 +498,36 @@ mod tests {
             secret,
             plan: false,
         }
+    }
+
+    #[test]
+    fn asynchronous_codex_questions_allow_steering_and_only_send_from_their_own_card() {
+        let item = r#"["request_user_input_async","call_name",0]"#;
+        let prompt = Prompt::Questions {
+            questions: vec![question(item, &["Use the default"], false)],
+        };
+        let mut desk = Desk::new(Provider::Codex, prompt);
+        assert!(super::question(&desk.pending).is_none());
+        assert!(
+            desk.requests
+                .answered_by(&desk.pending, 7, "Steer")
+                .is_none()
+        );
+        assert!(!desk.look().takes("Send answer"));
+        desk.requests.write(7, item, "Use staging");
+        assert!(desk.look().act.is_none());
+        let sent = desk.press("Send answer");
+        let Some(Action::CodexAnswer {
+            session,
+            request,
+            answers,
+        }) = sent
+        else {
+            panic!("expected a request-scoped answer");
+        };
+        assert_eq!((session, request), (3, 7));
+        assert_eq!(answers, [(item.to_owned(), "Use staging".to_owned())]);
+        assert!(!desk.look().takes("Send answer"));
     }
 
     #[test]

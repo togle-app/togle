@@ -318,6 +318,38 @@ fn the_first_request_shows_before_the_messages_of_the_agent() {
 }
 
 #[test]
+fn a_live_question_keeps_its_own_answer_and_does_not_turn_ordinary_text_into_one() {
+    let mut report = json!({
+        "state":"working", "working":true, "canSend":true,
+        "pending":[{"id":"7", "kind":"question", "question":"Which folder?",
+            "choices":["Use staging"], "nativeAnswer":"x".repeat(43)}]});
+    let mut page = Page::new(report.clone(), json!({}));
+    assert_eq!(page.pane().state(), "waiting");
+    assert_eq!(page.pane().foot(false), Foot::Reply);
+    let (shown, words) = page.draw("Steer the agent", Some("Send message"));
+    assert!(says(&words, "Send answer"));
+    assert!(matches!(shown.event, Some(Event::Send)));
+    let (chosen, _) = page.draw("", Some("Use staging"));
+    let Some(Event::Act(DeviceAction::Answer(answer))) = chosen.event else {
+        panic!("expected a request-scoped answer");
+    };
+    assert_eq!(answer.request, "7");
+    assert_eq!(answer.text, "Use staging");
+    page.press(DeviceAction::Answer(answer));
+    let Some(Line::You(line)) = page.pane().answers().next() else {
+        panic!("missing answer");
+    };
+    assert_eq!(line.text, "Use staging");
+    report["pending"][0]["choices"] = json!([]);
+    let page = Page::new(report.clone(), json!({}));
+    assert_eq!(page.pane().foot(false), Foot::Reply);
+    assert!(says(&page.draw("", None).1, "Send answer"));
+    report["canSend"] = json!(false);
+    let page = Page::new(report, json!({}));
+    assert!(!says(&page.draw("", None).1, "Send answer"));
+}
+
+#[test]
 fn a_question_of_the_program_leads_to_its_own_screen() {
     let waiting = json!({"canSend": true, "state": "waiting"});
     let page = Page::new(waiting.clone(), json!({"waitingFor": "approval"}));

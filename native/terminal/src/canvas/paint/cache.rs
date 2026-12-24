@@ -55,7 +55,7 @@ impl Page {
         })
     }
 
-    fn row(&self, y: usize) -> Option<&Arc<Row>> {
+    pub fn row(&self, y: usize) -> Option<&Arc<Row>> {
         self.rows.get(y.checked_sub(self.first)?)
     }
 
@@ -117,7 +117,8 @@ pub(super) struct Row {
     top: f32,
     height: f32,
     pub shapes: Vec<Shape>,
-    pub block: Range<usize>,
+    /// The glyphs and decorations follow the row backgrounds.
+    pub ink_start: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -150,13 +151,7 @@ fn visible(cell: &Cell) -> &str {
 }
 
 impl Row {
-    pub fn new(
-        cells: &[Cell],
-        block: Range<usize>,
-        selected: impl Fn(usize) -> bool,
-        top: f32,
-        height: f32,
-    ) -> Self {
+    pub fn new(cells: &[Cell], selected: impl Fn(usize) -> bool, top: f32, height: f32) -> Self {
         let mut words = String::with_capacity(cells.len());
         let cells = cells
             .iter()
@@ -170,20 +165,14 @@ impl Row {
             cells,
             words,
             shapes: Vec::new(),
-            block,
+            ink_start: 0,
             top,
             height,
         }
     }
 
-    pub fn matches(
-        &self,
-        cells: &[Cell],
-        block: &Range<usize>,
-        selected: impl Fn(usize) -> bool,
-        height: f32,
-    ) -> bool {
-        if &self.block != block || self.height != height || self.cells.len() != cells.len() {
+    pub fn matches(&self, cells: &[Cell], selected: impl Fn(usize) -> bool, height: f32) -> bool {
+        if self.height != height || self.cells.len() != cells.len() {
             return false;
         }
         let mut start = 0;
@@ -209,7 +198,6 @@ impl Row {
             && first.foreground == second.foreground
             && first.background == second.background
             && first.selected == second.selected
-            && self.block.contains(&a) == self.block.contains(&b)
     }
 
     pub fn at(&self, top: f32) -> impl Iterator<Item = Shape> + '_ {

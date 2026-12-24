@@ -285,6 +285,7 @@ impl Phone {
             self.asks += 1;
         }
         self.seen.tapped |= viewed.tapped;
+        self.seen.link = viewed.link.or(self.seen.link.take());
         self.seen.click = viewed.click.or(self.seen.click.take());
         self.seen.held = viewed.held.or(self.seen.held);
         self.seen.latest |= viewed.latest;
@@ -783,6 +784,129 @@ fn holding_a_word_selects_it_without_typing_or_turning_the_wheel() {
     assert_eq!(frozen.text(&selected), "623");
     phone.live(&Host::new(690));
     assert_eq!(frozen.text(&selected), "623");
+}
+
+#[test]
+fn links_follow_host_wraps_and_phone_reflow_into_scrollback() {
+    let mut phone = Scrollback::default();
+    let first = "x".repeat(COLUMNS - 15) + " https://a.test";
+    let live = || frame(vec![row("Docs"), row(&first), row("/page).")]);
+    let marks = TerminalMarks {
+        links: vec![togle_session::TerminalLink {
+            row: 0,
+            from: 0,
+            to: 4,
+            url: "https://b.test/docs".into(),
+        }],
+        wrapped: vec![1],
+    };
+    let place = ScreenPlace::default();
+    phone.receive_marked(live(), Some(place), marks.clone(), None);
+    let room = Room {
+        columns: 20,
+        row: 16.,
+        height: 320.,
+    };
+    phone.page.fit(room);
+    let check = |phone: &mut Scrollback| {
+        phone.page.look();
+        let at = |x, y| phone.page.link_at(x, y).map(|link| link.url.to_string());
+        assert_eq!(at(2, 0).as_deref(), Some("https://b.test/docs"));
+        assert_eq!(at(4, 0), None);
+        assert_eq!(at(18, 5).as_deref(), Some("https://a.test/page"));
+        assert_eq!(at(1, 6).as_deref(), Some("https://a.test/page"));
+        assert_eq!(at(5, 6), None);
+    };
+    check(&mut phone);
+    phone.preview(Some(crate::ahead::Line {
+        row: 0,
+        cells: &row("Edit"),
+        cursor: Some((4, 0)),
+    }));
+    phone.page.look();
+    assert!(phone.page.link_at(2, 0).is_none());
+    // Two lines scroll out. The URL now crosses from history to live.
+    let place = ScreenPlace {
+        scrolled: 2,
+        kept: 2,
+        ..place
+    };
+    phone.live(frame(vec![row("/page)."), row("new")]), Some(place));
+    phone.page.swipe(-1000., false);
+    check(&mut phone);
+    phone.add_marked(live(), ScreenPlace { back: 2, ..place }, marks);
+    check(&mut phone);
+}
+
+#[test]
+fn a_phone_never_opens_the_prefix_of_a_link_cut_off_by_the_host_viewport() {
+    let mut phone = Scrollback::default();
+    let first = "x".repeat(COLUMNS - 15) + " https://a.test";
+    let marks = TerminalMarks {
+        wrapped: vec![0],
+        ..Default::default()
+    };
+    phone.receive_marked(frame(vec![row(&first)]), None, marks.clone(), None);
+    phone.page.fit(Room {
+        columns: 20,
+        row: 16.,
+        height: 320.,
+    });
+    phone.page.look();
+    assert!(phone.page.link_at(18, 4).is_none());
+    phone.receive_marked(frame(vec![row(&first), row("/docs")]), None, marks, None);
+    phone.page.look();
+    for (x, y) in [(18, 4), (1, 5)] {
+        let link = phone.page.link_at(x, y).unwrap();
+        assert_eq!(link.url.as_str(), "https://a.test/docs");
+    }
+}
+
+#[test]
+fn only_a_stationary_tap_on_the_same_address_opens_a_link() {
+    let mut phone = Phone::new();
+    phone.viewer.clicks = true;
+    let place = ScreenPlace {
+        wheel: Wheel::Mouse,
+        mouse: Some(Wheel::Mouse),
+        ..Default::default()
+    };
+    let show = |phone: &mut Phone, url: &str| {
+        let marks = TerminalMarks {
+            links: vec![togle_session::TerminalLink {
+                row: 0,
+                from: 0,
+                to: 4,
+                url: url.into(),
+            }],
+            ..Default::default()
+        };
+        phone
+            .screen
+            .receive_marked(frame(vec![row("Docs")]), Some(place), marks, None);
+    };
+    let at = pos2(5., 5.);
+    show(&mut phone, "https://a.test");
+    phone.frame(Vec::new());
+    phone.press(at);
+    show(&mut phone, "https://b.test");
+    phone.lift(at);
+    assert_eq!(phone.seen(), Viewed::default());
+    phone.tap(at);
+    let seen = phone.seen();
+    assert_eq!(seen.link.as_deref(), Some("https://b.test/"));
+    assert!(!seen.tapped && seen.click.is_none() && seen.keys.is_none());
+    phone.press(at);
+    phone.wait(&Host::new(0), 0.55);
+    phone.lift(at);
+    let seen = phone.seen();
+    assert!(seen.held.is_some() && seen.link.is_none() && seen.click.is_none());
+    phone.press(at);
+    let moved = at + vec2(0., 75.);
+    phone.frame(vec![Event::PointerMoved(moved)]);
+    phone.lift(moved);
+    let seen = phone.seen();
+    assert!(seen.link.is_none() && seen.click.is_none() && !seen.tapped);
 }
 
 #[test]

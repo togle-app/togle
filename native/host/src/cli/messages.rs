@@ -37,6 +37,8 @@ enum When {
     Possible,
     /// After the turn that is about to be stopped.
     Later,
+    /// Join the exact Codex turn that asked this question. Never queue it.
+    Question(u64),
 }
 
 struct Reply {
@@ -49,6 +51,18 @@ struct Reply {
 }
 
 impl Journal {
+    pub(super) fn answer_codex(&self, state: &mut State, request: u64, text: String) -> Result<()> {
+        let reply = Reply {
+            text,
+            quote: None,
+            version: None,
+            origin: None,
+            asset: None,
+        };
+        self.submit(state, reply, When::Question(request))
+            .map(|_| ())
+    }
+
     pub fn draft(
         &self,
         text: String,
@@ -217,7 +231,7 @@ impl Journal {
             asset,
         } = reply;
         ensure!(
-            togle_session::quote::fits_reply(&text),
+            matches!(when, When::Question(_)) || togle_session::quote::fits_reply(&text),
             "Enter a message up to 4,000 characters"
         );
         // Check the actual reply first. Prepending a quotation must never
@@ -261,7 +275,7 @@ impl Journal {
         next.next = next.next.checked_add(1).context("Message limit reached")?;
         let id = next.next;
         let goes = match when {
-            When::Now => true,
+            When::Now | When::Question(_) => true,
             // A message never overtakes the ones that already wait.
             When::Possible => state.waiting().next().is_none() && state.takes(&text, &images),
             When::Later => false,
@@ -275,7 +289,17 @@ impl Journal {
             images,
         });
         if goes {
-            match self.deliver(state, &next, &[id], when == When::Possible) {
+            let question = match when {
+                When::Question(request) => Some(request),
+                _ => None,
+            };
+            match self.deliver(
+                state,
+                &next,
+                &[id],
+                when == When::Possible || question.is_some(),
+                question,
+            ) {
                 Ok(()) => return Ok(None),
                 // Nothing was typed. A message that can wait does so.
                 Err(error) if when == When::Possible && error.is::<Changed>() => {}
@@ -325,6 +349,7 @@ impl Journal {
         from: &Archive,
         rows: &[u64],
         join: bool,
+        question: Option<u64>,
     ) -> Result<()> {
         let mut next = from.clone();
         for row in &mut next.queue {
@@ -349,10 +374,16 @@ impl Journal {
         let sent = transcript::now();
         let input = self.compose(&next, &text, &images)?;
         let (observed, status) = state.status(&self.port);
-        let joins = join && status == prompt::Prompt::Working;
+        // An asynchronous card changes what the person sees, while Codex
+        // continues to take ordinary steering messages in its editor.
+        let joins = join
+            && (status == prompt::Prompt::Working
+                || status == prompt::Prompt::Waiting
+                    && state.status == prompt::Prompt::Working
+                    && state.requests.has_questions());
         let typed = if joins {
-            self.join(state, &text)
-        } else if status == prompt::Prompt::Ready {
+            self.join(state, &text, question)
+        } else if question.is_none() && status == prompt::Prompt::Ready {
             self.paste(observed, input)
         } else {
             Err(Changed.into())
@@ -435,7 +466,7 @@ impl Journal {
     /// Types into the box of an agent that works. It takes the words in at its
     /// next step. Enter follows once the box shows them. A question that came
     /// up meanwhile takes the place of the box, so Enter can't answer it.
-    fn join(&self, state: &mut State, text: &str) -> Result<u64> {
+    fn join(&self, state: &mut State, text: &str, question: Option<u64>) -> Result<u64> {
         use std::time::{Duration, Instant};
         let provider = self
             .session
@@ -452,6 +483,9 @@ impl Journal {
             if state.observed == Some(revision) {
                 if !state.open {
                     return Err(Changed.into());
+                }
+                if let Some(id) = question {
+                    state.confirm_question(id)?;
                 }
                 if self
                     .port
@@ -477,11 +511,15 @@ impl Journal {
                     Some(draft) if !draft.is_empty() => {
                         let since = *shown.get_or_insert_with(Instant::now);
                         // Some symbols come back in another form.
-                        if (prompt::holds(&draft, text, provider)
-                            || since.elapsed() >= Duration::from_millis(600))
-                            && self.port.paste_if_current(current, vec![b'\r'])?
+                        if prompt::holds(&draft, text, provider)
+                            || question.is_none() && since.elapsed() >= Duration::from_millis(600)
                         {
-                            return Ok(current);
+                            if let Some(id) = question {
+                                state.confirm_question(id)?;
+                            }
+                            if self.port.paste_if_current(current, vec![b'\r'])? {
+                                return Ok(current);
+                            }
                         }
                     }
                     _ => shown = None,

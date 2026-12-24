@@ -39,6 +39,7 @@ pub(super) fn grid(
     ui: &egui::Ui,
     rect: Rect,
     frame: &Frame,
+    position_in_grid: Option<(u16, u16)>,
     style: &Style,
     selected: impl Fn(usize, usize, bool) -> bool,
 ) {
@@ -57,8 +58,7 @@ pub(super) fn grid(
         let at = rect.min + Vec2::new(x as f32 * size.x, y as f32 * size.y);
         at.round_to_pixels(scale)
     };
-    let cursor = frame
-        .cursor
+    let cursor = position_in_grid
         .filter(|_| style.show_cursor)
         .and_then(|(x, y)| {
             let (x, y) = (usize::from(x), usize::from(y));
@@ -86,27 +86,17 @@ pub(super) fn grid(
         let start = columns.start.min(row.len());
         let cells = &row[start..columns.end.min(row.len())];
         let marked = |x: usize| selected(start + x, y, cells[x].selected);
-        let block = match &cursor {
-            Some((span, line))
-                if filled && *line == y && span.start < start + cells.len() && span.end > start =>
-            {
-                span.start.saturating_sub(start)..(span.end - start).min(cells.len())
-            }
-            _ => 0..0,
-        };
-        let cells = &cells[..painted_len(cells, block.end, marked)];
+        let cells = &cells[..painted_len(cells, marked)];
         let top = position(0, y).y;
         let height = position(0, y + 1).y - top;
         if let Some(previous) = &previous
-            && let Some(old) = scroll.find(previous, y, |row| {
-                row.matches(cells, &block, marked, height)
-            })
+            && let Some(old) = scroll.find(previous, y, |row| row.matches(cells, marked, height))
         {
             page.rows.push(old.clone());
             continue;
         }
-        let mut line = Row::new(cells, block, marked, top, height);
-        line.shapes = letters.row(cells, &line, &mut colors, |left, right| {
+        let mut line = Row::new(cells, marked, top, height);
+        (line.shapes, line.ink_start) = letters.row(cells, &line, &mut colors, |left, right| {
             Rect::from_min_max(position(start + left, y), position(start + right, y + 1))
         });
         page.rows.push(Arc::new(line));
@@ -116,13 +106,50 @@ pub(super) fn grid(
             .zip(&page.rows)
             .flat_map(|(y, row)| row.at(position(0, y).y)),
     );
-    page.publish(ui);
-    if let Some((span, y)) = cursor
-        && !filled
-    {
+    if let Some((span, y)) = cursor {
         let place = Rect::from_min_max(position(span.start, y), position(span.end, y + 1));
-        outline(&painter, place, style, scale);
+        if clip.intersects(place)
+            && let Some(row) = page.row(y)
+        {
+            let cursor = painter.with_clip_rect(place);
+            if filled {
+                block(
+                    &cursor,
+                    row,
+                    place,
+                    style.palette.cursor,
+                    colors.on_cursor(),
+                );
+            } else {
+                outline(&cursor, place, style, scale);
+            }
+        }
     }
+    page.publish(ui);
+}
+
+/// Reuse the original glyphs at their exact coordinates. Changing a glyph's
+/// ink during layout would also recolor the part of a bold or slanted letter
+/// that extends past the cell. The painter clips this overlay to the caret.
+fn block(painter: &Painter, row: &Row, place: Rect, paper: Color32, ink: Color32) {
+    painter.rect_filled(place, 0, paper);
+    let shapes = row.at(place.top()).skip(row.ink_start);
+    painter.extend(shapes.filter_map(|mut shape| {
+        if !shape.visual_bounding_rect().intersects(place) {
+            return None;
+        }
+        if let Shape::Text(text) = &mut shape {
+            // Preserve the shared galley and font atlas.
+            text.override_text_color = Some(ink);
+        } else {
+            egui::epaint::shape_transform::adjust_colors(&mut shape, move |color| {
+                if *color != Color32::TRANSPARENT {
+                    *color = ink;
+                }
+            });
+        }
+        Some(shape)
+    }));
 }
 
 /// The cursor beside or around the letter. The letter stays as it is.
@@ -181,10 +208,10 @@ fn plain(cell: &Cell) -> bool {
 }
 
 /// Don't cache or lay out the untouched part of a wide screen. A blank
-/// carrying a background, a decoration or a cursor still needs painting.
-fn painted_len(cells: &[Cell], cursor_end: usize, marked: impl Fn(usize) -> bool) -> usize {
+/// carrying a background or a decoration still needs painting.
+fn painted_len(cells: &[Cell], marked: impl Fn(usize) -> bool) -> usize {
     let mut n = cells.len();
-    while n > cursor_end {
+    while n > 0 {
         let cell = &cells[n - 1];
         if !matches!(cell.text.as_str(), "" | " ") || !cell.style.is_default() || marked(n - 1) {
             break;
@@ -234,16 +261,10 @@ impl<'a> Letters<'a> {
         line: &Row,
         colors: &mut Colors,
         place: impl Fn(usize, usize) -> Rect,
-    ) -> Vec<Shape> {
+    ) -> (Vec<Shape>, usize) {
         let mut output = Vec::new();
         // One rectangle per run keeps even full-screen selections cheap.
-        let background = |x: usize| {
-            if line.block.contains(&x) {
-                self.style.palette.cursor
-            } else {
-                colors.background(&cells[x], line.selected(x))
-            }
-        };
+        let background = |x: usize| colors.background(&cells[x], line.selected(x));
         let mut left = 0;
         while left < cells.len() {
             let color = background(left);
@@ -256,13 +277,8 @@ impl<'a> Letters<'a> {
             }
             left = right;
         }
-        let mut foreground = |x: usize| {
-            if line.block.contains(&x) {
-                colors.on_cursor()
-            } else {
-                colors.foreground(&cells[x], line.selected(x))
-            }
-        };
+        let ink_start = output.len();
+        let mut foreground = |x: usize| colors.foreground(&cells[x], line.selected(x));
         let mut changes = Vec::new();
         let mut x = 0;
         while x < cells.len() {
@@ -335,7 +351,7 @@ impl<'a> Letters<'a> {
                 &changes,
             );
         }
-        output
+        (output, ink_start)
     }
 
     fn decorate(&self, output: &mut Vec<Shape>, place: Rect, look: CellStyle, color: Color32) {

@@ -14,12 +14,11 @@ use std::{
     io::Read,
     time::{Duration, Instant},
 };
+use togle_session::TerminalMarks;
 
 const MAX_OUTPUT: usize = 384 * 1024;
 /// Keys leave the relay this room for other messages.
 const SPARE: usize = 3;
-/// So many screens wait while something else is on its way.
-const KEPT: usize = 4;
 /// Where keys and screens still take turns, a program gets this long to show
 /// a key.
 const ECHO: Duration = Duration::from_millis(80);
@@ -113,6 +112,10 @@ struct Frame {
     #[serde(default)]
     compressed: bool,
     size: Option<Size>,
+    #[serde(default)]
+    links: Value,
+    #[serde(default)]
+    wrapped: Value,
     #[serde(rename = "historyRows", default)]
     history_rows: u32,
     scrolled: Option<u64>,
@@ -143,6 +146,37 @@ impl Frame {
     fn above(&self) -> Option<u64> {
         self.scrolled.filter(|_| self.place().is_none())
     }
+
+    /// Link coordinates refer to the complete host viewport. Optional
+    /// metadata from an older or newer peer cannot invalidate its output.
+    fn into_marks(self) -> TerminalMarks {
+        let Some(size) = self.size.filter(|_| self.reset) else {
+            return TerminalMarks::default();
+        };
+        let mut marks = TerminalMarks::default();
+        if let Value::Array(links) = self.links {
+            marks.links = links
+                .into_iter()
+                .take(200)
+                .filter_map(|link| serde_json::from_value::<togle_session::TerminalLink>(link).ok())
+                .filter(|link| {
+                    link.row < size.rows
+                        && link.from < link.to
+                        && link.to <= size.cols
+                        && link.url.len() <= 2048
+                })
+                .collect();
+        }
+        if let Value::Array(wrapped) = self.wrapped {
+            marks.wrapped = wrapped
+                .iter()
+                .take(500)
+                .filter_map(|row| u16::try_from(row.as_u64()?).ok())
+                .filter(|&row| row < size.rows)
+                .collect();
+        }
+        marks
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -171,6 +205,8 @@ struct Size {
 
 pub struct TerminalUpdate {
     pub bytes: Vec<u8>,
+    /// Explicit hyperlinks and soft wraps in the original terminal grid.
+    pub marks: TerminalMarks,
     pub size: Option<(u16, u16)>,
     pub reset: bool,
     /// Comes with each whole screen of a host that numbers its lines.
@@ -190,6 +226,8 @@ pub struct TerminalStream {
     reader: DeviceReader,
     lease: String,
     next: u64,
+    /// Pane and permission reports can arrive before their screen.
+    details: u64,
     sequence: u64,
     yolo: Option<TerminalYolo>,
     visible: bool,
@@ -199,7 +237,7 @@ pub struct TerminalStream {
 /// What belongs to a terminal whose host sends the screens by itself.
 struct Live {
     terminal: LiveTerminal,
-    /// Screens that came while something else was awaited.
+    /// The newest full screen and newest receipt-only report, in arrival order.
     kept: Vec<Frame>,
     /// Updates that were there before the host turned keys away.
     ready: Vec<TerminalUpdate>,
@@ -269,16 +307,35 @@ impl Live {
         Ok(Some(frame).filter(|frame| frame.lease == self.terminal.lease()))
     }
 
-    /// Something came before the answer that is awaited. A host sends whole
-    /// screens, so only the last ones count.
+    /// A run of receipts must never evict the only full screen. Keep their
+    /// byte count separate from the one that actually belongs to the pixels.
     fn overhear(&mut self, note: &Value) -> Result<()> {
-        match self.hear(note) {
-            Ok(frame) => self.kept.extend(frame),
-            Err(error) if error.is::<TerminalInUse>() => self.refused = true,
-            Err(error) => return Err(error),
+        let mut frame = match self.hear(note) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(()),
+            Err(error) if error.is::<TerminalInUse>() => {
+                self.refused = true;
+                return Ok(());
+            }
+            Err(error) => {
+                self.kept.clear();
+                self.ready.clear();
+                return Err(error);
+            }
+        };
+        if let Some(at) = self.kept.iter().position(|old| old.reset == frame.reset) {
+            if self.kept[at].next > frame.next {
+                return Ok(());
+            }
+            let old = self.kept.remove(at);
+            frame.sequence = frame.sequence.max(old.sequence);
+            if !frame.reset {
+                frame.taken = frame.taken.max(old.taken);
+            }
+            frame.input_notice = frame.input_notice.or(old.input_notice);
+            frame.agent_status = frame.agent_status.or(old.agent_status);
         }
-        let surplus = self.kept.len().saturating_sub(KEPT);
-        self.kept.drain(..surplus);
+        self.kept.push(frame);
         Ok(())
     }
 }
@@ -298,6 +355,7 @@ impl TerminalStream {
             reader,
             lease: String::new(),
             next: 0,
+            details: 0,
             sequence: 0,
             yolo: None,
             visible: false,
@@ -325,6 +383,8 @@ impl TerminalStream {
         self.panes = open.panes.clone().filter(togle_session::PaneOffer::valid);
         self.lease = open.lease.clone();
         self.next = 0;
+        self.details = open.next;
+        self.input_notice = None;
         self.sequence = 0;
         self.yolo = open.yolo;
         self.live = open.live.then(|| Live::new(&open));
@@ -362,16 +422,36 @@ impl TerminalStream {
             .is_some_and(|live| live.terminal.typing())
     }
 
+    /// Bytes still queued or awaiting the host's acknowledgement. Unlike
+    /// `taken`, this does not wait for the program to repaint its editor.
+    pub fn pending_bytes(&self) -> u64 {
+        self.live
+            .as_ref()
+            .map_or(0, |live| live.terminal.pending_bytes())
+    }
+
     /// Sends the keys at once and does not wait for the host. `follow` fails
     /// with `TerminalInUse` if the host turned them away.
     pub fn type_keys(&mut self, words: &str) -> Result<()> {
-        let live = self.live.as_mut().context(REOPEN)?;
-        ensure!(!words.contains('\0'), "Invalid terminal input");
         ensure!(
-            live.terminal.type_keys(words),
+            self.try_type_keys(words)?.is_none(),
             "Wait for the terminal to take the previous keys"
         );
-        self.say()
+        Ok(())
+    }
+
+    /// None means the entire chunk was accepted. Only Some(wait) means no
+    /// bytes were accepted and the caller should follow the stream for up to
+    /// that long before retrying. Errors can follow a write and are final.
+    pub fn try_type_keys(&mut self, words: &str) -> Result<Option<Duration>> {
+        let live = self.live.as_mut().context(REOPEN)?;
+        ensure!(!words.contains('\0'), "Invalid terminal input");
+        if !live.terminal.type_keys(words) {
+            ensure!(live.terminal.unsent(), "Terminal input is too long");
+            return Ok(Some(self.reader.room_in(SPARE + 1)));
+        }
+        self.say()?;
+        Ok(None)
     }
 
     /// Says what is due, as long as the relay takes it.
@@ -393,12 +473,22 @@ impl TerminalStream {
     /// Waits for new screens, but not longer than `limit`. Comes back early
     /// when someone calls with the `waker`.
     pub fn follow(&mut self, limit: Duration) -> Result<Vec<TerminalUpdate>> {
+        self.follow_blocked(limit, 0)
+    }
+
+    /// As `follow`, with one locally held chunk awaiting room on this lease.
+    /// Only a refusal drops it. Keep its bytes in the viewer's receipt count
+    /// without ever entering them into the outgoing queue.
+    pub fn follow_blocked(&mut self, limit: Duration, held: usize) -> Result<Vec<TerminalUpdate>> {
         let live = self.live.as_mut().context(REOPEN)?;
         let mut updates = std::mem::take(&mut live.ready);
         let heard = self.wait_for(limit, &mut updates);
         if let (Err(error), Some(live)) = (heard, &mut self.live) {
-            // The view can go on. It shows these with the next turn.
-            live.ready = updates;
+            // Only a temporary input refusal leaves the same view open.
+            if error.is::<TerminalInUse>() {
+                live.terminal.discarded(held as u64);
+                live.ready = updates;
+            }
             return Err(error);
         }
         Ok(updates)
@@ -406,6 +496,7 @@ impl TerminalStream {
 
     fn wait_for(&mut self, limit: Duration, updates: &mut Vec<TerminalUpdate>) -> Result<()> {
         let status = self.agent_status;
+        let pending = self.pending_bytes();
         let end = Instant::now() + limit;
         self.say()?;
         self.catch_up(updates)?;
@@ -414,7 +505,7 @@ impl TerminalStream {
         {
             return Err(TerminalInUse.into());
         }
-        while updates.is_empty() && self.agent_status == status {
+        while updates.is_empty() && self.agent_status == status && self.pending_bytes() == pending {
             let now = Instant::now();
             let live = self.live.as_ref().context(REOPEN)?;
             live.terminal.check(now)?;
@@ -454,6 +545,11 @@ impl TerminalStream {
     }
 
     fn accept_live(&mut self, mut frame: Frame, updates: &mut Vec<TerminalUpdate>) -> Result<()> {
+        // Refusals were handled in Live::hear before considering revisions.
+        // A late success cannot confirm newer keys or replace current controls.
+        if frame.next < self.next {
+            return Ok(());
+        }
         let live = self.live.as_mut().context(REOPEN)?;
         frame.taken = frame.taken.map(|taken| live.terminal.read(taken));
         live.terminal.came(
@@ -468,6 +564,7 @@ impl TerminalStream {
         if frame.taken.is_some() {
             updates.push(TerminalUpdate {
                 bytes: Vec::new(),
+                marks: TerminalMarks::default(),
                 size: None,
                 reset: false,
                 place: None,
@@ -480,7 +577,13 @@ impl TerminalStream {
 
     /// What a frame says beside its screen.
     fn beside(&mut self, frame: &Frame) {
-        self.observe_status(frame);
+        if frame.next < self.details.max(self.next) {
+            return;
+        }
+        self.details = frame.next;
+        if let Some(status) = frame.agent_status.as_deref().and_then(reported_status) {
+            self.agent_status = Some(status);
+        }
         self.yolo = frame.yolo;
         let notice = frame.input_notice.as_ref();
         let notice = notice.map(|text| text.chars().take(180).collect());
@@ -507,14 +610,6 @@ impl TerminalStream {
     /// Older hosts only send it in their session list.
     pub fn agent_status(&self) -> Option<togle_session::AgentStatus> {
         self.agent_status
-    }
-
-    fn observe_status(&mut self, frame: &Frame) {
-        if frame.next >= self.next
-            && let Some(status) = frame.agent_status.as_deref().and_then(reported_status)
-        {
-            self.agent_status = Some(status);
-        }
     }
 
     /// The lease determines the agent. Closing the selected extra pane
@@ -608,9 +703,7 @@ impl TerminalStream {
             "Terminal history is unavailable"
         );
         let actual = frame.history_rows;
-        self.observe_status(&frame);
-        self.yolo = frame.yolo;
-        self.panes = frame.panes.clone().filter(togle_session::PaneOffer::valid);
+        self.beside(&frame);
         let (size, bytes) = reset_frame(&frame)?;
         Ok((
             TerminalUpdate {
@@ -620,6 +713,7 @@ impl TerminalStream {
                 place: frame.place(),
                 above: frame.above(),
                 taken: None,
+                marks: frame.into_marks(),
             },
             actual,
         ))
@@ -741,6 +835,7 @@ impl TerminalStream {
             place: frame.place().filter(|_| frame.reset),
             above: frame.above().filter(|_| frame.reset),
             taken: frame.taken,
+            marks: frame.into_marks(),
         });
         Ok(())
     }
@@ -856,6 +951,29 @@ mod tests {
             frame[name] = value.clone();
         }
         serde_json::from_value(frame).unwrap()
+    }
+
+    #[test]
+    fn link_spans_are_optional_bounded_and_belong_to_full_screens() {
+        let more = json!({
+            "links": [
+                {"row":1, "from":3, "to":9, "url":"https://example.test/path"},
+                {"row":24, "from":3, "to":9, "url":"https://outside.test"},
+                {"row":1, "from":3, "to":81, "url":"https://outside.test"},
+                {"row":1, "from":3, "to":3, "url":"https://empty.test"},
+                {"row":1, "from":3, "to":9, "url":"a".repeat(2049)},
+                null
+            ],
+            "wrapped":[1, 23, 24, -1, 70000, null]
+        });
+        let marks = frame(more.clone()).into_marks();
+        assert_eq!(marks.wrapped, [1, 23]);
+        assert_eq!(marks.links.len(), 1);
+        assert_eq!(marks.links[0].url, "https://example.test/path");
+        let mut partial = frame(more);
+        partial.reset = false;
+        assert_eq!(partial.into_marks(), TerminalMarks::default());
+        assert_eq!(frame(json!({})).into_marks(), TerminalMarks::default());
     }
 
     #[test]
@@ -987,10 +1105,64 @@ mod tests {
     }
 
     #[test]
+    fn receipts_during_chat_keep_the_newest_screen_and_its_own_byte_count() {
+        let mut stream = open(|computer| {
+            assert_eq!(computer.hears()["kind"], "want");
+            sends(computer, shows(4, "latest", json!({"taken": 2})));
+            sends(computer, shows(3, "late", json!({"taken": 1})));
+            for taken in 3..=6 {
+                sends(
+                    computer,
+                    shows(4, "", json!({"reset": false, "taken": taken})),
+                );
+            }
+            computer.says(json!({"kind":"tasks","tasks":[]}));
+        });
+        let (report, updates) = stream.with_connection(DeviceReader::tasks).unwrap();
+        assert!(report.is_ok());
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].bytes, b"latest");
+        assert_eq!(updates[0].taken, Some(2));
+        assert!(!updates[1].reset && updates[1].bytes.is_empty());
+        assert_eq!(updates[1].taken, Some(6));
+    }
+
+    #[test]
+    fn a_late_screen_cannot_restore_old_pane_or_yolo_controls() {
+        let mut stream = open(|_| {});
+        let mut updates = Vec::new();
+        let latest = json!({
+            "reset": false, "inputNotice": "Closed",
+            "paneOffer": {"masterEnded": true, "token": LEASE, "panes": []}
+        });
+        let stale = json!({
+            "inputNotice": "Old", "paneOffer": {"token": LEASE, "panes": []},
+            "nativeYolo": {"state":{"enabled":true, "version":2}, "controlled":true}
+        });
+        // A status report for a newer revision can arrive before its pixels.
+        for frame in [
+            shows(4, "", latest),
+            shows(3, "previous", stale.clone()),
+            shows(2, "late", stale),
+        ] {
+            stream
+                .accept_live(serde_json::from_value(frame).unwrap(), &mut updates)
+                .unwrap();
+        }
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].bytes, b"previous");
+        assert!(stream.panes().unwrap().master_ended);
+        assert!(stream.yolo().is_none());
+        assert_eq!(stream.input_notice(), Some("Closed"));
+    }
+
+    #[test]
     fn a_denial_during_a_chat_read_still_closes_the_terminal() {
         let mut stream = open(|computer| {
             assert_eq!(computer.hears()["kind"], "want");
+            sends(computer, shows(4, "do not display", json!({})));
             computer.says(json!({"kind":"terminal-output","lease":LEASE,
+                "frame":{"lease":LEASE,"next":1},
                 "code":"no-access","error":"Terminal access is unavailable."}));
         });
         let blocked = stream.with_connection(|reader| reader.tasks().ok());
@@ -999,6 +1171,8 @@ mod tests {
                 .err()
                 .is_some_and(|err| err.is::<NoTerminalAccess>())
         );
+        let live = stream.live.as_ref().unwrap();
+        assert!(live.kept.is_empty() && live.ready.is_empty());
     }
 
     #[test]
@@ -1070,6 +1244,71 @@ mod tests {
         }
         caller.join().unwrap();
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_full_live_queue_can_follow_screens_and_retry_only_the_suffix() {
+        const BYTES: usize = 64 * 1024;
+        const PIECES: usize = BYTES / togle_session::INPUT_BYTES;
+        let mut stream = open(|computer| {
+            let piece = "x".repeat(togle_session::INPUT_BYTES);
+            for seq in 1..=PIECES {
+                let keys = &computer.hears()["request"];
+                assert_eq!(keys["sequence"], seq);
+                assert_eq!(keys["input"], piece);
+            }
+            sends(
+                computer,
+                shows(2, "prefix", json!({"sequence": PIECES, "taken": BYTES})),
+            );
+            let keys = &computer.hears()["request"];
+            assert_eq!(keys["sequence"], PIECES + 1);
+            assert_eq!(keys["input"], "end\r");
+            sends(
+                computer,
+                shows(
+                    3,
+                    "done",
+                    json!({"sequence": PIECES + 1, "taken": BYTES + 4}),
+                ),
+            );
+        });
+        // Fill the byte queue before its first opportunity to flush.
+        let live = &mut stream.live.as_mut().unwrap().terminal;
+        assert!(live.type_keys(&"x".repeat(BYTES)));
+        assert!(stream.try_type_keys("end\r").unwrap().is_some());
+        let prefix = stream
+            .follow_blocked(Duration::from_secs(5), "end\r".len())
+            .unwrap();
+        assert_eq!(prefix.len(), 1);
+        assert_eq!(prefix[0].bytes, b"prefix");
+        assert_eq!(prefix[0].taken, Some(BYTES as u64));
+        assert!(!stream.typing());
+        assert!(stream.try_type_keys("end\r").unwrap().is_none());
+        assert!(stream.typing());
+        assert_eq!(
+            follow(&mut stream).unwrap(),
+            [("done".to_owned(), Some((BYTES + 4) as u64))]
+        );
+        assert!(!stream.typing());
+    }
+
+    #[test]
+    fn a_refusal_while_waiting_for_room_counts_the_held_chunk_once_without_replay() {
+        let mut stream = open(|computer| {
+            let keys = computer.hears();
+            answers(computer, &keys, json!({"error":"In use", "code":"in-use"}));
+            let next = computer.hears();
+            assert_eq!(next["request"]["input"], "x");
+            assert_eq!(next["request"]["sequence"], 1);
+            sends(computer, shows(2, "$ x", json!({"sequence":1, "taken":1})));
+        });
+        stream.type_keys("abc").unwrap();
+        let refused = stream.follow_blocked(Duration::from_secs(5), "tail\r".len());
+        assert!(refused.err().is_some_and(|err| err.is::<TerminalInUse>()));
+        assert_eq!(stream.pending_bytes(), 0);
+        stream.type_keys("x").unwrap();
+        assert_eq!(follow(&mut stream).unwrap(), [("$ x".to_owned(), Some(9))]);
     }
 
     #[test]

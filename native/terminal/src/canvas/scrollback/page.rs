@@ -5,13 +5,13 @@ use super::{ScreenPlace, lines::Lines};
 use crate::{
     Frame, Rgb,
     canvas::{
-        cell_text,
+        cell_text, links,
         reflow::{Part, Reflow},
     },
 };
 use egui::Vec2;
-use std::ops::Range;
-use togle_session::Wheel;
+use std::{borrow::Cow, ops::Range};
+use togle_session::{TerminalMarks, Wheel};
 
 /// A line, or one part of a line that is wider than the view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -188,6 +188,7 @@ impl Default for View {
 #[derive(Default)]
 pub(super) struct Page {
     live: Option<Frame>,
+    marks: TerminalMarks,
     preview: Option<Preview>,
     place: Option<ScreenPlace>,
     /// The first line that the host still has.
@@ -264,6 +265,7 @@ impl Page {
         &mut self,
         frame: Frame,
         place: Option<ScreenPlace>,
+        marks: TerminalMarks,
         preview: Option<crate::ahead::Line<'_>>,
     ) {
         let before = self.place;
@@ -277,6 +279,7 @@ impl Page {
         let followed = self.at_end() || self.shows_cursor();
         self.change(|page| {
             let old = page.live.replace(frame);
+            let old_marks = std::mem::replace(&mut page.marks, marks);
             page.preview = preview.map(Preview::owned);
             page.place = place;
             let place = place.unwrap_or_default();
@@ -288,7 +291,7 @@ impl Page {
                 && (before.kept > 0 || before.scrolled == 0)
             {
                 let (first, end) = (before.scrolled, place.scrolled);
-                page.lines.add(first, old.rows, old.background, end, false);
+                page.lines.add(first, old, old_marks, end, false);
             }
             page.fitted = page.wrapped();
         });
@@ -351,7 +354,7 @@ impl Page {
     }
 
     /// Lines that the host sent. Returns whether one of them is news.
-    pub fn add(&mut self, frame: Frame, place: ScreenPlace) -> bool {
+    pub fn add(&mut self, frame: Frame, place: ScreenPlace, marks: TerminalMarks) -> bool {
         let live = self.live.as_ref();
         if self.place.is_none() || live.is_none_or(|live| columns(live) != columns(&frame)) {
             return false;
@@ -359,11 +362,8 @@ impl Page {
         let first = place.scrolled.saturating_sub(place.back.into());
         let mut news = false;
         self.change(|page| {
-            let Frame {
-                rows, background, ..
-            } = frame;
             let end = place.scrolled;
-            news = page.lines.add(first, rows, background, end, true);
+            news = page.lines.add(first, frame, marks, end, true);
         });
         self.trim();
         news
@@ -699,6 +699,38 @@ impl Page {
         let last = self.live.as_ref().map_or(1, columns).max(1) - 1;
         let line = row.line.saturating_sub(self.first_live());
         (column.min(last) as u16, line as u16)
+    }
+
+    /// Use host columns for links, even where a phone wrapped one line
+    /// into several parts. Guessed input must never move a link target.
+    pub fn link_at(&self, x: usize, y: usize) -> Option<links::Link> {
+        let row = self.view.rows.get(y)?.line;
+        let part = self.view.page.parts.get(y)?;
+        if x >= part.shown {
+            return None;
+        }
+        let col = part.start + x;
+        let live = self.live.as_ref()?;
+        let first = self.first_live();
+        let index = |line: u64| usize::try_from(line.checked_sub(first)?).ok();
+        let spans = match index(row) {
+            Some(_) => self.marks.links.as_slice(),
+            None => self.lines.links(row),
+        };
+        let set = spans.iter().find(|link| {
+            index(row).is_none_or(|y| usize::from(link.row) == y)
+                && (link.from..link.to).contains(&(col as u16))
+        });
+        let cells = |line| match index(line) {
+            Some(y) if self.preview.as_ref().is_some_and(|edit| edit.row == y) => None,
+            Some(y) => live.rows.get(y).map(|row| Cow::Borrowed(row.as_slice())),
+            None => self.lines.cells(line).map(Cow::Owned),
+        };
+        let wraps = |line| match index(line) {
+            Some(y) => self.marks.wrapped.contains(&(y as u16)),
+            None => self.lines.wrapped(line),
+        };
+        links::locate(row, col, columns(live), set, cells, wraps)
     }
 
     /// Unlike a wheel turn, a click must have an exact destination. History,

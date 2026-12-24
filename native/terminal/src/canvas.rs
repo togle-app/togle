@@ -1,5 +1,6 @@
 mod blink;
 mod colors;
+mod cursor;
 mod links;
 mod paint;
 mod reflow;
@@ -11,6 +12,7 @@ use crate::Rgb;
 use crate::{Frame, terminal_look::TerminalLook, ui::Density};
 pub(crate) use colors::readable;
 use egui::{FontId, Pos2, Vec2};
+pub use links::LinkAction;
 pub use reflow::Reflow;
 pub use scrollback::Motion as TouchMotion;
 pub use scrollback::{
@@ -152,10 +154,11 @@ enum Hands<'a> {
         marks: &'a TerminalMarks,
         /// Primary gestures belong to text selection in this pane.
         local: bool,
+        /// The row being edited ahead of confirmation from a remote host.
+        preview: Option<usize>,
         /// More choices under Copy selection.
         menu: &'a mut dyn FnMut(&mut egui::Ui),
-        /// The address that was pressed.
-        opened: &'a mut Option<String>,
+        link: &'a mut LinkAction,
     },
 }
 
@@ -221,16 +224,30 @@ pub fn draw_selectable_terminal(
     draw_terminal_with_pointer(ui, grid, selection, menu, true)
 }
 
-/// While the program takes primary pointer input, keep the local context
-/// menu and clipboard available without opening links or marking text.
+/// While the program takes primary pointer input, keep the context
+/// menu, clipboard and web links local to the window.
 pub fn draw_terminal_with_pointer(
+    ui: &mut egui::Ui,
+    grid: &Grid<'_>,
+    selection: &mut Selection,
+    menu: impl FnMut(&mut egui::Ui),
+    local: bool,
+) -> (egui::Response, Option<String>) {
+    let (response, link) = draw_interactive_terminal(ui, grid, selection, menu, local, None);
+    (response, link.opened)
+}
+
+/// A pane that also forwards mouse reports needs to know which presses
+/// belong to a link before the user releases the button.
+pub fn draw_interactive_terminal(
     ui: &mut egui::Ui,
     grid: &Grid<'_>,
     selection: &mut Selection,
     mut menu: impl FnMut(&mut egui::Ui),
     local: bool,
-) -> (egui::Response, Option<String>) {
-    let mut opened = None;
+    preview: Option<usize>,
+) -> (egui::Response, LinkAction) {
+    let mut link = LinkAction::default();
     let drawing = Drawing {
         frame: grid.frame,
         density: Density::Desktop,
@@ -244,14 +261,15 @@ pub fn draw_terminal_with_pointer(
         selection,
         marks: grid.marks,
         local,
+        preview,
         menu: &mut menu,
-        opened: &mut opened,
+        link: &mut link,
     };
     let response = drawing.show(ui, hands);
     if grid.typing && response.has_focus() {
         words_at_cursor(ui, grid, response.rect);
     }
-    (response, opened)
+    (response, link)
 }
 
 /// Where the system shows the words that a person is still composing.
@@ -386,7 +404,10 @@ impl<'a> Drawing<'a> {
             && ui.is_enabled()
             && (!desk || response.has_focus())
             && ui.input(|input| input.focused);
-        let show_cursor = blink::visible(ui, &response, frame, rect, cell, solid);
+        // Stabilize only the pixels. The real frame remains the authority for
+        // input, selection, accessibility, and the IME.
+        let position = cursor::position(ui, &response, frame, title, self.typing, cell);
+        let show_cursor = blink::visible(ui, &response, position, rect, cell, solid);
         let style = paint::Style {
             palette: TerminalLook::of(ui.ctx()).palette(ui.visuals()),
             font,
@@ -395,7 +416,7 @@ impl<'a> Drawing<'a> {
             solid,
             show_cursor,
         };
-        paint::grid(ui, rect, frame, &style, selected);
+        paint::grid(ui, rect, frame, position, &style, selected);
         if let Some(link) = link {
             paint::underline(ui, rect, cols, &style, link.cells);
         }
@@ -438,9 +459,14 @@ impl Hands<'_> {
                 selection,
                 marks,
                 local,
+                preview,
                 menu,
-                opened,
-            } => (&mut **selection, Some((*marks, menu, opened)), *local),
+                link,
+            } => (
+                &mut **selection,
+                Some((*marks, menu, link, *preview)),
+                *local,
+            ),
         };
         let wraps = |marks: &TerminalMarks, row: usize| marks.wrapped.contains(&(row as u16));
         let all = |selection: &mut Selection| selection.start(0, frame.rows.len() * cols - 1);
@@ -498,7 +524,7 @@ impl Hands<'_> {
         {
             selection.end_at(index(point).0);
         }
-        let (marks, menu, opened) = desk?;
+        let (marks, menu, link, preview) = desk?;
         // The look of the terminals can change while the list stays open.
         let popup = egui::Popup::context_menu(response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -517,18 +543,14 @@ impl Hands<'_> {
             // Restore focus after the popup has finished handling its own keys.
             response.request_focus();
         }
-        let point = response
-            .hover_pos()
-            .filter(|_| local && !shift && !response.dragged())?;
-        let (at, true) = index(point) else {
-            return None;
+        let hit = |point| {
+            let (at, inside) = index(point);
+            if shift || !inside {
+                return None;
+            }
+            links::at(frame, marks, at, preview)
         };
-        let link = links::at(frame, marks, at)?;
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if response.clicked_by(primary) && !copied && selection.is_empty() {
-            **opened = Some(link.url.to_string());
-        }
-        Some(link)
+        link.desktop(response, hit, !copied && selection.is_empty())
     }
 }
 
@@ -877,7 +899,8 @@ mod tests {
         let at = desk.at(0, 2);
         desk.click(at, Primary);
         desk.click(at, Primary);
-        assert!(desk.opened.is_empty() && desk.selection.is_empty());
+        assert_eq!(desk.opened, ["https://example.test/"]);
+        assert!(desk.selection.is_empty());
         desk.click(at, Secondary);
         desk.frame(vec![]);
         desk.click(at + Vec2::new(40., 6. + 34. + 17.), Primary);
@@ -887,6 +910,27 @@ mod tests {
             Desk::copied(&output),
             Some("https://example.test\nnext line")
         );
+    }
+
+    #[test]
+    fn a_repaint_cannot_redirect_a_link_after_pointer_down() {
+        use egui::PointerButton::Primary;
+        let mut desk = Desk::new(&["Docs"], 22);
+        desk.marks.links.push(togle_session::TerminalLink {
+            row: 0,
+            from: 0,
+            to: 4,
+            url: "https://first.test".into(),
+        });
+        desk.frame(vec![]);
+        let at = desk.at(0, 2);
+        desk.frame(vec![
+            egui::Event::PointerMoved(at),
+            Desk::button(at, Primary, true),
+        ]);
+        desk.marks.links[0].url = "https://second.test".into();
+        desk.frame(vec![Desk::button(at, Primary, false)]);
+        assert!(desk.opened.is_empty());
     }
 
     #[test]

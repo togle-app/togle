@@ -152,12 +152,7 @@ impl Keyboard {
         if focused.is_none() {
             return;
         }
-        let events = std::mem::take(&mut input.events);
-        let mut enter_already_queued = events.iter().any(is_enter);
-        for update in updates {
-            self.apply_update(input, update, &mut enter_already_queued);
-        }
-        input.events.extend(events);
+        self.apply_updates(input, updates, terminal);
         if terminal && input.events.iter().any(is_enter) {
             self.committed = Default::default();
             android.set_text_input_state(Default::default());
@@ -177,34 +172,121 @@ impl Keyboard {
         }
     }
 
-    fn apply_update(
+    fn apply_updates(
         &mut self,
         input: &mut egui::RawInput,
-        text: String,
-        enter_already_queued: &mut bool,
+        updates: VecDeque<String>,
+        terminal: bool,
     ) {
-        let prefix: usize = self
-            .committed
-            .chars()
-            .zip(text.chars())
-            .take_while(|(old, new)| old == new)
-            .map(|(_, ch)| ch.len_utf8())
-            .sum();
-        for _ in self.committed[prefix..].chars() {
-            send_key(input, egui::Key::Backspace);
+        if updates.is_empty() {
+            return;
         }
-        let added = &text[prefix..];
-        if added == "\n" || added == "\r" {
-            if !std::mem::take(enter_already_queued) {
-                send_key(input, egui::Key::Enter);
+        let mut events = std::mem::take(&mut input.events).into_iter();
+        let mut enter_already_queued = !terminal && events.as_slice().iter().any(is_enter);
+        let mut start = 0;
+        for text in updates {
+            let prefix: usize = self
+                .committed
+                .chars()
+                .zip(text.chars())
+                .take_while(|(old, new)| old == new)
+                .map(|(_, ch)| ch.len_utf8())
+                .sum();
+            for _ in self.committed[prefix..].chars() {
+                send_key(input, egui::Key::Backspace);
             }
-        } else if added.contains(['\r', '\n']) {
-            input.events.push(egui::Event::Paste(added.to_owned()));
-        } else if !added.is_empty() {
-            input.events.push(egui::Event::Text(added.to_owned()));
+            let added = &text[prefix..];
+            let line = added
+                .strip_suffix("\r\n")
+                .or_else(|| added.strip_suffix(['\r', '\n']));
+            if terminal && line.is_some_and(|word| pair_return(input, start, word, &mut events)) {
+                start = input.events.len();
+            } else if added == "\n" || added == "\r" {
+                // A soft keyboard can report Return as a lone newline.
+                if !std::mem::take(&mut enter_already_queued) {
+                    send_key(input, egui::Key::Enter);
+                }
+            } else if added.contains(['\r', '\n']) {
+                input.events.push(egui::Event::Paste(added.to_owned()));
+            } else if !added.is_empty() {
+                input.events.push(egui::Event::Text(added.to_owned()));
+            }
+            self.committed = zeroize::Zeroizing::new(text);
         }
-        self.committed = zeroize::Zeroizing::new(text);
+        // A hardware keyboard can report the final word in both channels
+        // but Return only as a key.
+        if terminal && start < input.events.len() {
+            pair_return(input, start, "", &mut events);
+        }
+        input.events.extend(events);
     }
+}
+
+/// The IME may commit a word and its line break in the same snapshot. Only
+/// an explicit Return can submit that word. Consume the original key in
+/// place so text in later snapshots stays on the other side of Return.
+#[cfg(feature = "workspace-client")]
+fn pair_return(
+    input: &mut egui::RawInput,
+    start: usize,
+    word: &str,
+    events: &mut std::vec::IntoIter<egui::Event>,
+) -> bool {
+    use egui::{Event, Key};
+    let raw = events.as_slice();
+    let Some(at) = raw.iter().position(is_enter) else {
+        return false;
+    };
+    if word.chars().any(char::is_control)
+        || !word.is_empty()
+            && raw[..at]
+                .iter()
+                .any(|event| matches!(event, Event::Paste(_)))
+    {
+        return false;
+    }
+    // Some keyboards report the same printable characters through both
+    // channels. Keep a single copy and leave ambiguous pastes for review.
+    fn text(event: &Event) -> Option<&str> {
+        match event {
+            Event::Text(value) if !value.chars().any(char::is_control) => Some(value),
+            _ => None,
+        }
+    }
+    let mut native = raw[..at]
+        .iter()
+        .filter_map(text)
+        .flat_map(str::chars)
+        .peekable();
+    if native.peek().is_some() {
+        let committed = input.events[start..]
+            .iter()
+            .filter_map(text)
+            .flat_map(str::chars);
+        if input.events[start..]
+            .iter()
+            .all(|event| matches!(event, Event::Text(_)))
+            && native.eq(committed.chain(word.chars()))
+        {
+            input.events.truncate(start);
+        } else if !word.is_empty() {
+            return false;
+        }
+    } else if !word.is_empty() {
+        input.events.push(Event::Text(word.to_owned()));
+    }
+    let release = matches!(
+        raw.get(at + 1),
+        Some(Event::Key {
+            key: Key::Enter,
+            pressed: false,
+            ..
+        })
+    );
+    input
+        .events
+        .extend(events.by_ref().take(at + 1 + usize::from(release)));
+    true
 }
 
 /// The terminal has no field of its own, so its page says when it was tapped.
@@ -252,5 +334,92 @@ fn send_key(input: &mut egui::RawInput, key: egui::Key) {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         });
+    }
+}
+
+#[cfg(all(test, feature = "workspace-client"))]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, RawInput};
+    use togle_native_terminal::keyboard::{Held, capture};
+
+    fn returns(count: usize) -> Vec<Event> {
+        let mut input = RawInput::default();
+        for _ in 0..count {
+            send_key(&mut input, Key::Enter);
+        }
+        input.events
+    }
+
+    fn terminal(snapshots: &[&str], events: Vec<Event>) -> anyhow::Result<String> {
+        let updates = snapshots.iter().map(|text| (*text).to_owned()).collect();
+        let mut input = RawInput {
+            events,
+            ..Default::default()
+        };
+        Keyboard::default().apply_updates(&mut input, updates, true);
+        capture(&input.events, &mut false, &mut Held::default())
+    }
+
+    #[test]
+    fn the_last_word_and_return_go_in_once_before_the_next_word() {
+        for end in ["\n", "\r", "\r\n"] {
+            let line = format!("café{end}");
+            let next = format!("{line}next");
+            assert_eq!(
+                terminal(&["ca", &line, &line, &next], returns(1)).unwrap(),
+                "café\rnext"
+            );
+        }
+        assert_eq!(
+            terminal(&["a\n", "a\nb\n", "a\nb\nc"], returns(2)).unwrap(),
+            "a\rb\rc"
+        );
+        assert_eq!(
+            terminal(&["go", "go\n", "go\non"], returns(1)).unwrap(),
+            "go\ron"
+        );
+    }
+
+    #[test]
+    fn matching_hardware_events_do_not_duplicate_the_ime_word_or_lose_modifiers() {
+        for last in ["run", "run\n"] {
+            let mut events = vec![Event::Text("r".into()), Event::Text("un".into())];
+            events.extend(returns(1));
+            assert_eq!(terminal(&["ru", last], events).unwrap(), "run\r");
+        }
+        let mut shifted = returns(1);
+        for event in &mut shifted {
+            if let Event::Key { modifiers, .. } = event {
+                modifiers.shift = true;
+            }
+        }
+        assert_eq!(terminal(&["run\n"], shifted).unwrap(), "run\x1b\r");
+    }
+
+    #[test]
+    fn a_soft_return_is_distinct_from_pasted_text_ending_in_a_newline() {
+        assert_eq!(terminal(&["go", "go\n", "go\n"], vec![]).unwrap(), "go\r");
+        assert_eq!(terminal(&["\r"], vec![]).unwrap(), "\r");
+        assert!(terminal(&["run\n"], vec![]).is_err());
+        assert!(terminal(&["run\n"], returns(1).split_off(1)).is_err());
+        for paste in ["run\nagain", "run\nagain\n", "run\n\n", "run\t\n"] {
+            assert!(terminal(&[paste], returns(1)).is_err());
+        }
+        for other in [Event::Paste("run".into()), Event::Text("other".into())] {
+            let mut events = vec![other];
+            events.extend(returns(1));
+            assert!(terminal(&["run\n"], events).is_err());
+        }
+    }
+
+    #[test]
+    fn ordinary_text_fields_keep_multiline_input_as_a_paste() {
+        let mut input = RawInput {
+            events: returns(1),
+            ..Default::default()
+        };
+        Keyboard::default().apply_updates(&mut input, VecDeque::from(["line\n".to_owned()]), false);
+        assert!(matches!(&input.events[0], Event::Paste(text) if text == "line\n"));
     }
 }

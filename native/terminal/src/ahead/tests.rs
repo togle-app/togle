@@ -179,6 +179,303 @@ fn the_real_letters_take_the_place_of_the_guessed_ones() {
 }
 
 #[test]
+fn committing_text_and_enter_in_one_frame_keeps_the_submitted_line() {
+    for program in [claude, codex] {
+        let mut desk = Desk::new(program("|"));
+        desk.types("r");
+        let row = desk.types("un work\r");
+        assert!(row.ends_with("run work|"), "{row}");
+        desk.ahead.receipt(Some(9), desk.now);
+        for part in ["|", "r|", "run |", "ru|", "|", "run w|", "run work|"] {
+            assert_eq!(
+                desk.waits(58).gets_with(program(part), Some(0)),
+                row,
+                "{part}"
+            );
+        }
+        desk.waits(80).gets_with(program("|"), Some(9));
+        assert!(!desk.guesses());
+        assert!(desk.ahead.open.is_empty());
+        // A fully assembled command might go directly to output. If the
+        // remote does echo it, the user sees the full line on the first echo.
+        let mut whole = Desk::new(program("|"));
+        whole.types("run work\r");
+        assert!(!whole.guesses());
+        assert_eq!(whole.waits(60).gets_with(program("r|"), Some(0)), row);
+        assert_eq!(whole.waits(60).gets_with(program("ru|"), Some(2)), row);
+        whole.waits(60).gets_with(program("|"), Some(9));
+        assert!(!whole.guesses());
+    }
+    for prompt in ["Password: |", "Continue (y/n)? |", "Pin: |"] {
+        let mut desk = Desk::new(shell(prompt));
+        assert_eq!(desk.types("yes\r"), prompt);
+        assert!(!desk.guesses());
+    }
+}
+
+#[test]
+fn receipts_dont_turn_the_old_empty_box_into_a_submission() {
+    for program in [claude, codex] {
+        let mut desk = Desk::new(program("|"));
+        desk.types("run");
+        let row = desk.types(" now");
+        assert_eq!(desk.types("\r"), row);
+        assert_eq!(desk.waits(80).gets_with(program("|"), Some(2)), row);
+        desk.waits(40);
+        desk.ahead.receipt(Some(8), desk.now);
+        assert_eq!(desk.sees(), row);
+        assert_eq!(desk.types("s"), row);
+        for part in ["r|", "ru|", "run |", "run n|", "run now|"] {
+            assert_eq!(desk.waits(120).gets_with(program(part), Some(8)), row);
+        }
+        assert!(!desk.guesses());
+        // The new question gets the next key, even with a receipt for Enter.
+        desk.gets_with(shell("Password: |"), Some(8));
+        assert_eq!(desk.types("ecret"), "Password: |");
+        assert!(!desk.guesses());
+        assert!(desk.ahead.open.iter().all(|open| open.key == Key::Other));
+    }
+}
+
+#[test]
+fn a_moving_echo_keeps_the_rest_of_its_burst_on_screen() {
+    for program in [claude, codex] {
+        for counts in [true, false] {
+            let mut desk = Desk::new(program("|"));
+            // First teach it that the peer is usually fast.
+            desk.types("x");
+            desk.waits(20).gets_with(program("x|"), counts.then_some(1));
+            desk.types("seg");
+            desk.types("ment");
+            let row = desk.types(" two");
+            let taken = counts.then_some(desk.sent);
+            desk.waits(180);
+            for part in ["xs|", "xseg|", "xsegmen|", "xsegment t|"] {
+                assert_eq!(desk.gets_with(program(part), taken), row, "{part}");
+                assert_eq!(desk.waits(480).sees(), row, "{part}");
+            }
+            assert_eq!(desk.gets_with(program("xsegment two|"), taken), row);
+            assert!(!desk.guesses());
+            assert!(desk.ahead.open.is_empty());
+        }
+    }
+}
+
+#[test]
+fn stalled_echoes_and_receipts_dont_postpone_expiry() {
+    let mut desk = Desk::new(codex("|"));
+    desk.types("abcde");
+    desk.waits(80).gets_with(codex("a|"), Some(2));
+    let until = desk.now + desk.ahead.changes_in(desk.now).unwrap();
+    for count in [3, 4, 5] {
+        desk.waits(60);
+        desk.ahead.receipt(Some(count), desk.now);
+        desk.waits(60).gets_with(codex("a|"), Some(count as usize));
+        assert_eq!(desk.now + desk.ahead.changes_in(desk.now).unwrap(), until);
+    }
+    desk.now = until;
+    assert_eq!(desk.sees(), "› a|");
+    assert_eq!(desk.gets(codex("a|")), "› a|");
+    assert!(!desk.guesses());
+}
+
+#[test]
+fn uncounted_redraws_cannot_extend_or_revive_an_acknowledged_guess() {
+    for program in [claude, codex] {
+        for redraw_before_expiry in [true, false] {
+            let mut desk = Desk::new(program("|"));
+            desk.gets_with(program("|"), None);
+            let predicted = desk.types("x");
+            assert!(desk.guesses());
+            desk.waits(100);
+            desk.ahead.receipt(Some(1), desk.now);
+            let due = desk.now + desk.ahead.changes_in(desk.now).unwrap();
+            if redraw_before_expiry {
+                desk.now = due - Duration::from_millis(50);
+                desk.gets_with(program("|"), None);
+                desk.ahead.receipt(Some(1), desk.now);
+                assert_eq!(desk.sees(), predicted);
+                assert_eq!(desk.now + desk.ahead.changes_in(desk.now).unwrap(), due);
+            }
+            desk.now = due;
+            assert!(!desk.guesses());
+            // A paired view can repeat the latest receipt after every
+            // redraw, even when its host lacks per-screen byte counts.
+            for count in [None, Some(0), None] {
+                desk.waits(100).gets_with(program("|"), count);
+                desk.ahead.receipt(Some(1), desk.now);
+                assert!(!desk.guesses());
+                assert_eq!(desk.ahead.taken, Some(1));
+                assert_eq!(desk.ahead.shown, count.map(|n| n as u64));
+            }
+            assert!(desk.ahead.open.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_receipt_before_uncounted_pixels_cannot_confirm_enter_for_the_next_answer() {
+    let mut desk = Desk::new(claude("run|"));
+    desk.types("\r");
+    desk.ahead.receipt(Some(1), desk.now);
+    desk.waits(40).gets_with(claude("|"), None);
+    assert_eq!(desk.ahead.taken, Some(1));
+    assert_eq!(desk.ahead.shown, None);
+    assert_eq!(desk.types("answer"), "❯ |");
+    assert!(!desk.guesses());
+    desk.waits(40).gets_with(shell("Password: |"), None);
+    assert!(desk.ahead.open.iter().all(|open| open.key == Key::Other));
+}
+
+#[test]
+fn receipts_time_out_the_visible_key_without_rebuilding_the_row() {
+    let mut desk = Desk::new(codex("|"));
+    // The first three bytes only report focus. The visible key comes later.
+    assert_eq!(desk.types("\x1b[Ix"), "› x|");
+    let cells = desk
+        .ahead
+        .line(&desk.real, desk.now)
+        .unwrap()
+        .cells
+        .as_ptr();
+    desk.waits(90);
+    desk.ahead.receipt(Some(3), desk.now);
+    assert!(desk.ahead.changes_in(desk.now).is_none());
+    desk.waits(90);
+    desk.ahead.receipt(Some(4), desk.now);
+    assert_eq!(
+        desk.ahead
+            .line(&desk.real, desk.now)
+            .unwrap()
+            .cells
+            .as_ptr(),
+        cells
+    );
+    let left = desk.ahead.changes_in(desk.now).unwrap();
+    assert!(left <= Duration::from_secs(2));
+    desk.now += left;
+    assert_eq!(desk.sees(), "› |");
+}
+
+#[test]
+fn a_redraw_can_repaint_a_shorter_prefix_but_cannot_replay_a_submission() {
+    for program in [claude, codex] {
+        let mut desk = Desk::new(program("|"));
+        let row = desk.types("read");
+        assert_eq!(desk.waits(30).gets_with(program("rea|"), Some(0)), row);
+        assert_eq!(desk.waits(20).gets_with(program("r|"), Some(1)), row);
+        let longer = desk.types(" more");
+        assert!(longer.ends_with("read more|"));
+        assert_eq!(desk.waits(40).gets_with(program("|"), Some(2)), longer);
+        assert_eq!(
+            desk.waits(40).gets_with(program("read m|"), Some(5)),
+            longer
+        );
+        assert_eq!(desk.waits(80).gets(program("read more|")), longer);
+        assert!(!desk.guesses());
+        assert_eq!(desk.waits(10).gets(program("read|")), longer);
+        assert_eq!(desk.waits(10).gets(program("read more|")), longer);
+        assert_eq!(desk.types("\r"), longer);
+        desk.waits(80).gets(program("|"));
+        assert!(!desk.guesses());
+        assert!(desk.ahead.open.is_empty());
+    }
+}
+
+#[test]
+fn a_redraw_cannot_hide_an_edit_a_new_prompt_or_a_concealed_cell() {
+    let mut desk = Desk::new(codex("old |"));
+    desk.types("abcd");
+    desk.waits(30).gets_with(codex("old ab|"), Some(2));
+    assert_eq!(desk.waits(10).gets_with(codex("ol|"), Some(2)), "› ol|");
+    assert!(!desk.guesses());
+    desk.waits(10).gets_with(codex("old ab|"), Some(2));
+    let mut hidden = codex("old a|");
+    hidden.rows[MESSAGE][7].style.flags |= CellStyle::HIDDEN;
+    desk.waits(10).gets_with(hidden, Some(2));
+    desk.types("secret");
+    assert!(!desk.guesses());
+    assert!(desk.ahead.open.iter().all(|open| open.key == Key::Other));
+
+    let mut desk = Desk::new(codex("|"));
+    desk.types("abc");
+    desk.gets(codex("abc|"));
+    assert_eq!(desk.types("\x7f"), "› ab|");
+    assert_eq!(desk.gets(codex("ab|")), "› ab|");
+    assert!(!desk.guesses());
+}
+
+#[test]
+fn a_proven_shell_echo_survives_a_brief_redraw_only() {
+    let mut desk = Desk::new(shell("$ |"));
+    assert_eq!(desk.types("e"), "$ |");
+    desk.waits(30).gets(shell("$ e|"));
+    assert_eq!(desk.types("cho"), "$ echo|");
+    assert_eq!(desk.waits(60).gets(shell("$ ec|")), "$ echo|");
+    assert_eq!(desk.waits(20).gets(shell("$ e|")), "$ echo|");
+    assert_eq!(desk.types(" word"), "$ echo word|");
+    assert_eq!(desk.waits(60).gets(shell("$ echo word|")), "$ echo word|");
+    assert!(!desk.guesses());
+    assert_eq!(desk.waits(20).gets(shell("$ echo |")), "$ echo word|");
+    desk.now += DRAWS;
+    assert_eq!(desk.sees(), "$ echo |");
+    assert_eq!(desk.gets(shell("$ echo |")), "$ echo |");
+    assert!(!desk.guesses());
+}
+
+#[test]
+fn progress_with_a_lagging_cursor_is_not_one_long_torn_frame() {
+    for program in [claude, codex] {
+        let mut desk = Desk::new(program("|"));
+        let row = desk.types("abcdef");
+        for part in ["|a", "a|b", "ab|c", "abc|d", "abcd|e"] {
+            assert_eq!(desk.waits(150).gets_with(program(part), Some(0)), row);
+            let line = desk.ahead.line(&desk.real, desk.now).unwrap();
+            let inverse = line
+                .cells
+                .iter()
+                .filter(|cell| cell.style.has(CellStyle::INVERSE));
+            assert_eq!(inverse.count() + usize::from(line.cursor.is_some()), 1);
+        }
+        assert_eq!(desk.waits(150).gets(program("abcdef|")), row);
+        assert!(!desk.guesses());
+    }
+}
+
+#[test]
+fn a_shorter_redraw_switching_caret_styles_still_has_one_caret() {
+    // The same prompt can temporarily report a hardware cursor while
+    // repainting a line it normally marks with an inverse-video cell.
+    let hardware = |words: &str| {
+        let mut frame = claude(&format!("{words}|"));
+        let x = 2 + words.len();
+        frame.rows[MESSAGE][x].style.flags &= !CellStyle::INVERSE;
+        frame.cursor = Some((x as u16, MESSAGE as u16));
+        frame
+    };
+    let mut desk = Desk::new(claude("|"));
+    let row = desk.types("abc");
+    assert_eq!(desk.waits(30).gets_with(claude("ab|"), Some(2)), row);
+    let shown = desk.waits(20).gets_with(hardware("a"), Some(2));
+    let line = desk.ahead.line(&desk.real, desk.now).unwrap();
+    let inverse = line
+        .cells
+        .iter()
+        .enumerate()
+        .filter_map(|(x, cell)| cell.style.has(CellStyle::INVERSE).then_some(x));
+    let inverse = inverse.collect::<Vec<_>>();
+    assert_eq!(inverse.len() + usize::from(line.cursor.is_some()), 1);
+    assert_eq!(inverse, [5]);
+    assert_eq!(shown, row);
+    let mut moved = desk.real.clone();
+    moved.cursor = Some((0, 0));
+    assert!(desk.ahead.line(&moved, desk.now).is_none());
+    assert_eq!(desk.waits(20).gets(hardware("abc")), row);
+    assert!(!desk.guesses());
+    assert_eq!(desk.real.cursor, Some((5, MESSAGE as u16)));
+}
+
+#[test]
 fn a_guess_looks_like_typed_text_and_carries_the_drawn_cursor() {
     let mut desk = Desk::new(claude("|{Try \"fix the tests\"}"));
     desk.types("h");
@@ -405,6 +702,21 @@ fn an_uncounted_redraw_after_enter_cannot_reveal_a_queued_answer() {
     desk.types("y");
     desk.gets(shell("Proceed (y/n)? y|"));
     assert_eq!(desk.types("next"), "Proceed (y/n)? y|");
+}
+
+#[test]
+fn an_empty_redraw_before_the_receipt_for_enter_cannot_expose_a_new_answer() {
+    for taken in [None, Some(0)] {
+        let mut desk = Desk::new(claude("run|"));
+        desk.types("\r");
+        desk.waits(20).gets_with(claude("|"), taken);
+        assert_eq!(desk.types("secret"), "❯ |");
+        assert!(!desk.guesses());
+        desk.ahead.receipt(Some(1), desk.now);
+        assert!(!desk.guesses());
+        assert_eq!(desk.waits(20).gets(shell("Password: |")), "Password: |");
+        assert!(desk.ahead.open.iter().all(|open| open.key == Key::Other));
+    }
 }
 
 #[test]
@@ -715,6 +1027,75 @@ fn another_size_takes_the_guess_away_until_a_screen_has_that_size() {
     }
     assert!(desk.ahead.screen(&wide, desk.now).is_none());
     assert_eq!(desk.waits(50).gets_with(wide, Some(0)), "❯ one|");
+}
+
+/// A new split moved the input down one row and one column.
+fn moved_editor(mut frame: Frame) -> Frame {
+    let blank = frame.rows[0][COLS - 1].clone();
+    frame.rows[MESSAGE].insert(0, blank.clone());
+    for row in &mut frame.rows {
+        row.resize(COLS + 4, row.last().unwrap().clone());
+    }
+    frame.rows.insert(0, vec![blank; COLS + 4]);
+    if let Some((x, y)) = &mut frame.cursor {
+        *x += 1;
+        *y += 1;
+    }
+    frame
+}
+
+#[test]
+fn a_split_rebuilds_only_the_pending_suffix_at_the_new_cursor() {
+    for program in [codex, claude] {
+        let mut desk = Desk::new(program("go |"));
+        let before = desk.real.clone();
+        let row = desk.types("now");
+        assert!(desk.guesses());
+        desk.waits(80);
+        desk.ahead.receipt(Some(3), desk.now);
+        let after = moved_editor(program("go n|"));
+        assert!(desk.ahead.line(&after, desk.now).is_none());
+        let expected = format!(" {row}");
+        assert_eq!(desk.waits(50).gets_with(after, Some(1)), expected);
+        assert!(desk.ahead.line(&before, desk.now).is_none());
+        let line = desk.ahead.line(&desk.real, desk.now).unwrap();
+        assert_eq!((line.row, line.cells.len()), (MESSAGE + 1, COLS + 4));
+        assert_eq!(
+            desk.waits(60).gets(moved_editor(program("go now|"))),
+            expected
+        );
+        assert!(desk.ahead.open.is_empty() && !desk.guesses());
+    }
+}
+
+#[test]
+fn a_split_discards_edits_at_private_or_unrelated_prompts() {
+    let mut concealed = claude("|");
+    concealed.rows[MESSAGE][2].style.flags |= CellStyle::HIDDEN;
+    for next in [
+        concealed,
+        claude("Password: |"),
+        claude_with("|", "Enter a passphrase:"),
+        claude_with("|", "Enter to select · Esc to cancel"),
+        claude("Something else|"),
+        claude("|{A different question}"),
+        codex("|"),
+        claude("!|"),
+    ] {
+        let mut desk = Desk::new(claude("|"));
+        desk.types("private");
+        assert!(desk.guesses());
+        desk.waits(50).gets_with(moved_editor(next), Some(0));
+        assert!(!desk.guesses());
+        assert!(desk.ahead.open.iter().all(|open| open.key == Key::Other));
+    }
+    let mut desk = Desk::new(codex("|"));
+    desk.types("run");
+    desk.types("\r");
+    desk.types("answer");
+    desk.waits(50).gets_with(moved_editor(codex("|")), Some(0));
+    assert!(!desk.guesses());
+    assert!(desk.ahead.open.iter().all(|open| open.key == Key::Other));
 }
 
 #[test]

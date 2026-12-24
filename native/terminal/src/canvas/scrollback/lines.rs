@@ -1,9 +1,9 @@
 //! The lines above the live screen that this device has read, each one under
 //! the number that the host gave it.
 use super::super::reflow::{Content, Part};
-use crate::{Cell, Frame, Rgb};
+use crate::{Cell, Frame};
 use std::{collections::BTreeMap, ops::Range};
-use togle_session::PackedFrame;
+use togle_session::{PackedFrame, TerminalLink, TerminalMarks};
 
 /// Far more than someone reads at once. The ones farthest away go first.
 pub(super) const MOST: usize = 4_000;
@@ -11,6 +11,8 @@ pub(super) const MOST: usize = 4_000;
 struct Line {
     row: PackedFrame,
     content: Content,
+    links: Vec<TerminalLink>,
+    wrapped: bool,
     /// The host sent it after it left the live screen. Until then it is what
     /// the live screen said there last.
     sure: bool,
@@ -31,12 +33,22 @@ impl Lines {
     pub fn add(
         &mut self,
         first: u64,
-        rows: Vec<Vec<Cell>>,
-        background: Rgb,
+        frame: Frame,
+        marks: TerminalMarks,
         limit: u64,
         sure: bool,
     ) -> bool {
+        if first >= limit {
+            return false;
+        }
         let mut news = false;
+        let Frame {
+            rows, background, ..
+        } = frame;
+        let mut links = BTreeMap::<u16, Vec<TerminalLink>>::new();
+        for link in marks.links {
+            links.entry(link.row).or_default().push(link);
+        }
         for (number, row) in (first..limit).zip(rows) {
             let known = self.lines.get(&number);
             if known.is_some_and(|line| line.sure || !sure) {
@@ -49,7 +61,14 @@ impl Lines {
                 background,
                 cursor: None,
             });
-            let line = Line { row, content, sure };
+            let index = (number - first) as u16;
+            let line = Line {
+                row,
+                content,
+                links: links.remove(&index).unwrap_or_default(),
+                wrapped: marks.wrapped.contains(&index),
+                sure,
+            };
             self.lines.insert(number, line);
         }
         news
@@ -73,6 +92,14 @@ impl Lines {
     pub fn cells(&self, number: u64) -> Option<Vec<Cell>> {
         let line = self.lines.get(&number)?;
         line.row.clone().unpack().ok()?.rows.pop()
+    }
+
+    pub fn wrapped(&self, number: u64) -> bool {
+        self.lines.get(&number).is_some_and(|line| line.wrapped)
+    }
+
+    pub fn links(&self, number: u64) -> &[TerminalLink] {
+        self.lines.get(&number).map_or(&[], |line| &line.links)
     }
 
     pub fn before(&self, number: u64) -> Option<u64> {

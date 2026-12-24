@@ -457,6 +457,25 @@ impl PairedSessions {
     }
 
     fn sync_selection(&mut self, now: Instant) {
+        // A hidden answer may return only to the same writable conversation.
+        // Keep ordinary message drafts under their own recovery rules.
+        for ((device, key), local) in &mut self.drafts {
+            if local.answering()
+                && !self
+                    .catalog
+                    .entries
+                    .get(device)
+                    .and_then(|entry| entry.current(now))
+                    .is_some_and(|report| {
+                        report
+                            .rows
+                            .iter()
+                            .any(|row| row.key == *key && row.can_read && row.can_send)
+                    })
+            {
+                local.discard_answers();
+            }
+        }
         let Some(id) = &self.device else { return };
         let Some(source) = self.catalog.entries.get(id) else {
             return;
@@ -465,6 +484,7 @@ impl PairedSessions {
             if self.listed.is_some_and(|at| {
                 source.last_failed_since(at) || now.saturating_duration_since(at) >= EXPIRY
             }) {
+                self.chat.local.discard_answers();
                 self.reset_view();
                 self.notice = Some("Waiting for the device to confirm shared sessions.".into());
             }
@@ -492,12 +512,16 @@ impl PairedSessions {
             .find(|row| row.key == *key && (row.can_read || row.terminal))
         else {
             self.ticket = None;
+            self.chat.local.discard_answers();
             self.reset_chat();
             self.selected = None;
             self.notice = Some("This session is no longer shared.".into());
             return;
         };
         title.clone_from(&row.title);
+        if !row.can_send {
+            self.chat.local.discard_answers();
+        }
         if !row.terminal {
             self.reset_terminal = true;
             self.show_terminal = false;

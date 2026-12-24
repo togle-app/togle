@@ -35,6 +35,8 @@ pub(crate) use legacy_codex::{
 };
 pub(crate) use profile::Binding as ProfileBinding;
 mod messages;
+#[cfg(windows)]
+pub(crate) mod pending_questions;
 #[cfg(feature = "reach-setup")]
 pub(crate) use messages::Typed;
 #[cfg(feature = "reach-setup")]
@@ -398,6 +400,9 @@ impl State {
             prompt::Prompt::Unknown
         };
         self.evidence.look(&self.archive);
+        if provider == Some(Provider::Codex) {
+            self.archive.next_review = self.requests.codex(self.evidence.questions());
+        }
         let now = std::time::Instant::now();
         let sees = self.shown.is_some();
         let status = self.evidence.settle(provider, screen, sees, now);
@@ -683,6 +688,38 @@ impl Journal {
         session
     }
 
+    /// Review and confirmation both need a fresh, empty prompt. The process
+    /// checks the observed revision again with its pending terminal input.
+    pub(crate) fn check_update_idle(&self) -> Result<u64> {
+        let mut state = self.state.try_lock().ok().context("The agent is busy")?;
+        let (status, commands) = state.sample(&self.port, self.session.pid);
+        ensure!(
+            status != AgentStatus::Waiting && !state.requests.asks(),
+            "The agent is waiting for an answer or approval"
+        );
+        ensure!(
+            status != AgentStatus::Watching && !commands,
+            "The agent still has commands running"
+        );
+        ensure!(
+            matches!(status, AgentStatus::Idle | AgentStatus::Ready)
+                && state.status == prompt::Prompt::Ready
+                && state.screen == prompt::Prompt::Ready
+                && state.open,
+            "Wait for the agent to finish and return to an empty prompt"
+        );
+        ensure!(
+            state.archive.queue.is_empty() && state.archive.progress.queued().is_empty(),
+            "The agent still has queued messages"
+        );
+        let draft = &state.archive.draft;
+        ensure!(
+            draft.text.is_empty() && draft.quote.is_none() && draft.images.is_empty(),
+            "This conversation has an unsent draft"
+        );
+        state.observed.context("Check the agent prompt again")
+    }
+
     /// The paired terminal already knows when the PTY exits. While the
     /// journal is busy keep its prior status on screen, without blocking.
     #[cfg(feature = "reach-setup")]
@@ -762,6 +799,7 @@ impl Journal {
         chat.disconnected = ended;
         chat.can_resume = ended && state.can_resume();
         chat.pending = pending;
+        state.evidence.hide_question_copies(&mut chat);
         chat.yolo = state.requests.yolo();
         let asks = status == prompt::Prompt::Waiting && chat.pending.is_empty();
         chat.asks = asks.then_some(state.need);

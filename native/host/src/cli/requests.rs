@@ -1,7 +1,7 @@
 //! What an agent waits for a person to decide, and the switch that says yes
 //! for them. Claude Code posts its requests to Togle (hook.rs). Codex and
-//! Hermes show theirs on the screen (screen.rs). All of them also stand in
-//! the terminal, and the first answer counts.
+//! Hermes show approvals on the screen (screen.rs). Codex can also leave
+//! asynchronous questions in the running turn while the editor stays open.
 mod claude;
 mod danger;
 mod hook;
@@ -23,7 +23,9 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
-use togle_session::{ChatRequest, Frame, Prompt as Asked, Provider, Yolo};
+use togle_session::{
+    ChatRequest, Frame, Prompt as Asked, Provider, Yolo, codex_questions::Pending,
+};
 
 /// How long an answer may take to reach the agent. What still stands on the
 /// screen after that can be answered again.
@@ -111,10 +113,18 @@ impl Open {
     }
 }
 
+struct CodexQuestion {
+    id: u64,
+    item: Pending,
+    /// The PTY accepted an answer. Never retry while the rollout catches up.
+    sent: bool,
+}
+
 struct Book {
     /// The number that was given last.
     last: u64,
     open: Vec<Open>,
+    questions: Vec<CodexQuestion>,
     /// The number of a prompt that only the terminal can answer.
     other: Option<u64>,
     /// A prompt is on the screen.
@@ -133,6 +143,10 @@ struct Book {
 }
 
 impl Book {
+    fn unanswered(&self) -> impl Iterator<Item = &CodexQuestion> {
+        self.questions.iter().filter(|item| !item.sent)
+    }
+
     fn next(&mut self) -> u64 {
         self.last = self.last.saturating_add(1);
         self.last
@@ -209,6 +223,7 @@ impl Requests {
             book: Mutex::new(Book {
                 last,
                 open: Vec::new(),
+                questions: Vec::new(),
                 other: None,
                 waits: false,
                 answered: None,
@@ -229,6 +244,43 @@ impl Requests {
 
     fn book(&self) -> MutexGuard<'_, Book> {
         self.book.lock().unwrap()
+    }
+
+    /// Keep the same card number across screen redraws, unrelated work and
+    /// replies to other questions in the same call.
+    pub(super) fn codex(&self, pending: &[Pending]) -> u64 {
+        let mut book = self.book();
+        if !book.over {
+            book.questions.retain(|q| pending.contains(&q.item));
+            for item in pending {
+                if !book.questions.iter().any(|q| &q.item == item) {
+                    let id = book.next();
+                    book.questions.push(CodexQuestion {
+                        id,
+                        item: item.clone(),
+                        sent: false,
+                    });
+                }
+            }
+        }
+        book.last
+    }
+
+    pub(super) fn question(&self, id: u64) -> Option<Pending> {
+        self.book()
+            .unanswered()
+            .find(|q| q.id == id)
+            .map(|q| q.item.clone())
+    }
+
+    pub(super) fn sent(&self, id: u64) {
+        if let Some(question) = self.book().questions.iter_mut().find(|q| q.id == id) {
+            question.sent = true;
+        }
+    }
+
+    pub(super) fn has_questions(&self) -> bool {
+        self.book().unanswered().next().is_some()
     }
 
     /// Waits for the answer to a request that Claude Code posted. None leaves
@@ -327,7 +379,10 @@ impl Requests {
         book.tidy();
         if book.over {
             screen
-        } else if book.open.iter().any(Open::asks) || book.draws() {
+        } else if book.open.iter().any(Open::asks)
+            || book.draws()
+            || book.unanswered().next().is_some()
+        {
             Prompt::Waiting
         } else if screen == Prompt::Waiting && book.answered.is_some_and(|at| at.elapsed() < TAKES)
         {
@@ -346,13 +401,20 @@ impl Requests {
         let mut book = self.book();
         book.tidy();
         let open = book.open.iter().filter(|open| open.asks());
-        open.filter_map(|open| {
+        let shown = open.filter_map(|open| {
             Some(ChatRequest {
                 id: open.id,
                 prompt: open.prompt(folder)?,
             })
-        })
-        .collect()
+        });
+        shown
+            .chain(book.unanswered().map(|q| ChatRequest {
+                id: q.id,
+                prompt: Asked::Questions {
+                    questions: vec![q.item.question()],
+                },
+            }))
+            .collect()
     }
 
     /// The number that a notice about it carries, and whether it is a
@@ -365,6 +427,9 @@ impl Requests {
             let question = matches!(&open.ask, Ask::Posted(request)
                 if matches!(request.prompt, Some(Asked::Questions { .. })));
             return (open.id, question);
+        }
+        if let Some(q) = book.unanswered().next() {
+            return (q.id, true);
         }
         let id = book.number();
         book.other = Some(id);
@@ -481,6 +546,7 @@ impl Requests {
         let mut book = self.book();
         book.over = true;
         book.open.clear();
+        book.questions.clear();
         book.other = None;
         book.left = None;
         self.changed.notify_all();
@@ -547,6 +613,18 @@ pub(super) fn shown(frame: &Frame, provider: Provider) -> Option<Shown> {
 }
 
 impl State {
+    pub(super) fn confirm_question(&mut self, id: u64) -> Result<()> {
+        let item = self.requests.question(id).context(CHANGED)?;
+        ensure!(
+            self.status == Prompt::Working
+                && self.shown.is_none()
+                && self.archive.resume.is_some()
+                && self.evidence.still_asks(&item),
+            "That Codex question changed or was already answered."
+        );
+        Ok(())
+    }
+
     /// YOLO answers the prompt on the screen that was just read.
     pub(super) fn answer_for_person(&self, port: &super::AgentPort, revision: u64) {
         if self.observed == Some(revision)
@@ -580,6 +658,28 @@ impl Journal {
     }
 
     pub fn answer(&self, request: u64, answers: &[(String, String)]) -> Result<()> {
+        if self
+            .session
+            .cli
+            .as_ref()
+            .is_some_and(|cli| cli.provider == Provider::Codex)
+        {
+            let mut state = self.state.lock().unwrap();
+            state.status(&self.port);
+            let item = state.requests.question(request).context(CHANGED)?;
+            let [(id, answer)] = answers else {
+                anyhow::bail!("Answer one question at a time.")
+            };
+            ensure!(id == &item.id(), CHANGED);
+            ensure!(
+                togle_session::QuestionAnswer::valid_text(answer),
+                "Enter a valid answer first."
+            );
+            self.answer_codex(&mut state, request, item.reply(answer))?;
+            state.requests.sent(request);
+            state.follow.now();
+            return Ok(());
+        }
         self.requests.answer(request, answers)
     }
 

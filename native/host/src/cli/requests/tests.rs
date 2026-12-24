@@ -13,6 +13,51 @@ fn folder() -> &'static Path {
 }
 
 #[test]
+fn codex_cards_stay_independent_across_redraws_and_never_auto_answer() {
+    use togle_session::codex_questions::Questions;
+    let requests = Requests::new(25, true);
+    let mut questions = Questions::default();
+    let input = json!({"questions":[
+        {"title":"Which device?", "options":["Desktop","Phone"]},
+        {"title":"Which folder?"}
+    ]});
+    questions.record(
+        &json!({"type":"response_item","payload":{
+        "type":"function_call","name":"request_user_input_async","call_id":"call_one",
+        "arguments":input.to_string()}}),
+        "main",
+    );
+    assert_eq!(requests.codex(questions.pending()), 27);
+    requests.look(Status::Working, None);
+    let cards = requests.pending(folder());
+    assert_eq!(cards.len(), 2);
+    assert_eq!(requests.notice(), (26, true));
+    assert_eq!(requests.status(Status::Working), Status::Waiting);
+    let Asked::Questions { questions: first } = &cards[0].prompt else {
+        panic!("question card")
+    };
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].options, ["Desktop", "Phone"]);
+    assert!(first[0].free && !first[0].secret);
+    assert!(requests.decide(cards[0].id, true, false).is_err());
+    requests.set_yolo(true, requests.yolo().version).unwrap();
+    assert!(requests.automatic().is_none());
+    requests.sent(cards[0].id);
+    assert_eq!(requests.codex(questions.pending()), 27);
+    assert!(requests.question(cards[0].id).is_none());
+    assert_eq!(requests.notice(), (27, true));
+    assert_eq!(requests.pending(folder()).len(), 1);
+    requests.codex(&[]);
+    assert!(requests.pending(folder()).is_empty());
+    assert_eq!(requests.status(Status::Working), Status::Working);
+    requests.codex(questions.pending());
+    assert!(requests.question(cards[1].id).is_none());
+    requests.close();
+    requests.codex(questions.pending());
+    assert!(requests.pending(folder()).is_empty());
+}
+
+#[test]
 fn a_posted_request_takes_the_place_of_the_prompt_in_the_terminal() {
     let cli = Cli::new(Mode::Working);
     let root = tempfile::tempdir().unwrap();

@@ -508,7 +508,7 @@ impl LiveTerminal {
     }
 
     /// The screen of the program and the lines above it. Returns whether
-    /// someone tapped it.
+    /// a tap should activate the keyboard.
     fn terminal(&mut self, ui: &mut egui::Ui, height: f32, writable: bool) -> bool {
         let look = TerminalLook::of(ui.ctx());
         let palette = look.palette(ui.visuals());
@@ -556,7 +556,12 @@ impl LiveTerminal {
             self.marking = Some(Marking { rows, cells });
             self.stop_typing(ui);
         }
-        if let Some(click) = viewed.click
+        // Web links open on this phone, even in a read-only terminal.
+        if let Some(url) = viewed.link {
+            if available {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        } else if let Some(click) = viewed.click
             && !self.send_pointer(click)
         {
             self.shared.say("The terminal was busy. Tap again.");

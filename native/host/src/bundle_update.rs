@@ -124,6 +124,28 @@ impl HostBundle {
         }
     }
 
+    // A staged update can wait for hours. Recheck the files against the
+    // selected revision before using them, including on rollback. Checking
+    // at activation avoids hashing both bundles on every busy poll.
+    fn verify_for_use(&self) -> Result<()> {
+        let data = Some(self.data.clone());
+        let current = match self.layout {
+            BundleLayout::MacApp => Self::open(&self.contents, data)?,
+            BundleLayout::DevCache => {
+                let releases = self
+                    .contents
+                    .parent()
+                    .context("Missing Native Dev host cache")?;
+                Self::open_dev(releases, &self.revision, data)?
+            }
+        };
+        ensure!(
+            current == *self,
+            "The Native Dev bundle changed before it could be started"
+        );
+        Ok(())
+    }
+
     fn previous(&self, revision: &str, saved: Option<&Self>) -> Option<Self> {
         if !valid_revision(revision) {
             return None;
@@ -242,11 +264,13 @@ pub fn launch_bundle_host(
     pending.pending = updater.candidate.revision.clone();
     pending.pending_data = Some(updater.candidate.data.clone());
     let waiting = updater.attempt(&mut pending)?;
-    let library = pending
-        .current
-        .as_ref()
-        .unwrap_or(&updater.candidate)
-        .library();
+    let desktop = pending.current.as_ref().unwrap_or(&updater.candidate);
+    if desktop.layout == BundleLayout::DevCache && desktop != &updater.candidate {
+        // A waiting desktop uses the running host's library from the saved
+        // record, which was not checked when the candidate was staged.
+        desktop.verify_for_use()?;
+    }
+    let library = desktop.library();
     drop(lock);
     let worker = if waiting {
         let (stop, quit) = mpsc::channel();
@@ -358,6 +382,7 @@ impl Updater {
             );
             if host.revision == self.candidate.revision {
                 if host.staged {
+                    self.candidate.verify_for_use()?;
                     fs::remove_file(&self.gate)?;
                 }
                 self.finish(record, self.candidate.clone(), String::new());
@@ -477,11 +502,7 @@ impl Updater {
     }
 
     fn start(&self, bundle: &HostBundle) -> Result<()> {
-        ensure!(
-            HostBundle::open_at(&bundle.contents, Some(bundle.data.clone()), bundle.layout)?
-                == *bundle,
-            "The Native Dev bundle changed before it could be started"
-        );
+        bundle.verify_for_use()?;
         ensure!(
             self.connect()?.is_none(),
             "Another Native Dev host is starting"
@@ -580,7 +601,62 @@ fn busy_reason(reason: &str) -> bool {
             | "An agent installation is running"
             | "Meeting audio is still in progress"
             | "Paired meeting audio is still in progress"
+            | "A call is being written down"
+            | "Meeting notes are being written"
+            | "A calendar is being changed"
             | "An Inbox agent is still answering"
             | "Geni is still answering"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_and_rollback_dev_bundles_recheck_host_and_library_bytes_before_start() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let releases = root.path().join("releases");
+        let host = root.path().join("helper");
+        let library = root.path().join("library");
+        fs::write(&library, b"library")?;
+        let stage = |bytes: &[u8]| {
+            fs::write(&host, bytes)?;
+            HostBundle::stage_dev(&releases, &host, &library, Some(root.path().join("data")))
+        };
+        let old = stage(b"first host")?;
+        let candidate = stage(b"next host")?;
+        let rollback = candidate
+            .previous(&old.revision, Some(&old))
+            .context("Missing rollback fixture")?;
+        let updater = Updater {
+            endpoint: root.path().join("unused.sock"),
+            record: root.path().join("update.json"),
+            gate: root.path().join("gate"),
+            log: root.path().join("host.log"),
+            cwd: root.path().to_owned(),
+            candidate,
+        };
+        for bundle in [&updater.candidate, &rollback] {
+            bundle.verify_for_use()?;
+            for path in [bundle.helper(), bundle.library()] {
+                // Change just one byte, leaving the native-revision marker
+                // untouched as it would be while a terminal holds the host.
+                let original = fs::read(&path)?;
+                let mut changed = original.clone();
+                changed[0] ^= 1;
+                fs::write(&path, changed)?;
+                let error = updater.start(bundle).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("do not match their cache revision")
+                );
+                assert!(!updater.log.exists());
+                fs::write(&path, original)?;
+                bundle.verify_for_use()?;
+            }
+        }
+        Ok(())
+    }
 }

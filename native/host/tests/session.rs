@@ -836,6 +836,8 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 geni_setup: 0,
                 chat_quotes: false,
                 agent_directory: false,
+                session_safe_updates: false,
+                codex_async_questions: false,
                 agent_start: false,
                 saved_calls: false,
                 meeting_planner: false,
@@ -958,7 +960,25 @@ fn update_review_closes_only_the_confirmed_terminal_and_respects_input_ownership
         writer.call(Action::Input {
             session: kept.id,
             sequence: 0,
-            bytes: b"still-open\r".to_vec()
+            bytes: b"still-".to_vec()
+        })?,
+        Reply::Queued
+    ));
+    // Even the current owner cannot confirm a close offered before typing.
+    assert!(matches!(
+        writer.call(Action::StopUpdateTerminal { host: instance, target: other })?,
+        Reply::Error(reason) if reason.contains("unfinished input")
+    ));
+    assert!(matches!(
+        writer.call(Action::ReviewHostUpdate)?,
+        Reply::HostUpdateReview { blockers, .. }
+            if blockers.iter().any(|item| item.folder.as_ref() == Some(&kept.folder) && item.terminal.is_none())
+    ));
+    assert!(matches!(
+        writer.call(Action::Input {
+            session: kept.id,
+            sequence: 1,
+            bytes: b"open\r".to_vec()
         })?,
         Reply::Queued
     ));

@@ -183,6 +183,11 @@ pub(super) fn codex(row: &Value, thread: &str) -> Option<Event> {
 }
 
 fn codex_message(message: &Value) -> Option<Event> {
+    // Async delivery does not end a turn or block tools. The per-item
+    // reader decides whether this call still has unanswered questions.
+    if togle_session::codex_questions::public_call(message).is_some() {
+        return Some(Event::Work);
+    }
     if message["questions"]
         .as_array()
         .is_some_and(|q| !q.is_empty())

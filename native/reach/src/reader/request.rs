@@ -21,6 +21,8 @@ pub enum DevicePrompt {
         /// The page of an app that needs a sign-in before Codex can use it.
         #[serde(default, rename = "appSignIn")]
         app: Option<String>,
+        #[serde(default, rename = "nativeAnswer")]
+        answer: Option<togle_session::SecretText>,
     },
     Command(DevicePermission),
     /// The agent wants to change files.
@@ -78,6 +80,21 @@ const REVIEW_THERE: &str = "Review this command on its computer";
 const MASKED: &str = "••••";
 
 impl DeviceRequest {
+    /// A text reply must target one question in an active conversation.
+    pub fn answer_token(&self) -> Option<&togle_session::SecretText> {
+        let DevicePrompt::Question {
+            answer: Some(token),
+            app: None,
+            question,
+            ..
+        } = &self.prompt
+        else {
+            return None;
+        };
+        (!question.trim().is_empty() && togle_session::QuestionAnswer::offered(&self.id, token))
+            .then_some(token)
+    }
+
     /// Only the public directory of apps, with the words that a computer
     /// uses for it. Any other address stays on the agent's own screen.
     pub fn app_sign_in(&self) -> Option<AppSignIn<'_>> {
@@ -85,6 +102,7 @@ impl DeviceRequest {
             question,
             choices,
             app: Some(page),
+            ..
         } = &self.prompt
         else {
             return None;

@@ -245,6 +245,8 @@ pub struct Client {
     geni_setup: u8,
     chat_quotes: bool,
     agent_directory: bool,
+    session_safe_updates: bool,
+    codex_async_questions: bool,
     agent_start: bool,
     saved_calls: bool,
     meeting_planner: bool,
@@ -284,6 +286,8 @@ impl Client {
             geni_setup: 0,
             chat_quotes: false,
             agent_directory: false,
+            session_safe_updates: false,
+            codex_async_questions: false,
             agent_start: false,
             saved_calls: false,
             meeting_planner: false,
@@ -349,16 +353,42 @@ impl Client {
                 return Ok(info);
             }
         }
+        // Earlier hosts unconditionally stop every matching terminal on
+        // edit, even if the command only changed for future launches.
+        if matches!(&action, Action::SaveAgentProgram { id: Some(_), .. })
+            && !self.supports_session_safe_updates()
+        {
+            return Ok(Reply::Error(
+                "Let the Togle update finish before changing a command. Your terminals are still running.".into(),
+            ));
+        }
         #[cfg(windows)]
         if let Some(root) = &self.pending_desktop
             && let Some(reply) = pending_desktop::read(root, &action)
         {
             return Ok(reply.unwrap_or_else(|error| Reply::Error(error.to_string())));
         }
+        #[cfg(windows)]
+        let conversation = match &action {
+            Action::CodexChat { session } => Some(*session),
+            Action::CodexAnswer {
+                session,
+                request,
+                answers,
+            } if self.pending_desktop.is_some()
+                && !self.codex_async_questions
+                && cli::pending_questions::ours(*request, answers) =>
+            {
+                return pending_desktop::answer(self, *session, *request, answers);
+            }
+            _ => None,
+        };
         let reply = self.exchange(action)?;
         #[cfg(windows)]
         let reply = match &self.pending_desktop {
-            Some(root) => pending_desktop::display(root, reply),
+            Some(root) => {
+                pending_desktop::display(root, conversation, reply, !self.codex_async_questions)
+            }
             None => reply,
         };
         self.check_version_error(reply)
@@ -411,6 +441,10 @@ impl Client {
     /// and the other controls that came with them.
     pub fn supports_agent_directory(&self) -> bool {
         self.compatible && self.agent_directory
+    }
+
+    pub fn supports_session_safe_updates(&self) -> bool {
+        self.compatible && self.session_safe_updates
     }
 
     /// The host opens an agent together with its first words, and passes
@@ -512,6 +546,8 @@ impl Client {
                 geni_setup,
                 chat_quotes,
                 agent_directory,
+                session_safe_updates,
+                codex_async_questions,
                 agent_start,
                 saved_calls,
                 meeting_planner,
@@ -543,6 +579,8 @@ impl Client {
                 self.geni_setup = *geni_setup;
                 self.chat_quotes = *chat_quotes;
                 self.agent_directory = *agent_directory;
+                self.session_safe_updates = *session_safe_updates;
+                self.codex_async_questions = *codex_async_questions;
                 self.agent_start = *agent_start;
                 self.saved_calls = *saved_calls;
                 self.meeting_planner = *meeting_planner;

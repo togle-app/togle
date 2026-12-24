@@ -222,6 +222,8 @@ impl PairedSessions {
                 if let Some(state) = &view.state {
                     row.state.clone_from(state);
                     row.waiting = state == "waiting" || !view.pending.is_empty();
+                } else if !view.pending.is_empty() {
+                    row.waiting = true;
                 }
                 row.can_send = view.can_send;
             }
@@ -451,6 +453,7 @@ impl PairedSessions {
 
     fn read_error(&mut self, error: String) {
         if error == togle_session::UPDATE_REQUIRED {
+            self.chat.local.discard_answers();
             self.reset_view();
         } else {
             self.clear_chat();
@@ -847,6 +850,7 @@ mod tests {
                 prompt: togle_session::PairedChatPrompt::Question {
                     question: "Continue?".into(),
                     choices: vec!["Yes".into()],
+                    answer: None,
                 },
             }],
             ..PairedChat::default()

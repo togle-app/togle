@@ -20,6 +20,7 @@ pub(super) struct Monitor {
     structured: bool,
     pub(super) turn: Turn,
     sampled: Option<u64>,
+    sampled_prompt: bool,
     last_probe: Option<Instant>,
     pending: Option<(u64, mpsc::Receiver<Option<Evidence>>)>,
 }
@@ -120,6 +121,7 @@ impl Monitor {
                 answer: None,
             },
             sampled: None,
+            sampled_prompt: false,
             last_probe: None,
             pending: None,
         }
@@ -144,17 +146,24 @@ impl Monitor {
         if let Some(status) = self.scanner.observe(bytes) {
             self.structured = true;
             self.turn.status = status;
+            self.turn.in_turn = matches!(status, AgentStatus::Working | AgentStatus::Waiting);
             self.turn.submitted = None;
         }
     }
 
     // The caller applies this candidate only after the PTY accepted the write.
     pub(super) fn after_keys(&self, bytes: &[u8]) -> Option<Turn> {
-        if self.structured {
-            return None;
-        }
         let mut turn = self.turn;
-        turn.keys(bytes);
+        if self.structured {
+            if !bytes.contains(&b'\r') && !bytes.contains(&b'\n') {
+                return None;
+            }
+            // Keep displaying the reported status, but an earlier Done can
+            // no longer authorize a close after submitting another task.
+            turn.in_turn = true;
+        } else {
+            turn.keys(bytes);
+        }
         Some(turn)
     }
 
@@ -217,6 +226,38 @@ impl Monitor {
 }
 
 impl Transcript {
+    fn idle_for_update(&self, prompt: Option<u64>, renderer: bool) -> bool {
+        if self.pending_input
+            || self.exit_code.is_some()
+            || prompt.is_some_and(|revision| revision != self.revision)
+        {
+            return false;
+        }
+        let Some(monitor) = &self.monitor else {
+            return !self.manual_edit;
+        };
+        let turn = &monitor.turn;
+        if !matches!(turn.status, AgentStatus::Idle | AgentStatus::Ready) {
+            return false;
+        }
+        if monitor.structured {
+            // A redraw can clear pending_input before a new report arrives.
+            return !self.manual_edit && !turn.in_turn;
+        }
+        // Display status can survive an unfamiliar screen. To offer a close,
+        // a known adapter must positively see the empty prompt on this frame.
+        let current = monitor.adapter == Adapter::Custom
+            || renderer
+                && monitor.sampled == Some(self.revision)
+                && monitor.sampled_prompt
+                && monitor.pending.is_none();
+        current
+            && !turn.in_turn
+            && !turn.pasting
+            && turn.draft_len == 0
+            && !matches!(turn.last, Evidence::Draft(_))
+    }
+
     /// A session list or remote status report can hold the host lock. Only
     /// queue an inspection here. Leave screen reads on the renderer thread.
     fn inspect_later(&mut self, owner: &Arc<Mutex<Self>>, renderer: &Renderer, now: Instant) {
@@ -277,6 +318,8 @@ impl Transcript {
             return None;
         }
         monitor.sampled = Some(self.revision);
+        // inspect_program releases the lock between reservation and inspection.
+        monitor.sampled_prompt = false;
         monitor.last_probe = Some(now);
         Some((self.revision, monitor.adapter))
     }
@@ -287,6 +330,7 @@ impl Transcript {
             && self.exit_code.is_none()
             && let Some(monitor) = self.monitor.as_mut()
         {
+            monitor.sampled_prompt = matches!(evidence, Some(Evidence::Prompt(_)));
             if let Some(evidence) = evidence {
                 monitor.apply(evidence);
             } else {
@@ -299,6 +343,24 @@ impl Transcript {
 }
 
 impl Process {
+    pub(crate) fn idle_for_update(&self, prompt: Option<u64>) -> bool {
+        if self.session.sign_in
+            || self.session.has_chat() && prompt.is_none()
+            || self
+                .session
+                .program
+                .as_ref()
+                .is_some_and(|program| program.words.is_some())
+        {
+            return false;
+        }
+        let mut output = self.transcript.lock().unwrap();
+        if let Some(renderer) = &self.renderer {
+            output.inspect_later(&self.transcript, renderer, Instant::now());
+        }
+        output.idle_for_update(prompt, self.renderer.is_some())
+    }
+
     pub(crate) fn program_status(&self) -> AgentStatus {
         self.program_state().0
     }

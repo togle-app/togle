@@ -7,6 +7,11 @@ use std::{
 
 /// Programs draw in steps. The first one waits this long for the rest.
 const DRAWS: Duration = Duration::from_millis(5);
+/// While a key, wheel or pointer event is being drawn, let the first
+/// few replies follow the display. If a viewer falls one acknowledgement
+/// batch behind, coalesce again instead of filling its entire window.
+const INTERACTIVE: Duration = Duration::from_millis(16);
+const INTERACTIVE_WINDOW: usize = 4;
 /// The time between two screens while someone types there, and otherwise.
 const TYPING: Duration = Duration::from_millis(40);
 const WATCHING: Duration = Duration::from_millis(100);
@@ -101,11 +106,10 @@ impl Live {
 
     /// When the next screen goes out.
     fn screen(&self, now: Instant) -> Option<Instant> {
-        let typing = |at| now.saturating_duration_since(at) < TYPES;
-        let pace = if self.last_key.is_some_and(typing) {
-            TYPING
-        } else {
-            WATCHING
+        let pace = match self.last_key.map(|at| now.saturating_duration_since(at)) {
+            Some(age) if age < SETTLES && self.open.len() < INTERACTIVE_WINDOW => INTERACTIVE,
+            Some(age) if age < TYPES => TYPING,
+            _ => WATCHING,
         };
         let noticed = self.noticed.filter(|_| self.open.len() < WINDOW);
         let next = noticed.map(|at| (at + DRAWS).max(self.at + pace));
@@ -221,6 +225,26 @@ mod tests {
         live.drawn(None, at + SETTLES);
         assert_eq!(live.tell(at + SETTLES), 1);
         assert!(!live.wants(at + ms(999)));
+    }
+
+    #[test]
+    fn an_interaction_can_draw_each_frame_until_the_viewer_falls_behind() {
+        let (mut live, start) = quiet();
+        for step in 0..=INTERACTIVE_WINDOW {
+            let at = start + ms(16 * step as u64);
+            live.typed(1, at);
+            live.changed(at);
+            if step == INTERACTIVE_WINDOW {
+                // A slow link never accumulates a full-speed replay.
+                assert_eq!(live.due(at), at + DRAWS - INTERACTIVE + TYPING);
+                live.confirmed(live.sent());
+                assert_eq!(live.due(at), at + DRAWS);
+            }
+            assert_eq!(live.due(at), at + DRAWS);
+            assert!(live.wants(at + DRAWS));
+            live.drawn(Some(live.sent() + 1), at + DRAWS);
+            live.tell(at + DRAWS);
+        }
     }
 
     #[test]

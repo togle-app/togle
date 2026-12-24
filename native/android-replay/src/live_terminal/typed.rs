@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_terminal::{Frame, ahead::Ahead, canvas::ScreenPlace};
+use togle_session::TerminalMarks;
 
 /// So many swipes over a program can be on their way to it.
 const SWIPES: usize = 3;
@@ -33,7 +34,13 @@ pub(super) struct Typed {
 impl LiveTerminal {
     /// The host sent its screen. `taken` is how many of the typed bytes its
     /// program had time to show.
-    pub(super) fn came(&mut self, frame: Frame, place: Option<ScreenPlace>, taken: Option<u64>) {
+    pub(super) fn came(
+        &mut self,
+        frame: Frame,
+        place: Option<ScreenPlace>,
+        marks: TerminalMarks,
+        taken: Option<u64>,
+    ) {
         let now = Instant::now();
         self.typed.taken = taken;
         self.typed.ahead.came(&frame, taken, now);
@@ -41,18 +48,18 @@ impl LiveTerminal {
         let ahead = self.typed.ahead.line(&frame, now);
         self.typed.until = self.typed.ahead.changes_in(now).map(|left| now + left);
         self.typed.shows = ahead.is_some();
-        self.screen.receive(frame, place, ahead);
+        self.screen.receive_marked(frame, place, marks, ahead);
     }
 
-    /// Acknowledging input or changing status does not replace any pixels.
-    /// Reconcile only the pending input row, using the actual host cells.
+    /// A receipt may precede the host redraw. Never pass the old screen
+    /// back to the predictor as a new echo.
     pub(super) fn receipt(&mut self, taken: Option<u64>) {
         if taken.is_none() || taken <= self.typed.taken {
             return;
         }
-        if let Some(frame) = self.screen.received().filter(|_| self.typed.received) {
+        if self.typed.received && self.screen.received().is_some() {
             self.typed.taken = taken;
-            self.typed.ahead.came(frame, taken, Instant::now());
+            self.typed.ahead.receipt(taken, Instant::now());
             self.draw_typed();
         }
     }
@@ -96,9 +103,9 @@ impl LiveTerminal {
 
     /// An older host shows earlier lines in place of its live screen. Nobody
     /// types into them.
-    pub(super) fn came_earlier(&mut self, frame: Frame) {
+    pub(super) fn came_earlier(&mut self, frame: Frame, marks: TerminalMarks) {
         self.typed = Typed::default();
-        self.screen.live(frame, None);
+        self.screen.receive_marked(frame, None, marks, None);
     }
 
     /// Nothing of this terminal stays on the phone.

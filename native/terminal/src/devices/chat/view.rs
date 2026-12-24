@@ -1,6 +1,6 @@
 //! The Chat of an agent on a paired device. It has the parts of the Chat of an
 //! agent here, and shows only what that device reported.
-use super::{ChatControls, LocalDelivery, RunBy};
+use super::{Answers, ChatControls, LocalDelivery, RunBy};
 use crate::devices::project_tasks::Conversation;
 use eframe::egui::{Id, Ui};
 use togle_native_terminal::ui::{
@@ -316,9 +316,11 @@ impl ChatPane<'_> {
 
     fn foot(&mut self, ui: &mut Ui, field: Id, task: bool, pressed: &mut Pressed) {
         if self.fresh() {
+            let mut answers = std::mem::take(&mut self.chat.local.answers);
             for request in &self.chat.view.pending {
-                self.request(ui, request, pressed);
+                self.request(ui, request, &mut answers, pressed);
             }
+            self.chat.local.answers = answers;
         }
         let reopens = self.reopens();
         if reopens {
@@ -349,7 +351,13 @@ impl ChatPane<'_> {
     }
 
     /// What the agent asks through Togle on that device.
-    fn request(&self, ui: &mut Ui, row: &PairedChatRequest, pressed: &mut Pressed) {
+    fn request(
+        &self,
+        ui: &mut Ui,
+        row: &PairedChatRequest,
+        answers: &mut Answers,
+        pressed: &mut Pressed,
+    ) {
         let asker = Asker::Device {
             name: self.device,
             server: self.server,
@@ -358,8 +366,16 @@ impl ChatPane<'_> {
             asker,
             ..RequestCard::default()
         };
-        let action = ui.push_id(("request", &row.id), |ui| match &row.prompt {
-            PairedChatPrompt::Question { question, choices } => {
+        let token = match &row.prompt {
+            PairedChatPrompt::Question { answer, .. } => answer.as_ref().map(|token| &token.0),
+            _ => None,
+        };
+        let action = ui.push_id(("request", &row.id, token), |ui| match &row.prompt {
+            PairedChatPrompt::Question {
+                question,
+                choices,
+                answer,
+            } => {
                 let card = RequestCard {
                     name: "The agent asks",
                     title: "Asks",
@@ -371,13 +387,29 @@ impl ChatPane<'_> {
                     }
                     _ => None,
                 };
-                let index = card.show(ui, |ui| {
+                card.show(ui, |ui| {
                     card.question(ui, question, false);
-                    card.answers(ui, choices, sending, !self.chat.sending)
-                });
-                index.map(|index| PairedChatAction::Choice {
-                    request: row.id.clone(),
-                    index,
+                    let ready = !self.chat.sending && (answer.is_none() || self.may_write());
+                    let index = card.answers(ui, choices, sending, ready);
+                    if let Some(token) = answer.as_ref().filter(|_| self.may_write()) {
+                        let typed = answers.show(
+                            ui,
+                            self.chat.view.conversation.as_deref(),
+                            &row.id,
+                            token,
+                            ready,
+                        );
+                        let picked = index.map(|index| togle_session::QuestionAnswer {
+                            request: row.id.clone(),
+                            token: token.clone(),
+                            text: choices[index].clone(),
+                        });
+                        return typed.or(picked).map(PairedChatAction::Answer);
+                    }
+                    index.map(|index| PairedChatAction::Choice {
+                        request: row.id.clone(),
+                        index,
+                    })
                 })
             }
             PairedChatPrompt::Command {

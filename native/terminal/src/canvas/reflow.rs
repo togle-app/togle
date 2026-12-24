@@ -4,6 +4,7 @@
 use super::{Frame, Selection, row_text};
 use crate::{Cell, Rgb};
 use std::iter::successors;
+use togle_session::CellStyle;
 use unicode_width::UnicodeWidthChar;
 
 /// What programs draw as wide as their own window.
@@ -42,6 +43,16 @@ fn blank(cell: &Cell) -> bool {
     cell.text.is_empty() || cell.text == " "
 }
 
+/// An inverse space can be the program's own cursor. Its paper comes from
+/// the foreground, even when the underlying background is the default.
+fn paper(cell: &Cell) -> (Rgb, bool) {
+    if cell.style.has(CellStyle::INVERSE) {
+        (cell.foreground, true)
+    } else {
+        (cell.background, false)
+    }
+}
+
 /// Its letter takes two cells. The second one has no text.
 fn wide(cell: &Cell) -> bool {
     let letter = cell.text.chars().next();
@@ -52,13 +63,13 @@ impl Content {
     pub fn of(line: &[Cell], background: Rgb) -> Self {
         let last = line
             .iter()
-            .rposition(|cell| cell.selected || cell.background != background || !blank(cell));
+            .rposition(|cell| cell.selected || paper(cell) != (background, false) || !blank(cell));
         let Some(last) = last else {
             return Self::default();
         };
         let (end, last) = (last + 1, &line[last]);
         let same = |cell: &&Cell| {
-            let even = (cell.background, cell.selected) == (last.background, last.selected);
+            let even = (paper(cell), cell.selected) == (paper(last), last.selected);
             even && (cell.text == last.text || blank(cell) && blank(last))
         };
         let run = line[..end].iter().rev().take_while(same).count();
@@ -125,8 +136,8 @@ fn words(line: &[Cell], background: Rgb) -> Vec<(u16, u16)> {
     let mut open = false;
     let mut x = 0;
     while let Some(cell) = line.get(x) {
-        let before = words.last().map(|word| line[word.1 - 1].background);
-        let plain = cell.background == background || Some(cell.background) == before;
+        let before = words.last().map(|word| paper(&line[word.1 - 1]));
+        let plain = paper(cell) == (background, false) || Some(paper(cell)) == before;
         if plain && !cell.selected && blank(cell) {
             open = false;
             x += 1;
@@ -417,6 +428,86 @@ mod tests {
             let view = Reflow::fit(&grid, 8);
             assert_eq!(view.frame.cursor, Some(at));
         }
+    }
+
+    #[test]
+    fn an_inverse_cursor_survives_wrapping_without_changing_the_selection() {
+        for space in ["", " "] {
+            let mut grid = sample();
+            grid.cursor = None;
+            grid.rows[0] = line("one two", 80);
+            grid.rows[0][0].selected = true;
+            let cursor = &mut grid.rows[0][7];
+            cursor.text = space.into();
+            cursor.style.flags = CellStyle::INVERSE | CellStyle::BOLD;
+            cursor.foreground = Rgb(71, 153, 201);
+            for (width, y, x) in [(80, 0, 7), (7, 1, 3)] {
+                let view = Reflow::fit(&grid, width);
+                assert_eq!(view.frame.cursor, None);
+                assert_eq!(view.frame.rows.len(), y + 1);
+                assert!(view.frame.rows[0][0].selected);
+                let shown = &view.frame.rows[y][x];
+                assert_eq!(shown.text, space);
+                assert_eq!(shown.style, grid.rows[0][7].style);
+                assert_eq!(shown.foreground, grid.rows[0][7].foreground);
+                let mut selection = Selection::default();
+                selection.start(0, y * width + x);
+                assert_eq!(view.selected_text(&selection), "one two");
+            }
+        }
+    }
+
+    #[test]
+    fn an_isolated_inverse_space_is_visible_but_a_full_strip_stays_on_one_row() {
+        let mut grid = sample();
+        grid.cursor = None;
+        grid.rows[2][52].style.flags = CellStyle::INVERSE;
+        let view = Reflow::fit(&grid, 30);
+        assert_eq!(view.frame.rows.len(), 4);
+        assert!(view.frame.rows[3][0].style.has(CellStyle::INVERSE));
+        for cell in &mut grid.rows[2] {
+            cell.style.flags = CellStyle::INVERSE;
+        }
+        let view = Reflow::fit(&grid, 30);
+        assert_eq!(view.frame.rows.len(), 3);
+        assert!(
+            view.frame.rows[2]
+                .iter()
+                .all(|cell| cell.style.has(CellStyle::INVERSE))
+        );
+    }
+
+    #[test]
+    fn the_local_edit_and_the_host_echo_keep_the_same_drawn_cursor() {
+        use crate::ahead::Ahead;
+        use std::time::Instant;
+
+        let prompt = |words: &str| {
+            let rule = line(&"─".repeat(40), 40);
+            let mut input = line(&format!("❯ {words}"), 40);
+            input[2 + words.len()].style.flags = CellStyle::INVERSE;
+            Frame {
+                rows: vec![rule.clone(), input, rule],
+                cursor: None,
+                background: BLACK,
+            }
+        };
+        let now = Instant::now();
+        let mut ahead = Ahead::default();
+        let before = prompt("one tw");
+        ahead.came(&before, Some(0), now);
+        ahead.typed(&before, "o", now);
+        let edit = ahead.line(&before, now).unwrap();
+        let local = Reflow::fit_lines(std::iter::once(edit.cells), BLACK, edit.cursor, 9);
+        let after = prompt("one two");
+        ahead.came(&after, Some(1), now);
+        assert!(ahead.line(&after, now).is_none());
+        let host = Reflow::fit(&after, 9);
+        assert_eq!(shown(&local), ["❯ one", "two"]);
+        assert_eq!(local.parts, host.parts[1..3]);
+        assert!(local.frame.rows[1][3].style.has(CellStyle::INVERSE));
+        assert!(host.frame.rows[2][3].style.has(CellStyle::INVERSE));
+        assert!(host.frame.cursor.is_none() && local.frame.cursor.is_none());
     }
 
     #[test]

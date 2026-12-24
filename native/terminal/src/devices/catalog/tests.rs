@@ -224,6 +224,56 @@ fn reload_only_reveals_an_unsaved_draft_on_its_currently_shared_device() {
 }
 
 #[test]
+fn a_hidden_question_blocks_dev_reload_only_for_its_live_pairing_and_session() {
+    let now = Instant::now();
+    for change in 0..4 {
+        let mut paired = PairedSessions::default();
+        paired.replace_hosts(vec![host("one", "first"), host("two", "second")]);
+        for entry in paired.catalog.entries.values_mut() {
+            report(entry, now, vec![row("7"), row("8")]);
+        }
+        paired.device = Some("one".into());
+        paired.select(("7".into(), "Question".into()));
+        assert!(!paired.has_unfinished_input());
+        paired.chat = crate::devices::chat::editing_answer();
+        assert!(paired.has_unfinished_input());
+        paired.select(("8".into(), "Another task".into()));
+        assert!(!paired.chat.local.unsaved());
+        paired.show_local();
+        paired.device = Some("two".into());
+        paired.select(("7".into(), "Same key on a different device".into()));
+        assert!(!paired.chat.local.unsaved() && paired.has_unfinished_input());
+        let key = ("one".to_owned(), "7".to_owned());
+        assert_eq!(paired.pending_draft(now), Some(key.clone()));
+        paired.show_local();
+        paired.sync_selection(now);
+        assert!(paired.has_unfinished_input());
+        match change {
+            0 => paired.replace_hosts(vec![host("one", "new-account")]),
+            1 => paired.sync_selection(now + EXPIRY),
+            2 => {
+                let mut revoked = row("7");
+                revoked.can_send = false;
+                report(
+                    paired.catalog.entries.get_mut("one").unwrap(),
+                    now + POLL,
+                    vec![revoked],
+                );
+                paired.sync_selection(now + POLL);
+            }
+            _ => {
+                paired.device = Some(key.0);
+                paired.select((key.1, "Question".into()));
+                assert!(paired.chat.local.answering());
+                paired.clear_chat();
+            }
+        }
+        assert!(!paired.has_unfinished_input(), "{change}");
+        assert!(paired.pending_draft(now + POLL).is_none());
+    }
+}
+
+#[test]
 fn late_or_failed_reports_cannot_authorize_a_session() {
     let mut entry = Entry::new(host("one", "original"));
     let start = Instant::now();

@@ -63,6 +63,11 @@ pub struct QuestionCard<'a> {
 impl QuestionCard<'_> {
     /// Returns the answer that someone pressed.
     pub fn show(&self, ui: &mut Ui) -> Option<usize> {
+        self.show_with(ui, |_| {})
+    }
+
+    /// Hosts that advertise individual text answers also provide a field.
+    pub fn show_with(&self, ui: &mut Ui, field: impl FnOnce(&mut Ui)) -> Option<usize> {
         card(ui, |ui, colors| {
             let host = format!("On {}", self.host);
             paragraph(ui, host, semibold(12.), colors.muted, 17.);
@@ -80,6 +85,7 @@ impl QuestionCard<'_> {
                     chosen = Some(index);
                 }
             }
+            field(ui);
             if let Some(problem) = self.problem {
                 Words::Problem.show(ui, TOUCH, problem);
             }

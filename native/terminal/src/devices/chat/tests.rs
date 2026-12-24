@@ -101,6 +101,26 @@ impl Desk {
         let event = egui::Event::AccessKitActionRequest(request);
         self.frame(Report::Current, vec![event]).pressed
     }
+
+    fn write_answer(&mut self, text: &str) {
+        let screen = self.look();
+        let target = screen
+            .nodes
+            .iter()
+            .find(|(_, text)| text == "Your answer")
+            .unwrap()
+            .0;
+        let request = accesskit::ActionRequest {
+            target,
+            action: accesskit::Action::Focus,
+            data: None,
+        };
+        let event = egui::Event::AccessKitActionRequest(request);
+        self.frame(Report::Current, vec![event]);
+        let screen = self.frame(Report::Current, vec![egui::Event::Text(text.into())]);
+        assert!(screen.pressed.action.is_none());
+        assert!(self.look().has("Discard answer"));
+    }
 }
 
 /// Claude Code has the conversation open in a terminal over there.
@@ -694,6 +714,129 @@ fn token() -> SecretText {
     SecretText("x".repeat(43))
 }
 
+fn question_view() -> PairedChat {
+    PairedChat {
+        can_send: true,
+        conversation: Some("a".repeat(64)),
+        pending: vec![PairedChatRequest {
+            id: "7".into(),
+            prompt: PairedChatPrompt::Question {
+                question: "Which folder?".into(),
+                choices: vec![],
+                answer: Some(token()),
+            },
+        }],
+        ..Default::default()
+    }
+}
+
+pub(in crate::devices) fn editing_answer() -> ChatControls {
+    let mut desk = Desk::new(question_view(), true);
+    desk.write_answer("The test folder");
+    desk.chat
+}
+
+#[test]
+fn only_an_unfinished_answer_blocks_reload_and_it_never_joins_the_message_draft() {
+    let mut desk = Desk::new(question_view(), true);
+    assert!(!desk.chat.local.unsaved());
+    assert!(!desk.look().has("Discard answer"));
+    desk.write_answer("The test folder");
+    assert!(desk.chat.local.unsaved());
+    assert!(!desk.chat.local.has_draft() && !desk.chat.draft_unsaved());
+    assert_eq!(desk.chat.local.words(), "");
+    assert!(desk.chat.local.saved.is_none());
+    assert!(!desk.chat.sending && !desk.chat.waiting_for_receipt());
+    assert!(desk.press("Discard answer").action.is_none());
+    assert!(!desk.chat.local.unsaved());
+    assert!(!desk.look().has("Discard answer"));
+    assert!(desk.press("Send answer").action.is_none());
+    assert!(desk.chat.leave().is_none());
+}
+
+#[test]
+fn steering_an_agent_does_not_send_save_or_discard_an_open_answer() {
+    let mut desk = Desk::new(question_view(), true);
+    desk.write_answer("The test folder");
+    desk.chat.local.draft = "Keep checking".into();
+    let action = desk.press("Send").action.unwrap();
+    assert!(
+        matches!(&action, PairedChatAction::Send { text, quote: None } if text == "Keep checking")
+    );
+    desk.chat.started(&action, Some("ordinary".into()));
+    desk.chat.finished(None);
+    let reply = desk.chat.local.local_reply.as_ref().unwrap();
+    assert_eq!(reply.text, "Keep checking");
+    assert!(desk.chat.local.draft.is_empty() && desk.chat.local.saved.is_none());
+    desk.chat.confirm(question_view());
+    assert!(desk.chat.local.unsaved() && desk.look().has("Discard answer"));
+    assert!(desk.press("Discard answer").action.is_none());
+    assert!(!desk.chat.local.unsaved());
+}
+
+#[test]
+fn an_answer_waits_for_its_offer_on_return_and_survives_only_a_failed_send() {
+    let mut desk = Desk::new(question_view(), true);
+    desk.write_answer("The test folder");
+    let local = desk.chat.leave().unwrap();
+    assert!(local.unsaved());
+    desk.chat.local = local;
+    assert!(!desk.frame(Report::Reading, Vec::new()).has("Your answer"));
+    desk.chat.confirm(question_view());
+    let action = desk.press("Send answer").action.unwrap();
+    assert!(matches!(&action, PairedChatAction::Answer(answer)
+        if answer.request == "7" && answer.token.0 == token().0 && answer.text == "The test folder"));
+    desk.chat.started(&action, None);
+    desk.chat.finished(Some("Not accepted".into()));
+    assert!(desk.chat.local.unsaved());
+    desk.chat.confirm(question_view());
+    assert!(desk.look().pressed.action.is_none());
+    let retry = desk.press("Send answer").action.unwrap();
+    desk.chat.started(&retry, None);
+    desk.chat.finished(None);
+    assert!(!desk.chat.local.unsaved());
+    assert!(desk.chat.leave().is_none());
+}
+
+#[test]
+fn a_new_question_token_conversation_or_account_cannot_recover_an_answer() {
+    for change in 0..6 {
+        let mut chat = editing_answer();
+        let mut next = question_view();
+        match change {
+            0 => next.pending[0].id = "8".into(),
+            1 => {
+                let PairedChatPrompt::Question { answer, .. } = &mut next.pending[0].prompt else {
+                    unreachable!()
+                };
+                *answer = Some(SecretText("y".repeat(43)));
+            }
+            2 => next.conversation = Some("b".repeat(64)),
+            3 => next.can_send = false,
+            4 => next.pending.clear(),
+            _ => {
+                let saved = |scope: &str| PairedChatDraft {
+                    scope: scope.into(),
+                    runner: "codex".into(),
+                    conversation: "a".repeat(64),
+                    version: 0,
+                    text: String::new(),
+                    quote: None,
+                    pending: None,
+                };
+                chat.local.saved = Some(saved("first"));
+                next.draft = Some(saved("second"));
+            }
+        }
+        chat.confirm(next);
+        assert!(!chat.local.unsaved(), "{change}");
+        assert!(chat.leave().is_none(), "{change}");
+    }
+    let mut chat = editing_answer();
+    chat.withdraw();
+    assert!(!chat.local.unsaved());
+}
+
 #[test]
 fn a_request_of_another_device_names_it_and_takes_one_answer() {
     let command = || PairedChatPrompt::Command {
@@ -755,10 +898,32 @@ fn changes_and_connected_apps_say_what_a_device_would_do() {
 }
 
 #[test]
+fn a_working_codex_turn_can_take_a_scoped_answer_without_touching_the_message_draft() {
+    let mut desk = asks(PairedChatPrompt::Question {
+        question: "Which folder?".into(),
+        choices: vec!["Use staging".into()],
+        answer: Some(token()),
+    });
+    desk.chat.view.working = true;
+    desk.chat.local.draft = "Continue checking".into();
+    let seen = desk.look();
+    assert!(seen.has("Which folder?") && seen.has("Send answer"));
+    let action = desk.press("Use staging").action.unwrap();
+    let PairedChatAction::Answer(answer) = action else {
+        panic!("expected a scoped answer");
+    };
+    assert_eq!(answer.request, "7");
+    assert_eq!(answer.token.0, token().0);
+    assert_eq!(answer.text, "Use staging");
+    assert_eq!(desk.chat.local.draft, "Continue checking");
+}
+
+#[test]
 fn a_listed_answer_goes_to_the_other_device() {
     let mut desk = asks(PairedChatPrompt::Question {
         question: "Which name?".into(),
         choices: vec!["The old one".into(), "The new one".into()],
+        answer: None,
     });
     assert!(desk.look().has("Which name?"));
     let action = desk.press("The new one").action.expect("an answer");

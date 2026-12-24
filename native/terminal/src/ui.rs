@@ -86,6 +86,7 @@ pub mod agenda;
 mod agent_line;
 mod agent_mark;
 mod agent_row;
+pub mod answer;
 #[cfg(feature = "window")]
 pub use agent_line::{AgentChoice, AgentLine, LineAction};
 pub use agent_mark::AgentMark;

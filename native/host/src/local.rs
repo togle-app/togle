@@ -207,9 +207,11 @@ pub fn setup() -> Result<LocalSetup> {
     let mut agents = Vec::new();
     let mut profiles = Vec::new();
     for provider in Provider::ALL {
+        let (executable, managed) = programs::agent(provider);
         agents.push(InstalledAgent {
             provider,
-            executable: executable(provider),
+            executable,
+            managed,
             can_install: false,
             installing: false,
             install_progress: None,

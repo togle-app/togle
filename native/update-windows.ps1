@@ -800,6 +800,9 @@ function Set-TogleNativeHost {
                     'An agent installation is running',
                     'Meeting audio is still in progress',
                     'Paired meeting audio is still in progress',
+                    'A call is being written down',
+                    'Meeting notes are being written',
+                    'A calendar is being changed',
                     'An Inbox agent is still answering',
                     'Geni is still answering'
                 )

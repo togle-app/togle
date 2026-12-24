@@ -944,6 +944,7 @@ mod tests {
                 .map(|provider| InstalledAgent {
                     provider,
                     executable: Some(PathBuf::from(provider.key())),
+                    managed: None,
                     can_install: false,
                     installing: false,
                     install_progress: None,

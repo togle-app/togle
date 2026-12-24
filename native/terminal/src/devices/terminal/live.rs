@@ -319,6 +319,7 @@ mod tests {
                 cols: 20,
                 rows: 4,
                 history,
+                taken: None,
                 scrolled,
                 kept: Some(scrolled),
                 wheel: Default::default(),
@@ -438,6 +439,86 @@ mod tests {
         update(&mut pane, &mut near);
         assert!(pane.live.taken.is_none());
         assert_eq!(seen(&mut pane), both("$ l", "$ l"));
+    }
+
+    #[test]
+    fn byte_receipts_and_partial_echoes_do_not_replay_the_local_edit() {
+        let Some((mut pane, mut near)) = open() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let send = |pane: &mut Pane, near: &mut Near, words, taken| {
+            let mut view = screen(0, 100, words);
+            view.taken = Some(taken);
+            if words.is_empty() {
+                view.screen = None;
+            }
+            near.came.push(view);
+            update(pane, near);
+        };
+        send(&mut pane, &mut near, "$ ", 0);
+        pane.write(&ctx, "l");
+        send(&mut pane, &mut near, "$ l", 1);
+        pane.write(&ctx, "s -la");
+        for (echo, read) in [
+            ("", 3),
+            ("$ ls", 3),
+            ("", 6),
+            ("$ l", 6),
+            ("$ ls -", 6),
+            ("$ ls -l", 6),
+            ("$ ls -la", 6),
+        ] {
+            send(&mut pane, &mut near, echo, read);
+            let mut row = pane.ahead().0;
+            if let Some(row) = row.as_mut() {
+                row.swap(&mut pane.screen.frame);
+            }
+            assert_eq!(shown(&pane), "$ ls -la", "after {echo:?}");
+            if let Some(row) = row.as_mut() {
+                row.swap(&mut pane.screen.frame);
+            }
+        }
+        assert!(pane.ahead().0.is_none());
+        assert_eq!(near.typed, "ls -la");
+    }
+
+    #[test]
+    fn a_split_resize_before_the_echo_keeps_the_same_editor_without_resending() {
+        let Some((mut pane, mut near)) = open() else {
+            return;
+        };
+        let editor = |cols: u16, prompt: &str| {
+            let rule = "─".repeat(usize::from(cols));
+            let text = format!("{rule}\r\n{prompt}\r\n{rule}\r\n  ? for shortcuts\x1b[2;3H");
+            let mut view = screen(0, 100, &text);
+            let frame = view.screen.as_mut().unwrap();
+            frame.cols = cols;
+            frame.taken = Some(0);
+            view.taken = Some(0);
+            view
+        };
+        near.came.push(editor(40, "› "));
+        update(&mut pane, &mut near);
+        pane.write(&egui::Context::default(), "one");
+        pane.send_keys(&mut near);
+        assert!(pane.ahead().0.is_some() && pane.input.is_empty());
+        near.came.push(editor(30, "› "));
+        update(&mut pane, &mut near);
+        let mut row = pane.ahead().0.unwrap();
+        row.swap(&mut pane.screen.frame);
+        let frame = pane.screen.frame.as_ref().unwrap();
+        let text: String = frame.rows[1][2..5]
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect();
+        assert_eq!(text, "one");
+        assert_eq!(frame.cursor, Some((5, 1)));
+        row.swap(&mut pane.screen.frame);
+        near.came.push(editor(44, "› Password: "));
+        update(&mut pane, &mut near);
+        assert!(pane.ahead().0.is_none());
+        assert_eq!(near.typed, "one");
     }
 
     #[test]
@@ -599,6 +680,57 @@ mod tests {
         pane.write(&egui::Context::default(), "later");
         update(&mut pane, &mut near);
         assert_eq!(near.typed, "later");
+    }
+
+    #[test]
+    fn interrupted_departures_warn_without_reopening_or_replaying_the_last_keys() {
+        for (lost, partial, uncertain) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut pane = Pane {
+                handle: Some(5),
+                ..Pane::default()
+            };
+            pane.live.on = true;
+            let mut near = Near {
+                full: true,
+                ..Near::default()
+            };
+            let prefix = "x".repeat(togle_session::INPUT_BYTES);
+            let keys = format!("{prefix}private tail\r");
+            pane.write(&ctx, &keys);
+            pane.send_keys(&mut near);
+            assert_eq!(pane.input, keys);
+            let mut group = super::super::Terminals::default();
+            group.panes.insert(Some("shell".into()), pane);
+            let drain = |group: &mut super::super::Terminals, near: &mut Near| {
+                group.drain(&ctx, near, Path::new("unused"), "far", "7");
+            };
+            let warned = || ctx.data(|d| d.get_temp::<bool>(super::super::interrupted_input()));
+            drain(&mut group, &mut near);
+            assert!(group.needs_drain() && warned().is_none());
+            near.full = false;
+            near.lost = lost;
+            near.reject_tail = partial;
+            near.lose_receipt = uncertain;
+            drain(&mut group, &mut near);
+            group.rest(&mut near);
+            drain(&mut group, &mut near);
+            assert!(!group.needs_drain() && !group.connected());
+            assert_eq!(near.opened, 0);
+            assert_eq!(warned().unwrap_or(false), lost || partial || uncertain);
+            if lost {
+                assert!(near.typed.is_empty());
+            } else if partial || uncertain {
+                assert_eq!(near.typed, prefix);
+            } else {
+                assert_eq!(near.typed, keys);
+            }
+        }
     }
 
     #[test]

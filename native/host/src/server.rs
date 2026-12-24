@@ -289,6 +289,8 @@ impl Host {
                 geni_setup: u8::from(cfg!(feature = "geni-api")),
                 chat_quotes: true,
                 agent_directory: true,
+                session_safe_updates: true,
+                codex_async_questions: true,
                 agent_start: true,
                 saved_calls: cfg!(feature = "geni-api"),
                 meeting_planner: cfg!(feature = "geni-api"),
@@ -1688,13 +1690,6 @@ impl Host {
         let session = state.process.session.id;
         self.ensure_job_idle(session)?;
         anyhow::ensure!(
-            !self.cli.get(&session).is_some_and(|journal| {
-                let s = journal.live();
-                !s.ended && s.working
-            }),
-            "The agent attached to this terminal is still working"
-        );
-        anyhow::ensure!(
             state.owner.is_none() || state.owner == Some(client),
             "Another window holds terminal input"
         );
@@ -1705,20 +1700,36 @@ impl Host {
                 .has_live_lease(session, crate::reach_setup::now()?),
             "A paired device is using this terminal"
         );
+        let prompt = self
+            .cli
+            .get(&session)
+            .map(|journal| journal.check_update_idle())
+            .transpose()?;
+        anyhow::ensure!(
+            state.process.idle_for_update(prompt),
+            "This terminal still has an active agent or unfinished input"
+        );
         Ok(())
     }
 
     fn update_blockers(&mut self, client: u64) -> (Option<&'static str>, Vec<UpdateBlocker>) {
         let mut reason = None;
         let mut blockers = Vec::new();
-        let mut add = |message, title, folder, terminal| {
-            reason.get_or_insert(message);
-            blockers.push(UpdateBlocker {
-                title,
-                folder,
-                terminal,
-            });
-        };
+        let mut add =
+            |message: &'static str, title, folder, review: Option<Result<UpdateTerminal>>| {
+                reason.get_or_insert(message);
+                let (terminal, reason) = match review {
+                    Some(Ok(target)) => (Some(target), None),
+                    Some(Err(error)) => (None, Some(error.to_string())),
+                    None => (None, Some(message.to_owned())),
+                };
+                blockers.push(UpdateBlocker {
+                    title,
+                    folder,
+                    terminal,
+                    reason,
+                });
+            };
         #[cfg(feature = "reach-setup")]
         if self.reach_setup.busy() || self.reach_setup.inviting() {
             let message = "Device pairing is still in progress";
@@ -1783,13 +1794,12 @@ impl Host {
             .filter(|state| !state.process.ended())
         {
             let session = &state.process.session;
-            let terminal =
-                self.check_update_terminal(state, client)
-                    .is_ok()
-                    .then_some(UpdateTerminal {
-                        session: session.id,
-                        pid: session.pid,
-                    });
+            let terminal = self
+                .check_update_terminal(state, client)
+                .map(|()| UpdateTerminal {
+                    session: session.id,
+                    pid: session.pid,
+                });
             // Keep siblings identifiable even when two agents have the same
             // profile and working directory. The stop target is still the
             // individual process above, never the entire group.
@@ -1805,7 +1815,7 @@ impl Host {
                 active_sessions,
                 title,
                 Some(session.folder.clone()),
-                terminal,
+                Some(terminal),
             );
         }
         if !self.jobs.is_empty() {

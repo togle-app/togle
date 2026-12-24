@@ -40,6 +40,12 @@ const BACK: u64 = 50_000;
 const PASTE: usize = 65_536;
 const ATTACH: &str = "Couldn’t attach files.";
 
+/// A departing pane may never be displayed again. Keep only a flag in the
+/// window so the next visible paired terminal can warn about unconfirmed input.
+fn interrupted_input() -> egui::Id {
+    egui::Id::new("paired-terminal-interrupted-input")
+}
+
 pub(super) trait TerminalClient {
     fn generation(&self) -> u64;
     fn call(&mut self, action: Action) -> std::io::Result<Reply>;
@@ -174,6 +180,7 @@ impl Terminals {
             visible: false,
         };
         for (key, pane) in &mut self.panes {
+            let sending = pane.writing || !pane.input.is_empty();
             if pane.needs_drain() && (pane.handle.is_some() || pane.ticket.is_some()) {
                 pane.scroll = None;
                 if !pane.input.is_empty() {
@@ -186,7 +193,14 @@ impl Terminals {
                 }
                 pane.update(ctx, client, &session, key.as_deref());
             }
-            if !pane.needs_drain() || (pane.handle.is_none() && pane.ticket.is_none()) {
+            let disconnected = pane.handle.is_none() && pane.ticket.is_none();
+            if sending && disconnected {
+                // A lost lease, partial paste or missing receipt is terminal
+                // here. Never open a new lease or replay a suffix on departure.
+                ctx.data_mut(|data| data.insert_temp(interrupted_input(), true));
+                ctx.request_repaint();
+            }
+            if !pane.needs_drain() || disconnected {
                 pane.rest(client);
             }
         }
@@ -539,7 +553,16 @@ impl Pane {
             self.scroll = None;
         }
         self.handle = Some(view.handle);
-        self.takes_files = view.files;
+        // A page can also predate the latest list of shells. Applying its
+        // list would close newer panes and discard their queued input. Keep
+        // explicit change-pane replies, and honor a stopped master at once.
+        let controls = !before_exit && (!self.live.on || !page && !skip);
+        if controls {
+            self.takes_files = view.files;
+        }
+        if view.panes.is_some() && view.master_ended {
+            self.read_only = true;
+        }
         // A history page or a late reply to a key can predate a pushed
         // status. The live stream is authoritative once it has opened.
         if !skip && !page && (opens || pushed || !self.live.on) {
@@ -549,10 +572,9 @@ impl Pane {
                 self.status = Some(AgentStatus::Stopped);
             }
         }
-        if view.panes.is_some() && !before_exit {
+        if view.panes.is_some() && controls {
             self.token = view.pane_token;
             self.added = view.added_pane;
-            self.read_only = view.master_ended;
             self.title = if self.read_only || self.token.is_some() {
                 "Agent terminal"
             } else {
@@ -590,8 +612,10 @@ impl Pane {
         let newest = opens || pushed;
         let read = view.taken > self.live.taken;
         self.live.taken = view.taken.max(self.live.taken);
-        if read && view.screen.is_none() {
-            self.real();
+        // A receipt can arrive before its echo. The pixels we already have
+        // predate that receipt and cannot say what the host did with the keys.
+        if read && (view.screen.is_none() || skip) && self.history == 0 {
+            self.ahead.receipt(self.live.taken, Instant::now());
         }
         if let Some(screen) = view.screen.filter(|_| !skip) {
             if pushed && (self.history > 0 || self.position() > 0) {
@@ -614,7 +638,7 @@ impl Pane {
             }
         }
         self.foresee();
-        Ok(view.panes.filter(|_| !before_exit))
+        Ok(view.panes.filter(|_| controls))
     }
 
     fn display(&mut self, ghostty: &Path, screen: &PairedTerminalScreen) -> anyhow::Result<()> {
@@ -645,8 +669,13 @@ impl Pane {
             ..ScreenView::default()
         };
         let size = |frame: &Frame| (frame.rows.first().map_or(0, Vec::len), frame.rows.len());
-        let before = self.screen.frame.as_ref().map(size);
-        if self.history > 0 || before != Some(size(&frame)) {
+        // Only an edit still visible on the live screen can survive a
+        // resize. Ahead verifies the new prompt and rebuilds its row there.
+        if self.history > 0
+            || self.screen.frame.as_ref().is_none_or(|before| {
+                size(before) != size(&frame) && self.ahead.line(before, Instant::now()).is_none()
+            })
+        {
             self.ahead.clear();
         }
         // Only explicit mouse tracking from a live screen permits clicks.
@@ -662,7 +691,7 @@ impl Pane {
         self.history = screen.history;
         self.printed = screen.scrolled;
         self.above = screen.kept.unwrap_or(screen.scrolled);
-        self.real();
+        self.real(screen.taken);
         Ok(())
     }
 
@@ -713,7 +742,7 @@ impl Pane {
         let pointer = screen.pointer;
         screen.pointer &= row.is_none() && live && self.handle.is_some();
         row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
-        let touched = screen.show(ui, &look);
+        let touched = screen.show_with_preview(ui, &look, row.as_ref().map(|row| row.place));
         row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
         screen.pointer = pointer;
         if let Some(time) = changes {
@@ -1040,6 +1069,102 @@ mod tests {
     }
 
     #[test]
+    fn a_live_history_ticket_cannot_close_a_newer_split_or_replace_its_controls() {
+        let ctx = egui::Context::default();
+        let ghostty = Path::new("unused");
+        for same_tick in [true, false] {
+            for cancelled in [true, false] {
+                let mut master = open_pane();
+                master.live.on = true;
+                master.ticket = Some(42);
+                if cancelled {
+                    // Jumping to the latest screen already consumed seeking.
+                    master.live.skip = true;
+                } else {
+                    master.back(8);
+                }
+                let new = PairedTerminalView {
+                    handle: 5,
+                    panes: Some(vec![togle_session::SharedTerminalPane {
+                        id: "shell".into(),
+                        label: "New shell".into(),
+                    }]),
+                    pane_token: Some("current".into()),
+                    files: true,
+                    ..Default::default()
+                };
+                let push = if same_tick {
+                    Reply::PairedTerminal(new)
+                } else {
+                    master.install(ghostty, new, true).unwrap();
+                    Reply::DeviceReadPending
+                };
+                let page = PairedTerminalView {
+                    handle: 5,
+                    panes: Some(Vec::new()),
+                    pane_token: Some("old".into()),
+                    ..Default::default()
+                };
+                let mut shell = open_pane();
+                shell.handle = Some(6);
+                shell.live.on = true;
+                shell.write(&ctx, "waiting");
+                let key = Some("shell".to_owned());
+                let mut group = Terminals::default();
+                group.panes.insert(None, master);
+                group.panes.insert(key.clone(), shell);
+                group.arrange(None);
+                let mut far = Far::answers(vec![
+                    push,
+                    Reply::PairedTerminal(page),
+                    Reply::DeviceReadPending,
+                    Reply::DeviceReadPending,
+                ]);
+                group.update(&ctx, &mut far, ghostty, "far", "7", true);
+                assert_eq!(group.panes[&None].token.as_deref(), Some("current"));
+                assert!(group.panes[&None].takes_files);
+                assert_eq!(group.panes[&key].handle, Some(6));
+                assert_eq!(group.panes[&key].input, "waiting");
+                assert!(matches!(
+                    far.actions.last(),
+                    Some(Action::PairedTerminal {
+                        handle: 6,
+                        request: PairedTerminalRequest::Input { text },
+                    }) if text == "waiting"
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_edits_and_older_polling_hosts_still_report_their_splits() {
+        for live in [false, true] {
+            let mut pane = open_pane();
+            pane.live.on = live;
+            if !live {
+                pane.back(6);
+            }
+            let reply = PairedTerminalView {
+                handle: 5,
+                panes: Some(vec![togle_session::SharedTerminalPane {
+                    id: "shell".into(),
+                    label: "Shell".into(),
+                }]),
+                pane_token: Some("current".into()),
+                added_pane: live.then(|| "shell".into()),
+                ..Default::default()
+            };
+            let panes = pane
+                .install(Path::new("unused"), reply, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(panes[0].id, "shell");
+            assert_eq!(pane.token.as_deref(), Some("current"));
+            assert_eq!(pane.added.as_deref(), live.then_some("shell"));
+        }
+    }
+
+    #[test]
     fn a_late_history_page_cannot_restore_input_after_an_agent_exits() {
         let mut pane = open_pane();
         pane.live.on = true;
@@ -1231,6 +1356,7 @@ mod tests {
                 cols: 20,
                 rows: 4,
                 history: 0,
+                taken: None,
                 scrolled,
                 kept,
                 wheel,
@@ -1270,6 +1396,7 @@ mod tests {
                 cols: 20,
                 rows: 4,
                 history,
+                taken: None,
                 scrolled,
                 kept: None,
                 wheel: Default::default(),

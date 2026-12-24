@@ -35,6 +35,104 @@ fn archive() -> Result<Archive> {
     }))?)
 }
 
+#[test]
+fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -> Result<()> {
+    use crate::cli::{Journal, requests::Requests, scripted::screen};
+    use crate::process::Stage;
+    use std::sync::{Arc, Mutex};
+    use togle_session::{AgentStatus, Prompt as Asked};
+
+    let root = tempfile::tempdir()?;
+    let mut source = input(root.path(), Provider::Codex, ID)?.source;
+    source.found = true;
+    let relative = Path::new("sessions/2026/01/01").join(format!("rollout-test-{ID}.jsonl"));
+    source.rollout = Some(relative.clone());
+    let path = root.path().join(relative);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let mut file = std::fs::File::create(path)?;
+    let mut archive = archive()?;
+    archive.session.folder = root.path().into();
+    archive.resume = Some(source);
+    let requests = Arc::new(Requests::new(0, true));
+    let mut state = State::new(root.path().join("18.json"), archive, requests.clone());
+    // Only the lifecycle reader follows this synthetic rollout.
+    state.follow.finished = true;
+    let frame = |text: &str| {
+        let mut frame = screen(&format!(
+            "──────\n› {text}\n──────\n  gpt · esc to interrupt"
+        ));
+        frame.cursor = Some((2, 1));
+        frame
+    };
+    let (stage, port, typed) = Stage::new(frame(""));
+    let journal = Journal {
+        session: state.archive.session.clone(),
+        since: now(),
+        port,
+        state: Mutex::new(state),
+        requests,
+        address: None,
+    };
+    let at = chrono::DateTime::from_timestamp_millis(now() as i64)
+        .unwrap()
+        .to_rfc3339();
+    let row = |kind: &str, payload: serde_json::Value| {
+        json!({
+            "type":kind, "timestamp":at, "payload":payload
+        })
+    };
+    writeln!(file, "{}", row("event_msg", json!({"type":"task_started"})))?;
+    let ask = row(
+        "response_item",
+        json!({"type":"function_call","name":"request_user_input_async",
+        "call_id":"call_one","arguments":r#"{"questions":[{"title":"First?"},{"title":"Second?"}]}"#}),
+    );
+    writeln!(file, "{ask}")?;
+    let mut tracker = togle_session::codex_questions::Questions::default();
+    tracker.record(&ask, ID);
+    let (chat, status) = journal.chat_status();
+    assert_eq!(status, AgentStatus::Waiting);
+    assert_eq!(chat.pending.len(), 2);
+    let cards = &chat.pending;
+    let answer = |i: usize| {
+        let Asked::Questions { questions } = &cards[i].prompt else {
+            panic!("question")
+        };
+        [(questions[0].id.clone(), "Yes".to_owned())]
+    };
+    assert!(journal.answer(cards[0].id, &answer(1)).is_err());
+    let old = tracker.pending()[0].reply("Answered elsewhere");
+    writeln!(
+        file,
+        "{}",
+        row(
+            "response_item",
+            json!({"type":"message","role":"user",
+        "content":[{"type":"input_text","text":old}]})
+        )
+    )?;
+    assert!(journal.answer(cards[0].id, &answer(0)).is_err());
+    assert!(typed.try_recv().is_err());
+    let shown = stage.clone();
+    let worker = std::thread::spawn(move || {
+        let paste = typed.recv_timeout(Duration::from_secs(3)).unwrap();
+        shown.show(frame("[Pasted Content #1]"));
+        let enter = typed.recv_timeout(Duration::from_secs(3)).unwrap();
+        (paste, enter)
+    });
+    journal.answer(cards[1].id, &answer(1))?;
+    let (paste, enter) = worker.join().unwrap();
+    let expected = tracker.pending()[1].reply("Yes");
+    assert_eq!(
+        String::from_utf8(paste)?,
+        format!("\x1b[200~{expected}\x1b[201~")
+    );
+    assert_eq!(enter, b"\r");
+    assert!(journal.answer(cards[1].id, &answer(1)).is_err());
+    assert!(journal.chat().pending.is_empty());
+    Ok(())
+}
+
 fn event(user: bool, body: &str, position: u64, at: u64) -> Message {
     let mut row = Message::new(user, body.to_owned(), 0).unwrap();
     row.position = position;
@@ -197,6 +295,115 @@ fn codex_status_follows_the_verified_conversation_across_incremental_reads() -> 
             .iter()
             .all(|message| !message.text.contains("private") && !message.text.contains("secret"))
     );
+    Ok(())
+}
+
+fn codex_question_reply() -> String {
+    let mut tracker = togle_session::codex_questions::Questions::default();
+    let input = json!({"questions":[{"title":"Which device?"}]});
+    tracker.record(
+        &json!({"type":"response_item","payload":{
+        "type":"function_call","name":"request_user_input_async",
+        "call_id":"call_123","arguments":input.to_string()}}),
+        ID,
+    );
+    tracker.pending()[0].reply("Both devices")
+}
+
+fn codex_user_response(text: &str) -> serde_json::Value {
+    json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":text}]}})
+}
+
+#[test]
+fn codex_question_reply_confirms_a_send_once_across_layouts_and_checkpoints() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let text = codex_question_reply();
+    let response = codex_user_response(&text);
+    for paginated in [false, true] {
+        let header = json!({"type":"session_meta","payload":{"source":"cli","id":ID,
+            "history_mode":if paginated { "paginated" } else { "full" }}});
+        let event = if paginated {
+            json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":ID,
+                "item":{"type":"UserMessage","content":[{"type":"text","text":text}]}}})
+        } else {
+            json!({"type":"event_msg","payload":{"type":"user_message","message":text}})
+        };
+        for (first, second) in [(&response, &event), (&event, &response)] {
+            let mut file = tempfile::tempfile()?;
+            let mut read = input(root.path(), Provider::Codex, ID)?;
+            read.source.found = paginated;
+            writeln!(file, "{header}")?;
+            write!(file, "{first}")?;
+            jsonl::append(&mut read, &mut file)?;
+            assert!(read.messages.is_empty(), "incomplete JSONL");
+            file.seek(SeekFrom::End(0))?;
+            writeln!(file)?;
+            jsonl::append(&mut read, &mut file)?;
+            assert_eq!(read.messages.len(), 1);
+            let mut chat = archive()?;
+            chat.progress.joined("terminal-1".into(), 1000);
+            chat.push(ChatMessage {
+                meta: togle_session::ChatMeta::sent(1000),
+                id: "terminal-1".into(),
+                user: true,
+                text: text.clone(),
+                images: Vec::new(),
+            });
+            chat.merge(std::mem::take(&mut read.messages));
+            assert_eq!(chat.messages.len(), 1);
+            assert_eq!(chat.messages[0].id, "terminal-1");
+            assert!(chat.messages[0].meta.delivered());
+            let saved = serde_json::to_string(&read.cursor)?;
+            assert!(!saved.contains("Both devices") && !saved.contains("call_123"));
+            read.cursor = serde_json::from_str(&saved)?;
+            file.seek(SeekFrom::End(0))?;
+            writeln!(file, "{second}")?;
+            jsonl::append(&mut read, &mut file)?;
+            assert!(read.messages.is_empty(), "one answer, two representations");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_response_items_expose_only_whole_user_answers_from_this_thread() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut file = tempfile::tempfile()?;
+    let mut read = input(root.path(), Provider::Codex, ID)?;
+    let header = json!({"type":"session_meta","payload":{"source":"cli","id":ID}});
+    writeln!(file, "{header}")?;
+    let text = codex_question_reply();
+    let original = codex_user_response(&text);
+    let mut assistant = original.clone();
+    assistant["payload"]["role"] = json!("assistant");
+    let mut other = original.clone();
+    other["payload"]["thread_id"] = json!(OTHER);
+    let mut mixed = original.clone();
+    mixed["payload"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"input_image","image_url":"private"}));
+    for row in [
+        assistant,
+        other,
+        mixed,
+        codex_user_response("private context"),
+        codex_user_response(&format!("Example: {text}")),
+        codex_user_response(&text.replace("request_user_input_async", "different_tool")),
+        codex_user_response(&text.replace("\"answer\":", "\"private\":\"hidden\",\"answer\":")),
+        json!({"type":"response_item","payload":{"type":"function_call_output","output":text}}),
+    ] {
+        writeln!(file, "{row}")?;
+    }
+    jsonl::append(&mut read, &mut file)?;
+    assert!(read.messages.is_empty());
+    file.seek(SeekFrom::End(0))?;
+    writeln!(file, "{original}")?;
+    jsonl::append(&mut read, &mut file)?;
+    assert_eq!(read.messages.len(), 1);
+    assert!(read.messages[0].user);
+    assert_eq!(read.messages[0].text, text);
     Ok(())
 }
 

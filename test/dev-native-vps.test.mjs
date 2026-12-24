@@ -178,6 +178,26 @@ test('host source revisions skip timestamp-only saves and UI changes', async t =
   assert.equal((await take(edited)).revision, original.revision)
 })
 
+const meetingBlockers = ['A call is being written down', 'Meeting notes are being written', 'A calendar is being changed']
+
+test('native updaters defer all host shutdown blockers', async () => {
+  const read = file => readFile(path.resolve(import.meta.dirname, '../native', file), 'utf8')
+  const host = await read('host/src/server.rs')
+  const checks = host.match(/fn update_blockers\b[\s\S]*?\(reason, blockers\)/)[0]
+  const reasons = new Set(Array.from(checks.matchAll(/(?:let (?:message|active_sessions) = |add\(\s*)"([^"]+)"/g), match => match[1]))
+  for (const blocker of meetingBlockers) assert.ok(reasons.has(blocker), blocker)
+  // The running host can predate the candidate's shutdown messages.
+  reasons.add('Paired meeting audio is still in progress')
+  for (const [file, pattern] of [
+    ['deploy-linux.sh', /case "\$reason" in([\s\S]*?)\) ;;/],
+    ['update-windows.ps1', /\$waiting = \$reason -in @\(([\s\S]*?)\)/],
+    ['host/src/bundle_update.rs', /fn busy_reason\b[^{]*\{([^}]+)\}/]
+  ]) {
+    const list = (await read(file)).match(pattern)[1]
+    assert.deepEqual(new Set(Array.from(list.matchAll(/['"]([^'"]+)['"]/g), match => match[1])), reasons, file)
+  }
+})
+
 test('Rust Dev VPS sync uses an isolated service and defers replacement for live work', {
   skip: process.platform !== 'linux', timeout: 30_000
 }, async t => {
@@ -262,7 +282,7 @@ test('Rust Dev VPS sync uses an isolated service and defers replacement for live
   assert.equal(await readFile(path.join(home, 'builds'), 'utf8'), 'compiled\n')
   await writeFile(path.join(native, 'Cargo.toml'), 'updated source\n')
   const busy = path.join(home, 'busy')
-  for (const blocker of ['Host has active sessions', 'An Inbox agent is still answering']) {
+  for (const blocker of ['Host has active sessions', 'An Inbox agent is still answering', ...meetingBlockers]) {
     await writeFile(busy, blocker)
     await assert.rejects(sync(), { code: 75 })
     assert.equal(await readFile(active, 'utf8'), before)

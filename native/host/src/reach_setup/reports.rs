@@ -77,6 +77,8 @@ enum ReadQuery {
         native_drafts: bool,
         #[serde(default)]
         native_continue: bool,
+        #[serde(default)]
+        native_answers: bool,
         #[serde(default, rename = "longReplies")]
         long_replies: bool,
         before: Option<String>,
@@ -380,8 +382,13 @@ pub fn response(
                         row["waitingFor"] = json!(need.words());
                     }
                     let approvals = &control.approvals;
-                    row["pending"] =
-                        json!(approvals.offer(&peer, shared.folder, session.id, &chat.pending));
+                    row["pending"] = json!(approvals.offer(
+                        &peer,
+                        shared.folder,
+                        session.id,
+                        &chat.pending,
+                        false
+                    ));
                 }
                 if let Some(terminals) = shared.available_terminals(session) {
                     row["remoteTerminal"] = json!(true);
@@ -455,6 +462,7 @@ pub fn response(
                     native_receipts,
                     native_drafts,
                     native_continue,
+                    native_answers,
                     long_replies,
                     before,
                 },
@@ -652,7 +660,10 @@ pub fn response(
             }
             report["pending"] = json!(if can_send && shared.terminals.is_some() {
                 let approvals = &control.approvals;
-                approvals.offer(&peer, shared.folder, id, &chat.pending)
+                let answers = native_answers
+                    && runner == "codex"
+                    && matches!(peer.pass.role, DeviceKind::Phone | DeviceKind::Computer);
+                approvals.offer(&peer, shared.folder, id, &chat.pending, answers)
             } else {
                 Vec::new()
             });
@@ -787,6 +798,7 @@ enum RemoteAct {
     ReplyChoice {
         choice: usize,
     },
+    ReplyText(togle_session::QuestionAnswer),
     AllowOnce {
         token: String,
     },
@@ -849,7 +861,7 @@ impl Control {
             .context("This conversation is unavailable or outside the shared folder")?;
         let decides = matches!(
             act["what"].as_str(),
-            Some("reply-choice" | "allow-once" | "refuse-approval")
+            Some("reply-choice" | "reply-text" | "allow-once" | "refuse-approval")
         );
         ensure!(
             shared.terminals.is_some(),
@@ -890,6 +902,24 @@ impl Control {
                 let choice = approvals::Decision::Choice(choice);
                 self.approvals
                     .decide(peer, shared.folder, agent, &act, choice)?;
+                return Ok(None);
+            }
+            RemoteAct::ReplyText(answer) => {
+                let codex = agent
+                    .session
+                    .cli
+                    .as_ref()
+                    .is_some_and(|profile| profile.provider == togle_session::Provider::Codex);
+                ensure!(
+                    codex
+                        && shared.chat_session(session).is_some()
+                        && matches!(peer.pass.role, DeviceKind::Phone | DeviceKind::Computer)
+                        && !agent.live().ended,
+                    approvals::NO_ACCESS
+                );
+                let decision = approvals::Decision::Answer(&answer);
+                self.approvals
+                    .decide(peer, shared.folder, agent, &act, decision)?;
                 return Ok(None);
             }
             RemoteAct::AllowOnce { token } => {
@@ -1257,6 +1287,7 @@ mod tests {
         // A decision without its token, and one that this host doesn't know.
         for kind in [
             "reply-choice",
+            "reply-text",
             "allow-once",
             "refuse-approval",
             "approve-command",

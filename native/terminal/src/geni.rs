@@ -111,7 +111,6 @@ pub struct Geni {
     pending: Option<Pending>,
     offered_screen: Option<GeniScreen>,
     accounts: Connections,
-    host_update: crate::host_update::HostUpdate,
 }
 
 impl Geni {
@@ -185,9 +184,8 @@ impl Geni {
         }
     }
 
-    pub(crate) fn set_host_update_record(&mut self, path: Option<std::path::PathBuf>) {
+    pub(crate) fn load_dock(&mut self) {
         self.dock.load();
-        self.host_update.record_path = path;
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
@@ -277,7 +275,6 @@ impl Geni {
         self.refreshed = None;
         self.checked_connection = false;
         self.connection_error = None;
-        self.host_update.reset();
         self.setup_ticket = None;
         self.service_setup.close();
         self.enrollment.clear();

@@ -239,7 +239,7 @@ impl Journal {
         let rows: Vec<_> = state.batch().iter().map(|row| row.id).collect();
         let from = state.archive.clone();
         let join = !state.hold.urgent;
-        let result = self.deliver(state, &from, &rows, join);
+        let result = self.deliver(state, &from, &rows, join, None);
         match &result {
             Ok(()) => {
                 state.hold = Hold {

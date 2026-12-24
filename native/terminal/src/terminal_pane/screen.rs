@@ -18,7 +18,7 @@ use std::{
 };
 use togle_native_terminal::{
     Frame,
-    canvas::{self, Grid, Selection, draw_selectable_terminal, draw_terminal_with_pointer},
+    canvas::{self, Grid, Selection, draw_interactive_terminal, draw_selectable_terminal},
     keyboard,
     terminal_look::{self, TerminalLook},
     theme::{self, palette},
@@ -196,6 +196,15 @@ impl Screen {
     }
 
     pub fn show(&mut self, ui: &mut Ui, look: &Look<'_>) -> Touched {
+        self.show_with_preview(ui, look, None)
+    }
+
+    pub fn show_with_preview(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look<'_>,
+        preview: Option<usize>,
+    ) -> Touched {
         let pane = ui.available_rect_before_wrap();
         let letters = TerminalLook::of(ui.ctx());
         // The rows seldom end where the pane does.
@@ -220,7 +229,7 @@ impl Screen {
         }
         let mut screen = ui.new_child(UiBuilder::new().max_rect(place));
         screen.set_clip_rect(room.intersect(ui.clip_rect()));
-        let mut touched = self.grid(&mut screen, room, look, whole);
+        let mut touched = self.grid(&mut screen, room, look, whole, preview);
         // Someone can change the letters while this frame is drawn.
         touched.rests = rests && TerminalLook::of(ui.ctx()) == letters;
         if look.fit {
@@ -270,7 +279,14 @@ impl Screen {
         (rests, follows && self.fitting.redraws(drawn, now))
     }
 
-    fn grid(&mut self, ui: &mut Ui, room: Rect, look: &Look<'_>, whole: bool) -> Touched {
+    fn grid(
+        &mut self,
+        ui: &mut Ui,
+        room: Rect,
+        look: &Look<'_>,
+        whole: bool,
+        preview: Option<usize>,
+    ) -> Touched {
         let blank = Frame {
             rows: Vec::new(),
             background: togle_session::Rgb(0, 0, 0),
@@ -309,7 +325,9 @@ impl Screen {
         .then_some(wheel);
         let (response, link) = if look.fit {
             let local = self.gestures.begin(ui, room, mouse, wheel);
-            draw_terminal_with_pointer(ui, &grid, selection, &mut menu, local)
+            let (response, link) =
+                draw_interactive_terminal(ui, &grid, selection, &mut menu, local, preview);
+            (response, self.gestures.link(link))
         } else {
             let area = egui::ScrollArea::both();
             area.show(ui, |ui| {
@@ -889,6 +907,8 @@ mod tests {
         time: f64,
         window: Vec2,
         shapes: Vec<egui::epaint::ClippedShape>,
+        opened: Vec<String>,
+        preview: Option<usize>,
         /// The sizes that its program got.
         told: Vec<(u16, u16)>,
     }
@@ -901,6 +921,8 @@ mod tests {
                 time: 0.,
                 window: vec2(500., 300.),
                 shapes: Vec::new(),
+                opened: Vec::new(),
+                preview: None,
                 told: Vec::new(),
             };
             stage.screen.view.wheel = wheel;
@@ -926,7 +948,7 @@ mod tests {
             let output = self.ctx.run(input, |ctx| {
                 let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
                 page.show(ctx, |ui| {
-                    let shown = self.screen.show(ui, look);
+                    let shown = self.screen.show_with_preview(ui, look, self.preview);
                     if shown.rests {
                         let grid = ui.new_child(UiBuilder::new().max_rect(shown.room));
                         self.told.push(canvas::fit(&grid, true));
@@ -936,6 +958,16 @@ mod tests {
                 });
             });
             self.shapes = output.shapes;
+            self.opened.extend(
+                output
+                    .platform_output
+                    .commands
+                    .into_iter()
+                    .filter_map(|command| match command {
+                        egui::OutputCommand::OpenUrl(link) => Some(link.url),
+                        _ => None,
+                    }),
+            );
             touched.unwrap()
         }
 
@@ -1050,6 +1082,61 @@ mod tests {
         }
         assert_eq!(half(&mut stage), no_input);
         assert_eq!(half(&mut stage).1, "\x1b[<64;7;4M");
+    }
+
+    #[test]
+    fn a_paired_preview_cannot_open_an_unconfirmed_link() {
+        let mut stage = Stage::new(Wheel::History);
+        let at = pos2(50., 50.);
+        let view = Look { away: true, ..LOOK };
+        let row = &mut stage.screen.frame.as_mut().unwrap().rows[3];
+        for (cell, letter) in row.iter_mut().zip("https://example.test".chars()) {
+            cell.text = letter.into();
+        }
+        stage.preview = Some(3);
+        stage.frame(&view, vec![button(at, true), button(at, false)]);
+        assert!(stage.opened.is_empty());
+        stage.rest();
+        stage.rest();
+        stage.preview = Some(2);
+        stage.frame(&view, vec![button(at, true), button(at, false)]);
+        assert_eq!(stage.opened, ["https://example.test/"]);
+    }
+
+    #[test]
+    fn local_and_paired_link_clicks_open_on_this_device_and_skip_program_mouse_reports() {
+        let point = pos2(50., 50.);
+        for away in [false, true] {
+            let view = Look { away, ..LOOK };
+            let mut stage = Stage::new(Wheel::Mouse);
+            stage.screen.pointer = true;
+            stage
+                .screen
+                .view
+                .marks
+                .links
+                .push(togle_session::TerminalLink {
+                    row: 3,
+                    from: 0,
+                    to: 20,
+                    url: "https://example.test/docs".into(),
+                });
+            let down = stage.frame(&view, vec![button(point, true)]);
+            assert!(down.turns.is_empty() && stage.opened.is_empty());
+            let up = stage.frame(&view, vec![button(point, false)]);
+            assert!(up.turns.is_empty() && up.words.is_empty());
+            assert_eq!(stage.opened, ["https://example.test/docs"]);
+            stage.frame(&view, vec![button(point, true)]);
+            stage.screen.view.marks.links.clear();
+            let up = stage.frame(&view, vec![button(point, false)]);
+            assert!(up.turns.is_empty());
+            assert_eq!(stage.opened.len(), 1);
+            let up = stage.frame(&view, vec![button(point, true), button(point, false)]);
+            assert!(
+                !up.turns.is_empty(),
+                "the next ordinary click reaches the app"
+            );
+        }
     }
 
     #[test]

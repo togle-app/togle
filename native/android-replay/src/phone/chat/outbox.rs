@@ -121,6 +121,7 @@ impl Press {
         match &self.job {
             Job::Act(DeviceAction::Choice { request, .. })
             | Job::Act(DeviceAction::Decide { request, .. }) => Some(request),
+            Job::Act(DeviceAction::Answer(answer)) => Some(&answer.request),
             _ => None,
         }
     }
@@ -138,6 +139,24 @@ impl Press {
             return Go::Never(CHANGED);
         }
         match (&self.job, open) {
+            // Never retarget an answer when a different question appeared
+            // during a refresh or carry it into another conversation.
+            (Job::Act(DeviceAction::Answer(answer)), Some(chat)) => {
+                if !settled {
+                    return Go::Later;
+                }
+                let current = chat.pending.iter().flatten().any(|request| {
+                    request.id == answer.request
+                        && request
+                            .answer_token()
+                            .is_some_and(|token| token.0 == answer.token.0)
+                });
+                if chat.can_send == Some(true) && answer.valid() && current {
+                    Go::Now
+                } else {
+                    Go::Never(CHANGED)
+                }
+            }
             // Only the offer that someone read opens a session.
             (Job::Act(DeviceAction::Continue(read)), Some(chat)) => {
                 let same = |now: &togle_session::CliContinuation| {
@@ -149,9 +168,10 @@ impl Press {
                     _ => Go::Never(CHANGED),
                 }
             }
-            (Job::Act(DeviceAction::Continue(_)) | Job::Picture { .. }, None) => {
-                Go::Never(NOT_SENT)
-            }
+            (
+                Job::Act(DeviceAction::Continue(_) | DeviceAction::Answer(_)) | Job::Picture { .. },
+                None,
+            ) => Go::Never(NOT_SENT),
             _ => Go::Now,
         }
     }
@@ -162,9 +182,9 @@ impl Press {
             Job::Act(DeviceAction::Send { .. }) if self.state == State::Waiting => NOT_SENT,
             Job::Act(DeviceAction::Send { .. }) => UNCONFIRMED,
             Job::Act(DeviceAction::Continue(_)) => "The host could not continue this session.",
-            Job::Act(DeviceAction::Choice { .. } | DeviceAction::Decide { .. }) => {
-                "The host did not confirm the decision."
-            }
+            Job::Act(
+                DeviceAction::Choice { .. } | DeviceAction::Decide { .. } | DeviceAction::Answer(_),
+            ) => "The host did not confirm the decision.",
             Job::Act(DeviceAction::Yolo { .. }) => "Check the session before trying again.",
             Job::Act(_) => "The computer did not confirm the action.",
             Job::Picture { .. } => NOT_SENT,
@@ -303,7 +323,7 @@ impl Outbox {
         self.presses.retain(|press| {
             let stays = !matches!(
                 press.job,
-                Job::Picture { .. } | Job::Act(DeviceAction::Continue(_))
+                Job::Picture { .. } | Job::Act(DeviceAction::Continue(_) | DeviceAction::Answer(_))
             );
             let runs = press.state == State::Running;
             let waits = press.state == State::Waiting;
@@ -326,6 +346,14 @@ impl Outbox {
                 }
                 // Only the list of sessions says how YOLO stands.
                 (Job::Act(DeviceAction::Yolo { .. }), _) => at.elapsed() < LASTS,
+                (Job::Act(DeviceAction::Answer(answer)), _) => {
+                    chat.pending.iter().flatten().any(|request| {
+                        request.id == answer.request
+                            && request
+                                .answer_token()
+                                .is_some_and(|token| token.0 == answer.token.0)
+                    })
+                }
                 (_, Some(request)) => {
                     let mut asked = chat.pending.iter().flatten();
                     asked.any(|asked| asked.id == request)
@@ -452,6 +480,21 @@ impl<'a> Presses<'a> {
         self.find(|action, state| match action {
             DeviceAction::Choice { request, index } if request == asked => {
                 Some((*index, matches!(state, State::Taken(_))))
+            }
+            _ => None,
+        })
+    }
+
+    pub fn typed_answer(
+        self,
+        asked: &togle_native_reach::DeviceRequest,
+    ) -> Option<(&'a str, bool)> {
+        let token = asked.answer_token()?;
+        self.find(|action, state| match action {
+            DeviceAction::Answer(answer)
+                if answer.request == asked.id && answer.token.0 == token.0 =>
+            {
+                Some((answer.text.as_str(), matches!(state, State::Taken(_))))
             }
             _ => None,
         })

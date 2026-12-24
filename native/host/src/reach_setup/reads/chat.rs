@@ -9,7 +9,8 @@ pub(super) const NO_EARLIER: &str = "Earlier messages are unavailable. Try again
 const QUEUE_CHANGED: &str = "The queue changed. Check it and try again.";
 
 pub(super) fn request(id: &str, task: &str, at: u64, rich: bool) -> Value {
-    let mut query = json!({"kind": "session", "task": task, "view": "chat"});
+    let mut query =
+        json!({"kind": "session", "task": task, "view": "chat", "native_answers": true});
     if rich {
         query["native_history"] = json!(true);
         query["longReplies"] = json!(true);
@@ -37,6 +38,7 @@ pub(super) fn action(id: &str, task: &str, at: u64, operation: &PairedChatAction
         PairedChatAction::Choice { request, index } => {
             json!({"what": "reply-choice", "task": task, "request": request, "choice": index})
         }
+        PairedChatAction::Answer(answer) => answer.action(task),
         PairedChatAction::Decide {
             request,
             approval,
@@ -77,6 +79,10 @@ pub(super) fn validate(operation: &PairedChatAction) -> Result<()> {
         PairedChatAction::Choice { request, index } => {
             ensure!(request_id(request) && *index < 10, "Invalid answer")
         }
+        PairedChatAction::Answer(answer) => ensure!(
+            answer.valid(),
+            "Check the current question and your answer."
+        ),
         PairedChatAction::Decide {
             request, approval, ..
         } => ensure!(
@@ -160,14 +166,23 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
     let pending: Vec<_> = items(&note["pending"])
         .take(64)
         .filter_map(|row| {
-            let pending: PairedChatRequest = serde_json::from_value(row.clone()).ok()?;
+            let mut pending: PairedChatRequest = serde_json::from_value(row.clone()).ok()?;
             if !request_id(&pending.id) {
                 return None;
             }
-            let valid = match &pending.prompt {
-                PairedChatPrompt::Question { question, choices } => {
+            let valid = match &mut pending.prompt {
+                PairedChatPrompt::Question {
+                    question,
+                    choices,
+                    answer,
+                } => {
+                    answer.take_if(|token| {
+                        note["canSend"] != true
+                            || !togle_session::QuestionAnswer::offered(&pending.id, token)
+                    });
                     display(question, 1000)
-                        && (1..=10).contains(&choices.len())
+                        && (!choices.is_empty() || answer.is_some())
+                        && choices.len() <= 10
                         && choices.iter().all(|choice| display(choice, 200))
                 }
                 PairedChatPrompt::Command {
@@ -297,6 +312,10 @@ pub(super) fn authorize(view: &PairedChat, operation: &PairedChatAction) -> Resu
         PairedChatAction::Send { quote,.. } => view.can_send && (quote.is_none() || view.accepts_quotes),
         PairedChatAction::Choice { request, index } => view.pending.iter().any(|item| item.id == *request
             && matches!(&item.prompt, PairedChatPrompt::Question { choices, .. } if *index < choices.len())),
+        PairedChatAction::Answer(answer) => view.can_send && answer.valid()
+            && view.pending.iter().any(|item| item.id == answer.request
+                && matches!(&item.prompt, PairedChatPrompt::Question { answer: Some(token), .. }
+                    if token.0 == answer.token.0)),
         PairedChatAction::Decide { request, approval, .. } => view.pending.iter().any(|item| item.id == *request
             && matches!(&item.prompt, PairedChatPrompt::Command { approval: current, .. }
                 | PairedChatPrompt::Edit { approval: current, .. } if current.0 == approval.0)),
@@ -375,6 +394,46 @@ fn safe(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_text_answer_can_only_go_to_the_current_writable_question() {
+        let mut note = json!({
+            "kind":"session", "task":"17", "activity":[], "working":true, "state":"working",
+            "canSend":true, "pending":[{"id":"8","kind":"question","choices":[],
+                "question":"Where?", "nativeAnswer":"x".repeat(43)}]});
+        assert_eq!(
+            request("id", "17", 1, false)["query"]["native_answers"],
+            true
+        );
+        let answer = PairedChatAction::Answer(togle_session::QuestionAnswer {
+            request: "8".into(),
+            token: togle_session::SecretText("x".repeat(43)),
+            text: "In the test folder".into(),
+        });
+        validate(&answer).unwrap();
+        authorize(&view(&note, "17").unwrap(), &answer).unwrap();
+        let wire = action("id", "17", 1, &answer);
+        assert_eq!(wire["act"]["what"], "reply-text");
+        assert_eq!(wire["act"]["request"], "8");
+        assert_eq!(wire["act"]["text"], "In the test folder");
+        note["canSend"] = json!(false);
+        assert!(authorize(&view(&note, "17").unwrap(), &answer).is_err());
+        note["canSend"] = json!(true);
+        note["pending"][0]["id"] = json!("9");
+        assert!(authorize(&view(&note, "17").unwrap(), &answer).is_err());
+        note["pending"][0]["id"] = json!("8");
+        note["pending"][0]["nativeAnswer"] = json!("y".repeat(43));
+        assert!(authorize(&view(&note, "17").unwrap(), &answer).is_err());
+        note["pending"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("nativeAnswer");
+        note["state"] = json!("waiting");
+        note["waitingFor"] = json!("an answer");
+        let old = view(&note, "17").unwrap();
+        assert!(old.pending.is_empty() && old.asks == Some(TerminalNeed::Answer));
+        assert!(authorize(&old, &answer).is_err());
+    }
+
     #[test]
     fn a_paired_refresh_clears_an_old_progress_line() {
         let mut note =

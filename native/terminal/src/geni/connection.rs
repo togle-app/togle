@@ -112,7 +112,6 @@ impl Geni {
         self.connect_info(client);
         ui.scope(|ui| {
             ui.heading("Accounts");
-            self.host_update.show(ui, client);
             if self.connection_error.is_some() {
                 self.connection_status(ui);
                 return None;
