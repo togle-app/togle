@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.provider.OpenableColumns;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import androidx.activity.OnBackPressedCallback;
@@ -36,6 +37,7 @@ public final class TogleActivity extends GameActivity {
     private long imageTicket;
     private volatile int navigationInsetBottom;
     private volatile boolean keyboardOpen;
+    private volatile boolean terminalKeys;
 
     // Android reports Back as a key, or through this callback once an app
     // targets Android 16. It never does both for one press.
@@ -58,10 +60,28 @@ public final class TogleActivity extends GameActivity {
         runOnUiThread(() -> moveTaskToBack(true));
     }
 
-    // Native owns focus and cursor movement inside the single rendering
-    // surface. Let GameActivity handle directional keys before Android's
-    // focus traversal can consume them. Keep system buttons and IME text on
-    // their normal path and deliver each hardware event at most once.
+    // Called on entering or leaving a terminal. LDPlayer's combined keyboard
+    // and touch device stops delivering PC keys while an invisible IME is up.
+    // Its input device is stable even when the emulated phone model changes.
+    public boolean routeTerminalKeys(boolean active) {
+        terminalKeys = active;
+        if (active) {
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice device = InputDevice.getDevice(id);
+                if (device != null && device.getVendorId() == 0xdbdb
+                        && device.getProductId() == 1
+                        && device.supportsSource(InputDevice.SOURCE_KEYBOARD)
+                        && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // The game text editor can consume physical keys and turn them into
+    // edits of its own buffer. Give terminal keys to the native window once.
+    // Keep system buttons, soft keyboard composition and other editors intact.
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
@@ -69,7 +89,10 @@ public final class TogleActivity extends GameActivity {
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) goBack();
             return true;
         }
-        if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+        boolean hardware = terminalKeys && event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+                && (event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0
+                && !event.isSystem() && !event.isMetaPressed();
+        if (hardware || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
                 || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 return super.onKeyDown(code, event);

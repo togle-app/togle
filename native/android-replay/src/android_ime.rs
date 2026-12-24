@@ -73,6 +73,18 @@ fn utf16_byte_offset(text: &str, mut units: usize) -> usize {
 pub struct Keyboard {
     focused: Option<egui::Id>,
     committed: zeroize::Zeroizing<String>,
+    terminal_keys: bool,
+    pc_keyboard: bool,
+}
+
+// winit can emit a printable character without an egui key, for example a
+// layout-specific symbol. Only mark the original window events. The later
+// editor snapshots may still belong to a field that just lost focus.
+#[cfg(feature = "workspace-client")]
+pub(crate) fn hardware_input(context: &egui::Context) -> bool {
+    context
+        .data(|data| data.get_temp::<bool>(egui::Id::new("terminal-hardware-input")))
+        .unwrap_or(false)
 }
 
 #[cfg(feature = "workspace-client")]
@@ -110,6 +122,17 @@ impl Keyboard {
             }
             std::mem::take(&mut pending.committed)
         };
+        let hardware = terminal
+            && self.terminal_keys
+            && focused == self.focused
+            && focused.is_some()
+            && (self.pc_keyboard || updates.is_empty())
+            && !input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Ime(_)));
+        context
+            .data_mut(|data| data.insert_temp(egui::Id::new("terminal-hardware-input"), hardware));
         if focused != self.focused {
             self.focused = focused;
             self.committed = Default::default();
@@ -149,7 +172,7 @@ impl Keyboard {
             }
             return;
         }
-        if focused.is_none() {
+        if focused.is_none() || self.pc_keyboard {
             return;
         }
         self.apply_updates(input, updates, terminal);
@@ -162,14 +185,45 @@ impl Keyboard {
     /// Android's Back can put the keyboard away while its field keeps the
     /// cursor. A tap on that field asks for the keyboard again.
     pub fn show_again(
-        &self,
+        &mut self,
         android: &winit::platform::android::activity::AndroidApp,
         context: &egui::Context,
     ) {
         let focused = context.memory(|memory| memory.focused());
-        if focused.is_some() && focused == self.focused && tapped_again(context, focused) {
+        let terminal_keys = focused.is_some_and(|id| {
+            context.data(|data| data.get_temp::<eframe::RawControlKeys>(id).is_some())
+        });
+        if self.terminal_keys != terminal_keys {
+            self.terminal_keys = terminal_keys;
+            self.pc_keyboard = crate::activity::call(android, |env, activity| {
+                env.call_method(
+                    activity,
+                    "routeTerminalKeys",
+                    "(Z)Z",
+                    &[terminal_keys.into()],
+                )?
+                .z()
+            })
+            .unwrap_or(false);
+            if self.pc_keyboard {
+                // Also dismiss an IME carried over from the previous editor.
+                android.hide_soft_input(false);
+            }
+        }
+        if self.uses_soft_keyboard(context, focused) {
             android.show_soft_input(true);
         }
+    }
+
+    fn uses_soft_keyboard(&self, context: &egui::Context, focused: Option<egui::Id>) -> bool {
+        let tapped = tapped_again(context, focused);
+        if self.pc_keyboard {
+            // Both winit's automatic request and our tap-to-reopen path must
+            // leave PC input alone. The terminal shortcut row stays available.
+            context.output_mut(|out| out.ime = None);
+            return false;
+        }
+        focused.is_some() && focused == self.focused && tapped
     }
 
     fn apply_updates(
@@ -342,6 +396,40 @@ mod tests {
     use super::*;
     use egui::{Event, Key, RawInput};
     use togle_native_terminal::keyboard::{Held, capture};
+
+    #[test]
+    fn ldplayer_keeps_pc_input_on_a_tap_and_the_next_phone_editor_can_show_its_ime() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("terminal");
+        let mut keyboard = Keyboard {
+            focused: Some(id),
+            terminal_keys: true,
+            pc_keyboard: true,
+            ..Default::default()
+        };
+        let paint = |keyboard: &Keyboard, tap: bool| {
+            let mut manual = false;
+            let out = ctx.run(RawInput::default(), |ctx| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(1.));
+                ctx.output_mut(|out| {
+                    out.ime = Some(egui::output::IMEOutput {
+                        rect,
+                        cursor_rect: rect,
+                    })
+                });
+                if tap {
+                    tapped(ctx, id);
+                }
+                manual = keyboard.uses_soft_keyboard(ctx, Some(id));
+            });
+            (manual, out.platform_output.ime.is_some())
+        };
+        assert_eq!(paint(&keyboard, true), (false, false));
+        assert_eq!(paint(&keyboard, true), (false, false));
+        keyboard.pc_keyboard = false;
+        assert_eq!(paint(&keyboard, false), (false, true));
+        assert_eq!(paint(&keyboard, true), (true, true));
+    }
 
     fn returns(count: usize) -> Vec<Event> {
         let mut input = RawInput::default();

@@ -48,6 +48,19 @@ Keep the emulator available exclusively for the test.
 | Windows host and LDPlayer | `TOGLE_NATIVE_TEST_TERMINAL_RESUME=1`, `TOGLE_NATIVE_TEST_TERMINAL_BLINK=1`, `TOGLE_NATIVE_TEST_TERMINAL_TOUCH=1` | Two cursor cycles with stable surrounding pixels, swipe into history, long press, jump to latest, unchanged shell PIDs after backgrounding and no old screen after revocation. |
 | Desktop and Linux server, optionally with LDPlayer | `TOGLE_NATIVE_TEST_OWNER=1`, `TOGLE_NATIVE_TEST_VPS_AGENT` set to a Dev server SSH alias, `TOGLE_NATIVE_TEST_VPS_TERMINAL=1` | Ordered keys, Unicode, paste, pointer reports, input during a history read and continuation of the same thread. |
 
+### LDPlayer keyboard
+
+The resume test types directly into the restored split and then the primary
+terminal without tapping either pane. It also types with the shortcut row open.
+Android's `input text` command bypasses LDPlayer's Windows keyboard handling.
+To check that path, open a disposable terminal that only echoes input. Type
+from Windows before touching the screen, then tap the terminal and repeat with
+the shortcut row visible. Verify that letters, a space, Backspace and Enter
+arrive once in order. LDPlayer can report a visible IME with no keys on screen
+and divert the PC keystrokes before they reach Android.
+
+### Remote host
+
 For a candidate Linux build, set `TOGLE_NATIVE_TEST_VPS_BUILD` to a private
 directory named `/tmp/togle-terminal-check-<suffix>` on that server. Use 8–40
 alphanumeric characters for the suffix. Provide `togle-native-host` and

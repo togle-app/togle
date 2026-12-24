@@ -2172,14 +2172,14 @@ async function androidTerminal(session, manager, ids, local) {
     'Native Android automatically restores the selected split and its output', 22)
   assert.equal(await terminalPid(split.data.id), splitPid, 'resume must keep the original split process')
   assert(!seeLabel('Reconnect Terminal'))
-  tap(115, 255)
+  // A physical keyboard must work immediately after resume and again when
+  // the primary pane replaces the exited split, without a touch first.
   type('exit')
   adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
   await until(() => logHas('Paired Terminal returned to the primary pane'), 'Native Android closes the exited split', 15)
   await delay(350)
   capture('android-native-terminal-after-exit.png')
   const marker = path.join(share, 'android-probe.txt')
-  tap(115, 255)
   adb('shell', "input text 'echo%sANDROID_NATIVE_FIXTURE>>android-probe.txt'")
   adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
   await until(() => readFile(marker, 'utf8').catch(() => undefined), 'Native Android terminal input', 12)

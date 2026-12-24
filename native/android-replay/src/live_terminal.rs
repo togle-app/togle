@@ -469,13 +469,7 @@ impl LiveTerminal {
         self.wants_keys |= tapped && self.error.is_none();
         // Only a live screen says whether it takes keys.
         self.wants_keys &= writable || !self.live;
-        if writable && self.marking.is_none() && !self.yolo_control.is_open() {
-            let activate = std::mem::take(&mut self.wants_keys);
-            self.keyboard(ui, &clipboard, activate, controls.paste);
-        } else {
-            self.stop_typing(ui);
-            self.tabs(ui);
-        }
+        self.keyboard(ui, controls.paste, || clipboard.paste());
         self.flush_input(ui, self.requested_pane.is_some());
         action
     }

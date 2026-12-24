@@ -327,6 +327,167 @@ impl Page {
     }
 }
 
+#[cfg(target_os = "android")]
+mod hardware {
+    use super::*;
+    use egui::{Key, Modifiers};
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn letter() -> Vec<Event> {
+        vec![press(Key::A, Modifiers::NONE), Event::Text("a".into())]
+    }
+
+    // Exercise the same keyboard, focus, tab and delivery code as the page.
+    // No Android activity is available in a standalone test executable.
+    fn input(page: &mut Page, events: Vec<Event>) -> bool {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390., HEIGHT))),
+            events,
+            ..Default::default()
+        };
+        let output = page.ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let p = &mut page.page;
+                    let tap = p.terminal(ui, HEIGHT - KEYS, p.writable());
+                    p.wants_keys |= tap;
+                    p.keyboard(ui, false, || panic!("unexpected paste"));
+                    p.flush_input(ui, false);
+                });
+        });
+        output.platform_output.ime.is_some()
+    }
+
+    #[test]
+    fn first_physical_keys_reach_the_agent_once_with_the_tabs_still_visible() {
+        let mut page = Page::connected(&KeptScreens::default());
+        assert!(!input(&mut page, letter()));
+        assert!(!page.page.keys.active);
+        assert!(matches!(page.commands().as_slice(),
+            [Message::Keys { pane: None, bytes }] if bytes == "a"));
+        assert!(!input(&mut page, Vec::new()));
+        assert!(page.commands().is_empty());
+        let keys = vec![
+            press(Key::ArrowLeft, Modifiers::NONE),
+            press(Key::C, Modifiers::CTRL),
+            press(Key::Tab, Modifiers::SHIFT),
+            press(Key::Enter, Modifiers::NONE),
+        ];
+        assert!(!input(&mut page, keys));
+        assert!(matches!(page.commands().as_slice(),
+            [Message::Keys { pane: None, bytes }] if bytes == "\x1b[D\x03\x1b[Z\r"));
+
+        let at = pos2(90., 180.);
+        let touch = |pressed| {
+            vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        assert!(!input(&mut page, touch(true)));
+        assert!(input(&mut page, touch(false)));
+        assert!(page.page.keys.active);
+        assert!(input(&mut page, letter()));
+        assert!(matches!(page.commands().as_slice(),
+            [Message::Keys { pane: None, bytes }] if bytes == "a"));
+        assert!(input(&mut page, vec![Event::Text("語".into())]));
+        assert!(matches!(page.commands().as_slice(),
+            [Message::Keys { pane: None, bytes }] if bytes == "語"));
+    }
+
+    #[test]
+    fn an_editor_a_sheet_and_a_pane_switch_never_leak_input_into_the_terminal() {
+        let mut page = Page::connected(&KeptScreens::default());
+        input(
+            &mut page,
+            vec![
+                Event::Text("other editor".into()),
+                Event::Paste("paste".into()),
+            ],
+        );
+        let other = egui::Id::new("chat composer");
+        page.ctx.memory_mut(|memory| memory.request_focus(other));
+        input(&mut page, letter());
+        page.ctx.memory_mut(|memory| memory.surrender_focus(other));
+        page.page.details = true;
+        input(&mut page, letter());
+        page.page.details = false;
+        page.page.task.remote_terminal = false;
+        input(&mut page, letter());
+        page.page.task.remote_terminal = true;
+        page.page.history = 8;
+        input(&mut page, letter());
+        page.page.history = 0;
+        page.page.editing = true;
+        input(&mut page, letter());
+        page.page.editing = false;
+        page.page.requested_pane = Some(Some(pane("b")));
+        input(&mut page, letter());
+        assert!(page.commands().is_empty());
+
+        page.draw(Vec::new());
+        assert!(matches!(page.commands().as_slice(),
+            [Message::Select(Some(id))] if id == &pane("b")));
+        input(&mut page, letter());
+        assert!(page.commands().is_empty(), "the split has not answered yet");
+        page.live(2_000, None);
+        input(&mut page, letter());
+        assert!(matches!(page.commands().as_slice(),
+            [Message::Keys { pane: Some(id), bytes }] if id == &pane("b") && bytes == "a"));
+        page.page.failed("Disconnected".into());
+        input(&mut page, letter());
+        assert!(page.commands().is_empty());
+    }
+
+    #[test]
+    fn an_open_popup_blocks_the_hardware_keyboard_even_after_a_tap() {
+        let mut page = Page::connected(&KeptScreens::default());
+        page.page.wants_keys = true;
+        assert!(input(&mut page, Vec::new()));
+        egui::Popup::open_id(&page.ctx, egui::Id::new("options"));
+        assert!(!input(&mut page, letter()));
+        assert!(!page.page.keys.active);
+        assert!(page.commands().is_empty());
+    }
+
+    #[test]
+    fn typing_during_navigation_does_not_write_to_either_tab() {
+        let mut page = Page::connected(&KeptScreens::default());
+        input(&mut page, Vec::new());
+        for pressed in [true, false] {
+            let mut events = letter();
+            events.push(Event::PointerButton {
+                pos: pos2(145., HEIGHT - 20.),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            input(&mut page, events);
+        }
+        assert!(
+            !page
+                .commands()
+                .iter()
+                .any(|m| matches!(m, Message::Keys { .. }))
+        );
+    }
+}
+
 #[test]
 fn the_last_screen_is_there_until_the_live_one_comes() {
     let kept = KeptScreens::default();

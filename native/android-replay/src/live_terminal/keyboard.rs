@@ -1,6 +1,6 @@
 //! The phone terminal's alternate bottom bar. Tapping a key keeps the
 //! editor focused. Changing pane or leaving Terminal releases every modifier.
-use super::{ABOVE_KEYS, Clipboard, LiveTerminal, MAX_TERMINAL_WRITE};
+use super::{ABOVE_KEYS, LiveTerminal, MAX_TERMINAL_WRITE};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use togle_native_terminal::{
     keyboard::{self, Held},
@@ -218,13 +218,45 @@ impl LiveTerminal {
     pub(super) fn keyboard(
         &mut self,
         ui: &mut Ui,
-        clipboard: &Clipboard,
-        activate: bool,
         paste: bool,
+        clipboard: impl FnOnce() -> anyhow::Result<String>,
     ) {
+        if !self.writable()
+            || self.details
+            || self.marking.is_some()
+            || self.yolo_control.is_open()
+            || self.requested_pane.is_some()
+            || (self.keys.paste.is_none()
+                && (!ui.is_enabled()
+                    || egui::Popup::is_any_open(ui.ctx())
+                    || ui.memory(|memory| memory.top_modal_layer().is_some())))
+        {
+            self.stop_typing(ui);
+            self.tabs(ui);
+            return;
+        }
+        let activate = std::mem::take(&mut self.wants_keys);
+        #[cfg(target_os = "android")]
+        if !activate
+            && !paste
+            && self.keys.paste.is_none()
+            && ui.memory(|memory| {
+                memory
+                    .focused()
+                    .is_some_and(|focus| focus != self.input_id())
+            })
+        {
+            self.stop_typing(ui);
+            self.tabs(ui);
+            return;
+        }
         self.keys.active |= activate || paste;
         if !self.keys.active {
             self.tabs(ui);
+            #[cfg(target_os = "android")]
+            if !self.editing && self.requested_pane.is_none() {
+                self.hardware_keyboard(ui);
+            }
             return;
         }
         // The grid already paints the cursor. Anchor the system keyboard at
@@ -238,7 +270,10 @@ impl LiveTerminal {
             #[cfg(target_os = "android")]
             crate::android_ime::tapped(ui.ctx(), id);
         }
-        if self.keys.paste.is_none() && (response.has_focus() || response.lost_focus()) {
+        if self.keys.paste.is_none()
+            && (response.has_focus() || response.lost_focus())
+            && (!cfg!(target_os = "android") || !activate && !paste && !navigating(ui))
+        {
             let captured = ui.input(|input| {
                 keyboard::capture(
                     &input.raw.events,
@@ -274,7 +309,7 @@ impl LiveTerminal {
                 }
                 Action::Paste => {
                     self.keys.held = Held::default();
-                    match clipboard.paste() {
+                    match clipboard() {
                         Ok(text)
                             if !text.is_empty()
                                 && text.len() <= MAX_TERMINAL_WRITE
@@ -294,19 +329,7 @@ impl LiveTerminal {
             }
         }
         if self.keys.paste.is_none() {
-            response.request_focus();
-            ui.memory_mut(|memory| {
-                memory.set_focus_lock_filter(
-                    id,
-                    egui::EventFilter {
-                        horizontal_arrows: true,
-                        vertical_arrows: true,
-                        tab: true,
-                        escape: true,
-                    },
-                )
-            });
-            ui.data_mut(|data| data.insert_temp(id, eframe::RawControlKeys));
+            keep_focus(&response);
             ui.ctx().output_mut(|output| {
                 output.ime = Some(egui::output::IMEOutput {
                     rect,
@@ -315,6 +338,26 @@ impl LiveTerminal {
             });
         } else {
             response.surrender_focus();
+        }
+    }
+
+    /// Physical keys go to the live pane even while the tab row is visible.
+    /// Keep the key lock for arrows, Tab and Ctrl+C without asking Android to
+    /// show its on-screen keyboard. A tap still opens the ordinary touch row.
+    #[cfg(target_os = "android")]
+    fn hardware_keyboard(&mut self, ui: &mut Ui) {
+        if navigating(ui) {
+            return;
+        }
+        let id = self.input_id();
+        let rect = egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(1., 1.));
+        let response = ui.interact(rect, id, egui::Sense::focusable_noninteractive());
+        keep_focus(&response);
+        let marked = crate::android_ime::hardware_input(ui.ctx());
+        let keys = ui.input(|input| hardware_keys(&input.raw.events, marked));
+        match keys {
+            Ok(text) => self.queue_input(&text),
+            Err(error) => self.shared.say(error.to_string()),
         }
     }
 
@@ -341,10 +384,81 @@ impl LiveTerminal {
     }
 }
 
+fn navigating(ui: &Ui) -> bool {
+    ui.input(|i| {
+        !i.focused
+            || i.pointer.any_down()
+            || i.pointer.any_released()
+            || i.raw.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Touch { .. } | egui::Event::WindowFocused(_)
+                )
+            })
+    })
+}
+
+fn keep_focus(response: &egui::Response) {
+    response.request_focus();
+    let id = response.id;
+    response.ctx.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                tab: true,
+                escape: true,
+            },
+        )
+    });
+    response
+        .ctx
+        .data_mut(|data| data.insert_temp(id, eframe::RawControlKeys));
+}
+
+/// The native event loop places the printable character directly after its
+/// key. Only Android's explicit hardware marker can authorize text without
+/// that key. A late composition or paste belongs to the previous editor.
+#[cfg(target_os = "android")]
+fn hardware_keys(events: &[egui::Event], marked: bool) -> anyhow::Result<String> {
+    use egui::Event;
+    let mut keys = Vec::new();
+    let mut follows_press = false;
+    for event in events {
+        let paired = std::mem::take(&mut follows_press);
+        match event {
+            Event::Key {
+                physical_key,
+                pressed,
+                ..
+            } if physical_key.is_some() || marked => {
+                follows_press = *pressed;
+                keys.push(event.clone());
+            }
+            Event::Text(_) if paired || marked => keys.push(event.clone()),
+            _ => {}
+        }
+    }
+    keyboard::capture(&keys, &mut false, &mut Held::default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Event, RawInput, pos2};
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn only_the_android_hardware_marker_can_send_unpaired_characters() {
+        let events = [
+            Event::Text("ä".into()),
+            Event::Ime(egui::ImeEvent::Commit("old".into())),
+            Event::Paste("previous clipboard".into()),
+        ];
+        assert_eq!(hardware_keys(&events, false).unwrap(), "");
+        assert_eq!(hardware_keys(&events, true).unwrap(), "ä");
+    }
 
     #[test]
     fn arrow_holds_repeat_only_while_still_and_do_not_build_a_backlog() {
