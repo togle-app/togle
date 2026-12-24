@@ -1,6 +1,7 @@
 //! Saved terminal work, including pre-terminal migration archives. Opening
 //! history never launches an agent or an unrelated project shell.
 use super::{prompt::Prompt, *};
+use std::io::BufReader;
 
 pub(super) fn path(root: &Path, id: u64) -> PathBuf {
     let name = format!("{id}.json");
@@ -133,7 +134,9 @@ pub(super) fn persist(path: &Path, archive: &Archive) -> Result<()> {
 }
 
 fn read_archive(path: &Path, id: u64) -> Result<Archive> {
-    let archive: Archive = serde_json::from_reader(fs::File::open(path)?)?;
+    // Opening earlier pages can read the same archive several times. Buffer
+    // the file so the JSON decoder's byte iterator doesn't issue a read per byte.
+    let archive: Archive = serde_json::from_reader(BufReader::new(fs::File::open(path)?))?;
     ensure!(
         archive.session.id == id && archive.session.has_chat(),
         "This conversation record is invalid"

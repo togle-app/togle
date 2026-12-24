@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use togle_session::{DeliveredReply, Draft, QueuedMessage, Session};
 
@@ -91,7 +91,7 @@ impl Checkpoint {
     }
 
     fn open(path: &Path, id: u64) -> Result<Self> {
-        let checkpoint: Self = serde_json::from_reader(File::open(path)?)
+        let checkpoint: Self = serde_json::from_reader(BufReader::new(File::open(path)?))
             .context("Could not read the saved Codex session")?;
         ensure!(
             checkpoint.format == FORMAT

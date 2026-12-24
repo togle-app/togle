@@ -3,7 +3,7 @@
 mod subjects;
 use anyhow::{Context, Result, ensure};
 use std::fs::File;
-use std::io::ErrorKind;
+use std::io::{BufReader, ErrorKind};
 use std::path::PathBuf;
 use togle_session::{AgentGroup, AgentGroups, GroupChange, Session};
 
@@ -31,7 +31,8 @@ impl Groups {
                         file.metadata()?.len() <= MAX_BYTES,
                         "Agent groups file is too large"
                     );
-                    serde_json::from_reader(file).context("Could not read saved agent groups")?
+                    serde_json::from_reader(BufReader::new(file))
+                        .context("Could not read saved agent groups")?
                 }
                 Err(error) if error.kind() == ErrorKind::NotFound => AgentGroups::default(),
                 Err(error) => return Err(error.into()),
