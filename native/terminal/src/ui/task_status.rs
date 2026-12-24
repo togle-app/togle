@@ -18,14 +18,28 @@ pub enum TaskStatus {
 
 impl TaskStatus {
     pub fn linked(state: &str, waiting: bool) -> Self {
-        if waiting {
-            return Self::NeedsInput;
-        }
-        match SessionStatus::from_report(state, false) {
+        // Silence, a fresh prompt and cancelling a turn are all idle. Only
+        // the agent can confirm a result. A stale question must never win
+        // over a failure, disconnect or exit on a different device.
+        Self::of_agent(SessionStatus::from_report(state, waiting), false)
+    }
+
+    /// An idle agent that has never produced a reply leaves the task open.
+    pub fn local(session: &togle_session::Session) -> Self {
+        // An unread badge may belong to an earlier turn. Only old hosts
+        // that lack a status need the legacy idle fallback.
+        let legacy = session.agent_status.is_none();
+        Self::of_agent(SessionStatus::from_local(session), legacy)
+    }
+
+    fn of_agent(status: SessionStatus, idle_answer: bool) -> Self {
+        match status {
             SessionStatus::Waiting => Self::NeedsInput,
             SessionStatus::Failed => Self::Failed,
             SessionStatus::Working | SessionStatus::Watching => Self::Working,
-            SessionStatus::Idle => Self::Ready,
+            SessionStatus::Ready => Self::Ready,
+            SessionStatus::Idle if idle_answer => Self::Ready,
+            SessionStatus::Idle => Self::Open,
             SessionStatus::Stopped => Self::Stopped,
             SessionStatus::Offline => Self::Offline,
         }
@@ -74,12 +88,21 @@ impl TaskStatus {
         }
     }
 
+    /// A progress placeholder such as "Working…" adds nothing beside its status.
+    pub fn repeats(self, text: &str) -> bool {
+        text.trim()
+            .trim_end_matches(['.', '…'])
+            .trim_end()
+            .eq_ignore_ascii_case(self.summary())
+    }
+
     pub fn color(self, ui: &Ui) -> Color32 {
         let colors = palette(ui.visuals());
         match self {
             Self::NeedsInput => colors.wait,
             Self::Working => colors.accent,
             Self::Ready => colors.ok,
+            Self::Failed => colors.danger,
             _ => colors.muted,
         }
     }

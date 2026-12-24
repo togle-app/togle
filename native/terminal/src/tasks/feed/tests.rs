@@ -53,6 +53,48 @@ fn managed_and_external_agents_use_live_status_but_saved_and_resolved_tasks_do_n
 }
 
 #[test]
+fn a_failed_exit_stays_visible_until_the_next_attempt() {
+    let mut task = task(7);
+    let mut failed = agent(7, 1_000);
+    failed.ended = true;
+    failed.set_agent_status(togle_session::AgentStatus::Failed);
+    assert_eq!(
+        task_status(&task, std::slice::from_ref(&failed)),
+        TaskStatus::Failed
+    );
+    let mut next = agent(8, 2_000);
+    task.sessions.push(8);
+    assert_eq!(
+        task_status(&task, &[failed.clone(), next.clone()]),
+        TaskStatus::Working
+    );
+    next.ended = true;
+    assert_eq!(
+        task_status(&task, &[next, failed.clone()]),
+        TaskStatus::Open
+    );
+    task.done = true;
+    assert_eq!(task_status(&task, &[failed]), TaskStatus::Resolved);
+}
+
+#[test]
+fn an_unread_previous_turn_cannot_make_a_cancelled_turn_ready() {
+    let mut row = agent(7, 1_000);
+    row.new_turn = Some(1);
+    for (status, expected) in [
+        (togle_session::AgentStatus::Working, TaskStatus::Working),
+        (togle_session::AgentStatus::Waiting, TaskStatus::NeedsInput),
+        (togle_session::AgentStatus::Idle, TaskStatus::Open),
+        (togle_session::AgentStatus::Failed, TaskStatus::Failed),
+        (togle_session::AgentStatus::Ready, TaskStatus::Ready),
+    ] {
+        row.set_agent_status(status);
+        assert_eq!(TaskStatus::local(&row), expected);
+        assert_eq!(TaskStatus::linked(status.as_str(), false), expected);
+    }
+}
+
+#[test]
 fn session_times_order_the_first_frame_and_polling_preserves_selection_and_age() {
     let mut panel = TaskPanel {
         tasks: vec![
@@ -71,7 +113,7 @@ fn session_times_order_the_first_frame_and_polling_preserves_selection_and_age()
     let observe = |panel: &mut TaskPanel, rows: &[Session]| {
         panel.observe_status(rows, &[]);
         let (local, _) = task_groups(&panel.tasks, rows, panel.scope());
-        combined(local, vec![], &panel.status_stamps)
+        combined(local, vec![], &panel.status_stamps, rows)
             .into_iter()
             .map(|row| (row.key, row.updated))
             .collect::<Vec<_>>()
@@ -98,7 +140,12 @@ fn session_times_order_the_first_frame_and_polling_preserves_selection_and_age()
 fn imported_link_tokens_do_not_appear_in_task_summaries() {
     let mut row = task(1);
     row.notes = "Original agent session · codex-work:thread".into();
-    let rows = combined(vec![(&row, TaskStatus::Working)], vec![], &BTreeMap::new());
+    let rows = combined(
+        vec![(&row, TaskStatus::Working)],
+        vec![],
+        &BTreeMap::new(),
+        &[],
+    );
     assert!(rows[0].detail.is_none());
     row.notes.push_str("\nCustom notes stay visible");
     assert_eq!(crate::tasks::visible_notes(&row), row.notes);
@@ -122,7 +169,7 @@ fn simultaneous_imports_keep_the_most_recent_agent_first() {
     let rows = [agent(1, 99_123), agent(2, 2_000)];
     panel.observe_status(&rows, &[]);
     let (local, _) = task_groups(&panel.tasks, &rows, panel.scope());
-    let feed = combined(local, vec![], &panel.status_stamps);
+    let feed = combined(local, vec![], &panel.status_stamps, &rows);
     assert!(feed[0].key == TaskTarget::Local(1));
     assert_eq!(panel.review_pager(&feed[0].key, &rows).unwrap().position, 1);
 }
@@ -146,7 +193,12 @@ fn progress_belongs_only_to_the_selected_link_and_device() {
         ),
         agent: None,
     };
-    let rows = combined(vec![(&task, TaskStatus::Working)], vec![&shared], &stamps);
+    let rows = combined(
+        vec![(&task, TaskStatus::Working)],
+        vec![&shared],
+        &stamps,
+        &[],
+    );
     assert!(rows[0].key == TaskTarget::Shared("b".into(), 1));
     let active = Some((1, "Checking files\nA second line"));
     assert_eq!(
@@ -164,7 +216,7 @@ fn progress_belongs_only_to_the_selected_link_and_device() {
             .as_deref(),
         None
     );
-    let stale = combined(vec![(&task, TaskStatus::Open)], vec![], &stamps);
+    let stale = combined(vec![(&task, TaskStatus::Open)], vec![], &stamps, &[]);
     assert_eq!(
         stale[0].caption(true, active, false).as_deref(),
         Some("Session unavailable")
@@ -284,7 +336,7 @@ fn an_agent_that_starts_or_finishes_its_work_keeps_its_place() {
     let order = |panel: &mut TaskPanel, rows: &[Session]| {
         panel.observe_status(rows, &[]);
         let (local, _) = task_groups(&panel.tasks, rows, panel.scope());
-        let feed = combined(local, vec![], &panel.status_stamps);
+        let feed = combined(local, vec![], &panel.status_stamps, &[]);
         feed.into_iter()
             .map(|row| (row.key, row.updated > 1_000_000))
             .collect::<Vec<_>>()

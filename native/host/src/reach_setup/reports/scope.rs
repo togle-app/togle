@@ -125,16 +125,7 @@ fn busy(session: &Session) -> bool {
 }
 
 pub(super) fn state(session: &Session) -> &'static str {
-    if session.waiting > 0 {
-        "waiting"
-    } else if session.working {
-        "working"
-    } else if session.ended && session.outside.is_none() {
-        "stopped"
-    } else {
-        // Togle never ran a conversation from outside, so it did not stop.
-        "idle"
-    }
+    session.agent_status().as_str()
 }
 
 #[cfg(test)]

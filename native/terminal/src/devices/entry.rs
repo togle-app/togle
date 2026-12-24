@@ -240,6 +240,11 @@ impl PairedSessions {
             self.terminals.agent = provider_for(&name);
             self.terminals
                 .update(ui.ctx(), client, ghostty, device, &task, shows);
+            if let Some(status) = self.terminals.take_status()
+                && self.report_status(status)
+            {
+                ui.ctx().request_repaint();
+            }
         }
         if self.show_terminal {
             let keys = &mut self.entry.keys;

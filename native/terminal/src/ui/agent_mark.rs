@@ -28,10 +28,13 @@ const DRAWINGS: [(&str, &[u8]); 43] = drawings![
 const COLORED: &str = "aider";
 
 /// Other names of the same agents.
-const ALIASES: [(&str, &str); 29] = [
+const ALIASES: [(&str, &str); 32] = [
     ("agoragentic", "agoragentic-acp"),
+    ("agy", "antigravity-acp"),
     ("aider-chat", "aider"),
     ("amp", "amp-acp"),
+    ("antigravity", "antigravity-acp"),
+    ("antigravity-cli", "antigravity-acp"),
     ("auggie-cli", "auggie"),
     ("autohand-code", "autohand"),
     ("claude-acp", "claude"),
@@ -212,6 +215,9 @@ mod tests {
         for (id, name, mark) in [
             ("term-gemini-cli", "Gemini CLI", "gemini"),
             ("term-gemini-cli-2", "Work", "gemini"),
+            ("term-antigravity-cli", "Work", "antigravity-acp"),
+            ("term-agy", "Work", "antigravity-acp"),
+            ("term-agent", "Antigravity", "antigravity-acp"),
             ("term-agent", "GitHub Copilot", "github-copilot"),
             ("term-grok", "Grok", "grok-build"),
             ("known:goose", "goose", "goose"),

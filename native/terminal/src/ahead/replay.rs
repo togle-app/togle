@@ -191,9 +191,17 @@ impl Recording {
     /// number.
     fn events(&self, way: Way) -> Vec<(f64, usize)> {
         let mut events = Vec::new();
+        // The terminal opens before anyone can type. Keep the opening
+        // screens in front of all keys, even on a slow connection.
+        let mut opening = true;
         let mut waits: Option<usize> = None;
         let mut free = f64::MIN;
         for (number, (at, step)) in self.steps.iter().enumerate() {
+            if opening && matches!(step, Step::Screen(_)) {
+                events.push((at - way.delay / 2., number));
+                continue;
+            }
+            opening = false;
             // Only the newest screen leaves when the way is free again.
             if let Some(screen) = waits.filter(|_| free <= *at) {
                 events.push((free + way.delay / 2., screen));
@@ -413,9 +421,13 @@ fn play(recording: &Recording, way: Way) -> Outcome {
 fn replay(program: &str, text: &str) -> Outcome {
     let recordings = recordings(text);
     let mut all = Outcome::default();
-    for delay in [0., 50., 150., 400.] {
+    for delay in [0., 50., 150., 400., 800., 3000.] {
         let mut sum = Outcome::default();
         for (every, counts) in [(0., true), (100., false)] {
+            // Slow links in the live protocol and in older polling peers.
+            if delay == 800. && !counts || delay == 3000. && counts {
+                continue;
+            }
             for recording in &recordings {
                 let way = Way {
                     delay,

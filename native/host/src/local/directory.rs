@@ -28,7 +28,7 @@ struct Known {
 }
 
 /// The agents that the docs of their makers start with these commands.
-const KNOWN: [Known; 8] = [
+const KNOWN: [Known; 9] = [
     Known {
         name: "Gemini CLI",
         description: "Google's official CLI for Gemini",
@@ -77,6 +77,16 @@ const KNOWN: [Known; 8] = [
         command: "grok",
         folder: ".grok/bin",
     },
+    Known {
+        name: "Antigravity CLI",
+        description: "Google's Antigravity coding agent",
+        command: "agy -i {task}",
+        folder: if cfg!(windows) {
+            "AppData/Local/agy/bin"
+        } else {
+            ".local/bin"
+        },
+    },
 ];
 
 impl Known {
@@ -98,6 +108,14 @@ impl Known {
 
 /// The folder of a known program outside the search path.
 fn folders_of(program: &str) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    if program == "agy"
+        && super::accounts::enabled()
+        && let Some(data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        && data.is_absolute()
+    {
+        return vec![data.join("agy/bin")];
+    }
     let known = KNOWN
         .iter()
         .find(|known| known.program() == program && !known.folder.is_empty());
@@ -341,6 +359,29 @@ mod tests {
 
     /// Gemini CLI, Aider and Grok are on this pretend computer.
     const FOUND: [usize; 3] = [0, 6, 7];
+
+    #[test]
+    fn antigravity_has_one_interactive_entry_even_if_already_added() {
+        let index = KNOWN
+            .iter()
+            .position(|known| known.program() == "agy")
+            .unwrap();
+        let here = [index];
+        let directory = listed(&Saved::default(), &here, |_| true);
+        let agy = directory.program("term-antigravity-cli").unwrap();
+        assert_eq!(agy.command, "agy -i {task}");
+        let saved = Saved {
+            agents: vec![Added {
+                id: "term-mine".into(),
+                name: "Antigravity CLI".into(),
+                command: "agy".into(),
+            }],
+            ..Default::default()
+        };
+        let directory = listed(&saved, &here, |_| true);
+        assert_eq!(directory.programs.len(), 1);
+        assert!(directory.program("term-mine").unwrap().added);
+    }
 
     #[test]
     fn found_agents_are_listed_until_the_person_removes_them() {

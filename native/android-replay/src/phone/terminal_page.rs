@@ -61,6 +61,41 @@ impl Phone {
         self.terminal.as_ref().is_some_and(LiveTerminal::waits)
     }
 
+    /// Chat can keep the terminal open behind it. The worker wakes this
+    /// page on a status change or withdrawal, even when the grid is hidden.
+    pub(super) fn check_hidden_terminal(&mut self) {
+        let Some(terminal) = self.terminal.as_mut().filter(|_| !self.terminal_visible) else {
+            return;
+        };
+        let ended = terminal.receive_hidden();
+        if let Some(status) = terminal.take_status() {
+            let (host, task) = terminal.session();
+            self.record_terminal_status(&host, &task.key, status);
+        }
+        if ended {
+            self.put_terminal_away();
+        }
+    }
+
+    fn record_terminal_status(
+        &mut self,
+        host: &str,
+        key: &str,
+        status: togle_session::AgentStatus,
+    ) {
+        self.agents.terminal_status(host, key, status);
+        // The current Chat reads the active device's own copy of the row.
+        if self.active.as_deref() == Some(host)
+            && !self.agents.is_silent(host)
+            && let Some(row) = self
+                .tasks
+                .iter_mut()
+                .find(|row| row.key == key && row.remote_terminal)
+        {
+            row.observe_status(status);
+        }
+    }
+
     /// Ends the stream and keeps its last screen. A device has one stream at a
     /// time, so whoever needs it next waits for the end of this one.
     pub(super) fn put_terminal_away(&mut self) {
@@ -243,7 +278,15 @@ impl Phone {
         {
             log::warn!("Could not save the look of the terminals: {error}");
         }
+        let status = terminal.take_status();
+        if pressed.is_none() && !terminal.waits() && status.is_none() {
+            return;
+        }
         let (host, task) = terminal.session();
+        let pane = terminal.selected_pane();
+        if let Some(status) = status {
+            self.record_terminal_status(&host, &task.key, status);
+        }
         match pressed {
             Some(ViewAction::Ended) => {
                 self.leave_terminal();
@@ -270,7 +313,6 @@ impl Phone {
                 ctx.request_repaint();
             }
             Some(ViewAction::Reconnect) => {
-                let pane = terminal.selected_pane();
                 self.open_terminal(&ctx, host, task, pane);
             }
             None if self.awaits_terminal() => {

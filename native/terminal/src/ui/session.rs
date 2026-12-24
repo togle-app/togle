@@ -5,6 +5,7 @@ use egui::{
     Color32, FontId, Response, RichText, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType,
     pos2, vec2,
 };
+use togle_session::AgentStatus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SessionStatus {
@@ -12,33 +13,45 @@ pub enum SessionStatus {
     Failed,
     Working,
     Watching,
+    Ready,
     Idle,
     Stopped,
     Offline,
 }
 
+impl From<AgentStatus> for SessionStatus {
+    fn from(status: AgentStatus) -> Self {
+        match status {
+            AgentStatus::Waiting => Self::Waiting,
+            AgentStatus::Failed => Self::Failed,
+            AgentStatus::Working => Self::Working,
+            AgentStatus::Watching => Self::Watching,
+            AgentStatus::Ready => Self::Ready,
+            AgentStatus::Idle => Self::Idle,
+            AgentStatus::Stopped => Self::Stopped,
+            AgentStatus::Offline => Self::Offline,
+        }
+    }
+}
+
 impl SessionStatus {
-    pub const ORDER: [Self; 7] = [
+    pub const ORDER: [Self; 8] = [
         Self::Waiting,
         Self::Failed,
         Self::Working,
         Self::Watching,
+        Self::Ready,
         Self::Idle,
         Self::Stopped,
         Self::Offline,
     ];
 
     pub fn from_report(state: &str, pending: bool) -> Self {
-        match state {
-            "stopped" | "ended" => Self::Stopped,
-            "offline" => Self::Offline,
-            "failed" | "error" => Self::Failed,
-            "waiting" => Self::Waiting,
-            _ if pending => Self::Waiting,
-            "working" | "running" => Self::Working,
-            "watching" => Self::Watching,
-            _ => Self::Idle,
-        }
+        AgentStatus::from_report(state, pending).into()
+    }
+
+    pub fn from_local(row: &togle_session::Session) -> Self {
+        row.agent_status().into()
     }
 
     pub fn heading(self) -> &'static str {
@@ -47,6 +60,7 @@ impl SessionStatus {
             Self::Failed => "Needs attention",
             Self::Working => "Working",
             Self::Watching => "Background",
+            Self::Ready => "Ready for review",
             Self::Idle => "Idle",
             Self::Stopped => "Stopped",
             Self::Offline => "Offline",
@@ -59,8 +73,8 @@ impl SessionStatus {
             Self::Waiting => (colors.wait, colors.wait_soft),
             Self::Failed => (colors.danger, colors.danger_soft),
             Self::Working | Self::Watching => (colors.accent, colors.accent_soft),
-            Self::Idle => (colors.ok, colors.ok_soft),
-            Self::Stopped | Self::Offline => (colors.muted, colors.raised),
+            Self::Ready => (colors.ok, colors.ok_soft),
+            Self::Idle | Self::Stopped | Self::Offline => (colors.muted, colors.raised),
         }
     }
     pub(super) fn short(self) -> &'static str {
@@ -97,13 +111,35 @@ impl SessionStatus {
         self.pill_saying(ui, density, self.word(density));
     }
 
+    /// Preserve space for the session title and controls in narrow headers.
+    /// The state remains available to screen readers when only its mark fits.
+    pub fn pill_fitting(self, ui: &mut Ui, density: Density, max_width: f32) {
+        self.pill_saying_fitting(ui, density, self.word(density), max_width);
+    }
+
     /// Its mark with more exact words, such as "Question for you".
     pub fn pill_saying(self, ui: &mut Ui, density: Density, says: &str) {
+        self.pill_saying_fitting(ui, density, says, f32::INFINITY);
+    }
+
+    /// A custom status also keeps its exact description when space is tight.
+    pub fn pill_saying_fitting(self, ui: &mut Ui, density: Density, says: &str, max_width: f32) {
         let look = Pill::of(density);
         let (_, fill) = self.colors(ui);
         let words = self.words(ui, &look, says);
         let width = look.before + words.width().ceil() + AFTER;
-        let size = vec2(width, look.line + 2. * look.above);
+        let height = look.line + 2. * look.above;
+        if width > max_width {
+            let size = vec2(height.min(max_width.max(0.)), height);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, says));
+            if rect.width() >= 14. {
+                status_icon(ui, response.id, rect.center(), self);
+            }
+            response.on_hover_text(says);
+            return;
+        }
+        let size = vec2(width, height);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect_filled(rect, 12, fill);
         let start = rect.min + vec2(look.before, look.above);
@@ -233,21 +269,6 @@ impl SessionFilter {
                     && updated <= now.saturating_add(60_000)
                     && now.saturating_sub(updated) < 86_400_000
             }
-        }
-    }
-}
-
-impl SessionStatus {
-    pub fn from_local(row: &togle_session::Session) -> Self {
-        // Nobody stopped a conversation that Togle did not run.
-        if row.ended && row.outside.is_none() {
-            Self::Stopped
-        } else if row.waiting > 0 {
-            Self::Waiting
-        } else if row.working {
-            Self::Working
-        } else {
-            Self::Idle
         }
     }
 }

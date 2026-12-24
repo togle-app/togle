@@ -60,7 +60,7 @@ enum Message {
 }
 
 const INPUT_BATCH: Duration = Duration::from_millis(70);
-const MAX_TERMINAL_WRITE: usize = 4096;
+const MAX_TERMINAL_WRITE: usize = togle_session::INPUT_BYTES;
 const MAX_PENDING_INPUT: usize = 32 * 1024;
 /// The room beside the letters and above them.
 const SIDE: f32 = 8.;
@@ -120,6 +120,8 @@ pub struct LiveTerminal {
     finished: Option<Stream>,
     shared: worker::Shared,
     offer: Option<togle_session::PaneOffer>,
+    /// An update for the same session in the phone's other views.
+    status_update: Option<togle_session::AgentStatus>,
     editing: bool,
     screens: KeptScreens,
     screen: OpenScreen,
@@ -182,6 +184,7 @@ impl LiveTerminal {
             finished: None,
             shared,
             offer: None,
+            status_update: None,
             editing: false,
             screens,
             screen,
@@ -223,6 +226,7 @@ impl LiveTerminal {
             root,
             host: self.host.clone(),
             task: self.task.key.clone(),
+            screens: self.screens.clone(),
             agent: provider_for(&self.task.agent),
             pane: self.selected_pane(),
             connection,
@@ -288,8 +292,10 @@ impl LiveTerminal {
 
     pub fn session(&self) -> (String, DeviceTask) {
         let mut task = self.task.clone();
-        if let Some(panes) = &mut task.native_panes {
-            panes.clone_from(&self.panes);
+        if self.native_controls() {
+            task.native_panes = Some(self.panes.clone());
+        } else {
+            task.native_panes = None;
         }
         (self.host.clone(), task)
     }
@@ -301,6 +307,10 @@ impl LiveTerminal {
     /// True once after someone changed how terminals look.
     pub(super) fn take_restyled(&mut self) -> bool {
         std::mem::take(&mut self.restyled)
+    }
+
+    pub(super) fn take_status(&mut self) -> Option<togle_session::AgentStatus> {
+        self.status_update.take()
     }
 
     pub(super) fn update_summary(&mut self, task: DeviceTask, pane: Option<String>) {
@@ -359,12 +369,14 @@ impl LiveTerminal {
     /// Ends the stream, and keeps the screen for the next time. Whoever needs
     /// the computer next waits for the worker.
     pub(super) fn put_away(mut self) -> Option<Stream> {
+        self.receive_hidden();
         self.drop_typed();
         self.finished
     }
 
     /// The connection is gone. The last screen stays, for reading only.
     pub(super) fn failed(&mut self, problem: String) {
+        self.status_update = Some(togle_session::AgentStatus::Offline);
         self.input = None;
         self.live = false;
         self.editing = false;
@@ -373,9 +385,18 @@ impl LiveTerminal {
         self.error = Some(problem);
     }
 
+    /// Continuing a saved conversation can re-enable Terminal before the
+    /// next session list. The new lease also supplies a validated pane offer.
+    /// Neither a screen alone nor an old offer after revocation grants input.
+    fn native_controls(&self) -> bool {
+        self.task.remote_terminal
+            && (self.task.native_panes.is_some()
+                || (self.live && self.offer.is_some() && self.error.is_none()))
+    }
+
     /// The program gets what someone types.
     fn writable(&self) -> bool {
-        self.task.native_panes.is_some()
+        self.native_controls()
             && self.live
             && self.history == 0
             && self.error.is_none()
@@ -442,11 +463,7 @@ impl LiveTerminal {
         }
         self.mark(ui, &clipboard, controls);
         self.check_typed(ui.ctx());
-        let keys = if self.task.native_panes.is_some() {
-            KEYS
-        } else {
-            0.
-        };
+        let keys = if self.native_controls() { KEYS } else { 0. };
         let height = (ui.available_height() - keys).max(40.);
         let tapped = self.terminal(ui, height, writable);
         self.wants_keys |= tapped && self.error.is_none();
@@ -506,14 +523,16 @@ impl LiveTerminal {
             marking.rows.show(ui, height, &mut marking.cells);
             return false;
         }
-        let native = self.task.native_panes.is_some();
+        let native = self.native_controls();
+        let available = !self.details
+            && !self.yolo_control.is_open()
+            && self.requested_pane.is_none()
+            && !self.keys.reviewing_input();
         let viewer = Viewer {
-            types: writable && !self.keys.reviewing_input() && !self.yolo_control.is_open(),
-            clicks: self.keys.active
-                && !self.keys.pending()
+            types: writable && available,
+            clicks: self.keys.accepts_clicks(ui.ctx())
                 && !self.typed.shows
-                && self.typed.keys.is_empty()
-                && self.requested_pane.is_none(),
+                && self.typed.keys.is_empty(),
             free: self.takes_swipes(),
             loads: self.live && self.history == 0 && self.error.is_none(),
             away: self.history > 0,
@@ -529,8 +548,7 @@ impl LiveTerminal {
         }
         self.restyled |= viewed.resized;
         if let Some(at) = viewed.held
-            && !self.keys.reviewing_input()
-            && !self.yolo_control.is_open()
+            && available
             && let Some(mut rows) = self.screen.freeze(ui)
             && let Some(cells) = rows.word(at)
         {

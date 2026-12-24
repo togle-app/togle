@@ -237,11 +237,12 @@ impl Words {
     }
 
     /// Whether these letters stand right before the cursor.
-    pub fn ends_with(&self, letters: &[char]) -> bool {
-        let solid = |letter: &&char| !blank(**letter);
-        let mut before = self.before.iter().rev().filter(solid);
-        let mut letters = letters.iter().rev().filter(solid);
-        letters.all(|letter| before.next() == Some(letter))
+    pub fn ends_with_reversed(&self, letters: impl Iterator<Item = char>) -> bool {
+        let solid = |letter: &char| !blank(*letter);
+        let mut before = self.before.iter().rev().copied().filter(solid);
+        letters
+            .filter(solid)
+            .all(|letter| before.next() == Some(letter))
     }
 
     pub fn equal(&self, other: &Self) -> bool {

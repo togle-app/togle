@@ -15,6 +15,13 @@ const LOOKING: Duration = Duration::from_secs(10);
 /// How many can stay at once.
 const MOST: usize = 6;
 
+/// A resumed CLI can be waiting for a confirmation before anyone has typed
+/// into it. Leave its actual prompt intact, even under memory pressure.
+fn reclaimable(agent: &togle_session::Session) -> bool {
+    use togle_session::AgentStatus::{Idle, Ready};
+    !agent.commands_running && matches!(agent.agent_status(), Idle | Ready)
+}
+
 /// The ones that end now. They come with the longest unseen first.
 fn over(unused: &[(u64, Duration)]) -> Vec<u64> {
     let extra = unused.len().saturating_sub(MOST);
@@ -43,7 +50,7 @@ impl Host {
             .values()
             .any(|state| state.process.session.parent == Some(id) && !state.process.ended());
         let agent = self.cli.get(&id).map(crate::cli::Journal::live);
-        !beside && agent.is_some_and(|agent| !agent.working && !agent.commands_running)
+        !beside && agent.as_ref().is_some_and(reclaimable)
     }
 
     pub(super) fn end_unused(&mut self) {
@@ -71,6 +78,24 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_prompt_needing_attention_does_not_count_as_unused() {
+        use togle_session::AgentStatus::*;
+        let mut agent: togle_session::Session =
+            serde_json::from_value(serde_json::json!({"id": 3, "pid": 8, "folder": "."})).unwrap();
+        for status in [Waiting, Failed, Working, Watching, Offline, Stopped] {
+            agent.set_agent_status(status);
+            assert!(!reclaimable(&agent), "{status:?}");
+        }
+        for status in [Idle, Ready] {
+            agent.set_agent_status(status);
+            agent.commands_running = false;
+            assert!(reclaimable(&agent));
+            agent.commands_running = true;
+            assert!(!reclaimable(&agent));
+        }
+    }
 
     #[test]
     fn unused_agents_end_after_a_while_or_when_there_are_too_many() {

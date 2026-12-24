@@ -144,7 +144,9 @@ impl Heading {
     }
 
     pub fn stopped(&mut self) {
-        self.status = SessionStatus::Stopped;
+        if self.status != SessionStatus::Failed {
+            self.status = SessionStatus::Stopped;
+        }
     }
 
     pub fn terminal_title(&self) -> Option<&'static str> {
@@ -253,7 +255,8 @@ impl Heading {
         let inline = ui.available_width() >= controls_width + 290.;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
-            self.status.pill(ui, Density::Desktop);
+            self.status
+                .pill_fitting(ui, Density::Desktop, ui.available_width());
             if inline {
                 let width = (ui.available_rect_before_wrap().width() - controls_width - 8.).max(1.);
                 ui.allocate_ui_with_layout(

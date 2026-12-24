@@ -12,6 +12,7 @@ pub(super) struct FeedRow<'a> {
     pub key: TaskTarget,
     title: &'a str,
     detail: Option<&'a str>,
+    unavailable: bool,
     sessions: &'a [u64],
     status: TaskStatus,
     updated: u64,
@@ -40,9 +41,10 @@ impl FeedRow<'_> {
             TaskStatus::Working if !self.owner.paired() => progress
                 .filter(|(session, _)| selected && self.sessions.contains(session))
                 .and_then(|(_, text)| text.trim().lines().next()),
-            TaskStatus::Open if !self.sessions.is_empty() => Some("Session unavailable"),
+            TaskStatus::Open if self.unavailable => Some("Session unavailable"),
             _ => self.detail,
         };
+        let detail = detail.filter(|text| !self.status.repeats(text));
         if devices {
             let name = self.owner.name();
             return Some(match detail.filter(|text| !text.is_empty()) {
@@ -96,11 +98,17 @@ pub(super) fn combined<'a>(
     local: TaskRows<'a>,
     shared: Vec<&'a SharedTask>,
     stamps: &BTreeMap<u64, TaskStamp>,
+    sessions: &[togle_session::Session],
 ) -> Vec<FeedRow<'a>> {
     let local = local.into_iter().map(|(task, status)| FeedRow {
         key: TaskTarget::Local(task.id),
         title: &task.title,
         detail: super::visible_notes(task).lines().next(),
+        unavailable: status == TaskStatus::Open
+            && !task.sessions.is_empty()
+            && !sessions
+                .iter()
+                .any(|row| task.sessions.contains(&row.id) && super::active_agent(row)),
         sessions: &task.sessions,
         status,
         updated: task_time(task, stamps.get(&task.id)),
@@ -111,6 +119,7 @@ pub(super) fn combined<'a>(
         key: task.key(),
         title: &task.title,
         detail: task.activity.project.as_deref(),
+        unavailable: false,
         sessions: &[],
         status: task.activity.status,
         updated: task.activity.updated_at,

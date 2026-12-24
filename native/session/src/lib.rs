@@ -35,10 +35,12 @@ use skills::{SkillCommand, SkillResult, SkillRevision};
 mod activity;
 pub use activity::{GeniActivity, UpcomingJobs};
 mod agent_programs;
+mod agent_status;
 pub use agent_programs::{
     AgentDirectory, AgentProgram, ListedAgent, ProgramExit, TASK_WORDS, TerminalAgent,
     agent_problem, agent_program_id,
 };
+pub use agent_status::AgentStatus;
 mod agent_start;
 pub use agent_start::{AgentStart, AgentStarted, TITLE_LENGTH, WindowRequest};
 pub mod agent_work;
@@ -73,6 +75,8 @@ pub use project::{
 pub use usage::{AgentUsage, ProfileUsage};
 mod wheel;
 pub use wheel::Wheel;
+mod input;
+pub use input::terminal_chunk_len;
 
 pub const VERSION: u16 = 1;
 pub const UPDATE_REQUIRED: &str = "Update required";
@@ -789,6 +793,10 @@ pub struct Session {
     pub waiting: u16,
     #[serde(default)]
     pub working: bool,
+    /// What the CLI adapter has observed. Hosts before this field report
+    /// only working, pending decisions and the lifetime of the process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_status: Option<AgentStatus>,
     /// Someone stopped the agent, and a command it started goes on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commands_running: bool,
@@ -2476,6 +2484,9 @@ pub enum PairedTerminalRequest {
 pub struct PairedTerminalView {
     pub handle: u64,
     pub screen: Option<PairedTerminalScreen>,
+    /// The agent leading this group, including when viewing a sibling shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_status: Option<AgentStatus>,
     pub panes: Option<Vec<SharedTerminalPane>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_token: Option<String>,
@@ -2486,6 +2497,10 @@ pub struct PairedTerminalView {
     pub pane_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_notice: Option<String>,
+    /// The paired host declined a whole burst. Unlike a notice about
+    /// one guarded key, its unsent continuation must be discarded too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input_refused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_pane: Option<String>,
     /// The other device takes files for its programs.

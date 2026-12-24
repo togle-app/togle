@@ -146,6 +146,61 @@ fn transcript_offsets_are_bound_to_the_account_folder_provider_and_original_thre
 }
 
 #[test]
+fn codex_status_follows_the_verified_conversation_across_incremental_reads() -> Result<()> {
+    use crate::cli::status::Event::*;
+    let root = tempfile::tempdir()?;
+    let mut file = tempfile::tempfile()?;
+    let mut read = input(root.path(), Provider::Codex, ID)?;
+    let header = json!({"type":"session_meta","payload":{"source":"cli","id":ID}});
+    writeln!(file, "{header}")?;
+    for (kind, payload, expected) in [
+        ("event_msg", json!({"type":"task_started"}), Work),
+        (
+            "response_item",
+            json!({"type":"function_call","name":"request_user_input","arguments":"private"}),
+            Question(None),
+        ),
+        (
+            "response_item",
+            json!({"type":"function_call_output","output":"secret"}),
+            Work,
+        ),
+        ("event_msg", json!({"type":"turn_failed"}), Failed),
+        ("event_msg", json!({"type":"exec_command_end"}), Failed),
+        ("event_msg", json!({"type":"turn_started"}), Work),
+        (
+            "event_msg",
+            json!({"type":"agent_message","phase":"commentary","message":"Checking"}),
+            Work,
+        ),
+        (
+            "event_msg",
+            json!({"type":"agent_message","phase":"final_answer","message":"Done"}),
+            Answer,
+        ),
+        ("event_msg", json!({"type":"task_complete"}), Answer),
+    ] {
+        let record = json!({"type":kind,"timestamp":"2026-12-24T01:00:00Z","payload":payload});
+        file.seek(SeekFrom::End(0))?;
+        writeln!(file, "{record}")?;
+        jsonl::append(&mut read, &mut file)?;
+        assert_eq!(read.cursor.report.unwrap().event, expected, "{record}");
+    }
+    let data = serde_json::to_vec(&read.cursor)?;
+    let restored: Cursor = serde_json::from_slice(&data)?;
+    assert!(
+        restored.report.is_none(),
+        "never replay a stale status after restart"
+    );
+    assert!(
+        read.messages
+            .iter()
+            .all(|message| !message.text.contains("private") && !message.text.contains("secret"))
+    );
+    Ok(())
+}
+
+#[test]
 fn codex_follows_only_complete_display_items_and_does_not_replay_edited_history() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut file = tempfile::tempfile()?;
@@ -650,6 +705,10 @@ fn hermes_requires_one_title_and_the_same_project_and_reads_only_visible_rows() 
         )?;
     }
     hermes::rows(&history, id, &mut read)?;
+    assert_eq!(
+        read.cursor.report.unwrap().event,
+        crate::cli::status::Event::Answer
+    );
     let mut chat = archive()?;
     let mut line = None;
     let done = read.messages.pop().unwrap();

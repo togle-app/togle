@@ -19,7 +19,9 @@ use std::{
     time::Instant,
 };
 use togle_native_reach::DeviceKind;
-use togle_session::{Frame, INPUT_BYTES, SharedTerminalPane, TERMINAL_SIDE, TerminalMarks};
+use togle_session::{
+    CursorShape, Frame, INPUT_BYTES, SharedTerminalPane, TERMINAL_SIDE, TerminalMarks,
+};
 
 mod edit;
 mod live;
@@ -94,6 +96,8 @@ struct Lease {
     live: Option<live::Live>,
     /// What it knows of all that belongs to the terminal.
     told: Value,
+    /// The previous observation while the agent journal is busy.
+    activity: Option<togle_session::AgentStatus>,
     review: Option<edit::Review>,
     /// The YOLO that this view switched on. It ends when the view goes.
     yolo: Option<Arc<YoloLease>>,
@@ -278,7 +282,7 @@ impl Terminals {
         if let Some(notice) = notice {
             frame["inputNotice"] = json!(notice);
         }
-        let same = !self.dress(sessions, peer, access, &mut frame)?;
+        let same = !self.dress(sessions, peer, access, &mut frame, true)?;
         Ok((wants || !same).then_some(frame))
     }
 
@@ -299,12 +303,39 @@ impl Terminals {
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         frame: &mut Value,
+        live_message: bool,
     ) -> Result<bool> {
         let key = frame["lease"].as_str().unwrap_or_default();
         let Some(lease) = self.leases.get_mut(key) else {
             return Ok(false);
         };
         let mut beside = json!({});
+        if let Some(primary) = sessions.get(&lease.primary)
+            && primary.process.session.agent_item()
+        {
+            let process = &primary.process;
+            // Consult cached observations only. A second clock here could
+            // swallow the final status of a program that stopped drawing.
+            let status = if process.ended() {
+                match process.exit() {
+                    Some(togle_session::ProgramExit::Failed(_)) => {
+                        togle_session::AgentStatus::Failed
+                    }
+                    _ => togle_session::AgentStatus::Stopped,
+                }
+            } else if let Some(journal) = access.agents.get(&lease.primary) {
+                journal
+                    .reported_status()
+                    .or(lease.activity)
+                    .unwrap_or_else(|| process.session.agent_status())
+            } else if process.session.program.is_some() {
+                process.program_status()
+            } else {
+                process.session.agent_status()
+            };
+            lease.activity = Some(status);
+            beside["agentStatus"] = json!(status);
+        }
         if peer.pass.role == DeviceKind::Computer {
             // Files for this terminal can come here. Their paths go back.
             beside["files"] = json!(true);
@@ -320,10 +351,7 @@ impl Terminals {
         {
             beside["nativeYolo"] = json!({"state": state, "controlled": controlled});
         }
-        let new = lease.told != beside;
-        if new {
-            lease.told = beside.clone();
-        }
+        let new = announced(&mut lease.told, &beside, live_message);
         if let Value::Object(beside) = beside {
             frame.as_object_mut().expect("a frame").extend(beside);
         }
@@ -391,7 +419,7 @@ impl Terminals {
                 return Ok(vec![refused(id, &error)]);
             }
         };
-        self.dress(sessions, peer, access, &mut frame)?;
+        self.dress(sessions, peer, access, &mut frame, operation == "open")?;
         let mut response = Vec::new();
         if !matches!(operation, "open" | "history") && frame["reset"] == true {
             response.push(json!({"kind": "terminal-output", "frame": frame}));
@@ -445,6 +473,7 @@ impl Terminals {
             Lease {
                 live,
                 told: Value::Null,
+                activity: None,
                 review: None,
                 yolo: None,
                 view: View {
@@ -712,7 +741,7 @@ fn screen(
     let mut response = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
         "historyRows": screen.history_rows, "scrolled": view.scrolled, "kept": screen.kept,
         "wheel": view.wheel, "size": {"cols": cols, "rows": rows}});
-    picture(&mut response, frame, view.pastes, compressed)?;
+    picture(&mut response, frame, view.cursor, view.pastes, compressed)?;
     links(&mut response, view.marks);
     Ok(response)
 }
@@ -730,18 +759,33 @@ impl std::fmt::Display for Unfit {
 impl std::error::Error for Unfit {}
 
 /// A screen full of colors loses them before it is refused.
-fn picture(response: &mut Value, mut frame: Frame, pastes: bool, compressed: bool) -> Result<()> {
+fn picture(
+    response: &mut Value,
+    mut frame: Frame,
+    cursor: CursorShape,
+    pastes: bool,
+    compressed: bool,
+) -> Result<()> {
     for plain in [false, true] {
         if plain {
             frame.plain();
         }
-        let mut viewport = ansi(frame.clone())?;
+        let mut viewport = ansi(&frame)?;
+        // Standard DECSCUSR travels in the same snapshot on old and new
+        // devices. Each viewer schedules blinking on its own display clock.
+        if frame.cursor.is_some() {
+            viewport.push_str(match cursor {
+                CursorShape::Block => "\x1b[1 q",
+                CursorShape::Bar => "\x1b[5 q",
+                CursorShape::Underline => "\x1b[3 q",
+            });
+        }
         if pastes {
             // The viewer sends a paste the way the program takes it.
             viewport.push_str("\x1b[?2004h");
         }
         if viewport.len() <= if compressed { SMALL } else { PLAIN } {
-            response["data"] = json!(viewport);
+            response["data"] = Value::String(viewport);
             return Ok(());
         }
         ensure!(
@@ -755,7 +799,7 @@ fn picture(response: &mut Value, mut frame: Frame, pastes: bool, compressed: boo
         encoder.write_all(viewport.as_bytes())?;
         let data = STANDARD.encode(encoder.finish()?);
         if data.len() <= MESSAGE {
-            response["data"] = json!(data);
+            response["data"] = Value::String(data);
             response["compressed"] = json!(true);
             return Ok(());
         }
@@ -778,6 +822,16 @@ fn links(response: &mut Value, marks: TerminalMarks) {
     if !links.is_empty() {
         response["links"] = json!(links);
     }
+}
+
+/// Replies to requests such as history and tab edits travel independently
+/// of the live screen. Their metadata cannot acknowledge a status push.
+fn announced(previous: &mut Value, current: &Value, live_message: bool) -> bool {
+    let changed = previous != current;
+    if changed && live_message {
+        previous.clone_from(current);
+    }
+    changed
 }
 
 fn valid_id(s: &str) -> bool {
@@ -808,6 +862,52 @@ mod tests {
     use togle_session::{Cell, CellStyle, ColorSource, Rgb, TerminalLink};
 
     #[test]
+    fn history_cannot_consume_the_only_live_status_change() {
+        let mut sent = Value::Null;
+        let work = json!({"agentStatus": "working"});
+        let answer = json!({"agentStatus": "ready"});
+        assert!(announced(&mut sent, &work, true));
+        assert!(announced(&mut sent, &answer, false));
+        assert_eq!(sent, work);
+        assert!(announced(&mut sent, &answer, true));
+        assert!(!announced(&mut sent, &answer, true));
+        assert!(announced(&mut sent, &work, false));
+        assert!(!announced(&mut sent, &answer, true));
+    }
+
+    #[test]
+    fn a_remote_snapshot_keeps_its_cursor_and_cannot_inherit_a_partial_escape() -> Result<()> {
+        let Some(path) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let mut previous =
+            unsafe { togle_native_ghostty::Terminal::load(Path::new(&path), 80, 25)? };
+        previous.write(b"earlier text\x1b[?2004h\x1b]0;unfinished");
+        let engine = previous.engine();
+        drop(previous);
+        assert!(engine.terminal(0, 25).is_err());
+        let mut source = engine.terminal(60, 12)?;
+        source.write(b"this pane\x1b[4;7H");
+        let frame = source.frame()?;
+        for shape in [CursorShape::Bar, CursorShape::Underline, CursorShape::Block] {
+            let mut sent = json!({});
+            picture(&mut sent, frame.clone(), shape, false, false)?;
+            let mut reader = engine.terminal(60, 12)?;
+            reader.write(sent["data"].as_str().unwrap().as_bytes());
+            let shown = reader.frame()?;
+            assert_eq!(shown.cursor, Some((6, 3)));
+            assert_eq!(reader.cursor_shape()?, shape);
+            assert!(!reader.pastes()?);
+            let first = shown.rows[0]
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>();
+            assert_eq!(first.trim_end(), "this pane");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_large_screen_reaches_another_device_even_without_its_colors() {
         let cell = |x: u32, y: u32| Cell {
             style: CellStyle {
@@ -827,7 +927,7 @@ mod tests {
             cursor: Some((3, 4)),
         };
         let mut sent = json!({});
-        picture(&mut sent, frame.clone(), true, true).unwrap();
+        picture(&mut sent, frame.clone(), CursorShape::Bar, true, true).unwrap();
         let bytes = STANDARD.decode(sent["data"].as_str().unwrap()).unwrap();
         let mut text = String::new();
         DeflateDecoder::new(bytes.as_slice())
@@ -835,7 +935,8 @@ mod tests {
             .unwrap();
         assert!(text.ends_with("\x1b[?2004h") && !text.contains(";2;"));
         assert_eq!(text.matches("abcdefghijklmnopqrstuvwxyz").count(), 110 * 16);
-        assert!(picture(&mut json!({}), frame, true, false).is_err());
+        assert!(text.contains("\x1b[5 q"));
+        assert!(picture(&mut json!({}), frame, CursorShape::Bar, true, false).is_err());
     }
 
     #[test]

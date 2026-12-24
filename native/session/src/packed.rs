@@ -237,10 +237,11 @@ impl Frame {
     /// Only the letters, in the colors of whoever looks at them.
     pub fn plain(&mut self) {
         for cell in self.rows.iter_mut().flatten() {
-            // Many programs draw their own cursor this way.
-            let cursor = cell.style.flags & CellStyle::INVERSE;
+            // Keep program-drawn cursors and concealed text even on a host
+            // that falls back to a monochrome screen to fit a message.
+            let flags = cell.style.flags & (CellStyle::INVERSE | CellStyle::HIDDEN);
             cell.style = CellStyle {
-                flags: cursor,
+                flags,
                 ..CellStyle::default()
             };
             cell.foreground = Rgb::default();

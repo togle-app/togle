@@ -9,7 +9,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-use togle_session::{Outside, Provider};
+use togle_session::{AgentStatus, Outside, Provider};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Open {
@@ -18,6 +18,9 @@ pub(super) struct Open {
     pub pid: u32,
     pub working: bool,
     pub waiting: bool,
+    /// More precise display evidence. Opening and taking over a session
+    /// continue to depend on the actual writer and program above.
+    pub reported: Option<AgentStatus>,
     /// The turn is over, and a command that it started still runs.
     #[cfg(feature = "reach-setup")]
     pub commands: bool,
@@ -26,11 +29,39 @@ pub(super) struct Open {
 }
 
 impl Open {
+    pub fn status(&self) -> AgentStatus {
+        if self.waiting {
+            AgentStatus::Waiting
+        } else if let Some(reported) = self.reported {
+            reported
+        } else if self.working {
+            AgentStatus::Working
+        } else {
+            AgentStatus::Idle
+        }
+    }
+
     /// What a Claude Code says now. The last look can be a few seconds old.
-    pub fn again(&self, home: &Path, thread: &str) -> Option<Self> {
+    pub fn again(
+        &self,
+        home: &Path,
+        thread: &str,
+        result: Option<(u64, AgentStatus)>,
+    ) -> Option<Self> {
         alive(self.pid)?;
         match read(&note(home, self.pid)) {
-            Some(row) if row["sessionId"] == thread => Some(note_state(&row, self.pid)),
+            Some(row) if row["sessionId"] == thread => {
+                let mut fresh = note_state(&row, self.pid);
+                if row["status"] == "idle"
+                    && let Some((at, status)) = result
+                    && row["startedAt"]
+                        .as_u64()
+                        .is_some_and(|since| since > 0 && since <= at)
+                {
+                    fresh.reported = Some(status);
+                }
+                Some(fresh)
+            }
             // It went on with another conversation.
             Some(_) => None,
             // It is writing its note right now.
@@ -103,6 +134,7 @@ fn note_state(row: &Value, pid: u32) -> Open {
         pid,
         working: row["status"] == "busy",
         waiting: row["status"] == "waiting",
+        reported: (row["status"] == "shell").then_some(AgentStatus::Watching),
         #[cfg(feature = "reach-setup")]
         commands: row["status"] == "shell",
         job: job.map(str::to_owned),
@@ -179,15 +211,17 @@ fn held_files() -> HashSet<u64> {
 /// Hermes leaves no lock. One that wrote a moment ago still runs.
 pub(super) fn hermes(updated: u64, ended: bool) -> Option<Open> {
     let now = super::millis(std::time::SystemTime::now());
-    (!ended && now.saturating_sub(updated) < 60_000).then_some(Open {
-        how: Outside::Terminal,
-        pid: 0,
-        working: true,
-        waiting: false,
-        #[cfg(feature = "reach-setup")]
-        commands: false,
-        job: None,
-    })
+    (!ended && updated <= now.saturating_add(2_000) && now.saturating_sub(updated) < 60_000)
+        .then_some(Open {
+            how: Outside::Terminal,
+            pid: 0,
+            working: true,
+            waiting: false,
+            reported: None,
+            #[cfg(feature = "reach-setup")]
+            commands: false,
+            job: None,
+        })
 }
 
 /// A fresh answer, for the moment before Togle opens the conversation.
@@ -199,6 +233,7 @@ pub(super) fn now(home: &Path, provider: Provider, thread: &str) -> Option<Open>
             pid: 0,
             working: false,
             waiting: false,
+            reported: None,
             #[cfg(feature = "reach-setup")]
             commands: false,
             job: None,

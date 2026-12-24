@@ -30,6 +30,8 @@ use list::{Page, PageAction};
 mod tests;
 
 const POLL: Duration = Duration::from_secs(8);
+const RETRY: Duration = Duration::from_secs(2);
+const RECONNECT: Duration = Duration::from_secs(6);
 /// A device that runs another version is asked less often.
 const OUTDATED: Duration = Duration::from_secs(30);
 const BETWEEN: Duration = Duration::from_millis(350);
@@ -63,6 +65,9 @@ impl Selection {
 pub(super) struct Agents {
     hosts: BTreeMap<String, Device>,
     reading: Option<String>,
+    /// A terminal can push a transition while a list request is in flight.
+    /// Applies only to that one request, never to its grants or membership.
+    during_read: BTreeMap<String, togle_session::AgentStatus>,
     last: Option<Instant>,
     queued: Option<Selection>,
     pub(super) roster: Roster,
@@ -109,6 +114,19 @@ impl Agents {
         self.hosts.get(device).is_some_and(Device::is_silent)
     }
 
+    /// Reconnecting needs several round trips before the first list. Spend
+    /// less of the first poll interval idle and give that time to the read.
+    /// A tap on another host can still interrupt it. Never retry an action.
+    pub(super) fn list_retry_seconds(&mut self, device: &str) -> Option<u64> {
+        let host = self.hosts.get_mut(device).filter(|host| host.is_silent())?;
+        let extra = if std::mem::take(&mut host.retry_early) {
+            POLL - RETRY
+        } else {
+            Duration::ZERO
+        };
+        Some((RECONNECT + extra).as_secs())
+    }
+
     pub(super) fn is_server(&self, device: &str) -> bool {
         self.hosts.get(device).is_some_and(|host| host.server)
     }
@@ -126,6 +144,7 @@ impl Agents {
     /// said last stays on the page until then.
     pub(super) fn ask_again(&mut self) {
         self.reading = None;
+        self.during_read.clear();
         self.queued = None;
         self.last = None;
         self.error = None;
@@ -265,6 +284,30 @@ impl Agents {
         self.hosts.get(device)?.session(key)
     }
 
+    /// A status names one session on one computer. It can retire a stale
+    /// question but cannot renew a lease or restore a withdrawn grant.
+    pub(super) fn terminal_status(
+        &mut self,
+        device: &str,
+        key: &str,
+        status: togle_session::AgentStatus,
+    ) {
+        let Some(host) = self.hosts.get_mut(device).filter(|host| !host.is_silent()) else {
+            return;
+        };
+        if let Some(task) = host.report.as_mut().and_then(|report| {
+            report
+                .tasks
+                .iter_mut()
+                .find(|task| task.key == key && task.remote_terminal)
+        }) {
+            task.observe_status(status);
+            if self.reading.as_deref() == Some(device) {
+                self.during_read.insert(key.to_owned(), status);
+            }
+        }
+    }
+
     /// The last list of the device let this phone write to the session.
     pub(super) fn takes_replies(&self, device: &str, key: &str) -> bool {
         let host = self.hosts.get(device).filter(|host| !host.is_outdated());
@@ -382,9 +425,19 @@ impl Agents {
     }
 
     pub(super) fn receive(&mut self, id: &str, report: &DeviceTasks) {
+        let finishes = self.reading.as_deref() == Some(id);
         if let Some(host) = self.hosts.get_mut(id) {
             let now = Instant::now();
             host.received(report, now);
+            if finishes && let Some(latest) = &mut host.report {
+                for row in &mut latest.tasks {
+                    if row.remote_terminal
+                        && let Some(&status) = self.during_read.get(&row.key)
+                    {
+                        row.observe_status(status);
+                    }
+                }
+            }
             self.kept.follow(id, report);
             // The same goes for terminals, and for each of their tabs.
             self.screens.forget(|key| {
@@ -399,13 +452,15 @@ impl Agents {
             });
             self.last = Some(now);
         }
-        if self.reading.as_deref() == Some(id) {
+        if finishes {
             self.reading = None;
+            self.during_read.clear();
         }
     }
 
     pub(super) fn fail_read(&mut self) -> Option<String> {
         let id = self.reading.take()?;
+        self.during_read.clear();
         self.unavailable(&id);
         Some(id)
     }
@@ -414,6 +469,7 @@ impl Agents {
     /// one. It has its turn again later.
     pub(super) fn gave_way(&mut self) {
         self.reading = None;
+        self.during_read.clear();
     }
 
     pub(super) fn unavailable(&mut self, id: &str) {
@@ -482,7 +538,13 @@ impl Agents {
             .hosts
             .iter()
             .filter(|(_, host)| {
-                let pause = if host.is_outdated() { OUTDATED } else { POLL };
+                let pause = if host.is_outdated() {
+                    OUTDATED
+                } else if host.retry_early {
+                    RETRY
+                } else {
+                    POLL
+                };
                 host.checked
                     .is_none_or(|at| now.saturating_duration_since(at) >= pause)
             })

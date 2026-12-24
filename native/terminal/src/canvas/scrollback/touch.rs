@@ -1,7 +1,6 @@
 //! One contact starts typing, clicks a live program, or marks a word.
-use super::{Scrollback, Viewed, Viewer};
-use egui::{Pos2, Rect, Response, Ui, Vec2};
-use togle_session::Wheel;
+use super::{Scrollback, Viewed, Viewer, page::Target};
+use egui::{Event, InputState, Pos2, Rect, Response, TouchPhase, Ui, Vec2};
 
 const HOLD: f64 = 0.45;
 const PULSE: f64 = 0.18;
@@ -9,7 +8,23 @@ const PULSE: f64 = 0.18;
 struct Press {
     at: Pos2,
     since: f64,
-    target: Option<(Wheel, (u16, u16))>,
+    target: Option<Target>,
+}
+
+/// A system gesture can take the finger away without a button-up event.
+/// An ordinary touch-up also removes the pointer, but the button is then up.
+pub(super) fn cancelled(input: &InputState) -> bool {
+    !input.focused
+        || (input.pointer.primary_down() && !input.pointer.has_pointer())
+        || input.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Touch {
+                    phase: TouchPhase::Cancel,
+                    ..
+                }
+            )
+        })
 }
 
 #[derive(Default)]
@@ -34,7 +49,7 @@ impl Scrollback {
                 i.time,
                 i.pointer.primary_pressed(),
                 i.pointer.primary_down(),
-                !i.focused || i.pointer.is_decidedly_dragging() || i.multi_touch().is_some(),
+                cancelled(i) || i.pointer.is_decidedly_dragging() || i.multi_touch().is_some(),
             )
         });
         let index = |at: Pos2| {
@@ -64,8 +79,9 @@ impl Scrollback {
             touch.press = None;
         }
         if let Some(press) = &mut touch.press {
-            if press.target != target(press.at) {
+            if !pressed && press.target.is_some() && press.target != target(press.at) {
                 press.target = None;
+                touch.blocked = true;
             }
             let left = press.since + HOLD - now;
             if left <= 0. && (tap.is_pointer_button_down_on() || tap.clicked()) {
@@ -80,8 +96,8 @@ impl Scrollback {
         }
         if tap.clicked() && !touch.blocked {
             viewed.click = touch.press.as_ref().and_then(|press| {
-                let (mode, cell) = press.target?;
-                mode.click(cell)
+                let target = press.target.as_ref()?;
+                target.mode.click(target.cell)
             });
             viewed.tapped = viewed.click.is_none();
             if let Some(at) = tap.interact_pointer_pos() {

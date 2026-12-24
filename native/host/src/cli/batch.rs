@@ -64,6 +64,7 @@ impl Batch {
                 waiting: 0,
                 commands_running: false,
                 new_turn: None,
+                agent_status: None,
                 working: true,
                 background_job: Some(job),
                 can_resume: false,

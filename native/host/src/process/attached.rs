@@ -228,7 +228,7 @@ fn plain_left(key: &[u8]) -> bool {
 
 // Consume one byte or escape sequence. Mouse reports, cursor-position
 // replies and focus events are forwarded intact without changing the line.
-fn key_length(bytes: &[u8]) -> Option<usize> {
+pub(super) fn key_length(bytes: &[u8]) -> Option<usize> {
     match bytes {
         [27] | [27, b'O'] => None,
         [27, b'O', 0x20..=0x7e, ..] => Some(3),

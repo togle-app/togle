@@ -31,6 +31,7 @@ window = ["terminal-accessibility", "dep:arboard", "dep:ashpd", "dep:async-chann
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11", "wayland"], optional = true }
+pollster = { version = "0.4", optional = true }
 # The clipboard that egui already uses. It gives pictures and files only to who asks here.
 arboard = { version = "3.7", default-features = false, features = ["image-data"], optional = true }
 qrcodegen = { version = "1.8", optional = true }
@@ -49,7 +50,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 ashpd = { version = "=0.14.3", default-features = false, features = ["async-io", "global_shortcuts", "notification", "screenshot", "settings"], optional = true }
 async-channel = { version = "2", optional = true }
 futures-lite = { version = "2", optional = true }
-pollster = { version = "0.4", optional = true }
 wgpu = { version = "27.0.1", default-features = false, features = ["vulkan", "gles"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

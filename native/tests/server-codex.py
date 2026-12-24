@@ -7,6 +7,67 @@ from pathlib import Path
 import sys
 import uuid
 
+
+def terminal_probe():
+    """Verify raw bytes, not PTY echo. No input is executed or saved."""
+    import termios
+    import tty
+
+    def expect(data):
+        received = bytearray()
+        while len(received) < len(data):
+            part = os.read(0, len(data) - len(received))
+            if not part:
+                raise EOFError
+            received.extend(part)
+        if received != data:
+            print("INPUT MISMATCH", flush=True)
+            raise ValueError("Unexpected terminal input")
+
+    saved = termios.tcgetattr(0)
+    try:
+        tty.setraw(0)
+        print("\r\nREADY FOR KEYS", end="\r\n", flush=True)
+        for key in "abcdefghijklmnop":
+            expect(key.encode())
+            print("RECEIVED-" + key, end="\r\n", flush=True)
+        expect(("e\u0301雪📱\x1b[D\x7f\x1b[C!" * 4).encode())
+        print("BURST RECEIVED", end="\r\n", flush=True)
+        expect("雪📱".encode())
+        for line in range(512):
+            print(f"scroll row {line:04d}", end="\r\n")
+        print("HISTORY READY", end="\r\n", flush=True)
+        expect(b"?")
+        print("\x1b[?1000h\x1b[?1006hREADY FOR MOUSE", end="\r\n", flush=True)
+        expect(b"x" * 4086)
+        expect(b"\x1b[<0;31;7M\x1b[<0;31;7m\x1b[<64;31;7M\x1b[3~\r")
+    finally:
+        print("\x1b[?1006l\x1b[?1000l", end="", flush=True)
+        termios.tcsetattr(0, termios.TCSANOW, saved)
+    print("TERMINAL PROBE COMPLETE", flush=True)
+
+
+def status_probe():
+    """Keep each phase on screen until its observer confirms receiving it."""
+    import termios
+    import tty
+
+    saved = termios.tcgetattr(0)
+    try:
+        tty.setraw(0)
+        for message in (
+            "Working (esc to interrupt)",
+            "Question 1/1 (1 unanswered)\r\nEnter to submit answer | esc to interrupt",
+            "Working (esc to interrupt)",
+        ):
+            print("\x1b[2J\x1b[H" + message, end="", flush=True)
+            if os.read(0, 1) != b".":
+                raise ValueError("Unexpected status confirmation")
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, saved)
+    print("\x1b[2J\x1b[HSTATUS PROBE COMPLETE", flush=True)
+
+
 root = Path(__file__).resolve().parent
 home = Path(os.environ["CODEX_HOME"]).resolve()
 folder = Path.cwd().resolve()
@@ -48,6 +109,12 @@ while True:
     if line in {"exit", "/exit"}:
         print(f"\nTo continue this session, run:\n  codex resume {thread}", flush=True)
         break
+    if line == "terminal-probe":
+        terminal_probe()
+        continue
+    if line == "status-probe":
+        status_probe()
+        continue
     if line == "question":
         print("Fixture VPS decision", flush=True)
         answer = input("Enter to submit answer ")

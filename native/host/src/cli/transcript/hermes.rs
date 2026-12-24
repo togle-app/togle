@@ -152,7 +152,16 @@ pub(super) fn read(input: &mut Read) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn rows(db: &Connection, id: &str, input: &mut Read) -> Result<()> {
+struct Columns {
+    visibility: &'static str,
+    calls: &'static str,
+    count_calls: &'static str,
+    finish: &'static str,
+    reason: &'static str,
+    summary: &'static str,
+}
+
+fn columns(db: &Connection) -> Result<Columns> {
     // Skip tool output and internal notes. Older profiles may predate
     // the display_kind and tool_calls columns.
     let mut schema = db.prepare("SELECT name FROM pragma_table_info('messages')")?;
@@ -182,9 +191,56 @@ pub(super) fn rows(db: &Connection, id: &str, input: &mut Read) -> Result<()> {
     } else {
         "0"
     };
+    let finish = if columns.contains("finish_reason") {
+        "CASE WHEN typeof(finish_reason)='text' THEN substr(finish_reason,1,32) ELSE '' END"
+    } else {
+        "''"
+    };
+    let summary = if columns.contains("_compressed_summary") {
+        "AND COALESCE(_compressed_summary,0)=0"
+    } else {
+        ""
+    };
+    Ok(Columns {
+        visibility,
+        calls,
+        count_calls,
+        finish,
+        reason,
+        summary,
+    })
+}
+
+/// For a recent external session read just the role and completion flags
+/// from the latest visible row. Never load any messages or tool data here.
+pub(in crate::cli) fn latest(db: &Connection) -> Result<rusqlite::Statement<'_>> {
+    let Columns {
+        visibility,
+        calls,
+        finish,
+        reason,
+        summary,
+        ..
+    } = columns(db)?;
+    Ok(db.prepare(&format!(
+        "SELECT role='user', ({calls} OR {reason}), {finish} FROM messages
+         WHERE session_id=?1 AND role IN ('user','assistant') AND active=1
+         {summary} {visibility} ORDER BY id DESC LIMIT 1"
+    ))?)
+}
+
+pub(super) fn rows(db: &Connection, id: &str, input: &mut Read) -> Result<()> {
+    let Columns {
+        visibility,
+        calls,
+        count_calls,
+        finish,
+        reason,
+        summary,
+    } = columns(db)?;
     let mut query = db.prepare(&format!(
-        "SELECT id, role, coalesce(content,''), timestamp,({calls} OR {reason}),({count_calls}) FROM messages WHERE session_id=?1 AND id>?2 AND id<?3
-         AND role IN ('user','assistant') AND active=1 AND COALESCE(_compressed_summary,0)=0
+        "SELECT id, role, coalesce(content,''), timestamp,({calls} OR {reason}),({count_calls}),{finish} FROM messages WHERE session_id=?1 AND id>?2 AND id<?3
+         AND role IN ('user','assistant') AND active=1 {summary}
          AND (content IS NULL OR length(CAST(content AS blob))<=2097152) {visibility} ORDER BY id LIMIT 256"
     ))?;
     let from = i64::try_from(input.cursor.offset)?;
@@ -199,18 +255,32 @@ pub(super) fn rows(db: &Connection, id: &str, input: &mut Read) -> Result<()> {
         count += 1;
         let working = !user && row.get::<_, bool>(4)?;
         let calls = if working { row.get::<_, u16>(5)? } else { 0 };
+        let at = row
+            .get::<_, Option<f64>>(3)?
+            .map_or(0, |at| (at * 1000.0) as u64);
+        let finish = row.get::<_, String>(6)?;
+        let event = crate::cli::status::hermes(user, working, &finish);
         if let Some(mut message) =
             entry(user, &content).or_else(|| working.then(|| Message::marker(Phase::Progress)))
         {
-            message.at = row
-                .get::<_, Option<f64>>(3)?
-                .map_or(0, |at| (at * 1000.0) as u64);
+            input.cursor.report = Some(crate::cli::status::Report {
+                event,
+                at,
+                position,
+            });
+            message.at = at;
             if working {
                 super::activity::hermes(&mut message, calls);
             }
             message.position = position;
             bytes += message.text.len();
             input.messages.push(message);
+        } else if event.ended() && !user {
+            input.cursor.report = Some(crate::cli::status::Report {
+                event,
+                at,
+                position,
+            });
         }
         if bytes >= 2 * 1024 * 1024 {
             break;

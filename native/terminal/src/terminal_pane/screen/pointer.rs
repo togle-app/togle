@@ -11,8 +11,14 @@ pub(super) struct Gestures {
     touch: bool,
     swipe_target: Option<Wheel>,
     reserved: bool,
-    button: Option<Wheel>,
+    button: Option<Press>,
     flash: Option<(Rect, f64)>,
+}
+
+struct Press {
+    mode: Wheel,
+    origin: Pos2,
+    target: Option<((u16, u16), Rect)>,
 }
 
 impl Gestures {
@@ -34,9 +40,15 @@ impl Gestures {
                     let catch = self.motion.glides();
                     self.motion = TouchMotion::default();
                     self.swipe_target = self.touch.then_some(wheel);
-                    self.button = mouse.filter(|_| {
-                        room.contains(*pos) && !catch && !modifiers.shift && !modifiers.command
-                    });
+                    self.button = mouse
+                        .filter(|_| {
+                            room.contains(*pos) && !catch && !modifiers.shift && !modifiers.command
+                        })
+                        .map(|mode| Press {
+                            mode,
+                            origin: *pos,
+                            target: None,
+                        });
                     self.reserved = self.button.is_some();
                 }
             }
@@ -51,9 +63,6 @@ impl Gestures {
                         }
                     )
                 });
-            if interrupted || self.button != mouse {
-                self.button = None;
-            }
             // A fling through history must never turn into arrow keys for
             // the next program, even if the finger is still on the glass.
             let new_input = i.events.iter().any(|e| {
@@ -65,6 +74,13 @@ impl Gestures {
                         | Event::MouseWheel { .. }
                 )
             });
+            if interrupted
+                || new_input
+                || self.button.as_ref().is_some_and(|p| Some(p.mode) != mouse)
+            {
+                self.button = None;
+                self.flash = None;
+            }
             if interrupted || new_input || self.swipe_target.is_some_and(|target| target != wheel) {
                 self.motion = TouchMotion::default();
                 self.swipe_target = None;
@@ -95,27 +111,38 @@ impl Gestures {
         }
         if response.dragged() || self.motion.caught() {
             self.button = None;
+            self.flash = None;
         }
-        let clicked = response.clicked_by(PointerButton::Primary);
-        if let Some(wheel) = self.button
-            && (clicked
-                || (response.is_pointer_button_down_on()
-                    && ui.input(|i| i.pointer.primary_pressed())))
-            && let Some(at) = response.interact_pointer_pos()
-            && touched.room.contains(at)
-            && let Some(frame) = frame
-        {
-            let pos = (at - response.rect.min) / cell;
-            let (x, y) = (pos.x.floor() as usize, pos.y.floor() as usize);
-            // The grid can contain padding to the right of a narrow TUI.
-            if frame.rows.get(y).is_some_and(|row| x < row.len())
-                && let Some(report) = wheel.click((x as u16, y as u16))
+        if let Some(press) = &mut self.button {
+            // A narrow TUI can have padding. Anchor both the cell and its
+            // geometry on press so a resize cannot redirect a pending tap.
+            let hit = |at: Pos2| {
+                if !touched.room.contains(at) || !response.rect.contains(at) {
+                    return None;
+                }
+                let pos = (at - response.rect.min) / cell;
+                let (x, y) = (pos.x as usize, pos.y as usize);
+                frame?.rows.get(y)?.get(x)?;
+                let origin = response.rect.min + cell * egui::vec2(x as f32, y as f32);
+                Some(((x as u16, y as u16), Rect::from_min_size(origin, cell)))
+            };
+            let clicked = response.clicked_by(PointerButton::Primary);
+            let down = ui.input(|i| i.pointer.primary_pressed());
+            if down && (clicked || response.is_pointer_button_down_on()) {
+                press.target = hit(press.origin);
+            }
+            if press.target.is_none() || hit(press.origin) != press.target {
+                self.button = None;
+                self.flash = None;
+            } else if (clicked || down)
+                && let Some((target, rect)) = press.target
+                && response.interact_pointer_pos().and_then(hit) == press.target
+                && let Some(report) = press.mode.click(target)
             {
                 if clicked {
                     touched.turns.push_str(&report);
                 }
-                let origin = response.rect.min + cell * egui::vec2(x as f32, y as f32);
-                self.flash = Some((Rect::from_min_size(origin, cell), now));
+                self.flash = Some((rect, now));
             }
         }
         if !ui.input(|i| i.pointer.primary_down()) {

@@ -84,6 +84,7 @@ fn place(back: u32, wheel: Wheel) -> Option<ScreenPlace> {
         back,
         wheel,
         mouse: None,
+        cursor: Default::default(),
     })
 }
 
@@ -137,13 +138,14 @@ impl Page {
     fn answer(&mut self, first: u64, place: Option<ScreenPlace>, history: u32, offer: PaneOffer) {
         self.page.shared.mailbox().result = Some(Ok(Rendered {
             pane: self.page.selected_pane(),
-            frame: screen(first),
+            frame: Some(screen(first)),
             place,
             taken: None,
             instant: false,
             history,
             yolo: None,
             offer: Some(offer),
+            agent_status: None,
         }));
         self.draw(Vec::new());
     }
@@ -152,13 +154,14 @@ impl Page {
     fn prints(&mut self, words: &str, taken: u64) {
         self.page.shared.mailbox().result = Some(Ok(Rendered {
             pane: self.page.selected_pane(),
-            frame: shell(words),
+            frame: Some(shell(words)),
             place: place(0, Wheel::History),
             taken: Some(taken),
             instant: true,
             history: 0,
             yolo: None,
             offer: Some(offer(&["a", "b"])),
+            agent_status: None,
         }));
         self.draw(Vec::new());
     }
@@ -378,6 +381,102 @@ fn a_terminal_that_is_not_shared_any_more_is_forgotten() {
 }
 
 #[test]
+fn withdrawal_while_hidden_or_after_close_cannot_restore_any_cached_pane() {
+    for already_closed in [false, true] {
+        let kept = KeptScreens::default();
+        let mut page = Page::connected(&kept);
+        page.page.requested_pane = Some(Some(pane("a")));
+        page.draw(Vec::new());
+        page.live(2_000, None);
+        page.page.hide();
+        let worker = page.page.shared.clone();
+        let mut hidden = Some(page);
+        if already_closed {
+            hidden.take().unwrap().put_away();
+        }
+        worker.withdraw(&kept, "pc", "7", Some("No longer shared.".into()));
+        // No intervening UI pass to consume the worker's final mailbox.
+        drop(hidden);
+        assert!(!Page::keeps(&kept, None));
+        assert!(!Page::keeps(&kept, Some(pane("a"))));
+    }
+}
+
+#[test]
+fn a_late_denial_blanks_an_already_reopened_page_until_its_own_host_answers() {
+    let kept = KeptScreens::default();
+    let first = Page::connected(&kept);
+    let worker = first.page.shared.clone();
+    first.put_away();
+    let mut waiting = Page::open(&kept, agent(json!({})), None);
+    assert!(waiting.shows("line 1049"));
+    worker.withdraw(&kept, "pc", "7", Some("No longer shared.".into()));
+    waiting.draw(Vec::new());
+    assert!(!waiting.shows("line 1049"));
+    assert!(waiting.page.screen.is_empty() && !waiting.page.writable());
+    waiting.connect();
+    waiting.live(2_000, None);
+    assert!(waiting.shows("line 2049") && waiting.page.writable());
+    assert!(Page::keeps(&waiting.put_away(), None));
+}
+
+#[test]
+fn a_hidden_terminal_forgets_a_denial_before_a_reopen_and_keeps_chat_online() {
+    let mut page = Page::typing(&KeptScreens::default());
+    page.page.hide();
+    page.page.shared.mailbox().lines = Some(Lines {
+        pane: None,
+        page: place(24, Wheel::History).map(|at| (screen(976), at)),
+    });
+    page.page
+        .shared
+        .withdraw(&page.kept, "pc", "7", Some("No longer shared.".into()));
+    assert!(!page.page.receive_hidden());
+    assert!(page.page.shared.mailbox().lines.is_none());
+    assert!(page.page.screen.is_empty());
+    assert!(!page.page.writable());
+    assert!(page.page.take_status().is_none());
+    assert!(!Page::keeps(&page.put_away(), None));
+}
+
+#[test]
+fn chat_follows_a_hidden_agent_without_consuming_its_new_screen() {
+    use togle_session::AgentStatus;
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.hide();
+    let frame = screen(2_000);
+    let pixels = frame.rows[0].as_ptr();
+    page.page.shared.mailbox().publish(Rendered {
+        pane: None,
+        frame: Some(frame),
+        place: None,
+        taken: None,
+        instant: true,
+        history: 0,
+        yolo: None,
+        offer: Some(offer(&["a", "b"])),
+        agent_status: Some(AgentStatus::Working),
+    });
+    assert!(!page.page.receive_hidden());
+    assert_eq!(page.page.take_status(), Some(AgentStatus::Working));
+    assert!(!page.page.receive_hidden());
+    assert_eq!(page.page.take_status(), None);
+    page.page.keep_view(true);
+    page.draw(Vec::new());
+    assert_eq!(
+        page.page.screen.received().unwrap().rows[0].as_ptr(),
+        pixels
+    );
+    assert!(page.shows("line 2049"));
+    assert_eq!(page.page.take_status(), None);
+    page.page.hide();
+    page.page.shared.withdraw(&page.kept, "pc", "7", None);
+    assert!(page.page.receive_hidden());
+    assert_eq!(page.page.take_status(), Some(AgentStatus::Stopped));
+    assert!(!Page::keeps(&page.put_away(), None));
+}
+
+#[test]
 fn a_closed_tab_is_forgotten_and_leads_to_the_agent() {
     let mut page = Page::connected(&KeptScreens::default());
     for (letter, first) in [("a", 2_000), ("b", 3_000)] {
@@ -405,6 +504,71 @@ fn an_agent_that_ended_leaves_nothing_behind() {
     assert!(page.page.receive_screen());
     let kept = page.put_away();
     assert!(!Page::keeps(&kept, None));
+}
+
+#[test]
+fn a_status_only_update_keeps_the_screen_and_pending_local_edit() {
+    use togle_session::AgentStatus::*;
+    let mut page = Page::typing(&KeptScreens::default());
+    let host = page.page.screen.received().unwrap().rows[0].as_ptr();
+    let update = |status| Rendered {
+        pane: None,
+        frame: None,
+        place: None,
+        taken: Some(1),
+        instant: true,
+        history: 0,
+        yolo: None,
+        offer: Some(offer(&["a", "b"])),
+        agent_status: Some(status),
+    };
+    for status in [Working, Waiting, Working, Ready, Failed] {
+        page.page.shared.mailbox().publish(update(status));
+        page.draw(Vec::new());
+        assert_eq!(page.page.take_status(), Some(status));
+        assert_eq!(page.page.take_status(), None);
+        assert_eq!(page.page.task.standing().state, status.as_str());
+        assert_eq!(host, page.page.screen.received().unwrap().rows[0].as_ptr());
+        assert!(page.shows("$ ls"));
+    }
+    let mut stale = update(Working);
+    stale.pane = Some(pane("b"));
+    page.page.shared.mailbox().publish(stale);
+    page.draw(Vec::new());
+    assert_eq!(page.page.take_status(), None);
+    assert_eq!(page.page.task.standing().state, "failed");
+    assert!(page.shows("$ ls"));
+}
+
+#[test]
+fn a_quick_receipt_never_overwrites_an_unpainted_screen_or_crosses_tabs() {
+    let mut queued = panes::Mailbox::default();
+    let update = |frame| Rendered {
+        pane: None,
+        frame,
+        place: place(0, Wheel::History),
+        taken: Some(1),
+        instant: true,
+        history: 0,
+        yolo: None,
+        offer: None,
+        agent_status: None,
+    };
+    let frame = screen(1_000);
+    let host = frame.rows[0].as_ptr();
+    queued.publish(update(Some(frame)));
+    queued.publish(Rendered {
+        taken: Some(2),
+        ..update(None)
+    });
+    let latest = queued.result.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(latest.taken, Some(2));
+    assert_eq!(latest.frame.as_ref().unwrap().rows[0].as_ptr(), host);
+    queued.publish(Rendered {
+        pane: Some(pane("a")),
+        ..update(None)
+    });
+    assert!(queued.result.unwrap().unwrap().frame.is_none());
 }
 
 #[test]
@@ -547,6 +711,50 @@ fn an_agent_of_an_older_host_takes_the_swipes() {
 }
 
 #[test]
+fn an_arrow_keeps_its_escape_sequence_after_a_large_paste() {
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.typed.instant = true;
+    let text = "a".repeat(MAX_TERMINAL_WRITE - 2);
+    page.page.queue_input(&text);
+    page.types("\x1b[A");
+    let keys: Vec<_> = page.sent().into_iter().map(|(bytes, _)| bytes).collect();
+    assert_eq!(keys, [text, "\x1b[A".to_owned()]);
+}
+
+#[test]
+fn dismissing_the_keyboard_makes_the_next_tap_reopen_it_without_clicking() {
+    use togle_native_terminal::ui::{Edges, set_edges};
+    let mut page = Page::connected(&KeptScreens::default());
+    page.page.keys.active = true;
+    page.live(
+        1_000,
+        Some(ScreenPlace {
+            wheel: Wheel::Mouse,
+            mouse: Some(Wheel::Mouse),
+            ..Default::default()
+        }),
+    );
+    let at = pos2(13., 320.);
+    // Hardware keyboard: no software keyboard appeared.
+    assert!(!page.tap(at));
+    assert!(
+        matches!(page.commands().as_slice(), [Message::Keys { bytes, .. }] if bytes.starts_with("\x1b[<0;"))
+    );
+    let open = Edges {
+        typing: true,
+        ..Default::default()
+    };
+    set_edges(&page.ctx, open);
+    page.draw(Vec::new());
+    set_edges(&page.ctx, Edges::default());
+    assert!(page.tap(at), "tap to show the keyboard again");
+    assert!(page.commands().is_empty());
+    set_edges(&page.ctx, open);
+    assert!(!page.tap(at));
+    assert!(matches!(page.commands().as_slice(), [Message::Keys { .. }]));
+}
+
+#[test]
 fn a_long_press_freezes_the_word_and_revoking_access_forgets_it() {
     let mut page = Page::connected(&KeptScreens::default());
     let at = pos2(13., 320.);
@@ -569,6 +777,35 @@ fn a_long_press_freezes_the_word_and_revoking_access_forgets_it() {
     drop(mailbox);
     page.draw(Vec::new());
     assert!(page.page.marking.is_none() && page.page.screen.is_empty());
+}
+
+#[test]
+fn opening_details_cancels_a_swipe_waiting_for_the_host() {
+    let mut page = Page::connected(&KeptScreens::default());
+    page.live(
+        1_000,
+        Some(ScreenPlace {
+            wheel: Wheel::Arrows,
+            ..Default::default()
+        }),
+    );
+    page.swipe(385.);
+    page.touch(pos2(200., 120.), true);
+    page.draw(vec![Event::PointerMoved(pos2(200., 255.))]);
+    page.draw(vec![Event::PointerMoved(pos2(200., 325.))]);
+    page.touch(pos2(200., 325.), false);
+    // A slow program has just taken its first group of keys.
+    assert!(!page.sent().is_empty());
+    page.page.details = true;
+    page.draw(Vec::new());
+    page.page.details = false;
+    for _ in 0..30 {
+        page.draw(Vec::new());
+    }
+    assert!(
+        page.commands().is_empty(),
+        "no stale wheel keys after the sheet opens"
+    );
 }
 
 #[test]
@@ -634,6 +871,29 @@ fn an_older_host_shows_other_lines_in_place_of_the_live_screen() {
 }
 
 #[test]
+fn a_resumed_agent_recovers_the_keyboard_and_both_shells_before_the_next_list() {
+    let task = agent(json!({"nativePanes": null}));
+    let mut page = Page::open(&KeptScreens::default(), task.clone(), None);
+    page.connect();
+    assert!(!page.page.native_controls());
+    page.live(1_000, place(0, Wheel::History));
+    assert!(page.page.writable());
+    let (_, live) = page.page.session();
+    let tabs = live.native_panes.unwrap();
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[0].id, pane("a"));
+    assert_eq!(tabs[1].id, pane("b"));
+    page.page.update_summary(task, None);
+    assert!(page.page.writable());
+    page.page.update_summary(
+        agent(json!({"nativePanes":null, "remoteTerminal":false})),
+        None,
+    );
+    assert!(!page.page.writable());
+    assert!(page.page.session().1.native_panes.is_none());
+}
+
+#[test]
 fn a_host_that_shares_only_the_screen_gets_nothing() {
     let mut page = Page::open(
         &KeptScreens::default(),
@@ -643,13 +903,14 @@ fn a_host_that_shares_only_the_screen_gets_nothing() {
     page.connect();
     page.page.shared.mailbox().result = Some(Ok(Rendered {
         pane: None,
-        frame: screen(1_000),
+        frame: Some(screen(1_000)),
         place: None,
         taken: None,
         instant: false,
         history: 0,
         yolo: None,
         offer: None,
+        agent_status: None,
     }));
     page.draw(Vec::new());
     for _ in 0..3 {

@@ -36,6 +36,9 @@ pub(super) fn turned(events: &[Event], row: f32, page: f32) -> Turned {
         else {
             continue;
         };
+        if !delta.is_finite() {
+            continue;
+        }
         if modifiers.command {
             turned.letters += match unit {
                 MouseWheelUnit::Point => delta.y / LETTER,
@@ -44,8 +47,8 @@ pub(super) fn turned(events: &[Event], row: f32, page: f32) -> Turned {
             continue;
         }
         // Some systems turn the wheel to the side while Shift is down.
-        let turn = if modifiers.shift {
-            delta.x + delta.y
+        let turn = if modifiers.shift && delta.x.abs() > delta.y.abs() {
+            delta.x
         } else {
             delta.y
         };
@@ -67,8 +70,8 @@ pub(super) fn turned(events: &[Event], row: f32, page: f32) -> Turned {
 #[derive(Default)]
 pub(super) struct Turning {
     wheel: Wheel,
-    rows: f32,
-    letters: f32,
+    rows: f64,
+    letters: f64,
 }
 
 impl Turning {
@@ -81,23 +84,30 @@ impl Turning {
             self.wheel = wheel;
             self.rows = 0.;
         }
-        steps(&mut self.rows, turn / wheel.rows())
+        steps(&mut self.rows, f64::from(turn) / f64::from(wheel.rows()))
     }
 
     pub fn letters(&mut self, turn: f32) -> i32 {
-        steps(&mut self.letters, turn)
+        steps(&mut self.letters, f64::from(turn))
     }
 }
 
-fn steps(rest: &mut f32, turn: f32) -> i32 {
+fn steps(rest: &mut f64, turn: f64) -> i32 {
+    if turn == 0. || !turn.is_finite() {
+        return 0;
+    }
     // Someone who turns back does not first undo what is left.
     if *rest * turn < 0. {
         *rest = 0.;
     }
     *rest += turn;
-    // Three thirds are one step, whatever they add up to.
-    let steps = (*rest + turn.signum() * 0.001).trunc();
+    // Allow rounding in the original f32 events, without advancing a row
+    // early or carrying an opposite-sign remainder into the next turn.
+    let steps = (*rest + turn.signum() * f64::from(f32::EPSILON) * 4.).trunc();
     *rest -= steps;
+    if *rest * turn < 0. {
+        *rest = 0.;
+    }
     steps as i32
 }
 
@@ -177,6 +187,10 @@ impl Bar {
         let room = (self.track - self.tall()).max(1.);
         let share = 1. - (top / room).clamp(0., 1.);
         (share * self.above as f32).round() as u32
+    }
+
+    pub fn movable(&self) -> bool {
+        self.track - self.tall() >= 1.
     }
 }
 
@@ -284,6 +298,19 @@ mod tests {
     }
 
     #[test]
+    fn fractional_motion_never_borrows_the_next_row_or_poisons_the_next_event() {
+        let mut turning = Turning::default();
+        let mut moved = |turn| turning.rows(Wheel::History, turn);
+        assert_eq!(moved(0.9995), 0);
+        assert_eq!(moved(f32::NAN), 0);
+        assert_eq!(moved(0.0005), 1);
+        assert_eq!(moved(f32::INFINITY), 0);
+        assert_eq!(moved(-1.), -1);
+        let diagonal = wheel(MouseWheelUnit::Point, vec2(15., -2.), Modifiers::SHIFT);
+        assert_eq!(turned(&[diagonal], 15., 40.).saved, 1.);
+    }
+
+    #[test]
     fn most_programs_get_one_step_of_the_mouse_for_three_rows() {
         let mut turning = Turning::default();
         assert_eq!(turning.rows(Wheel::Mouse, 3.), 1);
@@ -350,6 +377,7 @@ mod tests {
         assert_eq!(long.back(0.), HISTORY);
         let small = Bar { track: 20., ..long };
         assert_eq!(small.handle(7), 0.0..20.);
+        assert!(!small.movable());
     }
 
     #[test]

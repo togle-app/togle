@@ -232,6 +232,77 @@ fn a_password_never_shows() {
 }
 
 #[test]
+fn an_agent_box_or_partial_echo_is_not_proof_in_a_private_prompt() {
+    for frame in [
+        claude("Enter passphrase: |"),
+        codex("API key: |"),
+        codex("{Paste your access token}|"),
+        claude_with("|", "Enter one-time code"),
+        screen(&["─ ready │ local", "❯ Password: |"], false),
+    ] {
+        let mut desk = Desk::new(frame);
+        let before = desk.sees();
+        assert_eq!(desk.types("abc"), before);
+        assert!(!desk.guesses());
+        assert!(desk.ahead.open.iter().all(|item| item.key == Key::Other));
+        assert_eq!(desk.ahead.sent, 3);
+    }
+    for label in ["Secret", "Access token", "Verification code", "PIN"] {
+        let mut desk = Desk::new(shell(&format!("{label}: |")));
+        desk.types("a");
+        let prompt = format!("{label}: a|");
+        desk.gets(shell(&prompt));
+        assert_eq!(desk.types("rest"), prompt);
+        assert!(!desk.guesses());
+    }
+    let mut desk = Desk::new(codex("Fix password reset|"));
+    assert_eq!(desk.types(" now"), "› Fix password reset now|");
+}
+
+#[test]
+fn a_concealed_cell_revokes_an_existing_preview_even_if_the_text_did_not_change() {
+    let mut desk = Desk::new(codex("key|"));
+    assert_eq!(desk.types("a"), "› keya|");
+    let mut hidden = desk.real.clone();
+    hidden.rows[MESSAGE][5].style.flags |= CellStyle::HIDDEN;
+    assert!(desk.ahead.line(&hidden, desk.now).is_none());
+    desk.gets_with(hidden, Some(0));
+    desk.types("do not preview");
+    assert!(!desk.guesses());
+    assert!(desk.ahead.open.iter().all(|item| item.key == Key::Other));
+}
+
+#[test]
+fn a_new_prompt_cannot_borrow_the_previous_prompts_echo() {
+    for password in ["Password: |", "Enter access token: |"] {
+        let mut desk = Desk::new(shell("$ |"));
+        desk.types("a");
+        desk.waits(50).gets(shell("$ a|"));
+        // The old prompt is still in the scrollback on screen while the
+        // next program asks for a secret on a different row.
+        desk.gets(screen(&["total 0", "$ a", password], false));
+        assert_eq!(desk.types("secret"), password);
+        assert!(!desk.guesses());
+
+        let mut desk = Desk::new(shell("$ |"));
+        desk.types("a");
+        desk.waits(50).gets(shell("$ a|"));
+        desk.gets(screen(&["total 0", "$ a", "Sign in"], false));
+        assert_eq!(desk.types("secret"), "no cursor");
+
+        let mut desk = Desk::new(shell("$ |"));
+        desk.types("a");
+        desk.waits(50).gets(shell("$ a|"));
+        // The old program hid the cursor, then left a different prompt.
+        desk.gets(shell("loading"));
+        desk.waits(500).gets(shell("loading"));
+        desk.gets(shell(password));
+        assert_eq!(desk.types("secret"), password);
+        assert!(!desk.guesses());
+    }
+}
+
+#[test]
 fn a_password_typed_before_its_prompt_is_there_stays_hidden() {
     let mut desk = Desk::new(shell("$ |"));
     desk.types("sudo ls");
@@ -320,6 +391,20 @@ fn enter_hides_letters_until_the_empty_box_is_back() {
     assert_eq!(desk.waits(80).gets_with(claude("|"), Some(3)), "❯ a|");
     assert_eq!(desk.types("nd"), "❯ and|");
     assert_eq!(desk.waits(80).gets(claude("and|")), "❯ and|");
+}
+
+#[test]
+fn an_uncounted_redraw_after_enter_cannot_reveal_a_queued_answer() {
+    let mut desk = Desk::new(claude("run|"));
+    desk.gets_with(claude("run|"), None);
+    desk.types("\r");
+    desk.waits(2600).types("answer");
+    assert_eq!(desk.waits(480).gets_with(claude("|"), None), "❯ |");
+    assert!(!desk.guesses());
+    let mut desk = Desk::new(shell("Proceed (y/n)? |"));
+    desk.types("y");
+    desk.gets(shell("Proceed (y/n)? y|"));
+    assert_eq!(desk.types("next"), "Proceed (y/n)? y|");
 }
 
 #[test]
@@ -508,6 +593,30 @@ fn a_wrong_guess_goes_away_and_the_next_ones_wait() {
 }
 
 #[test]
+fn a_slow_peer_keeps_unconfirmed_letters_until_its_echo_catches_up() {
+    let mut desk = Desk::new(codex("|"));
+    desk.gets_with(codex("|"), None);
+    assert_eq!(desk.types("build"), "› build|");
+    assert_eq!(desk.waits(950).gets_with(codex("|"), None), "› build|");
+    assert_eq!(desk.waits(1750).sees(), "› build|");
+    assert_eq!(desk.types(" it"), "› build it|");
+    assert_eq!(
+        desk.waits(460).gets_with(codex("bui|"), None),
+        "› build it|"
+    );
+    assert_eq!(
+        desk.waits(360).gets_with(codex("build|"), None),
+        "› build it|"
+    );
+    assert_eq!(
+        desk.waits(2530).gets_with(codex("build it|"), None),
+        "› build it|"
+    );
+    assert!(!desk.guesses());
+    assert!(desk.ahead.open.is_empty());
+}
+
+#[test]
 fn a_computer_that_does_not_count_gets_the_time_that_it_took_before() {
     let mut desk = Desk::new(shell("$ |"));
     let mut words = String::from("$ ");
@@ -519,7 +628,7 @@ fn a_computer_that_does_not_count_gets_the_time_that_it_took_before() {
     }
     desk.types("a");
     // Nothing says so far that the letter is lost.
-    assert_eq!(left(&desk), 2000);
+    assert_eq!(left(&desk), pace::MOST.as_millis());
     assert_eq!(
         desk.waits(150).gets_with(shell("$ echo |"), None),
         "$ echo a|"
@@ -544,6 +653,42 @@ fn a_half_drawn_screen_takes_nothing_back() {
     // Other words show as they are.
     desk.types("er");
     assert_eq!(desk.waits(10).gets(codex("something else")), "no cursor");
+}
+
+#[test]
+fn refused_unsent_input_does_not_shift_the_following_acknowledgements() {
+    let mut desk = Desk::new(claude("|"));
+    desk.types("a");
+    desk.gets(claude("a|"));
+    desk.types("é");
+    desk.ahead.discard_unsent("é".len());
+    desk.sent -= "é".len();
+    assert!(!desk.guesses());
+    assert_eq!(desk.types("b"), "❯ ab|");
+    assert_eq!(desk.gets(claude("ab|")), "❯ ab|");
+    assert_eq!(desk.ahead.sent, 2);
+    assert!(desk.ahead.open.is_empty());
+}
+
+#[test]
+fn old_receipts_and_a_refused_paste_do_not_replay_accepted_keys() {
+    let mut desk = Desk::new(claude("|"));
+    desk.types("abc");
+    assert_eq!(desk.waits(820).gets_with(claude("a|"), Some(1)), "❯ abc|");
+    let paste = "\x1b[200~écho\x1b[201~";
+    assert_eq!(desk.types(paste), "❯ abcécho|");
+    desk.ahead.discard_unsent(paste.len());
+    desk.sent -= paste.len();
+    assert_eq!(desk.ahead.sent, 3);
+    assert!(!desk.guesses());
+    assert_eq!(desk.waits(240).gets_with(claude("ab|"), Some(0)), "❯ ab|");
+    assert_eq!(desk.ahead.taken, Some(1));
+    assert_eq!(desk.waits(620).gets(claude("abc|")), "❯ abc|");
+    assert!(desk.ahead.open.is_empty());
+    assert_eq!(desk.types("d"), "❯ abcd|");
+    assert_eq!(desk.waits(900).gets(claude("abcd|")), "❯ abcd|");
+    assert_eq!(desk.ahead.taken, Some(4));
+    assert!(!desk.guesses());
 }
 
 #[test]

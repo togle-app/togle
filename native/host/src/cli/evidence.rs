@@ -3,6 +3,7 @@
 //! line about a turn is often gone for a moment. The screen still says what
 //! the programs leave out: an approval that Codex asks for, the pages before
 //! a conversation, and all about Hermes.
+use super::status::{self, Event, Report};
 use super::{Archive, prompt::Prompt};
 use serde_json::Value;
 use std::{
@@ -62,6 +63,8 @@ impl Said {
 pub(super) struct Evidence {
     /// When Togle started the program, in milliseconds since 1970.
     since: u64,
+    /// The last record already read before this program began.
+    after: u64,
     said: Option<Said>,
     /// When its first turn began. What it started before that, such as a tool
     /// server, is not a command of a turn.
@@ -83,9 +86,10 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
-    pub(super) fn starting() -> Self {
+    pub(super) fn starting(after: u64) -> Self {
         Self {
             since: super::transcript::now(),
+            after,
             ..Self::default()
         }
     }
@@ -98,6 +102,23 @@ impl Evidence {
     /// Whether the program itself says that it has nothing to do.
     pub(super) fn rests(&self) -> bool {
         self.said.is_some_and(Said::rests)
+    }
+
+    pub(super) fn works(&self) -> bool {
+        self.said == Some(Said::Works)
+    }
+
+    /// The small Codex lifecycle reader can see an interruption before the
+    /// full conversation has caught up. Never borrow a preceding run's end.
+    pub(super) fn report(&self, transcript: Option<Report>) -> Option<Report> {
+        let current =
+            transcript.filter(|row| row.at == 0 || row.at.saturating_add(2_000) >= self.since);
+        let latest = self.turns.as_ref().and_then(|turns| turns.report);
+        // Both readers use byte offsets in this rollout. Ordering by the
+        // timestamp loses a question or an error emitted in the same tick.
+        latest
+            .filter(|turn| current.is_none_or(|row| turn.position >= row.position))
+            .or(current)
     }
 
     /// Reads what the program says.
@@ -138,7 +159,7 @@ impl Evidence {
         let source = archive.resume.as_ref()?;
         let same = |turns: &Turns| turns.thread == source.thread;
         if !self.turns.as_ref().is_some_and(same) {
-            self.turns = Some(Turns::new(source.file().ok()?, &source.thread));
+            self.turns = Some(Turns::new(source.file().ok()?, &source.thread, self.after));
         }
         let works = self.turns.as_mut()?.look(self.since)?;
         Some(if works { Said::Works } else { Said::Rests })
@@ -242,17 +263,19 @@ impl Evidence {
 struct Turns {
     path: PathBuf,
     thread: String,
+    after: u64,
     at: u64,
-    works: Option<bool>,
+    report: Option<Report>,
 }
 
 impl Turns {
-    fn new(path: PathBuf, thread: &str) -> Self {
+    fn new(path: PathBuf, thread: &str, after: u64) -> Self {
         Self {
             path,
             thread: thread.to_owned(),
-            at: 0,
-            works: None,
+            at: after,
+            after,
+            report: None,
         }
     }
 
@@ -260,16 +283,19 @@ impl Turns {
     fn look(&mut self, since: u64) -> Option<bool> {
         if self.follow(since).is_err() {
             // Another program holds the file for a moment, or it moved.
-            self.at = 0;
+            self.at = self.after;
         }
-        self.works
+        self.report.map(|report| report.event == Event::Work)
     }
 
     fn follow(&mut self, since: u64) -> std::io::Result<()> {
         let mut file = File::open(&self.path)?;
         let size = file.seek(SeekFrom::End(0))?;
         if size < self.at {
-            (self.at, self.works) = (0, None);
+            (self.at, self.report) = (self.after, None);
+            if size < self.after {
+                return Ok(());
+            }
         }
         let from = self.at.max(size.saturating_sub(MOST));
         if from == size {
@@ -287,8 +313,13 @@ impl Turns {
             lines.next();
         }
         self.at = from + end as u64 + 1;
-        if let Some(works) = lines.rev().find_map(|line| turn(line, &self.thread, since)) {
-            self.works = works;
+        let mut offset = from + end as u64;
+        if let Some(report) = lines.rev().find_map(|line| {
+            let position = offset.saturating_sub(line.len() as u64);
+            offset = position.saturating_sub(1);
+            turn(line, &self.thread, since, position)
+        }) {
+            self.report = report;
         }
         Ok(())
     }
@@ -296,9 +327,11 @@ impl Turns {
 
 /// Whether this line begins a turn or ends one. The turns of an earlier
 /// program are over, however its record ends.
-fn turn(line: &[u8], thread: &str, since: u64) -> Option<Option<bool>> {
+fn turn(line: &[u8], thread: &str, since: u64, position: u64) -> Option<Option<Report>> {
     let names = |word: &[u8]| line.windows(word.len()).any(|part| part == word);
-    if !names(b"\"event_msg\"") || !(names(b"\"task_") || names(b"\"turn_")) {
+    if !names(b"\"event_msg\"")
+        || !(names(b"\"task_") || names(b"\"turn_") || names(b"\"shutdown_complete\""))
+    {
         return None;
     }
     let row: Value = serde_json::from_slice(line).ok()?;
@@ -306,10 +339,14 @@ fn turn(line: &[u8], thread: &str, since: u64) -> Option<Option<bool>> {
     if row["type"] != "event_msg" || !other.is_null() && other != thread {
         return None;
     }
-    let ended = super::transcript::codex_ends(&row)?;
+    let event = status::codex_turn(&row["payload"])?;
     let at = chrono::DateTime::parse_from_rfc3339(row["timestamp"].as_str()?).ok()?;
     let at = u64::try_from(at.timestamp_millis()).ok()?;
-    Some((at.saturating_add(2_000) >= since).then_some(!ended))
+    Some((at.saturating_add(2_000) >= since).then_some(Report {
+        event,
+        at,
+        position,
+    }))
 }
 
 #[cfg(test)]
@@ -558,9 +595,65 @@ mod tests {
     }
 
     #[test]
+    fn current_rollout_offsets_break_ties_and_reject_a_previous_run() -> anyhow::Result<()> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        let mut evidence = Evidence {
+            since: 100_000,
+            turns: Some(Turns::new(file.path().to_owned(), "main", 0)),
+            ..Evidence::default()
+        };
+        let emit = |kind| {
+            json!({
+                "type":"event_msg","timestamp":"1970-01-01T00:01:40Z",
+                "payload":{"type":kind,"thread_id":"main"}
+            })
+        };
+        writeln!(file, "{}", emit("task_started"))?;
+        let position = file.as_file().metadata()?.len();
+        writeln!(file, "{}", emit("request_user_input"))?;
+        assert_eq!(
+            evidence.turns.as_mut().unwrap().look(evidence.since),
+            Some(true)
+        );
+        let current = Some(Report {
+            event: Event::Question(None),
+            at: 100_000,
+            position,
+        });
+        assert_eq!(evidence.report(current), current);
+        let position = file.as_file().metadata()?.len();
+        writeln!(file, "{}", emit("turn_cancelled"))?;
+        writeln!(file, "{}", emit("exec_command_end"))?;
+        assert_eq!(
+            evidence.turns.as_mut().unwrap().look(evidence.since),
+            Some(false)
+        );
+        let stopped = evidence.report(current).unwrap();
+        assert_eq!(stopped.event, Event::Interrupted);
+        assert_eq!(stopped.position, position);
+        let mut resumed = Turns::new(
+            file.path().to_owned(),
+            "main",
+            file.as_file().metadata()?.len(),
+        );
+        assert!(resumed.look(evidence.since).is_none());
+        writeln!(file, "{}", emit("turn_started"))?;
+        assert_eq!(resumed.look(evidence.since), Some(true));
+        evidence.turns = None;
+        assert_eq!(
+            evidence.report(Some(Report {
+                at: 40_000,
+                ..stopped
+            })),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
     fn the_record_of_codex_tells_when_its_turn_runs() -> anyhow::Result<()> {
         let mut file = tempfile::NamedTempFile::new()?;
-        let mut turns = Turns::new(file.path().to_owned(), "main");
+        let mut turns = Turns::new(file.path().to_owned(), "main", 0);
         let started = 1_000_000_000_000;
         let time = |after: i64| {
             let at = i64::try_from(started).unwrap() + after;

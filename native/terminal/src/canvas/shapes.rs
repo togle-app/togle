@@ -1,6 +1,6 @@
 //! Lines, boxes and blocks. Each one fills its cell, so neighbors meet
 //! without a gap at every size of the letters.
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 use std::f32::consts::FRAC_PI_2;
 
 /// The arms of U+2500 to U+257F: up, right, down and left. 1 is light, 2 is
@@ -31,7 +31,7 @@ const DOUBLE: u8 = b'3';
 /// Draws the letter when it is one of these. The cell stands on whole pixels
 /// of the screen, and `scale` is how many of them make a point.
 pub(super) fn draw(
-    painter: &Painter,
+    output: &mut Vec<Shape>,
     cell: Rect,
     letter: char,
     color: Color32,
@@ -44,7 +44,7 @@ pub(super) fn draw(
             let line = Stroke::new(thin(size) / scale, color);
             for points in curves(letter, size) {
                 let points = points.into_iter().map(place).collect();
-                painter.add(Shape::line(points, line));
+                output.push(Shape::line(points, line));
             }
             (lines(letter, size), color)
         }
@@ -61,7 +61,7 @@ pub(super) fn draw(
     };
     for part in parts {
         let part = Rect::from_min_max(place(part.min), place(part.max));
-        painter.rect_filled(part, 0, color);
+        output.push(Shape::rect_filled(part, 0, color));
     }
     true
 }

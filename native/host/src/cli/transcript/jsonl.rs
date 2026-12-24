@@ -2,6 +2,7 @@
 //! Tool input, output and internal instructions never become Chat text.
 use super::{Cursor, Message, Provider, Read, ResumeRecord, activity, claude, turn::Phase};
 use crate::cli::found::pictures;
+use crate::cli::status::{self, Event, Report};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -110,9 +111,11 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
             && !line[..line.len().min(400)]
                 .windows(12)
                 .any(|w| w == b"turn_context")
-            && !line[..line.len().min(400)]
-                .windows(6)
-                .any(|w| w == b"_call\"")
+            && !line[..line.len().min(400)].windows(6).any(|w| {
+                w == b"_call\""
+                    || w == b"phase\""
+                    || w == b"_call_" && cursor.report.is_some_and(|r| r.event.waiting())
+            })
         {
             continue;
         }
@@ -126,13 +129,34 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
         };
         let provider = source.binding.provider;
         cursor.usage.record(provider, &source.thread, &row);
+        let timestamp = row["timestamp"].as_str().and_then(|raw| {
+            let stamp = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+            Some((
+                u64::try_from(stamp.timestamp_millis()).ok()?,
+                !raw.contains('.'),
+            ))
+        });
+        // Only the verified main thread can publish a status. A progress
+        // row or a tool can start work, never finish it.
+        let event = match provider {
+            Provider::Codex => status::codex(&row, &source.thread),
+            Provider::Claude if row["sessionId"] == source.thread => status::claude(&row),
+            _ => None,
+        };
+        let work = next.as_ref().filter(|message| {
+            provider == Provider::Claude
+                && row["sessionId"] == source.thread
+                && (matches!(message.phase, Phase::Progress | Phase::Pending)
+                    || (message.phase == Phase::Final && message.user))
+        });
+        if let Some(event) = event.or_else(|| work.map(|_| Event::Work)) {
+            let at = timestamp.map_or(0, |(at, _)| at);
+            Report::record(&mut cursor.report, event, at, position);
+        }
         if let Some(mut message) = next {
-            if let Some(raw) = row["timestamp"].as_str()
-                && let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(raw)
-                && let Ok(at) = u64::try_from(stamp.timestamp_millis())
-            {
+            if let Some((at, whole)) = timestamp {
                 message.at = at;
-                message.whole_seconds = !raw.contains('.');
+                message.whole_seconds = whole;
             }
             message.position = position;
             if source.original_header.is_some() && message.user {
@@ -287,17 +311,6 @@ pub(in crate::cli) fn codex_request(row: &Value) -> Option<String> {
         _ => return None,
     };
     (!text.trim().is_empty()).then_some(text)
-}
-
-/// Whether this record ends a turn, or begins one.
-pub(in crate::cli) fn codex_ends(row: &Value) -> Option<bool> {
-    match row["payload"]["type"].as_str()? {
-        "task_started" | "turn_started" => Some(false),
-        "task_complete" | "turn_complete" | "turn_aborted" | "task_failed" | "turn_failed" => {
-            Some(true)
-        }
-        _ => None,
-    }
 }
 
 fn codex_answer(item: &Value, words: String, images: usize) -> Option<Message> {

@@ -1,7 +1,7 @@
 //! Recreate the styled grid on the viewer. Keep defaults and palette
 //! indices symbolic so a light phone can read a dark desktop's session.
 use anyhow::Result;
-use std::fmt::Write as _;
+use std::{borrow::Borrow, fmt::Write as _};
 use togle_session::{Cell, CellStyle, ColorSource, Frame, Rgb};
 use unicode_width::UnicodeWidthStr;
 
@@ -41,29 +41,52 @@ fn attributes(text: &mut String, cell: &Cell) -> std::fmt::Result {
     Ok(())
 }
 
-pub fn ansi(frame: Frame) -> Result<String> {
+pub fn ansi(frame: impl Borrow<Frame>) -> Result<String> {
+    let frame = frame.borrow();
     let mut text = String::from("\x1b[0m\x1b[?25l\x1b[2J");
     let mut previous = None;
-    for (row, cells) in frame.rows.into_iter().enumerate() {
+    for (row, cells) in frame.rows.iter().enumerate() {
+        // The erase above already painted every default blank. Keep styled
+        // padding, including underlines and non-default backgrounds.
+        let Some(last) = cells.iter().rposition(|cell| {
+            !matches!(cell.text.as_str(), "" | " ") || cell.style != CellStyle::default()
+        }) else {
+            continue;
+        };
         write!(text, "\x1b[{};1H", row + 1)?;
         let mut skip = 0usize;
-        for cell in cells {
+        for cell in &cells[..=last] {
             if skip > 0 && cell.text.is_empty() {
                 skip -= 1;
                 continue;
             }
             let color = (cell.foreground, cell.background, cell.style);
             if previous != Some(color) {
-                attributes(&mut text, &cell)?;
+                attributes(&mut text, cell)?;
                 previous = Some(color);
             }
-            let glyph: String = cell.text.chars().filter(|ch| !ch.is_control()).collect();
-            if glyph.is_empty() {
+            // Most cells are a printable ASCII byte. Write directly into
+            // the output so a large viewport never allocates per glyph.
+            skip = 0;
+            if cell.style.has(CellStyle::HIDDEN) {
+                // Cover exactly this source column. The second half of a
+                // wide character has a cell of its own. Never encode the
+                // length of concealed text or swallow a styled neighbor.
                 text.push(' ');
-                skip = 0;
-            } else {
-                text.push_str(&glyph);
-                skip = glyph.width().saturating_sub(1);
+                continue;
+            }
+            match cell.text.as_bytes() {
+                [] => text.push(' '),
+                [byte @ b' '..=b'~'] => text.push(char::from(*byte)),
+                _ => {
+                    let start = text.len();
+                    text.extend(cell.text.chars().filter(|ch| !ch.is_control()));
+                    if start == text.len() {
+                        text.push(' ');
+                    } else {
+                        skip = text[start..].width().saturating_sub(1);
+                    }
+                }
             }
         }
     }
@@ -85,6 +108,51 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn a_sparse_screen_only_sends_its_visible_content_and_styled_padding() -> Result<()> {
+        let blank = Cell {
+            text: String::new(),
+            style: CellStyle::default(),
+            foreground: Rgb::default(),
+            background: Rgb::default(),
+            selected: false,
+        };
+        let mut frame = Frame {
+            rows: vec![vec![blank; 200]; 60],
+            background: Rgb::default(),
+            cursor: Some((100, 55)),
+        };
+        let line = &mut frame.rows[4];
+        line[0].text = "a".into();
+        line[1].text = "雪".into();
+        line[3].text = "x\u{301}".into();
+        line[4].text = "\x1b[2J".into();
+        line[5].text = "private".into();
+        line[5].style.flags = CellStyle::HIDDEN;
+        line[6].style.background = ColorSource::Palette(2);
+        let result = ansi(&frame)?;
+        assert!(result.len() < 150);
+        assert!(result.contains("a雪x\u{301}[2J"));
+        assert_eq!(
+            result.matches("\x1b[2J").count(),
+            1,
+            "controls are stripped"
+        );
+        assert!(!result.contains("private"));
+        assert!(result.contains(";48;5;2m "));
+        assert!(result.ends_with("\x1b[56;101H\x1b[?25h"));
+        frame.rows[4][5].text = "x".into();
+        assert_eq!(
+            result,
+            ansi(&frame)?,
+            "hidden lengths cannot affect adjacent columns"
+        );
+        frame.rows[4][5].text = "private".into();
+        frame.plain();
+        assert!(!ansi(frame)?.contains("private"));
+        Ok(())
+    }
+
+    #[test]
     fn paired_screen_preserves_default_named_truecolor_and_inverse() -> Result<()> {
         let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
             return Ok(());
@@ -103,7 +171,7 @@ mod tests {
         assert_eq!(row[4].style.foreground, ColorSource::Direct);
         assert_eq!(row[4].style.background, ColorSource::Direct);
         assert!(row[5].text.is_empty());
-        let text = ansi(frame.clone())?;
+        let text = ansi(&frame)?;
         assert!(!text.contains("mH"));
         phone.write(text.as_bytes());
         let shown = phone.frame()?;

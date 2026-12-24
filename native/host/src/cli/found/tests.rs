@@ -224,6 +224,44 @@ fn hermes(home: &Path, rows: &[(&str, &str, &str, f64)], project: &Path) {
 }
 
 #[test]
+fn a_recent_hermes_session_uses_its_actual_finish_reason() -> Result<()> {
+    use togle_session::AgentStatus::*;
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Hermes);
+    let thread = "20261220_100000_abcdef";
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs_f64();
+    hermes(&folder, &[(thread, "cli", "Test", at)], &home.project);
+    let db = rusqlite::Connection::open(folder.join("state.db"))?;
+    db.execute_batch(
+        "UPDATE sessions SET ended_at=NULL;
+        ALTER TABLE messages ADD COLUMN tool_calls TEXT;
+        ALTER TABLE messages ADD COLUMN finish_reason TEXT;
+        ALTER TABLE messages ADD COLUMN display_kind TEXT;",
+    )?;
+    let shown = || home.look()[0].session().agent_status();
+    assert_eq!(shown(), Working);
+    for (reason, calls, kind, expected) in [
+        ("stop", "[{}]", "", Working),
+        ("stop", "[]", "", Ready),
+        ("error", "[]", "hidden", Ready),
+        ("error", "[]", "", Failed),
+        ("interrupted", "[]", "", Idle),
+    ] {
+        db.execute(
+            "INSERT INTO messages(session_id,role,finish_reason,tool_calls,display_kind)
+                    VALUES(?1,'assistant',?2,?3,?4)",
+            rusqlite::params![thread, reason, calls, kind],
+        )?;
+        assert_eq!(shown(), expected, "{reason}");
+    }
+    db.execute("UPDATE sessions SET last_activity_at = ?1", [at - 120.0])?;
+    assert!(home.look()[0].open.is_none());
+    Ok(())
+}
+
+#[test]
 fn hermes_lists_screens_and_leaves_schedules_out() {
     let home = Home::new();
     let (folder, _) = home.account(Provider::Hermes);
@@ -723,6 +761,7 @@ fn a_session_of_togle_that_goes_on_in_another_window_says_so() {
         pid: std::process::id(),
         working: true,
         waiting: false,
+        reported: None,
         #[cfg(feature = "reach-setup")]
         commands: false,
         job: None,
@@ -748,6 +787,44 @@ fn a_session_of_togle_that_goes_on_in_another_window_says_so() {
 
 /// The look that finds them comes only every few seconds.
 #[test]
+fn claude_idle_note_only_shows_a_result_from_this_run() -> Result<()> {
+    use togle_session::AgentStatus::*;
+    let home = Home::new();
+    let file = home.claude_file(ONE);
+    let (account, _) = home.account(Provider::Claude);
+    let note = account
+        .join("sessions")
+        .join(format!("{}.json", std::process::id()));
+    let now = std::time::SystemTime::now();
+    let started = millis(now);
+    let says = |state, began| {
+        write(
+            &note,
+            &[json!({"sessionId": ONE, "status": state, "startedAt": began})],
+        )
+    };
+    let mut done = home.answered(ONE, "Done");
+    done["timestamp"] = chrono::DateTime::<chrono::Utc>::from(now)
+        .to_rfc3339()
+        .into();
+    write(&file, &[home.asked(ONE, "Plant tulips"), done.clone()]);
+    says("idle", started);
+    let row = home.look().remove(0);
+    assert_eq!(row.session().agent_status(), Ready);
+    says("busy", started);
+    assert_eq!(row.session().agent_status(), Working);
+    says("idle", started + 1);
+    assert_eq!(row.session().agent_status(), Idle);
+    says("idle", started);
+    add(&file, &[home.asked(ONE, "Another turn")]);
+    assert_eq!(home.look()[0].session().agent_status(), Idle);
+    done["isApiErrorMessage"] = true.into();
+    add(&file, &[done]);
+    assert_eq!(home.look()[0].session().agent_status(), Failed);
+    Ok(())
+}
+
+#[test]
 fn an_open_conversation_shows_what_its_program_says_now() {
     let home = Home::new();
     write(&home.claude_file(ONE), &[home.asked(ONE, "Plant tulips")]);
@@ -765,10 +842,27 @@ fn an_open_conversation_shows_what_its_program_says_now() {
     };
     let open = Some(Outside::Terminal);
     assert_eq!(shown(), (open, true, 0));
+    assert_eq!(
+        row.session().agent_status(),
+        togle_session::AgentStatus::Working
+    );
     says(ONE, "waiting");
     assert_eq!(shown(), (open, false, 1));
+    assert_eq!(
+        row.session().agent_status(),
+        togle_session::AgentStatus::Waiting
+    );
+    says(ONE, "shell");
+    assert_eq!(
+        row.session().agent_status(),
+        togle_session::AgentStatus::Watching
+    );
     says(ONE, "idle");
     assert_eq!(shown(), (open, false, 0));
+    assert_eq!(
+        row.session().agent_status(),
+        togle_session::AgentStatus::Idle
+    );
     // It went on with another conversation.
     says(TWO, "busy");
     assert_eq!(shown(), (Some(Outside::Saved), false, 0));
@@ -804,6 +898,7 @@ fn work_in_the_background_opens_here_and_a_closed_program_is_not_open() {
         pid: std::process::id(),
         working: false,
         waiting: true,
+        reported: None,
         #[cfg(feature = "reach-setup")]
         commands: false,
         job: Some("3f9c01ab".into()),

@@ -618,6 +618,7 @@ impl eframe::App for Phone {
         if active {
             self.poll_picker(ctx);
         }
+        self.check_hidden_terminal();
         self.poll(ctx);
         self.next_request();
         if active {

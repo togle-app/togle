@@ -8,6 +8,8 @@ use togle_session::TASK_WORDS;
 /// What starts, and what the person still has to type.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Start {
+    /// The executable before resolving an npm shim to Node or cmd.exe.
+    pub executable: String,
     pub program: PathBuf,
     pub args: Vec<String>,
     pub words: Option<String>,
@@ -89,6 +91,11 @@ pub(crate) fn start(name: &str, command: &str, task: &str) -> Result<Start> {
 
 fn arrange(name: &str, found: PathBuf, rest: Vec<String>, task: &str) -> Result<Start> {
     let task = clean(task).trim().to_owned();
+    let executable = found
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
     #[cfg(windows)]
     let (program, first, shell) = windows::program(name, found)?;
     #[cfg(unix)]
@@ -110,6 +117,7 @@ fn arrange(name: &str, found: PathBuf, rest: Vec<String>, task: &str) -> Result<
         "{name} starts through a .cmd file, and its command has a character that Windows reads itself. Give the program that the file starts."
     );
     Ok(Start {
+        executable,
         program,
         args: first.into_iter().chain(rest).collect(),
         words: (!placed && !task.is_empty()).then(|| task.clone()),

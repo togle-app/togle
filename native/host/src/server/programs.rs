@@ -9,17 +9,19 @@ fn directory() -> Result<Directory> {
     Ok(Directory::new(&crate::codex::dev_home()?))
 }
 
-/// How a session of such an agent stands now. It works while its program
-/// runs, because Togle can't read what the agent does on its screen.
+/// Agent terminals stay open between turns. The process tracks the current
+/// turn separately from the exit code.
 pub(super) fn live(session: &mut Session, process: &Process) {
     let Some(program) = &mut session.program else {
         return;
     };
-    session.working = !session.ended;
-    program.exit = process.exit();
+    let (status, exit) = process.program_state();
+    program.exit = exit;
+    session.ended = program.exit.is_some();
     if session.ended {
         program.words = None;
     }
+    session.set_agent_status(status);
 }
 
 /// The sessions of the providers that the person took off the lists stay on
@@ -82,8 +84,15 @@ impl Host {
         let start = directory::start(&agent.name, &agent.command, task)?;
         self.make_room()?;
         self.next_session += 1;
-        let mut process = Process::spawn(self.next_session, start.program, start.args, folder)?;
         let title = directory::one_line(task);
+        let mut process = Process::spawn_program(
+            self.next_session,
+            start.program,
+            start.args,
+            folder,
+            &start.executable,
+            !title.is_empty() && start.words.is_none(),
+        )?;
         process.session.label = Some(if title.is_empty() {
             agent.name.clone()
         } else {

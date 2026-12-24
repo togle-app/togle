@@ -367,6 +367,8 @@ impl Journal {
         state.last_sent = Some(revision);
         state.turns.observe(prompt::Prompt::Working, false);
         state.evidence.begins();
+        state.activity.sent();
+        state.reported = Some(AgentStatus::Working);
         let message_id = format!(
             "terminal-{}",
             sending.first().context("Choose a message to send")?.id

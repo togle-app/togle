@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
-use togle_session::{Cell, Frame};
+use togle_session::{Cell, CellStyle, Frame};
 
 mod keys;
 mod pace;
@@ -117,12 +117,17 @@ impl Ahead {
     /// `keys` is exactly what goes to the program: text, "\x7f", "\r", escape
     /// sequences, pasted words.
     pub fn typed(&mut self, frame: &Frame, keys: &str, now: Instant) {
-        self.look(frame, now);
+        let keys = if self.look(frame, now) {
+            keys::read(keys)
+        } else {
+            // Keep byte receipts aligned without retaining private input.
+            vec![(Key::Other, keys.len())]
+        };
         let boxed = self
             .base
             .as_ref()
             .is_some_and(|base| base.place().is_some());
-        for (key, bytes) in keys::read(keys) {
+        for (key, bytes) in keys {
             self.sent += bytes as u64;
             if self.open.len() == MOST {
                 self.forget();
@@ -171,7 +176,7 @@ impl Ahead {
     pub fn line(&self, frame: &Frame, now: Instant) -> Option<Line<'_>> {
         let picture = self.picture.as_ref()?;
         let base = self.base.as_ref()?;
-        let same = |(a, b): (&Cell, &Cell)| a.text == b.text;
+        let same = |(a, b): (&Cell, &Cell)| a.text == b.text && !a.style.has(CellStyle::HIDDEN);
         let row = frame.rows.get(picture.row)?;
         let real = row.len() == base.cells.len() && row.iter().zip(&base.cells).all(same);
         if !real || self.until.is_some_and(|until| now >= until) {
@@ -211,6 +216,20 @@ impl Ahead {
                 key: Key::Other,
                 ..last
             });
+        }
+    }
+
+    /// The local send queue was refused. The host counts bytes it accepted
+    /// for delivery, including declined remote writes, but never those
+    /// which didn't fit in the local queue.
+    pub fn discard_unsent(&mut self, bytes: usize) {
+        self.clear();
+        self.sent = self.sent.saturating_sub(bytes as u64);
+        if let Some(open) = self.open.front_mut() {
+            open.end = self.sent;
+            if open.end <= self.taken.unwrap_or(0) {
+                self.open.clear();
+            }
         }
     }
 }
@@ -266,9 +285,34 @@ impl Ahead {
         !self.doubt && spot.place().is_some_and(sure)
     }
 
-    /// Finds out how many of the open keys the newest real screen has.
-    fn look(&mut self, frame: &Frame, now: Instant) {
+    /// Finds out how many open keys the screen has. False at a private
+    /// prompt, even if a previously trusted box is still on screen.
+    fn look(&mut self, frame: &Frame, now: Instant) -> bool {
+        // When a shell starts another program the previous prompt may
+        // remain on screen, even with its typed text intact. Once output
+        // appears underneath, never apply new keys to that older prompt.
+        // A cursor hidden briefly during an ordinary redraw is fine.
+        if let Some(old) = &self.base
+            && old.place().is_none()
+            && old.last
+            && frame
+                .cursor
+                .is_none_or(|(_, row)| usize::from(row) > old.row)
+            && let Some((row, below)) = frame
+                .rows
+                .get(old.row..)
+                .and_then(|rows| rows.split_first())
+            && row.len() == old.cells.len()
+            && row.iter().zip(&old.cells).all(|(a, b)| a.text == b.text)
+            && below.iter().flatten().any(|cell| !spot::blank(cell))
+        {
+            self.clear();
+        }
         let mut next = Spot::read(frame).or_else(|| self.again(frame));
+        if next.as_ref().is_some_and(|spot| spot.private(&frame.rows)) {
+            self.clear();
+            return false;
+        }
         let base = self.base.take();
         let read = self.read(now);
         let size = |spot: &Spot| {
@@ -277,9 +321,8 @@ impl Ahead {
         };
         let known = base
             .as_ref()
-            .filter(|base| size(base) && !self.ways.is_empty())
-            .cloned();
-        let mut settled = match (&known, &next) {
+            .filter(|base| size(base) && !self.ways.is_empty());
+        let mut settled = match (known, &next) {
             (Some(base), Some(next)) => self.settle(base, next, read, now),
             _ => false,
         };
@@ -287,14 +330,11 @@ impl Ahead {
             // The cursor is often the last thing that gets to its place.
             let loose = next.filter(|next| next.col.is_some() && !next.words.marked());
             let loose = loose.map(|next| next.loose());
-            next = loose.filter(|loose| {
-                known
-                    .as_ref()
-                    .is_some_and(|base| self.settle(base, loose, read, now))
-            });
+            next =
+                loose.filter(|loose| known.is_some_and(|base| self.settle(base, loose, read, now)));
             if next.is_none() {
                 self.base = base;
-                return;
+                return true;
             }
             settled = true;
         } else {
@@ -302,10 +342,14 @@ impl Ahead {
         }
         let Some(mut next) = next else {
             self.ways.clear();
-            return;
+            self.proven = None;
+            return false;
         };
         if !settled {
-            self.lost(known.as_ref(), &next, read);
+            if known.is_none() {
+                self.proven = None;
+            }
+            self.lost(known, &next, read);
         }
         if let Some(place) = next.place() {
             self.vim |= place.inserts.is_some();
@@ -323,10 +367,20 @@ impl Ahead {
         self.base = Some(next);
         // The oldest keys are settled when no way leaves them open.
         let known = self.ways.iter().map(|way| way.keys).min().unwrap_or(0);
+        // An empty box may only be the redraw between Enter and a question.
+        // Without a byte receipt a queued answer needs its own echo first.
+        if self.taken.is_none()
+            && known < self.open.len()
+            && self.open.range(..known).any(|open| open.key == Key::Enter)
+        {
+            self.doubt = true;
+            self.proven = None;
+        }
         self.open.drain(..known);
         for way in &mut self.ways {
             way.keys -= known;
         }
+        true
     }
 
     /// Whether to wait for the next screen before this one counts. It fits
@@ -395,6 +449,25 @@ impl Ahead {
     /// can show a star for one that it hides, and `less` has a prompt of its
     /// own that looks like one of its commands.
     fn proves(&self, base: &Spot, from: usize, to: usize) -> bool {
+        // After a prompt change, a later copy of the same letter in the
+        // queue can look like the first echo. Do not reveal the text after
+        // it until the host confirms that position or the whole run fits.
+        // After a mismatch only the very next byte can restore confidence
+        // without another receipt. Earlier, unseen input may be its echo.
+        let gap = self.doubt
+            && self.taken.is_some_and(|read| {
+                self.open
+                    .front()
+                    .is_some_and(|key| key.end > read.saturating_add(1))
+            });
+        if base.place().is_none()
+            && (from > 0 || gap || self.ways.len() > 1)
+            && to > from
+            && to < self.open.len()
+            && self.taken.is_none_or(|read| read < self.open[to - 1].end)
+        {
+            return false;
+        }
         let typed = self.open.range(from..to).rev();
         let mut letters = typed.map_while(|open| match open.key {
             Key::Letter(letter) => Some(letter),
@@ -477,7 +550,7 @@ impl Ahead {
     /// word from the other computer, only a half-drawn screen gets more time.
     fn due(&self, open: &Open, since: Instant) -> Instant {
         match self.taken {
-            Some(_) => (since + BUSY).max(open.at + self.pace.limit()),
+            Some(_) => (since + BUSY).max(open.at + self.pace.confirmed()),
             None => since + DRAWS,
         }
     }
@@ -551,18 +624,18 @@ impl Ahead {
         }
         let trusted = self.trusts(next);
         let ways = (from..=self.open.len()).filter(|&keys| {
+            if !trusted {
+                return true;
+            }
             // This box shows every letter. So the last ones have to be there.
             let typed = self.open.range(from..keys).rev();
-            let mut letters: Vec<char> = typed
-                .map_while(|open| match open.key(next) {
-                    // The program can take them for something else.
-                    Key::Letter('!' | '?') => None,
-                    Key::Letter(letter) | Key::Wide(letter) => Some(letter),
-                    _ => None,
-                })
-                .collect();
-            letters.reverse();
-            !trusted || next.words.ends_with(&letters)
+            let letters = typed.map_while(|open| match open.key(next) {
+                // The program can take them for something else.
+                Key::Letter('!' | '?') => None,
+                Key::Letter(letter) | Key::Wide(letter) => Some(letter),
+                _ => None,
+            });
+            next.words.ends_with_reversed(letters)
         });
         let words = |keys| Way {
             keys,

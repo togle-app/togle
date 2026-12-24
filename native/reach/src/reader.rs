@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use togle_session::{PairedQueue, TerminalNeed};
+use togle_session::{AgentStatus, PairedQueue, TerminalNeed};
 pub use way::{GaveWay, Patience, Way};
 
 #[derive(Clone, Deserialize)]
@@ -80,10 +80,20 @@ impl DeviceTask {
     }
 }
 
-/// "stopped" is for a session that Togle ran. A conversation from outside Togle
-/// is "idle" while nobody works in it.
+/// A saved turn may retain its outcome. The owner and the continuation
+/// offer still decide whether the conversation can actually reopen.
 pub fn rests(state: &str) -> bool {
-    matches!(state, "stopped" | "idle")
+    matches!(
+        reported_status(state),
+        Some(AgentStatus::Stopped | AgentStatus::Idle | AgentStatus::Ready | AgentStatus::Failed)
+    )
+}
+
+/// A newer host may add states. Unknown values must not turn known work
+/// into idle or prevent the terminal from displaying its screen.
+pub fn reported_status(state: &str) -> Option<AgentStatus> {
+    let status = AgentStatus::from_report(state, false);
+    (status.as_str() == state || matches!(state, "running" | "ended" | "error")).then_some(status)
 }
 
 #[derive(Clone, Deserialize)]
@@ -372,10 +382,11 @@ impl DeviceChat {
         else {
             return;
         };
+        let status = self.state.as_deref().and_then(reported_status);
         if row.elsewhere {
             // Only the list of sessions says when someone closed it there.
-            if let Some(state @ ("working" | "waiting" | "idle")) = self.state.as_deref() {
-                row.state = state.to_owned();
+            if let Some(status) = status.filter(|status| *status != AgentStatus::Stopped) {
+                row.observe_status(status);
             }
             return;
         }
@@ -385,11 +396,15 @@ impl DeviceChat {
                 row.native_panes = None;
             }
         }
-        if let Some(state @ ("stopped" | "working" | "waiting" | "idle")) = self.state.as_deref() {
-            row.state = state.to_owned();
-            if state == "stopped" {
+        if let Some(status) = status {
+            row.observe_status(status);
+            // Failed and ready can also be outcomes of a still-open CLI.
+            // Only a current continuation offer identifies a saved turn.
+            if status == AgentStatus::Stopped
+                || (!self.background && self.continue_offer().is_some())
+            {
                 row.mine = false;
-            } else if self.can_send == Some(true) {
+            } else if status != AgentStatus::Offline && self.can_send == Some(true) {
                 row.mine = true;
             }
         }
@@ -668,6 +683,9 @@ pub struct DeviceReader {
     idle_peers: BTreeMap<String, (Instant, PeerExchange)>,
     membership_changed: Changed,
     initial_report: Option<DeviceTasks>,
+    /// A foreground request can share the open terminal's relay. Keep its
+    /// in-flight receipts and unsolicited output on the terminal stream.
+    pub(crate) terminal: Option<Box<crate::terminal::Listening>>,
     session_window: togle_session::SessionWindow,
     geni_queries: bool,
     way: Way,
@@ -737,6 +755,7 @@ impl DeviceReader {
             idle_peers: BTreeMap::new(),
             membership_changed: Box::new(membership_changed),
             initial_report: None,
+            terminal: None,
             session_window: Default::default(),
             geni_queries: false,
             way: Way::default(),
@@ -1332,11 +1351,14 @@ impl DeviceReader {
     ) -> Result<Value> {
         loop {
             ensure!(!canceled(), "The request was canceled");
-            if let Some(note) = self.receive(deadline)?
-                && matches(&note)
-            {
-                ensure!(!canceled(), "The request was canceled");
-                return Ok(note);
+            if let Some(note) = self.receive(deadline)? {
+                if matches(&note) {
+                    ensure!(!canceled(), "The request was canceled");
+                    return Ok(note);
+                }
+                if let Some(terminal) = &mut self.terminal {
+                    terminal.overhear(&note)?;
+                }
             }
         }
     }
@@ -1569,6 +1591,7 @@ pub(crate) mod tests {
             idle_peers: BTreeMap::new(),
             membership_changed: Box::new(|_, _, _| Ok(())),
             initial_report: None,
+            terminal: None,
             session_window: Default::default(),
             geni_queries: false,
             way: Way::default(),
@@ -1702,6 +1725,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_conversation_can_finish_or_fail_before_the_next_list() {
+        let row = json!({"key":"7","state":"waiting","folder":"","title":"Agent","canRead":true,
+            "pending":[{"id":"1","kind":"question","question":"Which one?"}]});
+        let mut rows: Vec<DeviceTask> = serde_json::from_value(json!([row])).unwrap();
+        for elsewhere in [false, true] {
+            rows[0].elsewhere = elsewhere;
+            for state in ["working", "ready", "failed", "watching"] {
+                let chat: DeviceChat = serde_json::from_value(json!({
+                    "task":"7", "activity":[], "state":state, "pending":[]
+                }))
+                .unwrap();
+                chat.update_session(&mut rows);
+                assert_eq!(rows[0].standing().state, state);
+                assert!(!rows[0].accepts_replies());
+            }
+        }
+        assert_eq!(reported_status("future-state"), None);
+    }
+
+    #[test]
     fn continue_requires_the_current_idle_saved_thread_and_updates_its_terminal() {
         let tag = "e".repeat(64);
         let mut report = json!({"task":"7","activity":[],"conversation":tag,
@@ -1720,10 +1763,23 @@ pub(crate) mod tests {
         assert!(!rows[0].remote_terminal && !rows[0].mine && !rows[0].can_send);
         assert_eq!(rows[0].state, "stopped");
         assert_eq!(rows[1].state, "idle");
-        // A conversation from outside Togle never ran here, so it did not stop.
-        let mut found = report.clone();
-        found["state"] = json!("idle");
-        assert!(read(found).continue_offer().is_some());
+        // A reported outcome alone cannot close an open session. A valid
+        // offer can arrive before the next list retires its old ownership.
+        for state in ["idle", "ready", "failed"] {
+            let mut saved = report.clone();
+            saved["state"] = json!(state);
+            let mut active = saved.clone();
+            active["canSend"] = json!(true);
+            let active = read(active);
+            assert!(active.continue_offer().is_none());
+            active.update_session(&mut rows);
+            assert!(!rows[0].is_saved() && rows[0].accepts_replies());
+            let saved = read(saved);
+            assert!(saved.continue_offer().is_some());
+            saved.update_session(&mut rows);
+            assert_eq!(rows[0].state, state);
+            assert!(rows[0].is_saved() && !rows[0].accepts_replies());
+        }
         assert!(rows.iter().all(DeviceTask::is_saved));
         rows[1].elsewhere = true;
         assert!(!rows[1].is_saved());
@@ -1738,6 +1794,10 @@ pub(crate) mod tests {
         }
         for (field, value) in [
             ("state", json!("waiting")),
+            ("state", json!("working")),
+            ("state", json!("watching")),
+            ("state", json!("offline")),
+            ("state", json!("unknown")),
             ("working", json!(true)),
             ("pending", Value::Null),
             ("canSend", json!(true)),

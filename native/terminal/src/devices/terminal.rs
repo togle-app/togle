@@ -8,8 +8,8 @@ use std::{
 use togle_native_host::Client;
 use togle_native_terminal::{Frame, Terminal, ahead::Ahead, canvas};
 use togle_session::{
-    Action, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Provider, Reply,
-    ScreenView, Wheel,
+    Action, AgentStatus, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Provider,
+    Reply, ScreenView, Wheel,
 };
 
 mod history;
@@ -72,8 +72,12 @@ pub(super) struct Terminals {
 
 #[derive(Default)]
 struct Pane {
+    /// Retain the verified engine only. Each screen gets a clean VT parser.
+    engine: Option<togle_native_terminal::Engine>,
     /// The agent whose own terminal this is.
     agent: Option<Provider>,
+    /// A new report about the agent leading this group, even in a split.
+    status: Option<AgentStatus>,
     number: Option<u64>,
     token: Option<String>,
     read_only: bool,
@@ -112,12 +116,19 @@ struct Pane {
     takes_files: bool,
     /// Files that wait for the way there.
     files: Option<Files>,
-    /// Files on their way, and the words that go in front of their paths.
-    upload: Option<(u64, String)>,
+    /// Files on their way. If input is revoked we still collect the
+    /// response to release the ticket, but never paste the result.
+    upload: Option<(u64, Option<String>)>,
     fault: Option<String>,
 }
 
 impl Terminals {
+    /// Only the primary lease orders status reports for the group. A sibling
+    /// shell can carry the same report on a slower, independent connection.
+    pub(super) fn take_status(&mut self) -> Option<AgentStatus> {
+        self.panes.get_mut(&None)?.status.take()
+    }
+
     pub fn input_pending(&self) -> bool {
         self.panes.values().any(|pane| {
             pane.writing
@@ -167,7 +178,11 @@ impl Terminals {
                 pane.scroll = None;
                 if !pane.input.is_empty() {
                     // The program only takes words at its newest line.
-                    pane.history = 0;
+                    if pane.live.on && pane.live.newest.is_some() {
+                        pane.seek(0);
+                    } else {
+                        pane.history = 0;
+                    }
                 }
                 pane.update(ctx, client, &session, key.as_deref());
             }
@@ -288,6 +303,7 @@ impl Pane {
         self.ticket = None;
         self.seeking = None;
         self.live.close();
+        self.status = None;
         self.echo = None;
         self.screen.progress_over();
         self.screen.frame = None;
@@ -343,10 +359,10 @@ impl Pane {
             // Only an IME pre-edit is canceled on losing focus.
             self.screen.stop_typing();
         }
-        self.upload(ctx, client);
         let found = if self.live.on {
             self.follow(ctx, client, session)
         } else {
+            self.upload(ctx, client);
             None
         };
         if let Some(ticket) = self.ticket {
@@ -408,7 +424,7 @@ impl Pane {
                 }
                 self.live.stale = false;
                 self.back(self.history)
-            } else if self.history == 0 && !self.input.is_empty() {
+            } else if !self.read_only && self.history == 0 && !self.input.is_empty() {
                 self.foresee();
                 let end = piece(&self.input);
                 self.sent(end);
@@ -512,30 +528,32 @@ impl Pane {
         // Pushed updates are independent of the request. A late page may
         // still carry permissions and acknowledgements, but it must never
         // displace a newer scroll target or a return to the prompt.
-        let redirected = !pushed && self.seeking.take().is_some() && self.scroll.is_some();
-        let skip = !pushed && (std::mem::take(&mut self.live.skip) || redirected);
+        let page = !pushed && self.seeking.take().is_some();
+        let redirected = page && self.scroll.is_some();
+        // A continued agent has a new handle. A pre-exit edit or page on
+        // this handle cannot restore the old input lease or pane controls.
+        let before_exit = self.read_only && view.panes.is_some() && !view.master_ended;
+        let skip = (!pushed && (std::mem::take(&mut self.live.skip) || redirected))
+            || (before_exit && !page);
         if redirected && self.scroll == Some(0) && self.history == 0 {
             self.scroll = None;
         }
         self.handle = Some(view.handle);
         self.takes_files = view.files;
-        if view.panes.is_some() {
+        // A history page or a late reply to a key can predate a pushed
+        // status. The live stream is authoritative once it has opened.
+        if !skip && !page && (opens || pushed || !self.live.on) {
+            if let Some(status) = view.agent_status {
+                self.status = Some(status);
+            } else if view.master_ended {
+                self.status = Some(AgentStatus::Stopped);
+            }
+        }
+        if view.panes.is_some() && !before_exit {
             self.token = view.pane_token;
             self.added = view.added_pane;
             self.read_only = view.master_ended;
-            if self.read_only {
-                self.screen.stop_typing();
-                self.ahead.clear();
-                if !self.input.is_empty() {
-                    self.input.clear();
-                    self.told = 0;
-                    self.screen
-                        .told("The agent exited before the last keys could be sent.");
-                }
-            }
-            self.title = if self.read_only {
-                "Agent terminal · Stopped"
-            } else if self.token.is_some() {
+            self.title = if self.read_only || self.token.is_some() {
                 "Agent terminal"
             } else {
                 "Terminal"
@@ -545,8 +563,28 @@ impl Pane {
                 self.screen.told(&error);
             }
         }
-        if let Some(notice) = view.input_notice {
+        if self.read_only
+            && (!self.input.is_empty()
+                || self.files.is_some()
+                || matches!(self.upload, Some((_, Some(_)))))
+        {
+            self.screen
+                .told("The agent exited before the last input could be sent.");
+        }
+        if self.read_only || view.input_refused {
+            self.screen.stop_typing();
+            self.ahead.discard_unsent(self.told);
+            self.told = 0;
+            self.input.clear();
+            self.live.partial = false;
+            self.files = None;
+            if let Some((_, words)) = &mut self.upload {
+                *words = None;
+            }
+        } else if view.input_notice.is_some() {
             self.ahead.clear();
+        }
+        if let Some(notice) = view.input_notice {
             self.screen.told(&notice);
         }
         let newest = opens || pushed;
@@ -576,17 +614,26 @@ impl Pane {
             }
         }
         self.foresee();
-        Ok(view.panes)
+        Ok(view.panes.filter(|_| !before_exit))
     }
 
     fn display(&mut self, ghostty: &Path, screen: &PairedTerminalScreen) -> anyhow::Result<()> {
         // The host owns the authoritative screen and answers terminal queries.
-        let mut decoder = unsafe { Terminal::load(ghostty, screen.cols, screen.rows)? };
+        let mut decoder = match &self.engine {
+            Some(engine) => engine.terminal(screen.cols, screen.rows)?,
+            None => {
+                let decoder = unsafe { Terminal::load(ghostty, screen.cols, screen.rows)? };
+                self.engine = Some(decoder.engine());
+                decoder
+            }
+        };
         decoder.write(screen.ansi.as_bytes());
+        let frame = decoder.frame()?;
         // Hosts that count these lines also know the wheel.
         let said = screen.kept.map(|_| screen.wheel);
         let wheel = |agent| Wheel::of_agent(agent, said, screen.scrolled);
         let view = ScreenView {
+            cursor: decoder.cursor_shape()?,
             pastes: decoder.pastes()?,
             scrolled: screen.scrolled,
             wheel: if screen.history == 0 {
@@ -597,7 +644,6 @@ impl Pane {
             marks: screen.marks.clone(),
             ..ScreenView::default()
         };
-        let frame = decoder.frame()?;
         let size = |frame: &Frame| (frame.rows.first().map_or(0, Vec::len), frame.rows.len());
         let before = self.screen.frame.as_ref().map(size);
         if self.history > 0 || before != Some(size(&frame)) {
@@ -620,7 +666,7 @@ impl Pane {
         Ok(())
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, input_handled: &mut bool) -> bool {
+    fn show(&mut self, ui: &mut egui::Ui, quiet: bool, keys_taken: &mut bool) -> bool {
         let pane = ui.available_rect_before_wrap();
         if let Some(fault) = &self.fault {
             if self
@@ -645,12 +691,19 @@ impl Pane {
             title: &self.title,
             fit: true,
             follows: true,
-            writable: !self.read_only && (live || self.handle.is_some()),
+            writable: !self.read_only && self.handle.is_some(),
             back: self.position(),
             above: Some(self.above).filter(|rows| *rows > 0),
             focus: std::mem::take(&mut self.focus),
-            quiet: *input_handled,
-            files: Some(self.takes_files && live && !self.read_only && self.upload.is_none()),
+            quiet,
+            keys_taken: *keys_taken,
+            files: Some(
+                self.takes_files
+                    && live
+                    && self.handle.is_some()
+                    && !self.read_only
+                    && self.upload.is_none(),
+            ),
             away: true,
         };
         let (mut row, changes) = self.ahead();
@@ -674,7 +727,7 @@ impl Pane {
             let grid = egui::UiBuilder::new().max_rect(touched.room);
             self.size = Some(canvas::fit(&ui.new_child(grid), true));
         }
-        *input_handled |= !look.focus && response.has_focus();
+        *keys_taken |= !look.focus && response.has_focus();
         if touched.scroll != 0 && self.input.is_empty() {
             self.move_by(touched.scroll);
             ui.ctx().request_repaint();
@@ -714,7 +767,7 @@ impl Pane {
             let request = PairedTerminalRequest::Files { paths };
             match client.call(Action::PairedTerminal { handle, request }) {
                 Ok(Reply::DeviceReadTicket(ticket)) => {
-                    self.upload = Some((ticket, words));
+                    self.upload = Some((ticket, Some(words)));
                     let text = "The file paths will appear at the prompt.";
                     self.screen.progress("Uploading files…", text);
                 }
@@ -733,8 +786,10 @@ impl Pane {
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
-        let (_, words) = self.upload.take().unwrap_or_default();
         self.screen.progress_over();
+        let Some((_, Some(words))) = self.upload.take() else {
+            return;
+        };
         let line = match reply {
             Ok(Reply::PairedTerminalFiles(paths)) => {
                 let paths = paths.into_iter().map(Into::into).collect();
@@ -759,7 +814,7 @@ impl Pane {
 
     /// Words wait here for the way to the other device.
     fn write(&mut self, ctx: &egui::Context, words: &str) {
-        if words.is_empty() {
+        if words.is_empty() || self.read_only || self.handle.is_none() {
             return;
         }
         if self.input.len() + words.len() <= PASTE {
@@ -784,9 +839,19 @@ mod tests {
 
     #[test]
     fn all_paired_panes_draw_and_only_the_focused_pane_buffers_keys() {
+        split_input(false);
+    }
+
+    #[test]
+    fn the_first_click_in_another_split_reaches_its_terminal_before_typing() {
+        split_input(true);
+    }
+
+    fn split_input(mouse: bool) {
         let pane = |title: &str, marker: &str| {
             let mut pane = Pane {
                 title: title.into(),
+                handle: Some(5),
                 ..Pane::default()
             };
             pane.screen.frame = Some(Frame {
@@ -813,6 +878,12 @@ mod tests {
             ]),
         };
         group.arrange(None);
+        let first_id = Some("first".to_owned());
+        if mouse {
+            let screen = &mut group.panes.get_mut(&first_id).unwrap().screen;
+            screen.pointer = true;
+            screen.view.wheel = Wheel::Mouse;
+        }
         let ctx = egui::Context::default();
         let mut draw = |events| {
             ctx.run(
@@ -847,16 +918,28 @@ mod tests {
         let first = position("q");
         let second = position("r");
         assert!(first.x > primary.x && second.y > primary.y);
-        let button = |pressed| egui::Event::PointerButton {
-            pos: first,
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        draw(vec![egui::Event::PointerMoved(first), button(true)]);
-        draw(vec![button(false)]);
+        // The first split initially lacks focus. The mouse click must
+        // still reach its first cell exactly once without focus leakage.
+        for target in [primary, first] {
+            draw(vec![
+                egui::Event::PointerMoved(target),
+                button(target, true),
+            ]);
+            draw(vec![button(target, false)]);
+        }
         draw(vec![egui::Event::Text("hello".into())]);
-        assert_eq!(group.panes[&Some("first".into())].input, "hello");
+        let click = if mouse {
+            "\x1b[<0;1;1M\x1b[<0;1;1m"
+        } else {
+            ""
+        };
+        assert_eq!(group.panes[&first_id].input, format!("{click}hello"));
         assert!(group.panes[&None].input.is_empty());
         assert!(group.panes[&Some("second".into())].input.is_empty());
         assert!(group.input_pending());
@@ -940,6 +1023,118 @@ mod tests {
         let line = "\x1b[200~Look at \"/there/my files/a.png\" \x1b[201~";
         assert_eq!(pane.input, line);
         assert!(pane.upload.is_none());
+    }
+
+    #[test]
+    fn a_delayed_shell_report_cannot_roll_back_the_primary_agent() {
+        let mut group = Terminals::default();
+        group.panes.entry(None).or_default().status = Some(AgentStatus::Ready);
+        assert_eq!(group.take_status(), Some(AgentStatus::Ready));
+        let sibling = Some("shell".to_owned());
+        group.panes.entry(sibling.clone()).or_default().status = Some(AgentStatus::Working);
+        assert_eq!(group.take_status(), None);
+        group.panes.get_mut(&None).unwrap().status = Some(AgentStatus::Failed);
+        group.panes.get_mut(&sibling).unwrap().status = Some(AgentStatus::Waiting);
+        assert_eq!(group.take_status(), Some(AgentStatus::Failed));
+        assert_eq!(group.take_status(), None);
+    }
+
+    #[test]
+    fn a_late_history_page_cannot_restore_input_after_an_agent_exits() {
+        let mut pane = open_pane();
+        pane.live.on = true;
+        pane.back(6);
+        let view = |ended| PairedTerminalView {
+            handle: 5,
+            panes: Some(Vec::new()),
+            master_ended: ended,
+            ..Default::default()
+        };
+        pane.install(Path::new("unused"), view(true), true).unwrap();
+        assert!(pane.read_only);
+        pane.install(Path::new("unused"), view(false), false)
+            .unwrap();
+        assert!(pane.read_only);
+    }
+
+    #[test]
+    fn a_late_change_pane_reply_cannot_reopen_an_exited_terminal() {
+        let ctx = egui::Context::default();
+        let mut pane = open_pane();
+        pane.live.on = true;
+        pane.edit = Some(PairedTerminalRequest::ChangePane {
+            token: "before".into(),
+            close: None,
+        });
+        let session = Session {
+            ghostty: Path::new("unused"),
+            device: "far",
+            task: "7",
+            visible: true,
+        };
+        let exit = PairedTerminalView {
+            handle: 5,
+            panes: Some(Vec::new()),
+            pane_token: Some("after".into()),
+            master_ended: true,
+            agent_status: Some(AgentStatus::Failed),
+            ..Default::default()
+        };
+        let delayed = PairedTerminalView {
+            handle: 5,
+            panes: Some(Vec::new()),
+            pane_token: Some("before".into()),
+            agent_status: Some(AgentStatus::Working),
+            ..Default::default()
+        };
+        let mut far = Far::answers(vec![
+            Reply::DeviceReadPending,
+            Reply::DeviceReadTicket(42),
+            Reply::PairedTerminal(exit),
+            Reply::PairedTerminal(delayed),
+            Reply::Ok,
+        ]);
+        pane.update(&ctx, &mut far, &session, None);
+        assert_eq!(pane.ticket, Some(42));
+        pane.update(&ctx, &mut far, &session, None);
+        assert!(pane.read_only && pane.ticket.is_none());
+        assert_eq!(pane.token.as_deref(), Some("after"));
+        assert_eq!(pane.status, Some(AgentStatus::Failed));
+        pane.write(&ctx, "late");
+        assert!(pane.input.is_empty());
+        // A continuation gets its own handle.
+        pane.close(&mut far);
+        let reopened = PairedTerminalView {
+            handle: 6,
+            panes: Some(Vec::new()),
+            ..Default::default()
+        };
+        pane.install(session.ghostty, reopened, false).unwrap();
+        pane.write(&ctx, "fresh");
+        assert_eq!(pane.input, "fresh");
+    }
+
+    #[test]
+    fn a_completed_upload_cannot_type_paths_after_the_agent_exits() {
+        let ctx = egui::Context::default();
+        let mut pane = open_pane();
+        let mut far = Far::answers(vec![
+            Reply::DeviceReadTicket(9),
+            Reply::DeviceReadPending,
+            Reply::PairedTerminalFiles(vec!["/there/a.png".into()]),
+        ]);
+        pane.attach(files());
+        pane.upload(&ctx, &mut far);
+        let stopped = PairedTerminalView {
+            handle: 5,
+            panes: Some(Vec::new()),
+            master_ended: true,
+            ..Default::default()
+        };
+        pane.install(Path::new("unused"), stopped, true).unwrap();
+        pane.upload(&ctx, &mut far);
+        assert!(pane.input.is_empty() && !pane.needs_drain());
+        assert!(far.replies.is_empty());
     }
 
     #[test]

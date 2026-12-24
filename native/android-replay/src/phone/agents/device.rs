@@ -30,6 +30,8 @@ pub(super) struct Device {
     pub selected_panes: BTreeMap<String, String>,
     /// It did not answer the last time.
     pub failed: bool,
+    /// Only the first list read after losing contact gets a quicker retry.
+    pub retry_early: bool,
     /// It runs another version of Togle.
     outdated: bool,
 }
@@ -138,6 +140,7 @@ impl Device {
         }
         self.seen = Some(now);
         self.failed = false;
+        self.retry_early = false;
         self.outdated = false;
         self.selected_panes.retain(|key, id| {
             let mut rows = report.tasks.iter();
@@ -152,6 +155,9 @@ impl Device {
     /// It did not answer. What it said last stays, without what it grants.
     pub fn lost(&mut self, now: Instant) {
         self.checked = Some(now);
+        if !self.failed {
+            self.retry_early = !self.outdated;
+        }
         self.failed = true;
         let Some(report) = &mut self.report else {
             return;
@@ -164,6 +170,7 @@ impl Device {
 
     pub fn needs_update(&mut self, now: Instant) {
         self.outdated = true;
+        self.retry_early = false;
         self.lost(now);
     }
 
@@ -177,5 +184,6 @@ impl Device {
     pub fn ask_again(&mut self) {
         self.checked = None;
         self.failed = false;
+        self.retry_early = false;
     }
 }

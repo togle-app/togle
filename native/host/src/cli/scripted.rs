@@ -198,6 +198,10 @@ impl Cli {
         self.program.stage.end();
     }
 
+    pub fn fail(&self, code: u32) {
+        self.program.stage.fail(code);
+    }
+
     pub fn queued(&self) -> Vec<String> {
         let chat = self.journal.chat();
         chat.queued.into_iter().map(|row| row.text).collect()

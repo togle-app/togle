@@ -4,7 +4,10 @@
 use super::{ScreenPlace, lines::Lines};
 use crate::{
     Frame, Rgb,
-    canvas::reflow::{Part, Reflow},
+    canvas::{
+        cell_text,
+        reflow::{Part, Reflow},
+    },
 };
 use egui::Vec2;
 use std::ops::Range;
@@ -15,6 +18,17 @@ use togle_session::Wheel;
 pub(super) struct Row {
     pub line: u64,
     pub part: usize,
+}
+
+/// The host can redraw a menu between touch-down and release. Retain only
+/// the touched line, so updates elsewhere (or cursor blinks) allow the tap.
+#[derive(PartialEq)]
+pub(super) struct Target {
+    pub mode: Wheel,
+    pub cell: (u16, u16),
+    line: u64,
+    words: String,
+    ends: Vec<usize>,
 }
 
 /// Where the top edge of the view is: in this row, and how much of the row
@@ -40,6 +54,24 @@ struct Fitted {
     starts: Vec<usize>,
 }
 
+/// The only cells drawn locally while the host is catching up. Keeping
+/// them separate prevents a guessed edit from entering real scrollback.
+struct Preview {
+    row: usize,
+    cells: Vec<crate::Cell>,
+    cursor: Option<(u16, u16)>,
+}
+
+impl Preview {
+    fn owned(line: crate::ahead::Line<'_>) -> Self {
+        Self {
+            row: line.row,
+            cells: line.cells.to_vec(),
+            cursor: line.cursor,
+        }
+    }
+}
+
 impl Default for Fitted {
     fn default() -> Self {
         Self {
@@ -50,8 +82,19 @@ impl Default for Fitted {
 }
 
 impl Fitted {
-    fn new(live: &Frame, columns: usize) -> Self {
-        let page = Reflow::fit(live, columns);
+    fn new(live: &Frame, columns: usize, preview: Option<&Preview>) -> Self {
+        let page = if let Some(edit) = preview {
+            let lines = live.rows.iter().enumerate().map(|(y, row)| {
+                if y == edit.row {
+                    edit.cells.as_slice()
+                } else {
+                    row.as_slice()
+                }
+            });
+            Reflow::fit_lines(lines, live.background, edit.cursor, columns)
+        } else {
+            Reflow::fit(live, columns)
+        };
         let ends = page.parts.iter().enumerate();
         let ends = ends.filter(|(_, part)| !part.continued);
         let starts = [0].into_iter().chain(ends.map(|(row, _)| row + 1));
@@ -74,6 +117,52 @@ impl Fitted {
             Some(&[start, end]) => end - start,
             _ => 0,
         }
+    }
+
+    /// Replace a single source row, including any soft wraps on the phone.
+    /// Fall back to a full fit for changes to the bottom padding or a cursor
+    /// that moves between different source rows.
+    fn edit(
+        &mut self,
+        row: usize,
+        line: &[crate::Cell],
+        cursor: Option<(u16, u16)>,
+        columns: usize,
+    ) -> bool {
+        let Some(&[start, end]) = self.starts.get(row..row + 2) else {
+            return false;
+        };
+        if self
+            .page
+            .frame
+            .cursor
+            .is_some_and(|(_, y)| !(start..end).contains(&usize::from(y)))
+            || cursor.is_some_and(|(_, y)| usize::from(y) != row)
+        {
+            return false;
+        }
+        let next = Reflow::fit_lines(
+            std::iter::once(line),
+            self.page.frame.background,
+            cursor.map(|(x, _)| (x, 0)),
+            columns,
+        );
+        if row > 0 && row + 1 == self.lines() && next.parts[0].shown == 0 {
+            return false;
+        }
+        let count = next.parts.len();
+        self.page.frame.cursor = next
+            .frame
+            .cursor
+            .map(|(x, y)| (x, (start + usize::from(y)) as u16));
+        self.page.frame.rows.splice(start..end, next.frame.rows);
+        self.page.parts.splice(start..end, next.parts);
+        if count != end - start {
+            for index in &mut self.starts[row + 1..] {
+                *index = *index - (end - start) + count;
+            }
+        }
+        true
     }
 }
 
@@ -99,6 +188,7 @@ impl Default for View {
 #[derive(Default)]
 pub(super) struct Page {
     live: Option<Frame>,
+    preview: Option<Preview>,
     place: Option<ScreenPlace>,
     /// The first line that the host still has.
     oldest: u64,
@@ -128,6 +218,10 @@ impl Page {
 
     pub fn wheel(&self) -> Wheel {
         self.place.map_or(Wheel::History, |place| place.wheel)
+    }
+
+    pub fn cursor(&self) -> togle_session::CursorShape {
+        self.place.map(|place| place.cursor).unwrap_or_default()
     }
 
     pub fn first_live(&self) -> u64 {
@@ -162,8 +256,16 @@ impl Page {
             .is_some_and(|spot| self.wheel().is_history() || spot.row.line < self.first_live())
     }
 
-    /// The live screen as it is now.
-    pub fn live(&mut self, frame: Frame, place: Option<ScreenPlace>) {
+    pub fn received(&self) -> Option<&Frame> {
+        self.live.as_ref()
+    }
+
+    pub fn receive(
+        &mut self,
+        frame: Frame,
+        place: Option<ScreenPlace>,
+        preview: Option<crate::ahead::Line<'_>>,
+    ) {
         let before = self.place;
         let same = self.live.as_ref().is_some_and(|live| {
             columns(live) == columns(&frame) && before.is_some() == place.is_some()
@@ -175,6 +277,7 @@ impl Page {
         let followed = self.at_end() || self.shows_cursor();
         self.change(|page| {
             let old = page.live.replace(frame);
+            page.preview = preview.map(Preview::owned);
             page.place = place;
             let place = place.unwrap_or_default();
             page.oldest = place.scrolled.saturating_sub(place.kept);
@@ -194,6 +297,57 @@ impl Page {
             self.show_cursor();
         }
         self.trim();
+    }
+
+    pub fn preview(&mut self, next: Option<crate::ahead::Line<'_>>) {
+        if next.is_none() && self.preview.is_none() {
+            return;
+        }
+        let followed = self.at_end() || self.shows_cursor();
+        self.change(|page| {
+            let before = std::mem::replace(&mut page.preview, next.map(Preview::owned));
+            let current = &page.preview;
+            let Some(live) = &page.live else { return };
+            let Some(edit) = current.as_ref().or(before.as_ref()) else {
+                return;
+            };
+            let row = edit.row;
+            let same = before.as_ref().is_none_or(|old| old.row == row);
+            let parts = page.fitted.parts(row);
+            let adjusted = same
+                && live.rows.get(row).is_some_and(|original| {
+                    let (cells, cursor) = current
+                        .as_ref()
+                        .map_or((original, live.cursor), |new| (&new.cells, new.cursor));
+                    page.fitted.edit(row, cells, cursor, page.room.columns)
+                });
+            if !adjusted {
+                page.fitted = page.wrapped();
+            } else if parts == page.fitted.parts(row) && page.view.version == page.version {
+                // The same rows still fit in the viewport. Only the changed
+                // line needs fresh copies for drawing and hit testing.
+                let line = page.first_live() + row as u64;
+                let start = page.fitted.starts[row];
+                let fitted = &page.fitted.page;
+                let view = &mut page.view;
+                view.page.frame.cursor = None;
+                for (index, source) in view.rows.iter().enumerate().filter(|(_, r)| r.line == line)
+                {
+                    let from = start + source.part;
+                    view.page.frame.rows[index].clone_from(&fitted.frame.rows[from]);
+                    view.page.parts[index] = fitted.parts[from];
+                    if let Some((x, _)) =
+                        fitted.frame.cursor.filter(|(_, y)| usize::from(*y) == from)
+                    {
+                        view.page.frame.cursor = Some((x, index as u16));
+                    }
+                }
+                view.version += 1;
+            }
+        });
+        if followed && !self.wheel().is_history() {
+            self.show_cursor();
+        }
     }
 
     /// Lines that the host sent. Returns whether one of them is news.
@@ -228,7 +382,9 @@ impl Page {
 
     fn wrapped(&self) -> Fitted {
         match &self.live {
-            Some(live) if self.room.columns > 0 => Fitted::new(live, self.room.columns),
+            Some(live) if self.room.columns > 0 => {
+                Fitted::new(live, self.room.columns, self.preview.as_ref())
+            }
             _ => Fitted::default(),
         }
     }
@@ -547,7 +703,7 @@ impl Page {
 
     /// Unlike a wheel turn, a click must have an exact destination. History,
     /// padding inserted by wrapping and the space below the last row have none.
-    pub fn click_at(&self, x: usize, y: usize) -> Option<(Wheel, (u16, u16))> {
+    pub fn click_at(&self, x: usize, y: usize) -> Option<Target> {
         let place = self.place?;
         let row = *self.view.rows.get(y)?;
         let line = row.line.checked_sub(self.first_live())? as usize;
@@ -556,8 +712,24 @@ impl Page {
             return None;
         }
         let col = part.start + x;
-        self.live.as_ref()?.rows.get(line)?.get(col)?;
-        Some((place.mouse?, (col as u16, line as u16)))
+        let cells = self.live.as_ref()?.rows.get(line)?;
+        cells.get(col)?;
+        let mode = place.mouse?;
+        // A label can move into an empty cell without changing its letters.
+        // Keep the column boundaries, excluding any concealed text.
+        let mut words = String::with_capacity(cells.len());
+        let mut ends = Vec::with_capacity(cells.len());
+        for x in 0..cells.len() {
+            words.push_str(cell_text(cells, x));
+            ends.push(words.len());
+        }
+        Some(Target {
+            mode,
+            cell: (col as u16, line as u16),
+            line: row.line,
+            words,
+            ends,
+        })
     }
 
     /// At the end the frozen screen includes live rows above the viewport.
@@ -637,6 +809,7 @@ impl Page {
     /// Puts it away. What it shows can be old when someone comes back.
     pub fn rest(&mut self, lines: usize) {
         self.stand = None;
+        self.preview = None;
         self.lines.rest(lines);
         self.room = Room::default();
         self.fitted = Fitted::default();

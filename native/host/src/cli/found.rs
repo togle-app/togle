@@ -87,6 +87,9 @@ struct Row {
     /// Its folder is still there, and the agent finds the conversation in it.
     continues: bool,
     open: Option<open::Open>,
+    /// A Claude note distinguishes idle from busy. Only a completed turn
+    /// recorded after this program started distinguishes ready from idle.
+    result: Option<(u64, togle_session::AgentStatus)>,
 }
 
 /// What one look at a file told, until the file changes.
@@ -97,6 +100,7 @@ struct Head {
     created: u64,
     continues: bool,
     window: bool,
+    result: Option<(u64, togle_session::AgentStatus)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,6 +285,7 @@ impl Row {
             working: false,
             commands_running: false,
             new_turn: None,
+            agent_status: None,
             background_job: None,
             can_resume: self.continues,
             legacy_chat: false,
@@ -299,7 +304,10 @@ impl Row {
             return (None, self.updated);
         };
         match self.profile.provider {
-            Provider::Claude => (open.again(&self.home, &self.thread), self.updated),
+            Provider::Claude => (
+                open.again(&self.home, &self.thread, self.result),
+                self.updated,
+            ),
             Provider::Codex => codex::again(self, open),
             Provider::Hermes => (Some(open.clone()), self.updated),
         }
@@ -312,8 +320,9 @@ impl Row {
         session.updated_at = session.updated_at.max(updated);
         if let Some(open) = open {
             session.outside = Some(open.how);
-            session.waiting = u16::from(open.waiting);
-            session.working = open.working;
+            let status = open.status();
+            session.commands_running = status == togle_session::AgentStatus::Watching;
+            session.set_agent_status(status);
             // Only work in the background has a screen that anyone can open.
             session.can_resume = open.job.is_some() && self.continues;
         }
@@ -465,6 +474,8 @@ pub(crate) fn refresh_external(root: &Path, sessions: &mut [Session]) {
             session.outside = fresh.outside;
             session.working = fresh.working;
             session.waiting = fresh.waiting;
+            session.commands_running = fresh.commands_running;
+            session.agent_status = fresh.agent_status;
             session.updated_at = fresh.updated_at;
             session.cli = fresh.cli;
         }

@@ -16,10 +16,13 @@ pub fn check_library(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+type Inspection = Box<dyn FnOnce(Option<&Frame>) + Send>;
+
 enum Render {
     Data(Vec<u8>),
     Resize(u16, u16),
     Snapshot(Option<u64>, u32, SyncSender<Result<Screen>>),
+    Inspect(Inspection),
 }
 
 #[derive(Clone)]
@@ -65,6 +68,12 @@ impl Renderer {
                             live = None;
                         }
                     }
+                    Render::Inspect(inspect) => {
+                        if live.is_none() {
+                            live = terminal.screen().ok();
+                        }
+                        inspect(live.as_ref().map(|(frame, _)| frame));
+                    }
                     Render::Snapshot(seen, history_rows, reply) => {
                         let updated = if seen == Some(revision) {
                             Ok((None, history_rows))
@@ -107,15 +116,19 @@ impl Renderer {
         let (requests, queue) = mpsc::sync_channel(32);
         thread::spawn(move || {
             for request in queue {
-                if let Render::Snapshot(_, _, reply) = request {
-                    let _ = reply.send(Ok(Screen {
-                        revision: 0,
-                        frame: Some(screen.lock().unwrap().clone()),
-                        exit_code: None,
-                        history_rows: 0,
-                        kept: Some(0),
-                        view: None,
-                    }));
+                match request {
+                    Render::Snapshot(_, _, reply) => {
+                        let _ = reply.send(Ok(Screen {
+                            revision: 0,
+                            frame: Some(screen.lock().unwrap().clone()),
+                            exit_code: None,
+                            history_rows: 0,
+                            kept: Some(0),
+                            view: None,
+                        }));
+                    }
+                    Render::Inspect(inspect) => inspect(Some(&screen.lock().unwrap())),
+                    Render::Data(_) | Render::Resize(_, _) => {}
                 }
             }
         });
@@ -130,6 +143,13 @@ impl Renderer {
         self.0
             .try_send(Render::Resize(cols, rows))
             .map_err(|_| anyhow!("Ghostty renderer is busy"))
+    }
+
+    /// Inspect the cached live frame without cloning it. The callback runs
+    /// on the renderer thread and must never wait for the PTY. A full queue
+    /// drops it so that the monitor can retry on its next observation.
+    pub(crate) fn inspect(&self, inspect: impl FnOnce(Option<&Frame>) + Send + 'static) {
+        let _ = self.0.try_send(Render::Inspect(Box::new(inspect)));
     }
 
     pub fn snapshot(&self, revision: Option<u64>, history_rows: u32) -> Result<Screen> {

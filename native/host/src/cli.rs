@@ -10,8 +10,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use togle_session::{
-    AgentProfile, Chat, ChatMessage, ContextUsage, DeliveredReply, Delivery, Draft, PairedReply,
-    Provider, QueuedMessage, Session, Usage,
+    AgentProfile, AgentStatus, Chat, ChatMessage, ContextUsage, DeliveredReply, Delivery, Draft,
+    PairedReply, Provider, QueuedMessage, Session, Usage,
 };
 
 mod batch;
@@ -46,6 +46,7 @@ mod requests;
 mod resume;
 #[cfg(test)]
 pub(crate) mod scripted;
+mod status;
 mod transcript;
 mod turns;
 #[cfg(feature = "geni-api")]
@@ -210,6 +211,7 @@ impl Archive {
                 working: false,
                 commands_running: false,
                 new_turn: None,
+                agent_status: None,
                 background_job: None,
                 can_resume: false,
                 legacy_chat: false,
@@ -310,6 +312,10 @@ struct State {
     /// Since when nothing tells what it does.
     unclear: Option<std::time::Instant>,
     turns: turns::Turns,
+    activity: status::Activity,
+    /// Cached by the host job monitor and normal reads. Terminal frames
+    /// must never wait for an in-progress paste or touch a provider's files.
+    reported: Option<AgentStatus>,
     /// Since when it waits at its prompt.
     idle: Option<std::time::Instant>,
     last_sent: Option<u64>,
@@ -321,7 +327,8 @@ struct State {
 }
 
 impl State {
-    fn new(path: PathBuf, archive: Archive, requests: Arc<requests::Requests>) -> Self {
+    fn new(path: PathBuf, mut archive: Archive, requests: Arc<requests::Requests>) -> Self {
+        let after = archive.progress.begin_run();
         Self {
             requests,
             hold: queue::Hold::kept(&archive),
@@ -333,7 +340,7 @@ impl State {
             launch: None,
             follow: Default::default(),
             status: prompt::Prompt::Unknown,
-            evidence: evidence::Evidence::starting(),
+            evidence: evidence::Evidence::starting(after),
             screen: prompt::Prompt::Unknown,
             shown: None,
             open: false,
@@ -341,6 +348,8 @@ impl State {
             asked: None,
             unclear: None,
             turns: turns::Turns::default(),
+            activity: status::Activity::default(),
+            reported: None,
             idle: None,
         }
     }
@@ -377,6 +386,7 @@ impl State {
         let (revision, _) = port.activity();
         self.follow(port, revision);
         if self.last_sent == Some(revision) {
+            self.reported = Some(AgentStatus::Working);
             return (revision, prompt::Prompt::Working);
         }
         let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
@@ -414,7 +424,26 @@ impl State {
         } else {
             self.idle = None;
         }
-        (revision, self.requests.status(self.status))
+        let status = self.requests.status(self.status);
+        let report = self.evidence.report(self.archive.progress.report());
+        let breaks = port.interrupts().wrapping_add(self.hold.stops);
+        let confirmed = self.evidence.works() || self.screen == prompt::Prompt::Working;
+        self.activity
+            .observe(status, confirmed, self.evidence.rests(), report, breaks);
+        let commands = self.evidence.commands_since().is_some()
+            || self.reported == Some(AgentStatus::Watching) && status.rests();
+        self.reported = Some(self.activity.status(status, commands));
+        (revision, status)
+    }
+
+    /// Sampled once a second by the job monitor even when there is no local
+    /// window open. A stopped turn can have a background command left over.
+    fn sample(&mut self, port: &AgentPort, pid: u32) -> (AgentStatus, bool) {
+        let prompt = self.status(port).1;
+        let commands = self.commands_left(port, pid);
+        let status = self.activity.status(prompt, commands);
+        self.reported = Some(status);
+        (status, commands)
     }
 
     /// Returns false when that screen is not drawn yet.
@@ -633,19 +662,32 @@ impl Journal {
 
     pub fn live(&self) -> Session {
         let mut session = self.session.clone();
-        session.ended = self.port.ended();
+        let exit = self.port.exit();
+        session.ended = exit.is_some();
         session.updated_at = self.port.activity().1;
         let mut state = self.state.lock().unwrap();
-        if session.ended {
+        if let Some(exit) = exit {
             state.finish(&self.port);
             session.can_resume = state.can_resume();
+            let status = match exit {
+                togle_session::ProgramExit::Failed(_) => AgentStatus::Failed,
+                _ => AgentStatus::Stopped,
+            };
+            state.reported = Some(status);
+            session.set_agent_status(status);
         } else {
-            let status = state.status(&self.port).1;
-            session.waiting = u16::from(status == prompt::Prompt::Waiting);
-            session.working = status == prompt::Prompt::Working;
-            session.commands_running = state.commands_left(&self.port, session.pid);
+            let (status, commands) = state.sample(&self.port, session.pid);
+            session.commands_running = commands;
+            session.set_agent_status(status);
         }
         session
+    }
+
+    /// The paired terminal already knows when the PTY exits. While the
+    /// journal is busy keep its prior status on screen, without blocking.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn reported_status(&self) -> Option<AgentStatus> {
+        self.state.try_lock().ok()?.reported
     }
 
     /// Ends what an earlier turn left running, and says how many commands.
@@ -687,6 +729,13 @@ impl Journal {
     }
 
     pub fn chat(&self) -> Chat {
+        self.chat_status().0
+    }
+
+    /// Take the status and any pending question under the same lock. In
+    /// particular, a CLI gets a moment to deliver a structured question
+    /// before Chat falls back to asking someone to read its terminal.
+    pub(crate) fn chat_status(&self) -> (Chat, AgentStatus) {
         let mut state = self.state.lock().unwrap();
         let ended = self.port.ended();
         if ended {
@@ -694,13 +743,13 @@ impl Journal {
         }
         let mut status = state.status(&self.port).1;
         let pending = state.requests.pending(&self.session.folder);
-        if ended {
-            status = prompt::Prompt::Unknown;
-        } else if status == prompt::Prompt::Waiting
+        let awaiting_card = status == prompt::Prompt::Waiting
             && pending.is_empty()
             && self.address.is_some()
-            && state.asked.is_some_and(|since| since.elapsed() < CARD)
-        {
+            && state.asked.is_some_and(|since| since.elapsed() < CARD);
+        if ended {
+            status = prompt::Prompt::Unknown;
+        } else if awaiting_card {
             status = prompt::Prompt::Working;
         }
         let working = status == prompt::Prompt::Working;
@@ -730,7 +779,19 @@ impl Journal {
             _ => None,
         }
         .map(str::to_owned);
-        chat
+        let observed = if ended {
+            match self.port.exit() {
+                Some(togle_session::ProgramExit::Failed(_)) => AgentStatus::Failed,
+                _ => AgentStatus::Stopped,
+            }
+        } else if !chat.pending.is_empty() || chat.asks.is_some() {
+            AgentStatus::Waiting
+        } else if awaiting_card {
+            AgentStatus::Working
+        } else {
+            state.reported.unwrap_or(AgentStatus::Idle)
+        };
+        (chat, observed)
     }
 
     pub(crate) fn older(&self, before: &str) -> Option<Older> {

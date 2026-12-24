@@ -5,9 +5,11 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import net from 'node:net'
+import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { checkServerGoal } from './server-goals.mjs'
+import { checkLiveTerminal } from './paired-terminal.mjs'
 import { verifyServerGroup, vpsGroupWorkspace } from './paired-group-server.mjs'
 
 const serverName = 'Fixture VPS'
@@ -15,17 +17,7 @@ const profileName = 'Server review'
 
 // The arguments name the disposable worker only. No private value is
 // printed, used as a shell argument or interpolated into the SSH command.
-async function enrollment(alias,root,email,operation) {
-  assert.match(root,/^\/tmp\/togle-native-reach-[0-9a-f-]{36}$/)
-  const child=spawn('ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no',
-    '-o','ConnectTimeout=15',alias,root+'/cli '+root+'/host.sock dev-vps-setup'],
-    {windowsHide:true,stdio:['pipe','pipe','ignore'],timeout:50_000})
-  child.stdin.on('error',()=>{})
-  let out=''
-  child.stdout.on('data',data=>{if (out.length<=1024) out+=data.toString()})
-  const end=new Promise(resolve=>{child.once('error',()=>resolve(-1)); child.once('close',resolve)})
-  child.stdin.end(JSON.stringify({email,operation}))
-  assert.equal(await end,0,'the private VPS helper completed')
+function enrollment(out,operation) {
   assert(out.length<=1024)
   if (operation.step==='assistant' && out.startsWith('{')) {
     const review=JSON.parse(out)
@@ -53,6 +45,9 @@ async function onTestServer({alias, settings, until, ipc, groupModel, app, goalM
   assert.equal(settings.relay,'ws://127.0.0.1:18787/v1')
   assert.match(settings.key,/^[a-zA-Z0-9_.-]+$/)
   const root = '/tmp/togle-native-reach-' + randomUUID()
+  assert.match(root,/^\/tmp\/togle-native-reach-[0-9a-f-]{36}$/)
+  const candidate = process.env.TOGLE_NATIVE_TEST_VPS_BUILD ?? ''
+  if (candidate) assert.match(candidate, /^\/tmp\/togle-terminal-check-[a-zA-Z0-9]{8,40}$/)
   const program = groupModel ? await readFile(groupModel) :
     (await readFile(new URL('./server-codex.py', import.meta.url), 'utf8')).replaceAll('\r\n','\n')
   if(groupModel) assert.equal(program.subarray(0,4).toString('hex'),'7f454c46','Expected the local Linux goal fixture')
@@ -64,22 +59,53 @@ async function onTestServer({alias, settings, until, ipc, groupModel, app, goalM
       probe.close(error => error ? reject(error) : resolve(port))
     })
   })
-  const child = spawn('ssh',['-T','-o','BatchMode=yes','-o','ConnectTimeout=15','-o','ExitOnForwardFailure=yes',
-    '-L','127.0.0.1:' + port + ':' + root + '/host.sock',alias,'python3 -u -'],
+  const child = spawn('ssh',['-T','-o','BatchMode=yes','-o','ConnectTimeout=35','-o','ExitOnForwardFailure=yes',
+    '-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no',
+    '-L','127.0.0.1:' + port + ':' + root + '/host.sock',alias,
+    "python3 -u -c 'import sys,base64;exec(base64.b64decode(sys.stdin.buffer.readline()))'"],
   {windowsHide:true,stdio:['pipe','pipe','pipe']})
   let output = ''
-  child.stdout.on('data',data => {output += data.toString()})
+  // Reuse this SSH connection for each private CLI operation. Opening a new
+  // connection for every question risks timing out partway through pairing.
+  // An uncertain operation must never be retried.
+  let pending
+  const lines = createInterface({ input:child.stdout })
+  lines.on('line', line => {
+    if (line.startsWith('reply ')) {
+      pending?.(Buffer.from(line.slice(6),'base64').toString('utf8'))
+    } else {
+      output += line + '\n'
+    }
+  })
+  lines.once('close',()=>pending?.(null))
+  const setup = async (email, operation) => {
+    assert(!pending && child.exitCode === null)
+    const reply = new Promise(resolve => { pending = resolve })
+    const timer = setTimeout(()=>pending?.(null),50_000)
+    try {
+      child.stdin.write(JSON.stringify({email,operation})+'\n')
+      const out = await reply
+      assert(out, 'the private VPS helper completed')
+      return enrollment(out, operation)
+    } finally {
+      clearTimeout(timer)
+      pending = undefined
+    }
+  }
   child.stderr.resume()
   child.stdin.on('error',() => {})
   const finished = new Promise(resolve => {
-    child.once('exit',resolve)
+    child.once('close',resolve)
     child.once('error',() => resolve(-1))
   })
-  child.stdin.end(`import base64, os, pathlib, re, shutil, subprocess, time
+  const script = `import base64, os, pathlib, re, select, shutil, subprocess, time
 base = pathlib.Path(os.environ.get("XDG_DATA_HOME", pathlib.Path.home() / ".local/share")) / "togle-native-dev-workflow"
 revision = (base / "current").read_text().strip()
 assert re.fullmatch("[a-f0-9]{64}", revision)
 version = base / "versions" / revision
+if "${candidate}":
+    version = pathlib.Path("${candidate}")
+    assert version.is_dir() and version.resolve() == version and version.owner() == base.owner()
 root = pathlib.Path("${root}")
 assert root.parent == pathlib.Path("/tmp") and re.fullmatch("togle-native-reach-[0-9a-f-]{36}", root.name)
 root.mkdir(mode=0o700)
@@ -137,18 +163,27 @@ try:
             print("ready")
             break
         time.sleep(.05)
-    # The phone path reopens SSH for separate permission reviews on the
-    # disposable server. Leave time for both cold starts and UI polling.
     deadline = time.monotonic() + (1500 if data != root else 600)
-    if data != root:
+    introduced = False
+    while process.poll() is None and time.monotonic() < deadline:
         # A mailbox profile remains reserved after its job is paused.
         # Introduce an independent account after the service review. This
         # preserves the two-computer, single-eligible-profile fixture above.
-        while process.poll() is None and time.monotonic() < deadline:
-            if (data / "service-checks.jsonl").is_file():
-                fixture_profile("profile-93", "Server tasks")
+        if data != root and not introduced and (data / "service-checks.jsonl").is_file():
+            fixture_profile("profile-93", "Server tasks")
+            introduced = True
+        if select.select([sys.stdin], [], [], .15)[0]:
+            request = sys.stdin.buffer.readline(65537)
+            if not request:
+                # A disconnect must not orphan a test host for the full
+                # scenario timeout. A clean shutdown was already requested.
+                deadline = min(deadline, time.monotonic() + 8)
                 break
-            time.sleep(.25)
+            assert len(request) <= 65536 and request.endswith(b"\\n")
+            reply = subprocess.run([root / "cli", address, "dev-vps-setup"], input=request,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, check=True)
+            assert len(reply.stdout) <= 1024
+            print("reply", base64.b64encode(reply.stdout).decode("ascii"))
     assert process.wait(timeout=max(1, deadline-time.monotonic())) == 0
     if data != root:
         runs=data / "service-checks.jsonl"
@@ -166,28 +201,43 @@ finally:
     if root.resolve() == root and os.path.samestat(identity, root.stat()):
         shutil.rmtree(root)
     print("closed")
-`)
+`
+  child.stdin.write(Buffer.from(script).toString('base64')+'\n')
   let server
   let checked = false
+  let failure
   try {
     await until(() => {
       if (child.exitCode != null) throw new Error('The server fixture could not start')
       return output.includes('ready')
-    },'the isolated Rust VPS socket',groupModel ? 80 : 35)
-    server = await ipc({port,host:'127.0.0.1'})
+    },'the isolated Rust VPS socket',groupModel ? 80 : 55)
+    // Only fixture administration crosses this extra SSH hop. The measured
+    // viewer talks to its local host over the normal five-second IPC channel.
+    server = await ipc({port,host:'127.0.0.1'}, 15_000)
     assert.equal((await server.call('host_info')).result,'host_info')
-    await check({server,folder:shared,setup:(email,operation)=>enrollment(alias,root,email,operation)})
+    await check({server,folder:shared,setup})
     checked = true
-  } finally {
+  } catch (error) {
+    failure = error
+  }
+  try {
     if (server) {
-      const rows = (await server.call('list').catch(() => undefined))?.data ?? []
+      const rows = (await server.call('list')).data ?? []
       for (const row of rows.filter(row => !row.ended)) {
         if ((await server.call('acquire',{session:row.id})).result === 'acquired') await server.call('stop',{session:row.id})
       }
       await until(async () => (await server.call('shutdown')).result === 'ok', 'the disposable server is idle')
-      server.close()
     }
-    assert.equal(await finished,0,'isolated VPS host exited cleanly')
+  } catch (error) {
+    // A broken socket also rejects shutdown. Preserve the first failure and
+    // always deliver EOF so the remote helper reaps its disposable host.
+    failure ??= error
+  } finally {
+    server?.close()
+    child.stdin.end()
+    const code = await finished
+    if (failure) throw failure
+    assert.equal(code,0,'isolated VPS host exited cleanly')
     assert(output.includes('closed'))
     if(groupModel && checked) assert(Number(output.match(/usage-reads (\d+)/)?.[1])>0,'the VPS verified its idle account')
     if(groupModel && checked && app && goalModel) assert(Number(output.match(/schedule-reads (\d+)/)?.[1])>0,'the VPS verified the idle schedule profile')
@@ -308,6 +358,9 @@ export async function reviewServer(options) {
     assert.equal(await act(view.continuation),'ok')
     const running = await resumed(started.data)
     assert.equal(await act(view.continuation),'error')
+    if (process.env.TOGLE_NATIVE_TEST_VPS_TERMINAL === '1') {
+      await checkLiveTerminal({owner,device,task,wait})
+    }
     console.log('The Native desktop resumed one saved VPS thread. Two shells kept their PIDs and the server draft stayed private.')
     const review = options.goalModel && await checkServerGoal({...options, permission, device, manager, session, server,
       profileName, chat, output, master, running, list, shells, draft})
@@ -318,8 +371,13 @@ export async function reviewServer(options) {
       await permission(phoneId,'chat',true)
       const {tapLabel,seeLabel,seeSession,tapControlForSession,seeSummary,seeTerminalText,capture} = app
       await tapLabel('Agents')
-      await until(() => seeSession(started.data.label),'the test server item in Android Agents',30)
-      await tapControlForSession(started.data.label)
+      // The phone displays the profile's name. The host's generated session
+      // label can also contain a provider prefix or a local folder.
+      await until(() => seeSession(profileName),'the test server item in Android Agents',30).catch(error => {
+        capture('android-native-server-agents.png')
+        throw error
+      })
+      await tapControlForSession(profileName)
       await until(() => seeLabel('Read-only conversation') && seeSummary('Terminal access'), 'a read-only server conversation')
       assert(!seeLabel('Continue') && !seeLabel('Open terminal'))
       capture('android-native-server-view-only.png')
@@ -335,12 +393,49 @@ export async function reviewServer(options) {
       await until(() => seeLabel('Message Codex') && seeLabel('Open terminal'), 'the server accepts replies on the phone')
       assert(!seeSummary(draft.data.text))
       await tapLabel('Open terminal')
-      await until(() => seeTerminalText('Original thread resumed') && seeLabel('Terminal 2') && seeLabel('Terminal 3'),
-        'one resumed master and both server shells on the Native phone',30)
+      // Assert the screen and labels in one accessibility snapshot, including
+      // when the host updates the terminal between two UI frames.
+      const terminalShows = (marker, ...titles) => {
+        const nodes = app.labels()
+        return seeTerminalText(marker, nodes) && titles.every(title =>
+          nodes.some(node => app.named(node, title) ||
+            (title === 'Waiting for you' && app.named(node, 'Question for you'))))
+      }
+      const checkScreen = (read, name) => until(read, name, 35).catch(error => {
+        capture('android-native-server-unexpected.png')
+        throw error
+      })
+      await checkScreen(() => terminalShows('Original thread resumed', 'Terminal 2', 'Terminal 3'),
+        'one resumed master and both server shells on the Native phone')
       capture('android-native-server-resumed.png')
+      if (process.env.TOGLE_NATIVE_TEST_VPS_BUILD && process.env.TOGLE_NATIVE_TEST_VPS_TERMINAL === '1') {
+        // Each transition waits for the preceding round trip. Inspect the
+        // accessible status label separately from the text printed by the CLI.
+        app.tap(115, 420)
+        app.type('status-probe')
+        app.adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+        for (const [marker, label] of [
+          ['Working (', 'Working'],
+          ['Question 1/1', 'Waiting for you'],
+          ['Working (', 'Working'],
+          ['STATUS PROBE COMPLETE', 'Ready for review'],
+        ]) {
+          await checkScreen(() => terminalShows(marker, label), 'Android terminal status ' + label)
+          if (label === 'Ready for review') break
+          if (label === 'Waiting for you') capture('android-native-server-question.png')
+          app.type('.')
+        }
+        capture('android-native-server-ready.png')
+        console.log('LDPlayer rendered Working, Waiting for you, Working and Ready for review inside the VPS terminal.')
+      }
       if (review) await review.phone(app,phoneId)
       await permission(phoneId,'terminal',false)
-      await until(() => !seeLabel('Paste') && !seeLabel('Add terminal'), 'the open server lease is revoked')
+      await checkScreen(() => {
+        const nodes = app.labels()
+        return nodes.length > 0 && !seeTerminalText('Original thread resumed', nodes) &&
+          !seeTerminalText('STATUS PROBE COMPLETE', nodes) &&
+          !nodes.some(node => ['Paste', 'Add terminal', 'Terminal 2', 'Terminal 3'].some(label => app.named(node, label)))
+      }, 'the open server lease and its visible screen are revoked')
       await permission(phoneId,'chat',false)
       console.log('LDPlayer continued the same server item with independent access. Windows could not replay its old offer and the phone lost the terminal on revocation.')
     }

@@ -267,6 +267,91 @@ fn fresh_foreground_read_wins_over_a_slower_background_request() {
     assert!(entry.ticket.is_none());
 }
 
+fn live_with_pending_list() -> (PairedSessions, Instant) {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("one", "first")]);
+    let at = Instant::now();
+    report(
+        paired.catalog.entries.get_mut("one").unwrap(),
+        at - REFRESH,
+        vec![row("7")],
+    );
+    paired.device = Some("one".into());
+    paired.selected = Some(("7".into(), "Ticket 7".into()));
+    paired.sync_selection(at);
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    entry.requested = Some(at);
+    entry.ticket = Some((42, at));
+    (paired, at)
+}
+
+#[test]
+fn latest_live_status_survives_only_the_list_already_in_flight() {
+    let (mut paired, at) = live_with_pending_list();
+    assert!(paired.report_status(AgentStatus::Waiting));
+    assert!(paired.sessions[0].waiting);
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    assert_eq!(entry.current(at).unwrap().at, at - REFRESH);
+    entry.receive(Some(Reply::DeviceReadPending), at + POLL);
+    assert!(paired.report_status(AgentStatus::Ready));
+    assert!(!paired.report_status(AgentStatus::Ready));
+
+    let mut older = row("7");
+    older.title = "Renamed".into();
+    older.can_send = false;
+    older.can_read = false;
+    older.waiting = true;
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    entry.receive(Some(Reply::DeviceSessions(vec![older])), at + 2 * POLL);
+    let snapshot = entry.current(at + 2 * POLL).unwrap();
+    assert_eq!(snapshot.at, at);
+    assert_eq!(snapshot.rows[0].state, "ready");
+    assert!(!snapshot.rows[0].waiting);
+    paired.sync_selection(at + 2 * POLL);
+    let header = &paired.sessions[0];
+    assert_eq!(header.state, "ready");
+    assert_eq!(header.title, "Renamed");
+    assert!(!header.waiting && !header.can_read && !header.can_send && paired.show_terminal);
+
+    report(
+        paired.catalog.entries.get_mut("one").unwrap(),
+        at + REFRESH,
+        vec![row("7")],
+    );
+    paired.sync_selection(at + REFRESH);
+    assert_eq!(paired.sessions[0].state, "running");
+}
+
+#[test]
+fn a_live_status_cannot_restore_terminal_access_or_follow_a_selection() {
+    let (mut paired, at) = live_with_pending_list();
+    paired.report_status(AgentStatus::Waiting);
+    let mut denied = row("7");
+    denied.terminal = false;
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    entry.receive(Some(Reply::DeviceSessions(vec![denied])), at + POLL);
+    paired.sync_selection(at + POLL);
+    assert!(paired.reset_terminal && !paired.show_terminal);
+    assert!(!paired.report_status(AgentStatus::Ready));
+    assert!(!paired.sessions[0].waiting && !paired.sessions[0].terminal);
+    assert_eq!(paired.sessions[0].state, "running");
+
+    let (mut paired, at) = live_with_pending_list();
+    paired.report_status(AgentStatus::Waiting);
+    paired.show_local();
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    entry.receive(Some(Reply::DeviceSessions(vec![row("7")])), at + POLL);
+    assert!(!entry.current(at + POLL).unwrap().rows[0].waiting);
+
+    let (mut paired, at) = live_with_pending_list();
+    paired.report_status(AgentStatus::Ready);
+    let entry = paired.catalog.entries.get_mut("one").unwrap();
+    entry.receive(Some(Reply::DeviceSessions(vec![row("7")])), at + EXPIRY);
+    assert!(entry.snapshot.is_none() && entry.live_status.is_none());
+    paired.sync_selection(at + EXPIRY);
+    assert!(paired.selected.is_none() && paired.sessions.is_empty());
+}
+
 #[test]
 fn new_sessions_and_dev_reload_require_current_reports_on_the_same_host() {
     let mut paired = PairedSessions::default();

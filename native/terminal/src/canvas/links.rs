@@ -2,7 +2,7 @@
 //! the ones that are written out, also over rows that go on below.
 use crate::Frame;
 use std::ops::Range;
-use togle_session::TerminalMarks;
+use togle_session::{CellStyle, TerminalMarks};
 use url::Url;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,15 +25,30 @@ pub(super) fn at(frame: &Frame, marks: &TerminalMarks, cell: usize) -> Option<Li
         return None;
     }
     let (row, col) = (cell / cols, cell % cols);
+    // Older hosts can send both the link and the text of a concealed cell.
+    let cells = &frame.rows[row];
+    let hidden = |part: &crate::Cell| part.style.has(CellStyle::HIDDEN);
+    if hidden(cells.get(col)?) {
+        return None;
+    }
     let set = marks
         .links
         .iter()
         .find(|link| usize::from(link.row) == row && (link.from..link.to).contains(&(col as u16)));
     if let Some(link) = set {
         let start = row * cols;
+        // Underline only the visible part of an explicit link under the pointer.
+        let mut from = col;
+        let mut to = col + 1;
+        while from > usize::from(link.from) && !hidden(&cells[from - 1]) {
+            from -= 1;
+        }
+        while to < usize::from(link.to).min(cells.len()) && !hidden(&cells[to]) {
+            to += 1;
+        }
         return web(&link.url).map(|url| Link {
             url,
-            cells: start + usize::from(link.from)..start + usize::from(link.to),
+            cells: start + from..start + to,
         });
     }
     let goes_on = |row: usize| marks.wrapped.contains(&(row as u16));
@@ -49,8 +64,9 @@ pub(super) fn at(frame: &Frame, marks: &TerminalMarks, cell: usize) -> Option<Li
     for (y, cells) in frame.rows.iter().enumerate().take(last + 1).skip(first) {
         for (x, part) in cells.iter().enumerate() {
             let place = y * cols + x;
-            if part.text.is_empty() {
+            if hidden(part) || part.text.is_empty() {
                 letters.push((' ', place));
+                continue;
             }
             letters.extend(part.text.chars().map(|letter| (letter, place)));
         }
@@ -142,6 +158,37 @@ mod tests {
         assert_eq!(read(5, 0), None);
         let link = at(&frame, &marks, 45).unwrap();
         assert_eq!(link.cells, 43..66);
+    }
+
+    #[test]
+    fn concealed_cells_break_written_links_and_explicit_link_spans() {
+        let mut frame = screen(&["https://a.test/token", "open here"]);
+        let hidden = CellStyle::HIDDEN;
+        for cell in &mut frame.rows[0][14..] {
+            cell.style.flags = hidden;
+        }
+        frame.rows[1][4].style.flags = hidden;
+        let marks = TerminalMarks {
+            links: vec![TerminalLink {
+                row: 1,
+                from: 0,
+                to: 9,
+                url: "https://b.test/".into(),
+            }],
+            ..Default::default()
+        };
+        let prefix = at(&frame, &marks, 0).unwrap();
+        assert_eq!(prefix.url.as_str(), "https://a.test/");
+        assert_eq!(prefix.cells, 0..14);
+        assert!(at(&frame, &marks, 15).is_none());
+        assert_eq!(at(&frame, &marks, 22).unwrap().cells, 20..24);
+        assert!(at(&frame, &marks, 24).is_none());
+        assert_eq!(at(&frame, &marks, 26).unwrap().cells, 25..29);
+        for cell in &mut frame.rows[0] {
+            cell.style.flags = hidden;
+        }
+        assert!(at(&frame, &marks, 2).is_none());
+        assert!(at(&frame, &marks, 22).is_some());
     }
 
     #[test]

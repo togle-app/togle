@@ -25,8 +25,10 @@ pub(super) mod review;
 #[cfg(test)]
 mod tests;
 mod turn;
-pub(super) use hermes::{database as hermes_database, identify as hermes_thread};
-pub(super) use jsonl::{codex_ends, codex_request};
+pub(super) use hermes::{
+    database as hermes_database, identify as hermes_thread, latest as hermes_latest,
+};
+pub(super) use jsonl::codex_request;
 use merge::Message;
 pub(super) use merge::Progress;
 pub(super) use owner::thread as codex_thread;
@@ -36,6 +38,10 @@ pub(crate) use part::Older;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Cursor {
+    /// Last event observed by this run of the CLI. Resuming a saved
+    /// transcript must not present an old answer as a newly finished turn.
+    #[serde(skip)]
+    report: Option<super::status::Report>,
     /// What the records before `offset` say about the use of the agent.
     #[serde(default, skip_serializing_if = "Figures::is_empty")]
     usage: Figures,
@@ -49,6 +55,19 @@ struct Cursor {
     end: Option<review::End>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hermes_id: Option<String>,
+}
+
+impl Progress {
+    /// A discovered thread can be resumed directly from a live in-memory
+    /// snapshot. Its old result is history even when the restart was fast.
+    pub(super) fn begin_run(&mut self) -> u64 {
+        self.cursor.report = None;
+        self.cursor.offset
+    }
+
+    pub(super) fn report(&self) -> Option<super::status::Report> {
+        self.cursor.report
+    }
 }
 
 impl Cursor {

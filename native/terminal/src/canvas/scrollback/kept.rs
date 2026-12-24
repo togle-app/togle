@@ -80,6 +80,16 @@ pub struct OpenScreen {
 }
 
 impl OpenScreen {
+    /// A page may have already taken its cached screen when the previous
+    /// connection reports that this device may no longer show it.
+    pub fn is_kept(&self) -> bool {
+        self.shelf
+            .shelf()
+            .kept
+            .iter()
+            .any(|kept| kept.open == self.open)
+    }
+
     /// The same terminal opens again right away. Whoever reads further up
     /// stays there.
     pub fn stay(&mut self) {

@@ -53,6 +53,10 @@ fn command(program: &Path, endpoint: &Path, session: u64, pid: u32) -> Result<St
 
 impl Live {
     fn hand_back(&mut self, endpoint: &Path, pid: u32) -> Result<String> {
+        ensure!(
+            !self.sending(),
+            "Wait for the paste to finish before handing back the terminal."
+        );
         match self.client.call(Action::HandBackAgent {
             session: self.session,
             pid,
@@ -86,9 +90,9 @@ impl Workspace {
         }
         let ready = !matches!(self.controls, Controls::ConfirmFinish | Controls::Finishing);
         let can_return = ready
-            && live
-                .as_ref()
-                .is_some_and(|live| live.client.supports_hand_back() && live.host_screen)
+            && live.as_ref().is_some_and(|live| {
+                !live.sending() && live.client.supports_hand_back() && live.host_screen
+            })
             && self.master.agent_item()
             && self.master.cli.is_some();
         #[cfg(windows)]

@@ -36,7 +36,8 @@ impl Pane {
     /// Follows the waiting words that are new. They all pass here before they
     /// go out, because the other device counts them too.
     pub(super) fn foresee(&mut self) {
-        let live = self.handle.is_some() && self.history == 0 && self.position() == 0;
+        let live =
+            self.handle.is_some() && !self.read_only && self.history == 0 && self.position() == 0;
         let new = &self.input[self.told..];
         if live
             && !new.is_empty()

@@ -1,6 +1,6 @@
 use crate::{
     DeviceReader, LiveTerminal,
-    reader::{now, random_id},
+    reader::{now, random_id, reported_status},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{
@@ -94,6 +94,8 @@ pub struct TerminalPlace {
 
 #[derive(Deserialize)]
 struct Frame {
+    #[serde(rename = "agentStatus")]
+    agent_status: Option<String>,
     #[serde(rename = "paneOffer")]
     panes: Option<togle_session::PaneOffer>,
     #[serde(rename = "addedPane")]
@@ -182,6 +184,7 @@ pub struct TerminalUpdate {
 }
 
 pub struct TerminalStream {
+    agent_status: Option<togle_session::AgentStatus>,
     input_notice: Option<String>,
     panes: Option<togle_session::PaneOffer>,
     reader: DeviceReader,
@@ -202,6 +205,29 @@ struct Live {
     ready: Vec<TerminalUpdate>,
     /// It turned keys away, and nobody said so yet.
     refused: bool,
+}
+
+/// While Chat borrows the connection, apply the same lease, input sequence
+/// and bounded screen rules as during a terminal history request. A denial
+/// belongs to the terminal even if the foreground operation handles errors.
+pub(crate) struct Listening {
+    live: Live,
+    fault: Option<anyhow::Error>,
+}
+
+impl Listening {
+    pub(crate) fn overhear(&mut self, note: &Value) -> Result<()> {
+        if self.fault.is_none()
+            && let Err(error) = self.live.overhear(note)
+        {
+            self.fault = Some(error);
+        }
+        ensure!(
+            self.fault.is_none(),
+            "The terminal connection changed during the request."
+        );
+        Ok(())
+    }
 }
 
 impl Live {
@@ -267,6 +293,7 @@ impl TerminalStream {
     ) -> Result<(Self, Vec<TerminalUpdate>)> {
         let open = open_frame(&mut reader, task, pane, cols, rows)?;
         let mut stream = Self {
+            agent_status: None,
             panes: None,
             reader,
             lease: String::new(),
@@ -294,6 +321,7 @@ impl TerminalStream {
     }
 
     fn install(&mut self, open: Frame) -> Result<Vec<TerminalUpdate>> {
+        self.agent_status = open.agent_status.as_deref().and_then(reported_status);
         self.panes = open.panes.clone().filter(togle_session::PaneOffer::valid);
         self.lease = open.lease.clone();
         self.next = 0;
@@ -377,6 +405,7 @@ impl TerminalStream {
     }
 
     fn wait_for(&mut self, limit: Duration, updates: &mut Vec<TerminalUpdate>) -> Result<()> {
+        let status = self.agent_status;
         let end = Instant::now() + limit;
         self.say()?;
         self.catch_up(updates)?;
@@ -385,7 +414,7 @@ impl TerminalStream {
         {
             return Err(TerminalInUse.into());
         }
-        while updates.is_empty() {
+        while updates.is_empty() && self.agent_status == status {
             let now = Instant::now();
             let live = self.live.as_ref().context(REOPEN)?;
             live.terminal.check(now)?;
@@ -451,6 +480,7 @@ impl TerminalStream {
 
     /// What a frame says beside its screen.
     fn beside(&mut self, frame: &Frame) {
+        self.observe_status(frame);
         self.yolo = frame.yolo;
         let notice = frame.input_notice.as_ref();
         let notice = notice.map(|text| text.chars().take(180).collect());
@@ -471,6 +501,20 @@ impl TerminalStream {
 
     pub fn panes(&self) -> Option<&togle_session::PaneOffer> {
         self.panes.as_ref()
+    }
+
+    /// The agent of this session, even when viewing one of its extra shells.
+    /// Older hosts only send it in their session list.
+    pub fn agent_status(&self) -> Option<togle_session::AgentStatus> {
+        self.agent_status
+    }
+
+    fn observe_status(&mut self, frame: &Frame) {
+        if frame.next >= self.next
+            && let Some(status) = frame.agent_status.as_deref().and_then(reported_status)
+        {
+            self.agent_status = Some(status);
+        }
     }
 
     /// The lease determines the agent. Closing the selected extra pane
@@ -527,8 +571,25 @@ impl TerminalStream {
             "enabled":enabled, "version":reviewed.state.version}))
     }
 
-    pub fn connection(&mut self) -> &mut DeviceReader {
-        &mut self.reader
+    /// Let Chat use the same connection without dropping a screen, status
+    /// change, receipt or revocation that arrives before the Chat reply.
+    pub fn with_connection<T>(
+        &mut self,
+        ask: impl FnOnce(&mut DeviceReader) -> T,
+    ) -> Result<(T, Vec<TerminalUpdate>)> {
+        let Some(live) = self.live.take() else {
+            return Ok((ask(&mut self.reader), Vec::new()));
+        };
+        self.reader.terminal = Some(Box::new(Listening { live, fault: None }));
+        let answer = ask(&mut self.reader);
+        let listening = self.reader.terminal.take().context(REOPEN)?;
+        self.live = Some(listening.live);
+        if let Some(error) = listening.fault {
+            return Err(error);
+        }
+        let mut updates = Vec::new();
+        self.catch_up(&mut updates)?;
+        Ok((answer, updates))
     }
 
     /// Closes the terminal. Its connection can do something else now.
@@ -547,6 +608,7 @@ impl TerminalStream {
             "Terminal history is unavailable"
         );
         let actual = frame.history_rows;
+        self.observe_status(&frame);
         self.yolo = frame.yolo;
         self.panes = frame.panes.clone().filter(togle_session::PaneOffer::valid);
         let (size, bytes) = reset_frame(&frame)?;
@@ -574,7 +636,7 @@ impl TerminalStream {
 
     pub fn input(&mut self, text: &str) -> Result<Vec<TerminalUpdate>> {
         ensure!(
-            !text.is_empty() && text.len() <= 4096,
+            !text.is_empty() && text.len() <= togle_session::INPUT_BYTES,
             "Invalid terminal input"
         );
         if self.live.is_some() {
@@ -902,6 +964,72 @@ mod tests {
             .map(|update| (update.taken, words(update)))
             .map(|(taken, words)| (words, taken))
             .collect())
+    }
+
+    #[test]
+    fn a_chat_read_preserves_concurrent_terminal_output_and_status() {
+        let mut stream = open(|computer| {
+            assert_eq!(computer.hears()["kind"], "want");
+            sends(
+                computer,
+                shows(2, "question", json!({"agentStatus":"waiting"})),
+            );
+            computer.says(json!({"kind":"tasks","tasks":[]}));
+        });
+        let (report, updates) = stream.with_connection(DeviceReader::tasks).unwrap();
+        assert!(report.unwrap().tasks.is_empty());
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].bytes, b"question");
+        assert_eq!(
+            stream.agent_status(),
+            Some(togle_session::AgentStatus::Waiting)
+        );
+    }
+
+    #[test]
+    fn a_denial_during_a_chat_read_still_closes_the_terminal() {
+        let mut stream = open(|computer| {
+            assert_eq!(computer.hears()["kind"], "want");
+            computer.says(json!({"kind":"terminal-output","lease":LEASE,
+                "code":"no-access","error":"Terminal access is unavailable."}));
+        });
+        let blocked = stream.with_connection(|reader| reader.tasks().ok());
+        assert!(
+            blocked
+                .err()
+                .is_some_and(|err| err.is::<NoTerminalAccess>())
+        );
+    }
+
+    #[test]
+    fn a_status_change_does_not_need_screen_output_and_stale_screens_cannot_undo_it() {
+        use togle_session::AgentStatus;
+        let mut stream = open(|computer| {
+            sends(
+                computer,
+                json!({
+                    "lease": LEASE, "data": "", "next": 1, "end": 1, "agentStatus": "ready"
+                }),
+            );
+        });
+        assert_eq!(stream.agent_status(), None, "older host on open");
+        assert!(follow(&mut stream).unwrap().is_empty());
+        assert_eq!(stream.agent_status(), Some(AgentStatus::Ready));
+        let mut updates = Vec::new();
+        let status = |n, state| {
+            serde_json::from_value(shows(n, "same", json!({"agentStatus": state}))).unwrap()
+        };
+        stream
+            .accept_live(status(3, "waiting"), &mut updates)
+            .unwrap();
+        stream
+            .accept_live(status(2, "working"), &mut updates)
+            .unwrap();
+        assert_eq!(stream.agent_status(), Some(AgentStatus::Waiting));
+        stream.install(status(1, "failed")).unwrap();
+        assert_eq!(stream.agent_status(), Some(AgentStatus::Failed));
+        stream.install(status(1, "future-state")).unwrap();
+        assert_eq!(stream.agent_status(), None);
     }
 
     #[test]

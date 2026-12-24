@@ -9,6 +9,7 @@ use libloading::Library;
 use std::ffi::{c_int, c_void};
 use std::path::Path;
 use std::ptr;
+use std::sync::Arc;
 
 pub use togle_session::{Cell, Frame, Rgb, ScreenView};
 
@@ -34,6 +35,8 @@ const LINES: usize = 5_000;
 /// Enough for so many lines of a very wide terminal.
 const LINE_BYTES: usize = 24 * 1024 * 1024;
 
+const STATE_COLS: c_int = 1;
+const STATE_ROWS: c_int = 2;
 const STATE_ROW_ITERATOR: c_int = 4;
 const STATE_BACKGROUND: c_int = 5;
 const STATE_FOREGROUND: c_int = 6;
@@ -42,9 +45,9 @@ const STATE_CURSOR_IN_VIEW: c_int = 14;
 const STATE_CURSOR_X: c_int = 15;
 const STATE_CURSOR_Y: c_int = 16;
 const ROW_CELLS: c_int = 3;
+const ROW_SELECTION: c_int = 4;
 const CELL_BACKGROUND: c_int = 5;
 const CELL_FOREGROUND: c_int = 6;
-const CELL_SELECTED: c_int = 7;
 const CELL_TEXT: c_int = 9;
 
 macro_rules! ghostty_api {
@@ -120,13 +123,25 @@ struct GhosttyBuffer {
     len: usize,
 }
 
+/// A loaded and version-checked library. A remote screen is a complete
+/// snapshot. Reuse the library without carrying parser state, escape
+/// fragments, scrollback or replies over to the next snapshot.
+#[derive(Clone)]
+pub struct Engine(Arc<Api>);
+
+impl Engine {
+    pub fn terminal(&self, cols: u16, rows: u16) -> Result<Terminal> {
+        Terminal::from_api(self.0.clone(), cols, rows)
+    }
+}
+
 pub struct Terminal {
     passed: passed::Passed,
     cells: Handle,
     rows: Handle,
     state: Handle,
     terminal: Handle,
-    api: Api,
+    api: Arc<Api>,
     replies: Option<Box<Replies>>,
 }
 
@@ -155,6 +170,25 @@ struct Scrollbar {
     len: u64,
 }
 
+/// GhosttyRenderStateRowSelection in libghostty-vt 1.1.0. Its two
+/// endpoints are inclusive. An inverted range represents no selection.
+#[repr(C)]
+struct RowSelection {
+    size: usize,
+    start: u16,
+    end: u16,
+}
+
+impl Default for RowSelection {
+    fn default() -> Self {
+        Self {
+            size: size_of::<Self>(),
+            start: 1,
+            end: 0,
+        }
+    }
+}
+
 impl Terminal {
     /// # Safety
     ///
@@ -174,10 +208,6 @@ impl Terminal {
     }
 
     fn from_library(library: Library, cols: u16, rows: u16) -> Result<Self> {
-        ensure!(
-            (1..=500).contains(&cols) && (1..=500).contains(&rows),
-            "Invalid viewport"
-        );
         let api = unsafe { Api::from_library(library)? };
         let mut version = [0usize; 3];
         for (i, part) in version.iter_mut().enumerate() {
@@ -188,6 +218,18 @@ impl Terminal {
         ensure!(
             version == [1, 1, 0],
             "Expected libghostty-vt 1.1.0, got {version:?}"
+        );
+        Self::from_api(Arc::new(api), cols, rows)
+    }
+
+    pub fn engine(&self) -> Engine {
+        Engine(self.api.clone())
+    }
+
+    fn from_api(api: Arc<Api>, cols: u16, rows: u16) -> Result<Self> {
+        ensure!(
+            (1..=500).contains(&cols) && (1..=500).contains(&rows),
+            "Invalid viewport"
         );
         let mut raw = ptr::null_mut();
         check(unsafe { (api.ghostty_terminal_new)(ptr::null(), &mut raw, cols, rows) })?;
@@ -257,7 +299,9 @@ impl Terminal {
 
     /// The live screen with what else a window needs to know.
     pub fn screen(&mut self) -> Result<(Frame, ScreenView)> {
-        Ok((self.frame()?, self.view()?))
+        let frame = self.frame()?;
+        let view = self.view(&frame)?;
+        Ok((frame, view))
     }
 
     /// As `screen`, but up to so many rows further back.
@@ -307,6 +351,8 @@ impl Terminal {
         let state = self.state.0;
         check(unsafe { (api.ghostty_render_state_update)(state, self.terminal.0) })?;
         let get = api.ghostty_render_state_get;
+        let cols = usize::from(unsafe { read::<u16>(get, state, STATE_COLS, None)? });
+        let height = usize::from(unsafe { read::<u16>(get, state, STATE_ROWS, None)? });
         let background = unsafe { read::<Rgb>(get, state, STATE_BACKGROUND, None)? };
         let foreground = unsafe { read::<Rgb>(get, state, STATE_FOREGROUND, None)? };
         let visible = unsafe {
@@ -327,7 +373,7 @@ impl Terminal {
         let mut cells = self.cells.0;
         check(unsafe { get(state, STATE_ROW_ITERATOR, (&raw mut rows).cast()) })?;
         let mut frame = Frame {
-            rows: Vec::new(),
+            rows: Vec::with_capacity(height),
             background,
             cursor,
         };
@@ -335,7 +381,16 @@ impl Terminal {
             check(unsafe {
                 (api.ghostty_render_state_row_get)(rows, ROW_CELLS, (&raw mut cells).cast())
             })?;
-            let mut row = Vec::new();
+            let selection = unsafe {
+                read(
+                    api.ghostty_render_state_row_get,
+                    rows,
+                    ROW_SELECTION,
+                    Some(RowSelection::default()),
+                )?
+            };
+            let selected = usize::from(selection.start)..=usize::from(selection.end);
+            let mut row = Vec::with_capacity(cols);
             while unsafe { (api.ghostty_render_state_row_cells_next)(cells) } {
                 let get = api.ghostty_render_state_row_cells_get;
                 let (ink, paper, style) =
@@ -349,7 +404,7 @@ impl Terminal {
                     },
                     foreground: ink,
                     background: paper,
-                    selected: unsafe { read(get, cells, CELL_SELECTED, None)? },
+                    selected: selected.contains(&row.len()),
                 });
             }
             frame.rows.push(row);

@@ -19,6 +19,8 @@ import { checkMemory } from './paired-memory.mjs'
 import { checkHistory } from './paired-history.mjs'
 import { testDesktopScheduleChat, testPhoneScheduleChat } from './schedule-chat.mjs'
 import { testAndroidStartTask } from './android-start-task.mjs'
+import { checkTerminalBlink } from './android-terminal-blink.mjs'
+import { checkLocalTerminal } from './paired-terminal.mjs'
 import { testAndroidSchedules, testScheduleShortcuts } from './android-schedules.mjs'
 import { testPhoneServiceAgents } from './service-setup.mjs'
 import { testAndroidHistory } from './android-history.mjs'
@@ -58,6 +60,7 @@ const verifyPhoneAgentTask = process.env.TOGLE_NATIVE_TEST_AGENT_PHONE_TASK === 
 const verifyTerminalReload = process.env.TOGLE_NATIVE_TEST_TERMINAL_RELOAD === '1'
 const verifyTerminalResume = verifyTerminalReload || process.env.TOGLE_NATIVE_TEST_TERMINAL_RESUME === '1'
 const verifyDesktopChat = process.env.TOGLE_NATIVE_TEST_DESKTOP_CHAT === '1'
+const verifyLocalTerminal = process.env.TOGLE_NATIVE_TEST_LOCAL_TERMINAL === '1'
 const verifyDesktopTasks = process.env.TOGLE_NATIVE_TEST_DESKTOP_TASKS === '1'
 const verifyGeni = process.env.TOGLE_NATIVE_TEST_GENI === '1'
 const desktopScheduleChat = process.env.TOGLE_NATIVE_TEST_SCHEDULE_DESKTOP === '1'
@@ -98,6 +101,8 @@ assert(!verifyTerminalResume || (android && !ssh && !nativeOwner && !verifyChatP
 assert(!nativeOwner || !ssh, 'Use a disposable local computer for the group owner')
 // The program that fills a home folder with made-up accounts and conversations.
 const homeBuilder = process.env.TOGLE_NATIVE_TEST_MADE_UP_HOME
+assert(!verifyLocalTerminal || (nativeOwner && !android && !ssh && !serverAlias &&
+  !verifyDesktopChat && !verifyDesktopTasks && !verifyGeni && !homeBuilder), 'Use the two local terminal hosts alone')
 assert(!homeBuilder || (nativeOwner && /^made-up-home(?:\.exe)?$/.test(path.basename(homeBuilder)) && !goalModel &&
   !serverAlias && !verifyGeni && !verifyDesktopChat && !verifyDesktopTasks && !verifyPreparation && !verifyChatPictures),
   'Use the disposable Native owner alone for conversations from outside Togle')
@@ -467,7 +472,7 @@ async function androidDevice() {
   const seeLabel = (label) => labels().some(attributes => named(attributes, label))
   const seeSummary = text => labels().some(attributes => attributes.includes(text))
   const countLabel = (label) => labels().filter(attributes => named(attributes, label)).length
-  const seeTerminalText = marker => labels().some(attributes =>
+  const seeTerminalText = (marker, nodes = labels()) => nodes.some(attributes =>
     attributes.includes('content-desc=""') && attributes.includes('class="android.widget.TextView"')
     && attributes.match(/(?:^|\s)text="([^"]*)"/)?.[1].includes(marker))
   const tapControl = async (description, matches, clickable = true, bottommost = false) => {
@@ -2092,6 +2097,13 @@ async function androidTerminal(session, manager, ids, local) {
   await until(() => logHas('Paired Terminal connected'), 'the Native phone Terminal connection', 28)
   await delay(1000)
   capture('android-native-terminal-live.png')
+  if (process.env.TOGLE_NATIVE_TEST_TERMINAL_BLINK === '1') {
+    await checkTerminalBlink(android, androidSerial, () => {
+      const focused = adb('shell', 'dumpsys', 'window', 'windows').toString()
+        .split('\n').find(row => row.includes('mCurrentFocus='))
+      assert(focused?.includes(' ' + androidFixture + '/'), 'The test terminal must be in front')
+    })
+  }
   await tapLabel('Session details')
   await until(() => seeLabel('Done'), 'standalone shell details', 12)
   assert(!seeLabel('Make task') && !seeLabel('Open task'), 'a standalone shell has no agent task')
@@ -2103,6 +2115,27 @@ async function androidTerminal(session, manager, ids, local) {
   const splitPid = await terminalPid(split.data.id)
   const primaryPid = await terminalPid(session)
   assert(splitPid > 0 && primaryPid > 0)
+  if (process.env.TOGLE_NATIVE_TEST_TERMINAL_TOUCH === '1') {
+    // Exercise the app's actual Android gesture path, including a read from
+    // before the current host viewport. Do not change the system clipboard.
+    const sample = Array.from({length: 240}, (_, i) => 'TouchScroll ' + String(i).padStart(3, '0'))
+    await writeFile(path.join(share, 'rows.txt'), sample.join('\r\n') + '\r\n')
+    terminalLine((windows ? 'type' : 'cat') + '%srows.txt')
+    await until(() => seeTerminalText('TouchScroll 239'), 'the live tail of the Android terminal', 25)
+    const swipe = (...args) => adb('shell', 'input', 'swipe', ...args.map(String))
+    swipe(310, 440, 310, 1040, 420)
+    await until(() => seeLabel('Jump to latest'), 'dragging into scrollback with one finger', 18)
+    capture('android-terminal-scrollback.png')
+    swipe(85, 490, 85, 490, 850)
+    await until(() => seeLabel('Copy') && seeLabel('Cancel'), 'long press selects text', 12)
+    capture('android-terminal-selection.png')
+    await tapLabel('Cancel')
+    await tapLabel('Jump to latest')
+    await until(() => seeTerminalText('TouchScroll 239') && !seeLabel('Jump to latest'),
+      'the same live output after selection and scrollback', 20)
+    assert.equal(await terminalPid(split.data.id), splitPid)
+    console.log('LDPlayer scrolled a live shell, selected text by long press and returned to the same output.')
+  }
   const splitOutput = 'ANDROID_NATIVE_RESUME_SPLIT'
   terminalLine('echo%s' + splitOutput)
   if (verifyTerminalReload) {
@@ -2235,7 +2268,7 @@ async function androidTerminal(session, manager, ids, local) {
   console.log('Native Android restored accessibility labels and accepted touch after recreating its window.')
 }
 
-function ipc(endpointPath = socketPath) {
+function ipc(endpointPath = socketPath, replyTimeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const socket = forwardedPort
       ? net.createConnection(forwardedPort, '127.0.0.1')
@@ -2275,11 +2308,11 @@ function ipc(endpointPath = socketPath) {
       call: (action, args = {}) => new Promise((complete, fail) => {
         if (socket.destroyed) return fail(new Error('IPC is closed for ' + action))
         if (pending) return fail(new Error(action + ' overlaps ' + pending.action + ' on one IPC client'))
-        const error = new Error('No reply to ' + action + ' after 5 seconds')
+        const error = new Error('No reply to ' + action + ' after ' + replyTimeoutMs + ' ms')
         const value = Buffer.from(JSON.stringify({version: 1, action: {action, ...args}}))
         const header = Buffer.alloc(4)
         header.writeUInt32LE(value.length)
-        pending = {action, complete, fail, timer: setTimeout(() => stop(error), 5000)}
+        pending = {action, complete, fail, timer: setTimeout(() => stop(error), replyTimeoutMs)}
         socket.write(Buffer.concat([header, value]))
       }),
     }))
@@ -2827,7 +2860,7 @@ async function checkPhoneTerminal(client, guest, phoneId) {
   assert.deepEqual(response.activity.map(item => item.text), [reply.text, answer, repeated.text, words])
   assert.equal(response.progress, undefined)
   assert.equal(response.working, false)
-  assert.equal(response.state, 'idle')
+  assert.equal(response.state, 'ready', 'a final Claude reply at the prompt is ready for review')
   assert.deepEqual(response.activity.map(row => row.delivery), ['delivered', undefined, 'sent', 'sent'])
   assert.deepEqual(response.activity.map(row => row.nativeSteps?.tools), [undefined, 1, undefined, undefined])
   assert(!JSON.stringify(response.activity).includes('FixturePrivateToolData'))
@@ -3256,13 +3289,14 @@ try {
       await checkFound({client, home, until})
       await checkPreviousTasks({client, home})
     }
-    if (verifyDesktopChat || verifyDesktopTasks || home) {
+    if (verifyDesktopChat || verifyDesktopTasks || verifyLocalTerminal || home) {
       const suffix = verifyDesktopTasks ? '-paired-tasks' : '-paired-chat'
       const peerEndpoint = endpoint + suffix
       const connectComputer = check => withPairedComputer({ root, env, executable, owner: () => client, until,
         ipc, email, mailboxRows, codeFromMail, endpoint: peerEndpoint,
         address: windows ? socketPath + suffix : peerEndpoint }, check)
       if (verifyDesktopTasks) await checkPairedTasks(client, connectComputer)
+      if (verifyLocalTerminal) await checkLocalTerminal({client, share, connectComputer, until, stopFixture})
       if (home) {
         await connectComputer(({peer, peerId, hostId}) =>
           checkFoundOnComputer({owner: client, peer, peerId, hostId, home, until, stopFixture}))

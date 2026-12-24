@@ -167,7 +167,11 @@ impl TaskPanel {
             let text = panel.task_progress()?;
             sessions
                 .iter()
-                .any(|row| row.id == *id && row.working && active_agent(row))
+                .any(|row| {
+                    row.id == *id
+                        && TaskStatus::local(row) == TaskStatus::Working
+                        && active_agent(row)
+                })
                 .then_some((*id, text))
         });
         let empty = important.is_empty()
@@ -203,7 +207,7 @@ impl TaskPanel {
                     continue;
                 }
                 if list_group(ui, label, (count, "tasks"), open) {
-                    for row in feed::combined(rows, shared, &self.status_stamps) {
+                    for row in feed::combined(rows, shared, &self.status_stamps, sessions) {
                         let is_selected = match &row.key {
                             TaskTarget::Local(id) => self.selected == Some(*id),
                             TaskTarget::Shared(host, id) => self

@@ -2,6 +2,7 @@
 //! only between this desktop and its viewer. This never starts an agent.
 mod frame;
 mod protocol;
+mod reader;
 mod windows;
 
 use crate::{
@@ -10,10 +11,8 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui::{Context, Ui};
-use std::{
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
-    time::{Duration, Instant},
-};
+use reader::Reader;
+use std::sync::mpsc::TryRecvError;
 use togle_native_host::Client;
 use togle_session::{Provider, ScreenView, Session};
 
@@ -31,87 +30,6 @@ pub(crate) fn reply(draft: &str, files: &[std::path::PathBuf]) -> Result<String>
     anyhow::ensure!(!keys.is_empty(), "Enter a message.");
     keys.push('\r');
     Ok(keys)
-}
-
-struct Poll {
-    screen: bool,
-    back: u16,
-    keys: String,
-    submitted: bool,
-}
-
-struct Answer {
-    view: Option<frame::View>,
-    /// How far back this screen was asked for.
-    back: u16,
-    submitted: bool,
-}
-
-struct Reader {
-    ask: SyncSender<Poll>,
-    answers: Receiver<Answer>,
-    polling: bool,
-    last: Instant,
-    last_back: u16,
-}
-
-impl Reader {
-    fn start(ctx: &Context, client: &Client, id: u64) -> Result<Self> {
-        let endpoint = client.endpoint().to_owned();
-        let ctx = ctx.clone();
-        let (ask, work) = mpsc::sync_channel::<Poll>(24);
-        let (reply, answers) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("togle-console".into())
-            .spawn(move || {
-                let run = || -> Result<()> {
-                    let mut connection = None;
-                    loop {
-                        // A hidden page stops polling. Detach its helper, then
-                        // recheck ownership before displaying or typing again.
-                        let request = match work.recv_timeout(Duration::from_secs(8)) {
-                            Ok(request) => request,
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                drop(connection.take());
-                                let Ok(request) = work.recv() else {
-                                    break;
-                                };
-                                request
-                            }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        };
-                        if connection.is_none() {
-                            connection = Some(protocol::Connection::open(&endpoint, id)?);
-                        }
-                        let active = connection.as_mut().expect("verified connection");
-                        let bytes = active.poll(request.screen, request.back, &request.keys)?;
-                        let view = (!bytes.is_empty())
-                            .then(|| frame::decode(&bytes))
-                            .transpose()?;
-                        let repaint = view.is_some() || request.submitted || !request.screen;
-                        reply.send(Answer {
-                            view,
-                            back: request.back,
-                            submitted: request.submitted,
-                        })?;
-                        if repaint {
-                            ctx.request_repaint();
-                        }
-                    }
-                    Ok(())
-                };
-                let _ = run();
-                drop(reply);
-                ctx.request_repaint();
-            })?;
-        Ok(Self {
-            ask,
-            answers,
-            polling: false,
-            last: Instant::now(),
-            last_back: 0,
-        })
-    }
 }
 
 #[derive(Default)]
@@ -145,6 +63,25 @@ impl LocalConsole {
         self.sending || !self.draft.is_empty() || !self.files.is_empty()
     }
 
+    pub fn pause(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.pause();
+        }
+    }
+
+    fn detach(&mut self) {
+        self.reader = None;
+        self.ready = false;
+        self.history = 0;
+        self.back = 0;
+        self.screen = Screen::default();
+        // The old reader can no longer confirm delivery. Keep the draft,
+        // including its files, and never replay it on the next connection.
+        if std::mem::take(&mut self.sending) {
+            self.message = Some("The terminal changed. Check it before sending again.".into());
+        }
+    }
+
     pub fn retry(&mut self, ui: &mut Ui) {
         if self.failed && ui.button("Reconnect to original terminal").clicked() {
             self.failed = false;
@@ -171,27 +108,33 @@ impl LocalConsole {
             };
         }
         if !outside || self.released {
-            self.reader = None;
-            self.ready = false;
+            if self.reader.is_some() || self.sending {
+                self.detach();
+            }
             self.failed = false;
-            self.screen = Screen::default();
             return;
         }
         if self.failed {
             return;
         }
+        if self
+            .reader
+            .as_ref()
+            .is_some_and(|reader| !reader.matches(client, session.pid))
+        {
+            self.detach();
+        }
         if self.reader.is_none() {
-            self.reader = Reader::start(ctx, client, session.id).ok();
+            self.reader = Reader::start(ctx, client, session.id, session.pid).ok();
         }
         let Some(reader) = &mut self.reader else {
             self.failed = true;
             return;
         };
         loop {
-            match reader.answers.try_recv() {
+            match reader.receive() {
                 Ok(answer) => {
                     self.ready = true;
-                    reader.polling = false;
                     if answer.submitted {
                         self.sending = false;
                         self.draft.clear();
@@ -199,12 +142,12 @@ impl LocalConsole {
                         self.message = None;
                     }
                     if let Some(view) = answer.view {
-                        self.history = view.history;
                         if self.back != answer.back {
                             // The reader moved again while this page was in flight.
                             // Don't briefly paint it over a newer position.
                             continue;
                         }
+                        self.history = view.history;
                         self.back = view.offset;
                         self.screen.set(
                             view.frame,
@@ -217,42 +160,15 @@ impl LocalConsole {
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    self.reader = None;
+                    self.detach();
                     self.failed = true;
-                    self.ready = false;
-                    self.sending = false;
-                    self.screen = Screen::default();
                     self.message =
                         Some("Lost the original terminal. Check it before sending again.".into());
                     return;
                 }
             }
         }
-        let delay = if !screen {
-            1500
-        } else if ctx.input(|i| i.focused) {
-            32
-        } else {
-            220
-        };
-        let every = Duration::from_millis(delay);
-        let moved = screen && reader.last_back != self.back;
-        if !reader.polling && (!self.ready || moved || reader.last.elapsed() >= every) {
-            let request = Poll {
-                screen,
-                back: self.back,
-                keys: String::new(),
-                submitted: false,
-            };
-            if reader.ask.try_send(request).is_ok() {
-                reader.polling = true;
-                reader.last_back = self.back;
-                reader.last = Instant::now();
-            }
-        }
-        if !reader.polling || screen {
-            ctx.request_repaint_after(every);
-        }
+        reader.observe(ctx, screen, self.back);
     }
 
     pub fn send(&mut self, keys: String, submitted: bool) {
@@ -260,18 +176,12 @@ impl LocalConsole {
             return;
         }
         let Some(reader) = &self.reader else { return };
-        self.back = 0;
-        let request = Poll {
-            screen: self.screen.frame.is_some(),
-            back: 0,
-            keys,
-            submitted,
-        };
-        if request.keys.len() > 1024 * 1024 || reader.ask.try_send(request).is_err() {
+        if keys.len() > 1024 * 1024 || !reader.send(keys, submitted) {
             self.message = Some(
                 "The terminal could not accept the input. Check the text and try again.".into(),
             );
         } else {
+            self.back = 0;
             self.sending = submitted;
             self.message = None;
         }
@@ -300,6 +210,7 @@ impl LocalConsole {
                 above: Some(self.history.into()),
                 focus: header.focus,
                 quiet: false,
+                keys_taken: false,
                 files: Some(true),
                 away: false,
             },
@@ -329,6 +240,29 @@ impl LocalConsole {
                     .note("Couldn’t attach the file.", error.to_string()),
             }
         }
+        if self.back != 0 && !words.is_empty() {
+            ui.ctx().request_repaint();
+        }
         self.send(words, false);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn detaching_keeps_an_unconfirmed_draft_without_leaving_the_keyboard_busy() {
+    let mut console = LocalConsole {
+        draft: "unsaved".into(),
+        files: vec!["attached.png".into()],
+        sending: true,
+        ready: true,
+        back: 8,
+        history: 100,
+        ..Default::default()
+    };
+    console.detach();
+    assert!(!console.ready() && !console.sending && console.unfinished());
+    assert_eq!((console.back, console.history), (0, 0));
+    assert_eq!(console.draft, "unsaved");
+    assert_eq!(console.files, [std::path::PathBuf::from("attached.png")]);
+    assert!(console.message.is_some());
 }

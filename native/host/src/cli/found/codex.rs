@@ -101,6 +101,7 @@ pub(super) fn rows(
                 created: head.created,
                 updated,
                 continues: head.continues,
+                result: None,
                 open,
             }
         })
@@ -187,6 +188,7 @@ fn head(record: &Record, persons: bool) -> Option<Head> {
             .and_then(|time| u64::try_from(time.timestamp_millis()).ok())
             .unwrap_or_default(),
         window: meta["source"] == "vscode",
+        result: None,
     })
 }
 

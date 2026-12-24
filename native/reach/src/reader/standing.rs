@@ -3,6 +3,7 @@
 use super::{DevicePrompt, DeviceTask};
 use serde::{Deserialize, de::IgnoredAny};
 use std::borrow::Cow;
+use togle_session::AgentStatus;
 
 /// What an agent waits for once its turn is over.
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -27,8 +28,7 @@ pub(super) struct Signs {
 /// One meaning for each state, in a list, in Chat and over a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
-    /// "waiting", "working", "watching", "idle", "stopped", "failed" or
-    /// "offline".
+    /// The canonical state shared by the session list, chat and terminal.
     pub state: &'static str,
     /// More exact words than the name of the state.
     pub says: Option<Cow<'static, str>>,
@@ -72,17 +72,29 @@ impl DeviceTask {
     }
 
     fn plain_state(&self) -> &'static str {
-        match self.state.as_str() {
+        match AgentStatus::from_report(&self.state, !self.pending.is_empty()) {
             // Nobody stopped a session that Togle does not run.
-            "stopped" | "ended" if self.elsewhere => "idle",
-            "stopped" | "ended" => "stopped",
-            "failed" | "error" => "failed",
-            "offline" => "offline",
-            "waiting" => "waiting",
-            _ if !self.pending.is_empty() => "waiting",
-            "working" | "running" => "working",
-            "watching" => "watching",
-            _ => "idle",
+            AgentStatus::Stopped if self.elsewhere => "idle",
+            status => status.as_str(),
+        }
+    }
+
+    /// A newer status can retire an old question or background activity.
+    /// Only a full host report grants actions, permissions and new requests.
+    pub fn observe_status(&mut self, status: AgentStatus) {
+        if status == AgentStatus::Offline {
+            self.go_offline();
+            return;
+        }
+        self.state.clear();
+        self.state.push_str(status.as_str());
+        if status != AgentStatus::Waiting {
+            self.pending.clear();
+            self.waiting_for = None;
+            self.notice = None;
+        }
+        if self.standing().state != status.as_str() {
+            self.signs = Signs::default();
         }
     }
 
@@ -146,6 +158,7 @@ mod tests {
         for (extra, state, says) in [
             (json!({}), "idle", ""),
             (json!({"state": "running"}), "working", ""),
+            (json!({"state": "ready"}), "ready", ""),
             (
                 json!({"state": "ended", "signedOut": true}),
                 "failed",

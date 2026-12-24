@@ -60,13 +60,12 @@ impl Window {
         self.workspace.as_mut()?.codex.as_mut()
     }
 
-    fn suspend_input(&mut self) {
+    fn suspend_input(&mut self, ctx: Option<&egui::Context>) {
+        if let Some(chat) = self.chat() {
+            chat.pause_terminal();
+        }
         for pane in std::iter::once(&mut self.primary).chain(&mut self.shells) {
-            if let Some(live) = &mut pane.live
-                && live.input.is_some()
-            {
-                pane.message = live.release().err().map(|error| error.to_string());
-            }
+            pane.hide(ctx);
         }
     }
 
@@ -380,11 +379,35 @@ impl Window {
         if let Some(workspace) = &mut self.workspace
             && let Some(chat) = &mut workspace.codex
         {
-            chat.refresh(ctx, &workspace.browser, &workspace.master);
+            chat.refresh_for(
+                ctx,
+                &workspace.browser,
+                &workspace.master,
+                !workspace.show_chat,
+            );
         }
-        self.primary.refresh(ctx);
+        let chat = self
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.show_chat && w.codex.is_some());
+        let zoom = self.maximized;
+        if !chat && zoom.is_none_or(|id| id == PaneId::Primary) {
+            self.primary.refresh(ctx);
+        } else {
+            self.primary.hide(Some(ctx));
+        }
         for pane in &mut self.shells {
-            pane.refresh(ctx);
+            if !chat
+                && zoom.is_none_or(|id| {
+                    pane.live
+                        .as_ref()
+                        .is_some_and(|live| id == PaneId::Shell(live.session))
+                })
+            {
+                pane.refresh(ctx);
+            } else {
+                pane.hide(Some(ctx));
+            }
         }
         let ended: Vec<_> = self
             .shells
@@ -408,8 +431,9 @@ impl Window {
         if let Some(workspace) = &mut self.workspace {
             #[cfg(windows)]
             if let Some(chat) = workspace.codex.as_mut() {
+                let visible = self.primary.live.is_none() && self.shells.is_empty();
                 chat.console
-                    .update(ui.ctx(), &workspace.browser, &workspace.master, true);
+                    .update(ui.ctx(), &workspace.browser, &workspace.master, visible);
             }
             if self.primary.ended() {
                 workspace.heading.stopped();

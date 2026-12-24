@@ -1,10 +1,20 @@
 //! Paint the same fixed cells for desktop, touch and paired views.
+mod cache;
+#[cfg(test)]
+mod tests;
+
 use super::{colors::Colors, shapes};
 use crate::{Cell, Frame, terminal_look::Palette};
-use egui::{Color32, FontId, Painter, Rect, Stroke, StrokeKind, Vec2, emath::GuiRounding as _};
-use std::{borrow::Cow, ops::Range};
+use cache::{Page, Row, Scroll};
+use egui::{
+    Color32, FontId, Painter, Rect, Shape, Stroke, StrokeKind, Vec2, emath::GuiRounding as _,
+};
+use std::{ops::Range, sync::Arc};
 use togle_session::{CellStyle, CursorShape};
 use unicode_width::UnicodeWidthChar;
+
+/// Keep layout changes local to a short stretch of an edited line.
+const RUN_CELLS: usize = 64;
 
 /// How the letters and the cursor look on this screen.
 pub(super) struct Style {
@@ -14,6 +24,8 @@ pub(super) struct Style {
     pub shape: CursorShape,
     /// The keys go here. Elsewhere the cursor is only an outline.
     pub solid: bool,
+    /// A blink hides only the cursor, without changing the terminal frame.
+    pub show_cursor: bool,
 }
 
 impl Style {
@@ -31,6 +43,10 @@ pub(super) fn grid(
     selected: impl Fn(usize, usize, bool) -> bool,
 ) {
     let painter = ui.painter_at(rect);
+    let clip = painter.clip_rect();
+    if !painter.is_visible() || !clip.is_positive() {
+        return;
+    }
     let scale = ui.pixels_per_point();
     let size = style.cell;
     let mut colors = Colors::new(style.palette);
@@ -41,81 +57,66 @@ pub(super) fn grid(
         let at = rect.min + Vec2::new(x as f32 * size.x, y as f32 * size.y);
         at.round_to_pixels(scale)
     };
-    let cursor = frame.cursor.and_then(|(x, y)| {
-        let (x, y) = (usize::from(x), usize::from(y));
-        let row = frame.rows.get(y).filter(|row| x < row.len())?;
-        Some((span(row, x), y))
-    });
+    let cursor = frame
+        .cursor
+        .filter(|_| style.show_cursor)
+        .and_then(|(x, y)| {
+            let (x, y) = (usize::from(x), usize::from(y));
+            let row = frame.rows.get(y).filter(|row| x < row.len())?;
+            Some((span(row, x), y))
+        });
     let filled = style.solid && style.shape == CursorShape::Block;
-    let on_cursor = |x: usize, y: usize| {
-        filled && matches!(&cursor, Some((span, row)) if *row == y && span.contains(&x))
-    };
-    for (y, row) in frame.rows.iter().enumerate() {
-        if position(0, y).y > painter.clip_rect().bottom()
-            || position(0, y + 1).y < painter.clip_rect().top()
+    // Keep a neighboring cell for wide letters, italics and pixel rounding.
+    let from = (clip.min - rect.min) / size;
+    let to = (clip.max - rect.min) / size;
+    // Always start on the same text boundary. With fractional cell widths
+    // this keeps glyphs from jumping a pixel as the left clip edge moves.
+    let first = (from.x as usize).saturating_sub(1) / RUN_CELLS * RUN_CELLS;
+    let columns = first..(to.x.ceil() as usize).saturating_add(1);
+    let bottom = (to.y.ceil() as usize)
+        .saturating_add(1)
+        .min(frame.rows.len());
+    let lines = (from.y as usize).saturating_sub(1)..bottom;
+    let atlas = painter.layout_no_wrap("M".into(), style.font.clone(), Color32::WHITE);
+    let mut page = Page::new(atlas, style, rect.min, lines.clone(), columns.clone());
+    let previous = page.previous(ui);
+    let mut scroll = Scroll::default();
+    for y in lines.clone() {
+        let row = &frame.rows[y];
+        let start = columns.start.min(row.len());
+        let cells = &row[start..columns.end.min(row.len())];
+        let marked = |x: usize| selected(start + x, y, cells[x].selected);
+        let block = match &cursor {
+            Some((span, line))
+                if filled && *line == y && span.start < start + cells.len() && span.end > start =>
+            {
+                span.start.saturating_sub(start)..(span.end - start).min(cells.len())
+            }
+            _ => 0..0,
+        };
+        let cells = &cells[..painted_len(cells, block.end, marked)];
+        let top = position(0, y).y;
+        let height = position(0, y + 1).y - top;
+        if let Some(previous) = &previous
+            && let Some(old) = scroll.find(previous, y, |row| {
+                row.matches(cells, &block, marked, height)
+            })
         {
+            page.rows.push(old.clone());
             continue;
         }
-        // One rectangle per run keeps even full-screen selections cheap.
-        let background = |x: usize| {
-            if on_cursor(x, y) {
-                style.palette.cursor
-            } else {
-                colors.background(&row[x], selected(x, y, row[x].selected))
-            }
-        };
-        let mut left = 0;
-        while left < row.len() {
-            let color = background(left);
-            let mut right = left + 1;
-            while right < row.len() && background(right) == color {
-                right += 1;
-            }
-            if color != style.palette.background {
-                let run = Rect::from_min_max(position(left, y), position(right, y + 1));
-                painter.rect_filled(run, 0.0, color);
-            }
-            left = right;
-        }
-        let mut foreground = |x: usize| {
-            if on_cursor(x, y) {
-                colors.on_cursor()
-            } else {
-                colors.foreground(&row[x], selected(x, y, row[x].selected))
-            }
-        };
-        let mut x = 0;
-        while x < row.len() {
-            let (start, part) = (x, &row[x]);
-            x += 1;
-            if part.text.is_empty() || part.style.has(CellStyle::HIDDEN) {
-                continue;
-            }
-            let color = foreground(start);
-            let mut words = Cow::Borrowed(part.text.as_str());
-            // Plain letters of one look are one piece. A large screen would
-            // otherwise lay out thousands of them for each picture.
-            while plain(part)
-                && let Some(next) = row.get(x)
-                && plain(next)
-                && next.style == part.style
-                && foreground(x) == color
-            {
-                words.to_mut().push_str(&next.text);
-                x += 1;
-            }
-            let mut only = part.text.chars();
-            if let (Some(letter), None) = (only.next(), only.next()) {
-                let cell = Rect::from_min_max(position(start, y), position(start + 1, y + 1));
-                if shapes::draw(&painter, cell, letter, color, scale) {
-                    continue;
-                }
-            }
-            let end = span(row, start).end.max(x);
-            let place = Rect::from_min_max(position(start, y), position(end, y + 1));
-            letters.draw(place, part.style, &words, color);
-        }
+        let mut line = Row::new(cells, block, marked, top, height);
+        line.shapes = letters.row(cells, &line, &mut colors, |left, right| {
+            Rect::from_min_max(position(start + left, y), position(start + right, y + 1))
+        });
+        page.rows.push(Arc::new(line));
     }
+    painter.extend(
+        lines
+            .zip(&page.rows)
+            .flat_map(|(y, row)| row.at(position(0, y).y)),
+    );
+    page.publish(ui);
     if let Some((span, y)) = cursor
         && !filled
     {
@@ -179,6 +180,25 @@ fn plain(cell: &Cell) -> bool {
     matches!(cell.text.as_bytes(), [b' '..=b'~'])
 }
 
+/// Don't cache or lay out the untouched part of a wide screen. A blank
+/// carrying a background, a decoration or a cursor still needs painting.
+fn painted_len(cells: &[Cell], cursor_end: usize, marked: impl Fn(usize) -> bool) -> usize {
+    let mut n = cells.len();
+    while n > cursor_end {
+        let cell = &cells[n - 1];
+        if !matches!(cell.text.as_str(), "" | " ") || !cell.style.is_default() || marked(n - 1) {
+            break;
+        }
+        n -= 1;
+    }
+    // Keep the second half of a wide letter, including its decorations.
+    if n > 0 && n < cells.len() {
+        span(cells, n - 1).end
+    } else {
+        n
+    }
+}
+
 struct Letters<'a> {
     painter: &'a Painter,
     style: &'a Style,
@@ -208,13 +228,117 @@ impl<'a> Letters<'a> {
         }
     }
 
-    /// `place` is all cells of these words.
-    fn draw(&self, place: Rect, look: CellStyle, words: &str, color: Color32) {
-        let font = self.style.font.clone();
-        let mut job = egui::text::LayoutJob::simple(words.to_owned(), font, color, f32::INFINITY);
-        let format = &mut job.sections[0].format;
-        format.extra_letter_spacing = self.spacing;
-        format.italics = look.has(CellStyle::ITALIC);
+    fn row(
+        &self,
+        cells: &[Cell],
+        line: &Row,
+        colors: &mut Colors,
+        place: impl Fn(usize, usize) -> Rect,
+    ) -> Vec<Shape> {
+        let mut output = Vec::new();
+        // One rectangle per run keeps even full-screen selections cheap.
+        let background = |x: usize| {
+            if line.block.contains(&x) {
+                self.style.palette.cursor
+            } else {
+                colors.background(&cells[x], line.selected(x))
+            }
+        };
+        let mut left = 0;
+        while left < cells.len() {
+            let color = background(left);
+            let mut right = left + 1;
+            while right < cells.len() && background(right) == color {
+                right += 1;
+            }
+            if color != self.style.palette.background {
+                output.push(Shape::rect_filled(place(left, right), 0, color));
+            }
+            left = right;
+        }
+        let mut foreground = |x: usize| {
+            if line.block.contains(&x) {
+                colors.on_cursor()
+            } else {
+                colors.foreground(&cells[x], line.selected(x))
+            }
+        };
+        let mut changes = Vec::new();
+        let mut x = 0;
+        while x < cells.len() {
+            let (start, part) = (x, &cells[x]);
+            x += 1;
+            if part.text.is_empty() || part.style.has(CellStyle::HIDDEN) {
+                continue;
+            }
+            let color = foreground(start);
+            changes.clear();
+            // A run of plain letters has one layout job. Resolve the color
+            // once when all cells have the same ink and selection.
+            if plain(part) {
+                // Stable boundaries keep a change near the prompt from
+                // invalidating the layout of a long, otherwise unchanged line.
+                let mut ink = color;
+                while !x.is_multiple_of(RUN_CELLS)
+                    && let Some(next) = cells.get(x)
+                    && plain(next)
+                    && next.style.flags == part.style.flags
+                {
+                    if !line.same_ink(x - 1, x)
+                        && let next_ink = foreground(x)
+                        && next_ink != ink
+                    {
+                        changes.push((x - start, next_ink));
+                        ink = next_ink;
+                    }
+                    x += 1;
+                }
+            } else {
+                let mut only = part.text.chars();
+                if let (Some(letter), None) = (only.next(), only.next())
+                    && shapes::draw(
+                        &mut output,
+                        place(start, x),
+                        letter,
+                        color,
+                        self.painter.pixels_per_point(),
+                    )
+                {
+                    continue;
+                }
+            }
+            let end = if plain(part) {
+                x
+            } else {
+                span(cells, start).end
+            };
+            // Keep the same glyph origins across a cursor blink, even when
+            // the ink changes halfway along an underline.
+            if part
+                .style
+                .has(CellStyle::UNDERLINE | CellStyle::STRIKE | CellStyle::OVERLINE)
+            {
+                let (mut from, mut ink) = (start, color);
+                for &(at, next) in &changes {
+                    self.decorate(&mut output, place(from, start + at), part.style, ink);
+                    (from, ink) = (start + at, next);
+                }
+                self.decorate(&mut output, place(from, end), part.style, ink);
+            }
+            let words = line.text(start..x).trim_end_matches(' ');
+            self.draw(
+                &mut output,
+                place(start, end),
+                part.style,
+                words,
+                color,
+                &changes,
+            );
+        }
+        output
+    }
+
+    fn decorate(&self, output: &mut Vec<Shape>, place: Rect, look: CellStyle, color: Color32) {
         // These lines stay in the row. The font would put them below it,
         // where the next row covers them.
         for (line, top) in [
@@ -225,16 +349,50 @@ impl<'a> Letters<'a> {
             if look.has(line) {
                 let top = top.round_to_pixels(self.painter.pixels_per_point());
                 let line = Rect::from_x_y_ranges(place.x_range(), top..=top + self.line);
-                self.painter.rect_filled(line, 0, color);
+                output.push(Shape::rect_filled(line, 0, color));
             }
+        }
+    }
+
+    /// `place` is all cells of these words.
+    fn draw(
+        &self,
+        output: &mut Vec<Shape>,
+        place: Rect,
+        look: CellStyle,
+        words: &str,
+        color: Color32,
+        changes: &[(usize, Color32)],
+    ) {
+        if words.is_empty() {
+            return;
+        }
+        let font = self.style.font.clone();
+        let mut job = egui::text::LayoutJob::simple(words.to_owned(), font, color, f32::INFINITY);
+        let format = &mut job.sections[0].format;
+        format.extra_letter_spacing = self.spacing;
+        format.italics = look.has(CellStyle::ITALIC);
+        // A changing ink color needn't split a run into lots of little text
+        // shapes. Each section starts a new sequence of letter spacing.
+        for &(start, color) in changes {
+            if start >= words.len() {
+                break;
+            }
+            let previous = job.sections.last_mut().unwrap();
+            let mut next = previous.clone();
+            previous.byte_range.end = start;
+            next.byte_range.start = start;
+            next.leading_space = self.spacing;
+            next.format.color = color;
+            job.sections.push(next);
         }
         let at = place.min + Vec2::new(0., self.drop);
         let galley = self.painter.layout_job(job);
         // The embedded face has one weight. The advance stays the same.
         if look.has(CellStyle::BOLD) {
             let beside = at + Vec2::new(self.weight, 0.);
-            self.painter.galley(beside, galley.clone(), color);
+            output.push(Shape::galley(beside, galley.clone(), color));
         }
-        self.painter.galley(at, galley, color);
+        output.push(Shape::galley(at, galley, color));
     }
 }

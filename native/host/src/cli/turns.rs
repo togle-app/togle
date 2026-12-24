@@ -35,7 +35,7 @@ impl Journal {
         let Ok(mut state) = self.state.try_lock() else {
             return false;
         };
-        state.status(&self.port);
+        state.sample(&self.port, self.session.pid);
         std::mem::take(&mut state.turns.finished)
     }
 }

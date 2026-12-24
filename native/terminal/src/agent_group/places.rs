@@ -47,6 +47,7 @@ impl<K: Eq + Hash> Places<K> {
             let part = match report.status {
                 SessionStatus::Waiting => WAITING,
                 SessionStatus::Working => WORKING,
+                SessionStatus::Ready => ANSWERED,
                 SessionStatus::Idle if report.answer.is_some() => ANSWERED,
                 _ => OTHERS,
             };

@@ -164,13 +164,44 @@ impl LiveTerminal {
         (chat, linked): (bool, bool),
     ) {
         let writable = self.writable();
+        let paste = self.native_controls() && !self.stopped_master();
+        let yolo = is_agent_report(&self.task.agent, self.task.can_read)
+            .then(|| self.permissions(writable));
+        let mut width = 0.;
+        for label in [
+            yolo.map(|mode| mode.label()),
+            chat.then_some("Chat"),
+            linked.then_some("Open task"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if width > 0. {
+                width += GAP;
+            }
+            width += bar_button_width(ui, label);
+        }
         if self.error.is_none() {
-            let status = if self.offer.as_ref().is_some_and(|o| o.master_ended) {
+            let standing = self.task.standing();
+            let ended = self.offer.as_ref().is_some_and(|o| o.master_ended);
+            let status = if ended && !matches!(standing.state, "failed" | "offline") {
                 SessionStatus::Stopped
             } else {
-                SessionStatus::from_report(&self.task.state, !self.task.pending.is_empty())
+                SessionStatus::from_report(standing.state, false)
             };
-            status.pill(ui, TOUCH);
+            // A longer label must not move the tabs or the on-screen keys
+            // as an agent switches between working, waiting and finished.
+            let reserved = if self.marking.is_some() {
+                bar_button_width(ui, "Copy") + GAP + bar_button_width(ui, "Cancel")
+            } else {
+                width + if paste { ICON * 2. } else { ICON }
+            };
+            let room = (ui.available_width() - reserved - 2. * GAP).max(ICON);
+            if let Some(words) = standing.says.filter(|_| !ended) {
+                status.pill_saying_fitting(ui, TOUCH, &words, room);
+            } else {
+                status.pill_fitting(ui, TOUCH, room);
+            }
         }
         if let Some(marking) = &self.marking {
             let labels = ["Copy", "Cancel"];
@@ -201,7 +232,7 @@ impl LiveTerminal {
             .inner
             .clicked()
         });
-        if self.task.native_panes.is_some() && !self.stopped_master() {
+        if paste {
             let paste = |ui: &mut Ui| ToolbarIcon::Paste.show(ui, TOUCH, false, "Paste");
             controls.paste = in_row(ui, |ui| {
                 let paste = if self.error.is_some() {
@@ -212,17 +243,9 @@ impl LiveTerminal {
                 paste.clicked()
             });
         }
-        let yolo = is_agent_report(&self.task.agent, self.task.can_read)
-            .then(|| self.permissions(writable));
-        let mut widths = Vec::new();
-        widths.extend(yolo.map(|mode| bar_button_width(ui, mode.label())));
-        for (shows, label) in [(chat, "Chat"), (linked, "Open task")] {
-            widths.extend(shows.then(|| bar_button_width(ui, label)));
-        }
-        if widths.is_empty() {
+        if width == 0. {
             return;
         }
-        let width = widths.iter().sum::<f32>() + GAP * (widths.len() - 1) as f32;
         at_row_end(ui, width);
         ui.spacing_mut().item_spacing.x = GAP;
         if let Some(mode) = yolo {
@@ -258,7 +281,7 @@ impl LiveTerminal {
             None if self.selected != 0 => YoloMode::unavailable(
                 "This is an extra terminal. Select the agent terminal to review its permissions.",
             ),
-            None if self.task.native_panes.is_some() => YoloMode::unavailable(CLI_PERMISSIONS),
+            None if self.native_controls() => YoloMode::unavailable(CLI_PERMISSIONS),
             _ => YoloMode::unavailable(PHONE_PERMISSIONS),
         }
     }
@@ -281,7 +304,7 @@ impl LiveTerminal {
     }
 
     pub(super) fn tabs(&mut self, ui: &mut Ui) {
-        if self.task.native_panes.is_none() {
+        if !self.native_controls() {
             return;
         }
         let previous = self.selected;

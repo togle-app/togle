@@ -1,7 +1,7 @@
 //! The thread that holds the connection of a terminal. The page tells it what
 //! someone does, and finds in a mailbox what the host says.
 use super::{
-    Connection, Message, Stream,
+    Connection, KeptScreens, Message, Stream,
     commands::{Bell, Delivery},
     connect_device, new_renderer,
     pace::Pace,
@@ -105,12 +105,33 @@ impl Shared {
             self.page.request_repaint();
         }
     }
+
+    /// A page behind Chat may never be drawn again. Remove even the slot
+    /// for its open screen, so dropping it cannot cache the revoked pixels.
+    /// A closed master, unlike a denial, has no error to display.
+    pub(super) fn withdraw(
+        &self,
+        screens: &KeptScreens,
+        host: &str,
+        task: &str,
+        denial: Option<String>,
+    ) {
+        screens.forget(|key| key.host == host && key.task == task);
+        *self.mailbox() = Mailbox {
+            master_closed: denial.is_none(),
+            denied: denial.is_some(),
+            result: denial.map(Err),
+            ..Default::default()
+        };
+        self.page.request_repaint();
+    }
 }
 
 pub(super) struct Worker {
     pub root: PathBuf,
     pub host: String,
     pub task: String,
+    pub screens: KeptScreens,
     pub agent: Option<Provider>,
     /// The selected split. None is the terminal of the agent.
     pub pane: Option<String>,
@@ -126,6 +147,7 @@ pub(super) struct Worker {
 struct Reading {
     stream: TerminalStream,
     renderer: Terminal,
+    published: bool,
     place: Option<ScreenPlace>,
     /// How many rows back an older host shows its terminal.
     history: u32,
@@ -144,15 +166,19 @@ impl Worker {
     pub fn run(mut self) -> Option<Box<Connection>> {
         let ended = self.serve();
         let connection = ended.unwrap_or_else(|error| {
-            let mut mailbox = self.shared.mailbox();
             // A closed split already fell back to the master. If the master
             // is also closed, refresh the item and its grants instead of
             // offering to reconnect a nonexistent terminal.
-            if error.is::<ClosedPane>() && self.pane.is_none() {
-                mailbox.master_closed = true;
+            let denied = error.is::<NoTerminalAccess>();
+            if denied || (error.is::<ClosedPane>() && self.pane.is_none()) {
+                self.shared.withdraw(
+                    &self.screens,
+                    &self.host,
+                    &self.task,
+                    denied.then(|| error.to_string()),
+                );
             } else {
-                mailbox.denied = error.is::<NoTerminalAccess>();
-                mailbox.result = Some(Err(error.to_string()));
+                self.shared.mailbox().result = Some(Err(error.to_string()));
             }
             None
         });
@@ -189,6 +215,7 @@ impl Worker {
         let mut reading = Reading {
             stream,
             renderer: new_renderer(COLUMNS, ROWS)?,
+            published: false,
             place: None,
             history: 0,
             pace: Pace::new(Instant::now()),
@@ -212,10 +239,18 @@ impl Worker {
             let visible = self.shared.is_visible() && since < LOOKS;
             reading.stream.set_visible(visible);
             self.confirm(&mut reading);
-            let says = (reading.stream.yolo(), reading.stream.panes().cloned());
+            let says = (
+                reading.stream.yolo(),
+                reading.stream.panes().cloned(),
+                reading.stream.agent_status(),
+            );
             let news = !updates.is_empty() || reading.edited || reading.closed.is_some();
-            if news || seen.as_ref() != Some(&says) {
+            let changed = seen.as_ref() != Some(&says);
+            if news || changed {
                 self.publish(&mut reading, updates)?;
+                if changed && !self.shared.is_visible() {
+                    self.shared.page.request_repaint();
+                }
                 seen = Some(says);
             }
             let command = self.command(&reading);
@@ -227,7 +262,7 @@ impl Worker {
                 Ok((message, receipt)) => self.answer(&mut reading, message, receipt),
                 Err(RecvTimeoutError::Timeout) => reading.live(),
                 Err(RecvTimeoutError::Disconnected) => {
-                    let works = self.settle(&mut reading);
+                    let works = self.settle(&mut reading)?;
                     let host = self.host.clone();
                     let reader = reading.stream.into_connection();
                     return Ok(works.then(|| Box::new(Connection { host, reader })));
@@ -282,17 +317,18 @@ impl Worker {
 
     /// Keys on their way arrive before their terminal closes. Returns whether
     /// the host has them all.
-    fn settle(&self, reading: &mut Reading) -> bool {
+    fn settle(&self, reading: &mut Reading) -> Result<bool> {
         let end = Instant::now() + ARRIVES;
         while reading.stream.typing() && Instant::now() < end {
             match reading.stream.follow(Duration::from_millis(50)) {
                 Err(error) if error.is::<TerminalInUse>() => self.refused(reading, &error),
+                Err(error) if error.is::<NoTerminalAccess>() => return Err(error),
                 Err(_) => break,
                 Ok(_) => {}
             }
         }
         reading.keys.clear();
-        !reading.stream.typing()
+        Ok(!reading.stream.typing())
     }
 
     /// The agent whose own terminal is selected.
@@ -302,6 +338,7 @@ impl Worker {
 
     fn publish(&self, reading: &mut Reading, updates: Vec<TerminalUpdate>) -> Result<()> {
         let newest = updates.iter().rposition(|update| update.reset);
+        let mut changed = !reading.published;
         for (index, update) in updates.into_iter().enumerate() {
             reading.taken = reading.taken.max(update.taken);
             // Some only say what the program has read. A whole screen takes
@@ -309,20 +346,32 @@ impl Worker {
             let shows = update.reset || !update.bytes.is_empty();
             if shows && newest.is_none_or(|newest| index >= newest) {
                 reading.place = apply(&mut reading.renderer, update, self.agent())?;
+                changed = true;
             }
         }
+        let frame = if changed {
+            let frame = reading.renderer.frame()?;
+            if let Some(place) = &mut reading.place {
+                place.cursor = reading.renderer.cursor_shape()?;
+            }
+            reading.published = true;
+            Some(frame)
+        } else {
+            None
+        };
         let result = Rendered {
             pane: self.pane.clone(),
-            frame: reading.renderer.frame()?,
+            frame,
             place: reading.place,
             taken: reading.taken,
             instant: reading.stream.is_live(),
             history: reading.history,
             yolo: reading.stream.yolo(),
             offer: reading.stream.panes().cloned(),
+            agent_status: reading.stream.agent_status(),
         };
         let mut mailbox = self.shared.mailbox();
-        mailbox.result = Some(Ok(result));
+        mailbox.publish(result);
         mailbox.closed.extend(reading.closed.take());
         if reading.added.is_some() {
             mailbox.added = reading.added.take();
@@ -337,7 +386,8 @@ impl Worker {
     fn select(&self, reading: &mut Reading) -> Result<Vec<TerminalUpdate>> {
         let pane = self.pane.as_deref();
         let updates = reading.stream.select(&self.task, pane, COLUMNS, ROWS)?;
-        reading.renderer = new_renderer(COLUMNS, ROWS)?;
+        reading.renderer = reading.renderer.engine().terminal(COLUMNS, ROWS)?;
+        reading.published = false;
         reading.place = None;
         reading.history = 0;
         reading.pace = Pace::new(Instant::now());
@@ -369,13 +419,12 @@ impl Worker {
                         reading.pace.read(Instant::now());
                         Ok(updates)
                     }
-                    Err(error) if error.is::<ClosedPane>() => Err(error),
-                    Err(error) => self.go_on(&error),
+                    Err(error) => self.go_on(error),
                 }
             }
             Message::Select(pane) => {
                 *self.shared.notice() = None;
-                self.settle(reading);
+                self.settle(reading)?;
                 self.pane = pane;
                 let updates = self.select(reading)?;
                 if self.pane.is_some() {
@@ -404,7 +453,7 @@ impl Worker {
                     reading.pace.read(Instant::now());
                     Ok(updates)
                 }
-                Err(error) => self.go_on(&error),
+                Err(error) => self.go_on(error),
             },
             Message::Lines { pane, rows } => {
                 if pane == self.pane && reading.history == 0 {
@@ -423,15 +472,20 @@ impl Worker {
                 Ok(vec![update])
             }
             Message::Query(operation, reply) => {
-                let result = remote_operation(reading.stream.connection(), *operation);
+                let (result, updates) = reading
+                    .stream
+                    .with_connection(|reader| remote_operation(reader, *operation))?;
                 let _ = reply.send(result.map(|update| (update, None)));
-                Ok(Vec::new())
+                Ok(updates)
             }
         }
     }
 
     /// The host said no, and the terminal is still there.
-    fn go_on(&self, error: &anyhow::Error) -> Result<Vec<TerminalUpdate>> {
+    fn go_on(&self, error: anyhow::Error) -> Result<Vec<TerminalUpdate>> {
+        if error.is::<NoTerminalAccess>() || error.is::<ClosedPane>() {
+            return Err(error);
+        }
         self.shared.say(error.to_string());
         Ok(Vec::new())
     }
@@ -472,6 +526,7 @@ pub(super) fn place(
         back: at.back,
         wheel: agent.map_or(at.wheel, wheel),
         mouse: matches!(at.wheel, Wheel::Mouse | Wheel::MouseBytes).then_some(at.wheel),
+        cursor: Default::default(),
     })
 }
 
@@ -484,7 +539,7 @@ fn apply(
 ) -> Result<Option<ScreenPlace>> {
     if let Some((cols, rows)) = update.size {
         if update.reset {
-            *renderer = new_renderer(cols, rows)?;
+            *renderer = renderer.engine().terminal(cols, rows)?;
         } else {
             renderer.resize(cols, rows)?;
         }

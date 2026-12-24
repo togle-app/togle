@@ -3,7 +3,9 @@
 use super::{Running, endpoint, list, until};
 use std::process::{Command, Stdio};
 use togle_native_host::Client;
-use togle_session::{Action, AgentDirectory, ListedAgent, ProgramExit, Reply, Session};
+use togle_session::{
+    Action, AgentDirectory, AgentStatus, ListedAgent, ProgramExit, Reply, Session,
+};
 
 fn directory(client: &mut Client, action: Action) -> AgentDirectory {
     match client.call(action).unwrap() {
@@ -61,7 +63,8 @@ fn an_added_agent_runs_in_a_terminal_until_someone_ends_it() {
     let log = dir.path().join("deliveries.txt");
     until(|| log.is_file().then_some(()));
     let waiting = row(&mut client, first.id);
-    assert!(waiting.working);
+    assert_eq!(waiting.agent_status, Some(AgentStatus::Idle));
+    assert!(!waiting.working);
     assert_eq!(
         waiting.program.unwrap().words.as_deref(),
         Some("First line\nand second")
@@ -73,7 +76,9 @@ fn an_added_agent_runs_in_a_terminal_until_someone_ends_it() {
         client.call(Action::TypeAgentTask { session }).unwrap(),
         Reply::Ok
     ));
-    assert!(row(&mut client, session).program.unwrap().words.is_none());
+    let draft = row(&mut client, session);
+    assert_eq!(draft.agent_status(), AgentStatus::Idle);
+    assert!(draft.program.unwrap().words.is_none());
     client.call(Action::Acquire { session }).unwrap();
     let enter = Action::Input {
         session,
@@ -87,17 +92,23 @@ fn an_added_agent_runs_in_a_terminal_until_someone_ends_it() {
     });
 
     // A new command ends what runs with the old one.
+    assert_eq!(
+        row(&mut client, session).agent_status(),
+        AgentStatus::Working
+    );
     directory(&mut client, save(Some(id), "--exact {task} --nocapture"));
     let ended = until(|| {
         let row = row(&mut client, session);
         row.ended.then_some(row)
     });
     assert!(!ended.working);
+    assert_eq!(ended.agent_status(), AgentStatus::Stopped);
     assert_eq!(ended.program.unwrap().exit, Some(ProgramExit::Stopped));
 
     // With a place for them, the words of a task start the agent.
     std::fs::remove_file(&log).unwrap();
     let second = start(&mut client, "pty_fixture");
+    assert_eq!(second.agent_status(), AgentStatus::Working);
     assert!(second.program.unwrap().words.is_none());
     until(|| log.is_file().then_some(()));
     let gone = directory(
@@ -117,6 +128,7 @@ fn an_added_agent_runs_in_a_terminal_until_someone_ends_it() {
         let row = row(&mut client, third.id);
         row.ended.then_some(row)
     });
+    assert_eq!(failed.agent_status(), AgentStatus::Failed);
     let exit = failed.program.unwrap().exit;
     assert!(matches!(exit, Some(ProgramExit::Failed(code)) if code != 0));
 }

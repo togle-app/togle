@@ -130,7 +130,7 @@ impl Terminals {
         if press.is_some() {
             *enters = Wish::default();
         }
-        let mut input_handled = press.is_some();
+        let mut keys_taken = false;
         let mut focused = None;
         let mut action = None;
         for (id, bounds) in geometry {
@@ -167,8 +167,8 @@ impl Terminals {
             }
             pane.focus |= clicked;
             pane.focus |= active && pane.takes_keys() && enters.come(ui.ctx());
-            input_handled |= command.is_some();
-            if pane.show(&mut pane_ui, &mut input_handled) {
+            let quiet = press.is_some() || action.is_some();
+            if pane.show(&mut pane_ui, quiet, &mut keys_taken) {
                 focused = Some(id);
             }
         }
@@ -192,7 +192,10 @@ impl Pane {
     }
 
     fn takes_keys(&self) -> bool {
-        self.screen.frame.is_some() && self.fault.is_none() && !self.read_only
+        self.handle.is_some()
+            && self.screen.frame.is_some()
+            && self.fault.is_none()
+            && !self.read_only
     }
 }
 

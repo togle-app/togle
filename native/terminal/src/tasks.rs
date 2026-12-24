@@ -268,21 +268,35 @@ fn task_status(task: &Task, sessions: &[Session]) -> TaskStatus {
     if task.done {
         return TaskStatus::Resolved;
     }
-    let mut status = TaskStatus::Open;
-    for session in sessions {
-        if !task.sessions.contains(&session.id) || !active_agent(session) {
-            continue;
-        }
-        if session.waiting > 0 {
-            return TaskStatus::NeedsInput;
-        }
-        if session.working {
-            status = TaskStatus::Working;
-        } else if status == TaskStatus::Open {
-            status = TaskStatus::Ready;
-        }
-    }
-    status
+    // A question still needs an answer when a sibling agent has finished.
+    sessions
+        .iter()
+        .filter(|row| task.sessions.contains(&row.id) && active_agent(row))
+        .map(TaskStatus::local)
+        .min_by_key(|status| match status {
+            TaskStatus::NeedsInput => 0,
+            TaskStatus::Failed => 1,
+            TaskStatus::Working => 2,
+            TaskStatus::Ready => 3,
+            TaskStatus::Offline | TaskStatus::Stopped => 4,
+            TaskStatus::Open | TaskStatus::Resolved => 5,
+        })
+        .unwrap_or_else(|| {
+            // A failed process no longer owns an active terminal. Preserve
+            // the failure until a newer attempt or a live sibling replaces
+            // it, without promoting saved conversations to running agents.
+            let last = sessions
+                .iter()
+                .filter(|row| {
+                    task.sessions.contains(&row.id) && row.agent_item() && row.outside.is_none()
+                })
+                .max_by_key(|row| (row.updated_at, row.id));
+            if last.is_some_and(|row| row.agent_status() == togle_session::AgentStatus::Failed) {
+                TaskStatus::Failed
+            } else {
+                TaskStatus::Open
+            }
+        })
 }
 
 enum SaveKind {
@@ -655,7 +669,7 @@ impl TaskPanel {
         .into_iter()
         .filter(|(_, _, open)| *open)
         .flat_map(|(rows, shared, _)| {
-            feed::combined(rows, shared, &self.status_stamps)
+            feed::combined(rows, shared, &self.status_stamps, sessions)
                 .into_iter()
                 .map(|row| row.key)
         })
@@ -1472,6 +1486,7 @@ mod tests {
             waiting: 1,
             commands_running: false,
             new_turn: None,
+            agent_status: None,
             working: true,
             background_job: None,
             can_resume: false,

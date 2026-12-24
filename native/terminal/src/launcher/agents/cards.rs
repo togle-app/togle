@@ -228,18 +228,6 @@ impl List<'_, '_> {
         } else {
             ""
         };
-        let new = session.new_turn.is_some() && status == SessionStatus::Idle;
-        let subtitle_new;
-        let subtitle = if new {
-            subtitle_new = if subtitle.is_empty() {
-                "new".to_owned()
-            } else {
-                format!("{subtitle} · new")
-            };
-            &subtitle_new
-        } else {
-            subtitle
-        };
         let row = SessionRow {
             title: title_without_provider(label, provider),
             subtitle,
@@ -251,15 +239,15 @@ impl List<'_, '_> {
             button: self.can_take_over && session.can_move_here(),
         };
         ui.push_id(id, |ui| {
-            let accessible;
-            let label = if new {
-                accessible = format!("{label} · new");
-                &accessible
-            } else {
-                label
-            };
-            let main =
-                row.show_with_actions(ui, Density::Desktop, active, self.now, label, self.editable);
+            let accessible = format!("{label} · {}", status.heading());
+            let main = row.show_with_actions(
+                ui,
+                Density::Desktop,
+                active,
+                self.now,
+                &accessible,
+                self.editable,
+            );
             if self.editable
                 && !self.directory.filtering
                 && !self.groups.archived.contains(&id)

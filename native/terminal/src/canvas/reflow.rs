@@ -189,12 +189,27 @@ impl Reflow {
     /// Ends with the last line that has something in it, so that blank ones
     /// do not push the prompt out of a view of the end.
     pub fn fit(source: &Frame, columns: usize) -> Self {
+        Self::fit_lines(
+            source.rows.iter().map(Vec::as_slice),
+            source.background,
+            source.cursor,
+            columns,
+        )
+    }
+
+    /// Reflow either a whole screen or just the line being edited.
+    pub(super) fn fit_lines<'a>(
+        lines: impl Iterator<Item = &'a [Cell]>,
+        background: Rgb,
+        cursor: Option<(u16, u16)>,
+        columns: usize,
+    ) -> Self {
         let columns = columns.max(1);
-        let mut view = Self::empty(source.background);
+        let mut view = Self::empty(background);
         let mut used = 1;
-        for (y, line) in source.rows.iter().enumerate() {
-            let mut content = Content::of(line, source.background);
-            let cursor = source.cursor.filter(|(_, row)| usize::from(*row) == y);
+        for (y, line) in lines.enumerate() {
+            let mut content = Content::of(line, background);
+            let cursor = cursor.filter(|(_, row)| usize::from(*row) == y);
             let cursor = cursor.map(|(x, _)| usize::from(x));
             if let Some(x) = cursor {
                 content.hold(x);
@@ -203,7 +218,7 @@ impl Reflow {
                 if let Some(x) = cursor.and_then(|x| x.checked_sub(part.start)) {
                     view.frame.cursor = Some((x as u16, view.parts.len() as u16));
                 }
-                let cells = part.cells(line, columns, source.background);
+                let cells = part.cells(line, columns, background);
                 view.frame.rows.push(cells);
                 view.parts.push(part);
             }

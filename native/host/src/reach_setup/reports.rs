@@ -361,7 +361,8 @@ pub fn response(
                     && shared.terminals.is_some()
                     && let Some(agent) = shared.agent(session.id)
                 {
-                    let chat = agent.chat();
+                    let (chat, status) = agent.chat_status();
+                    row["state"] = json!(status.as_str());
                     row["mine"] = json!(!chat.disconnected);
                     if badges
                         && !chat.disconnected
@@ -552,12 +553,15 @@ pub fn response(
                     json!({"kind": "phone-report", "n": n, "report": report}),
                 ));
             }
-            let chat = if let Some(agent) = &agent {
-                agent.chat()
+            let (chat, status) = if let Some(agent) = &agent {
+                agent.chat_status()
             } else if shared_session.terminal_history() {
-                cli::saved_chat(&codex::dev_home()?, id)?
+                (
+                    cli::saved_chat(&codex::dev_home()?, id)?,
+                    shared_session.agent_status(),
+                )
             } else {
-                codex::saved_chat(id)?
+                (codex::saved_chat(id)?, shared_session.agent_status())
             };
             let shown = Shown {
                 cursors: history_allowed,
@@ -638,17 +642,8 @@ pub fn response(
                     ..queue
                 });
             }
-            report["state"] = json!(if shared_session.outside.is_some() {
-                state(shared_session)
-            } else if chat.disconnected {
-                "stopped"
-            } else if chat.working {
-                "working"
-            } else if shared_session.waiting > 0 && !chat.ready {
-                "waiting"
-            } else {
-                "idle"
-            });
+            // This observation belongs to the exact conversation above.
+            report["state"] = json!(status.as_str());
             if can_send
                 && matches!(peer.pass.role, DeviceKind::Phone | DeviceKind::Computer)
                 && chat.queue.accepts

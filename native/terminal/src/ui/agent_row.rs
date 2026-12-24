@@ -3,7 +3,7 @@
 use super::{AgentMark, Density, Icon, SessionStatus};
 use crate::theme::{palette, semibold};
 use egui::{
-    Color32, FontId, Id, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo,
+    Color32, FontId, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
 use togle_session::Provider;
@@ -101,15 +101,9 @@ pub(super) fn status_icon(ui: &Ui, own: Id, center: Pos2, state: SessionStatus) 
     let stroke = Stroke::new(1.5_f32, ink);
     match state {
         SessionStatus::Idle => {
-            p.add(Shape::line(
-                vec![
-                    center + vec2(-3., 0.),
-                    center + vec2(-1., 2.),
-                    center + vec2(3., -2.),
-                ],
-                stroke,
-            ));
+            p.circle_stroke(center, 5., stroke);
         }
+        SessionStatus::Ready => super::TaskStatus::Ready.paint(ui, center, 14.),
         SessionStatus::Working => super::activity::working_ring(ui, own, center, 5.5, ink),
         SessionStatus::Watching => {
             for i in 0..9 {
@@ -276,11 +270,7 @@ impl SessionRow<'_> {
             );
             x += 18.;
         }
-        let state = if self.status == SessionStatus::Waiting {
-            "Waiting"
-        } else {
-            self.status.heading()
-        };
+        let state = self.status.short();
         let mut text = if self.elsewhere && touch {
             "terminal".to_owned()
         } else if touch {
@@ -298,7 +288,10 @@ impl SessionRow<'_> {
             end - x,
             &text,
             small,
-            if matches!(self.status, SessionStatus::Waiting | SessionStatus::Failed) {
+            if matches!(
+                self.status,
+                SessionStatus::Waiting | SessionStatus::Failed | SessionStatus::Ready
+            ) {
                 ink
             } else {
                 colors.muted

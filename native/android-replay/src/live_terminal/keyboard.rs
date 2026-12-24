@@ -6,7 +6,7 @@ use togle_native_terminal::{
     keyboard::{self, Held},
     theme::palette,
     ui::{
-        Answer, Answers, Density, ToolbarIcon, dialog,
+        Answer, Answers, Density, Edges, ToolbarIcon, dialog,
         page::{ButtonStyle, Words},
     },
 };
@@ -14,6 +14,7 @@ use togle_native_terminal::{
 #[derive(Default)]
 pub(super) struct Keyboard {
     pub active: bool,
+    saw_keyboard: bool,
     composing: bool,
     held: Held,
     repeat: Option<Repeat>,
@@ -40,10 +41,19 @@ impl Keyboard {
         self.reviewing_input() || self.held != Held::default()
     }
 
+    /// Android Back dismisses the keyboard without clearing terminal focus.
+    /// The next tap reopens it. A hardware keyboard never covered the screen.
+    pub(super) fn accepts_clicks(&mut self, ctx: &egui::Context) -> bool {
+        let open = Edges::keyboard_open(ctx);
+        self.saw_keyboard |= self.active && open;
+        self.active && !self.pending() && (open || !self.saw_keyboard)
+    }
+
     fn arrow(&mut self, response: &egui::Response, key: Key, free: bool) -> bool {
         let (now, pressed, down, moved) = response.ctx.input(|i| {
             let pointer = &i.pointer;
             let moved = !i.focused
+                || (pointer.primary_down() && !pointer.has_pointer())
                 || i.multi_touch().is_some()
                 || pointer
                     .total_drag_delta()
@@ -385,5 +395,16 @@ mod tests {
         assert!(!draw(1.1, vec![Event::PointerMoved(pos2(0., 20.))], true));
         assert!(!draw(1.4, vec![], true));
         assert!(!draw(1.5, vec![button(false)], true));
+        // Android may take over the pointer for a system gesture. winit
+        // reports cancellation + PointerGone without a button release.
+        assert!(!draw(2., vec![Event::PointerMoved(at), button(true)], true));
+        assert!(!draw(2.1, vec![Event::PointerGone], true));
+        assert!(!draw(2.5, vec![], true), "cancelled hold repeated");
+        assert!(!draw(
+            2.6,
+            vec![Event::PointerMoved(at), button(true)],
+            true
+        ));
+        assert!(draw(2.7, vec![button(false), Event::PointerGone], true));
     }
 }

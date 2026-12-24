@@ -182,6 +182,7 @@ impl PairedSessions {
     }
 
     fn reset_chat(&mut self) {
+        self.forget_live_status();
         self.leave_terminal_view();
         if let Some(local) = self.chat.leave()
             && let (Some(device), Some((task, _))) = (&self.device, &self.selected)

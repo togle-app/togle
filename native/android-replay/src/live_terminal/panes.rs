@@ -3,7 +3,7 @@
 use super::{DevicePane, LiveTerminal, Message, TerminalYolo};
 use eframe::egui::Ui;
 use togle_native_terminal::{Frame, canvas::ScreenPlace};
-use togle_session::PaneOffer;
+use togle_session::{AgentStatus, PaneOffer};
 
 #[derive(Default)]
 pub(super) struct Mailbox {
@@ -22,7 +22,8 @@ pub(super) struct Mailbox {
 /// The live screen.
 pub(super) struct Rendered {
     pub pane: Option<String>,
-    pub frame: Frame,
+    /// None for an input receipt or a status change on the same screen.
+    pub frame: Option<Frame>,
     /// None from an older host.
     pub place: Option<ScreenPlace>,
     /// How many of the typed bytes the program had time to show, if the host
@@ -34,6 +35,37 @@ pub(super) struct Rendered {
     pub history: u32,
     pub yolo: Option<TerminalYolo>,
     pub offer: Option<PaneOffer>,
+    pub agent_status: Option<AgentStatus>,
+}
+
+impl Rendered {
+    /// The status belongs to the group even when a shell is selected.
+    fn status(&self) -> Option<AgentStatus> {
+        if self.offer.as_ref().is_some_and(|offer| offer.master_ended) {
+            Some(match self.agent_status {
+                Some(status @ (AgentStatus::Failed | AgentStatus::Offline)) => status,
+                _ => AgentStatus::Stopped,
+            })
+        } else {
+            self.agent_status
+        }
+    }
+}
+
+impl Mailbox {
+    /// The worker may see a receipt before the UI has consumed its screen.
+    /// Preserve that screen without cloning it or leaking it into a new tab.
+    pub(super) fn publish(&mut self, mut next: Rendered) {
+        if next.frame.is_none()
+            && let Some(Ok(previous)) = self.result.take()
+            && next.pane == previous.pane
+            && next.history == previous.history
+        {
+            next.frame = previous.frame;
+            next.place = previous.place;
+        }
+        self.result = Some(Ok(next));
+    }
 }
 
 /// Earlier lines, unless the host had none to send.
@@ -75,10 +107,43 @@ impl LiveTerminal {
         });
     }
 
+    fn observe(&mut self, status: Option<AgentStatus>) {
+        if let Some(status) = status
+            && (self.task.state != status.as_str() || self.task.standing().state != status.as_str())
+        {
+            self.task.observe_status(status);
+            self.status_update = Some(status);
+        }
+    }
+
+    /// Chat shares this stream. Follow the agent without reflowing hidden
+    /// frames, and discard a revoked screen even if nobody opens it again.
+    pub(in crate::phone) fn receive_hidden(&mut self) -> bool {
+        let mailbox = self.shared.mailbox();
+        if mailbox.denied || mailbox.master_closed {
+            drop(mailbox);
+            return self.receive_screen();
+        }
+        let status = match &mailbox.result {
+            Some(Ok(render)) if render.pane == self.selected_pane() => render.status(),
+            _ => None,
+        };
+        drop(mailbox);
+        self.observe(status);
+        false
+    }
+
     /// Returns true once the agent and all its terminals are gone.
     pub(super) fn receive_screen(&mut self) -> bool {
+        // The previous worker may have withdrawn the cached page after
+        // this one opened it but before our own connection answered.
+        if !self.live && !self.screen.is_empty() && !self.screen.is_kept() {
+            self.forget_screen();
+            self.show_pane();
+        }
         let mailbox = std::mem::take(&mut *self.shared.mailbox());
         if mailbox.master_closed {
+            self.status_update = Some(AgentStatus::Stopped);
             self.selected = 0;
             self.panes.clear();
             self.forget_screen();
@@ -117,6 +182,7 @@ impl LiveTerminal {
                         pane.is_none_or(|id| self.panes.iter().any(|pane| pane.id == id))
                     });
                 }
+                self.observe(render.status());
                 self.offer = render.offer;
                 if self.stopped_master() {
                     if !self.typed.keys.is_empty() {
@@ -126,15 +192,19 @@ impl LiveTerminal {
                     self.drop_typed();
                     self.keys = Default::default();
                 }
-                self.rows = render.frame.rows.len();
                 self.typed.instant = render.instant;
-                if render.history == 0 {
-                    self.came(render.frame, render.place, render.taken);
-                } else {
-                    self.came_earlier(render.frame);
+                if let Some(frame) = render.frame {
+                    self.rows = frame.rows.len();
+                    if render.history == 0 {
+                        self.came(frame, render.place, render.taken);
+                    } else {
+                        self.came_earlier(frame);
+                    }
+                    self.live = true;
+                    self.history = render.history;
+                } else if render.history == 0 {
+                    self.receipt(render.taken);
                 }
-                self.live = true;
-                self.history = render.history;
                 self.yolo = render.yolo;
                 if let Some(added) = mailbox
                     .added
@@ -144,11 +214,20 @@ impl LiveTerminal {
                 }
             }
             Some(Err(error)) => {
+                self.failed(error);
                 if mailbox.denied {
                     self.forget_screen();
                     self.forget_screens(|_| false);
+                    // Revoking Terminal says nothing about the agent's
+                    // connection or whether its Chat is still available.
+                    self.status_update = None;
+                    self.offer = None;
+                    self.yolo = None;
+                    self.yolo_control.dismiss();
+                    self.requested_pane = None;
+                    self.keys = Default::default();
+                    return false;
                 }
-                self.failed(error);
             }
             // An old lease can still have a final frame in flight after a tap.
             _ => {}

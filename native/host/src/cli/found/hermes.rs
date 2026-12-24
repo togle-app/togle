@@ -1,7 +1,11 @@
 //! Hermes keeps every conversation in one database, the ones that a schedule
 //! or a helper had too. Only what a person sees on a screen is listed.
 use super::{MOST, Row, number, open, title};
-use crate::cli::{hermes::valid_thread, transcript::hermes_database};
+use crate::cli::{
+    hermes::valid_thread,
+    status,
+    transcript::{hermes_database, hermes_latest},
+};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path, path::PathBuf};
 use togle_session::{AgentProfile, Provider};
@@ -49,6 +53,7 @@ fn read(home: &Path, profile: &AgentProfile) -> Result<Vec<Row>> {
         "SELECT substr(coalesce(content,''),1,2000) FROM messages WHERE session_id=?1
          AND role='user' AND active=1 ORDER BY id LIMIT 1",
     )?;
+    let mut latest = hermes_latest(&db).ok();
     let mut found = Vec::new();
     let mut listed = query.query([])?;
     while let Some(row) = listed.next()? {
@@ -66,6 +71,17 @@ fn read(home: &Path, profile: &AgentProfile) -> Result<Vec<Row>> {
         let folder = PathBuf::from(row.get::<_, String>(2)?);
         let updated = seconds(row.get(4)?);
         let ended = seconds(row.get(5)?) > 0;
+        let mut open = open::hermes(updated, ended);
+        if let Some(live) = &mut open
+            && let Some(query) = &mut latest
+        {
+            live.reported = query
+                .query_row([&thread], |row| {
+                    let reason: String = row.get(2)?;
+                    Ok(status::hermes(row.get(0)?, row.get(1)?, &reason).status())
+                })
+                .ok();
+        }
         found.push(Row {
             id: number(Provider::Hermes, &profile.id, &thread),
             profile: profile.clone(),
@@ -79,7 +95,8 @@ fn read(home: &Path, profile: &AgentProfile) -> Result<Vec<Row>> {
             file: None,
             folder,
             created: seconds(row.get(3)?),
-            open: open::hermes(updated, ended),
+            open,
+            result: None,
             updated,
             thread,
         });

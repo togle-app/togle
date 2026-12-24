@@ -1,7 +1,7 @@
 //! A terminal on another device that sends each new screen by itself. The
 //! window takes what came and hands over keys without waiting for an answer.
 use super::{Pane, Session, TerminalClient};
-use crate::terminal_pane::piece;
+use crate::terminal_pane::{after, piece};
 use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_session::{
@@ -13,6 +13,10 @@ const LOOKS: Duration = Duration::from_millis(40);
 const TYPING: Duration = Duration::from_millis(16);
 /// Someone types for this long after a key.
 const TYPES: Duration = Duration::from_secs(1);
+/// A quiet terminal should not ask again on every redraw of another pane.
+/// The host continuously follows the remote lease in the background.
+const QUIET: Duration = Duration::from_millis(80);
+const BEHIND: Duration = Duration::from_millis(500);
 /// A terminal that got lost opens again by itself, but not over and over.
 const AGAIN: Duration = Duration::from_secs(10);
 const LOST: &str = "The paired terminal disconnected.";
@@ -21,6 +25,9 @@ const LOST: &str = "The paired terminal disconnected.";
 pub(super) struct Live {
     pub on: bool,
     typed: Option<Instant>,
+    pace: Pace,
+    /// A prefix was accepted but a suffix still sits in this window.
+    pub partial: bool,
     /// The last screen that came, also while someone reads further back.
     pub newest: Option<PairedTerminalScreen>,
     pub pages: super::history::Pages,
@@ -34,6 +41,53 @@ pub(super) struct Live {
     again: Option<Instant>,
 }
 
+#[derive(Default)]
+struct Pace {
+    quiet_since: Option<Instant>,
+    next: Option<Instant>,
+    visible: bool,
+    size: Option<(u16, u16)>,
+}
+
+impl Pace {
+    fn wait(&self, now: Instant, visible: bool, size: Option<(u16, u16)>) -> Option<Duration> {
+        if self.visible != visible || self.size != size {
+            return None;
+        }
+        self.next?
+            .checked_duration_since(now)
+            .filter(|left| !left.is_zero())
+    }
+
+    fn checked(
+        &mut self,
+        now: Instant,
+        visible: bool,
+        size: Option<(u16, u16)>,
+        busy: bool,
+        empty: bool,
+    ) -> Duration {
+        self.visible = visible;
+        self.size = size;
+        self.next = None;
+        if busy || !empty {
+            self.quiet_since = None;
+        }
+        if busy {
+            return TYPING;
+        }
+        let delay = if !visible {
+            BEHIND
+        } else if empty && now.duration_since(*self.quiet_since.get_or_insert(now)) >= TYPES {
+            QUIET
+        } else {
+            return LOOKS;
+        };
+        self.next = Some(now + delay);
+        delay
+    }
+}
+
 impl Live {
     pub fn close(&mut self) {
         *self = Self {
@@ -44,6 +98,13 @@ impl Live {
 }
 
 impl Pane {
+    fn urgent(&self) -> bool {
+        self.needs_drain()
+            || self.scroll.is_some()
+            || self.seeking.is_some()
+            || self.live.typed.is_some_and(|at| at.elapsed() < TYPES)
+    }
+
     /// Hands over the keys and takes what came since the last time.
     pub(super) fn follow(
         &mut self,
@@ -52,13 +113,19 @@ impl Pane {
         session: &Session<'_>,
     ) -> Option<Vec<SharedTerminalPane>> {
         self.newest_line(client, session);
-        self.send_keys(client);
         let handle = self.handle.filter(|_| self.live.on)?;
         let size = self.size.filter(|_| session.visible && !self.read_only);
+        if !self.urgent()
+            && let Some(wait) = self.live.pace.wait(Instant::now(), session.visible, size)
+        {
+            after(ctx, wait);
+            return None;
+        }
         let request = PairedTerminalRequest::Follow { size };
         let mut panes = None;
+        let mut empty = false;
         match client.call(Action::PairedTerminal { handle, request }) {
-            Ok(Reply::DeviceReadPending) => {}
+            Ok(Reply::DeviceReadPending) => empty = true,
             Ok(Reply::PairedTerminal(view)) => match self.install(session.ghostty, view, true) {
                 Ok(found) => panes = found,
                 Err(error) => self.fail(client, error.to_string()),
@@ -67,9 +134,17 @@ impl Pane {
             _ => self.lose(client, LOST.into()),
         }
         if self.live.on {
-            let types =
-                !self.input.is_empty() || self.live.typed.is_some_and(|at| at.elapsed() < TYPES);
-            ctx.request_repaint_after(if types { TYPING } else { LOOKS });
+            // The local host may already know that an agent exited, or
+            // refused a burst and cleared its queue. Check this before
+            // retrying the bytes that didn't fit last frame.
+            self.upload(ctx, client);
+            self.send_keys(client);
+            let busy = self.urgent();
+            let wait = self
+                .live
+                .pace
+                .checked(Instant::now(), session.visible, size, busy, empty);
+            after(ctx, wait);
         }
         panes
     }
@@ -97,7 +172,9 @@ impl Pane {
         let reads = self.history > 0 || self.scroll.is_some() || self.seeking.is_some();
         self.foresee();
         while !self.input.is_empty()
-            && let Some(handle) = self.handle.filter(|_| self.live.on && !reads)
+            && let Some(handle) = self
+                .handle
+                .filter(|_| self.live.on && !self.read_only && !reads)
         {
             let end = piece(&self.input);
             let request = PairedTerminalRequest::Input {
@@ -107,6 +184,7 @@ impl Pane {
                 Ok(Reply::Ok) => {
                     self.input.drain(..end);
                     self.sent(end);
+                    self.live.partial = !self.input.is_empty();
                     self.live.typed = Some(Instant::now());
                 }
                 // A long paste is still on its way. The rest waits here.
@@ -125,6 +203,14 @@ impl Pane {
     /// The way to the terminal broke. It opens again by itself, and the last
     /// screen stays until then. Keys that went out are never sent again.
     fn lose(&mut self, client: &mut impl TerminalClient, error: String) {
+        if self.live.partial {
+            // A new lease may not be in the same prompt or paste mode.
+            // A suffix on its own can be a completely different command.
+            return self.fail(
+                client,
+                "Only part of the input was sent. Reconnect and check the terminal.".into(),
+            );
+        }
         if self.live.again.is_some_and(|at| at.elapsed() < AGAIN) {
             return self.fail(client, error);
         }
@@ -141,6 +227,25 @@ mod tests {
     use std::path::Path;
     use togle_session::PairedTerminalView;
 
+    #[test]
+    fn quiet_panes_do_not_poll_on_every_redraw_or_delay_typing_or_resize() {
+        let mut pace = Pace::default();
+        let start = Instant::now();
+        let size = Some((100, 40));
+        assert_eq!(pace.checked(start, true, size, false, true), LOOKS);
+        let now = start + TYPES;
+        assert_eq!(pace.checked(now, true, size, false, true), QUIET);
+        assert_eq!(pace.wait(now, true, size), Some(QUIET));
+        assert_eq!(pace.wait(now + QUIET, true, size), None);
+        assert_eq!(pace.wait(now, true, Some((110, 40))), None);
+        assert_eq!(pace.checked(now, false, None, false, false), BEHIND);
+        assert_eq!(pace.wait(now, false, None), Some(BEHIND));
+        assert_eq!(pace.wait(now, true, None), None);
+        assert_eq!(pace.checked(now, true, size, true, true), TYPING);
+        assert_eq!(pace.wait(now, true, size), None);
+        assert_eq!(pace.checked(now, true, size, false, false), LOOKS);
+    }
+
     /// The host of this window, with one terminal that sends its screens.
     #[derive(Default)]
     struct Near {
@@ -151,6 +256,7 @@ mod tests {
         opened: usize,
         lost: bool,
         lose_receipt: bool,
+        reject_tail: bool,
         full: bool,
     }
 
@@ -181,6 +287,11 @@ mod tests {
                 PairedTerminalRequest::Close => Reply::Ok,
                 _ if self.lost => Reply::Error("The paired host disconnected".into()),
                 PairedTerminalRequest::Input { .. } if self.full => Reply::DeviceReadPending,
+                PairedTerminalRequest::Input { .. }
+                    if self.reject_tail && !self.typed.is_empty() =>
+                {
+                    Reply::Error("The paired host disconnected".into())
+                }
                 PairedTerminalRequest::Input { text } => {
                     self.typed.push_str(&text);
                     if self.lose_receipt {
@@ -437,6 +548,75 @@ mod tests {
         update(&mut pane, &mut near);
         assert_eq!((shown(&pane).as_str(), pane.history), ("newer", 0));
         assert!(pane.ticket.is_none());
+    }
+
+    #[test]
+    fn pending_host_notices_precede_a_retry_of_backpressured_input() {
+        for ended in [false, true] {
+            let mut pane = Pane {
+                handle: Some(5),
+                ..Pane::default()
+            };
+            pane.live.on = true;
+            let mut near = Near {
+                full: true,
+                ..Near::default()
+            };
+            let ctx = egui::Context::default();
+            pane.write(&ctx, "discard\r");
+            pane.send_keys(&mut near);
+            assert_eq!(pane.input, "discard\r");
+            near.full = false;
+            near.came.push(PairedTerminalView {
+                handle: 5,
+                panes: ended.then(Vec::new),
+                master_ended: ended,
+                input_refused: !ended,
+                input_notice: (!ended).then(|| "In use".into()),
+                ..Default::default()
+            });
+            update(&mut pane, &mut near);
+            assert!(near.typed.is_empty() && pane.input.is_empty());
+            pane.write(&ctx, "new");
+            pane.send_keys(&mut near);
+            assert_eq!(near.typed, if ended { "" } else { "new" });
+        }
+    }
+
+    #[test]
+    fn a_notice_about_one_key_preserves_later_input() {
+        let mut pane = Pane {
+            handle: Some(5),
+            ..Pane::default()
+        };
+        pane.live.on = true;
+        let mut near = Near::default();
+        near.came.push(PairedTerminalView {
+            handle: 5,
+            input_notice: Some("Use the session list to navigate".into()),
+            ..Default::default()
+        });
+        pane.write(&egui::Context::default(), "later");
+        update(&mut pane, &mut near);
+        assert_eq!(near.typed, "later");
+    }
+
+    #[test]
+    fn a_partial_paste_never_continues_on_a_new_connection() {
+        let mut pane = Pane {
+            handle: Some(5),
+            ..Pane::default()
+        };
+        pane.live.on = true;
+        let mut near = Near {
+            reject_tail: true,
+            ..Near::default()
+        };
+        let start = "x".repeat(togle_session::INPUT_BYTES);
+        pane.write(&egui::Context::default(), &format!("{start}do not run\r"));
+        pane.send_keys(&mut near);
+        assert_eq!(near.typed, start);
+        assert!(pane.input.is_empty() && pane.fault.is_some());
     }
 
     #[test]

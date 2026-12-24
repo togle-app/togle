@@ -27,6 +27,69 @@ fn choose(agents: &mut Agents, device: &str, open: Open) {
 }
 
 #[test]
+fn an_older_list_cannot_undo_a_newer_terminal_status_or_extend_old_grants() {
+    use togle_session::AgentStatus;
+    let mut agents = hosts();
+    agents.receive("pc", &sessions("Build", true));
+    assert!(agents.ask("pc", Duration::ZERO, Instant::now()).is_some());
+    agents.terminal_status("pc", "7", AgentStatus::Working);
+    agents.terminal_status("pc", "7", AgentStatus::Ready);
+    agents.receive("server", &sessions("Other", true));
+    agents.receive("pc", &sessions("Renamed", false));
+    let task = agents.session("pc", "7").unwrap();
+    assert_eq!(
+        (&task.title[..], task.standing().state, task.can_read),
+        ("Renamed", "ready", false)
+    );
+    assert_eq!(
+        agents.session("server", "7").unwrap().standing().state,
+        "idle"
+    );
+    agents.receive("pc", &sessions("Build", true));
+    assert_eq!(agents.session("pc", "7").unwrap().standing().state, "idle");
+    assert!(agents.ask("pc", Duration::ZERO, Instant::now()).is_some());
+    agents.terminal_status("pc", "7", AgentStatus::Waiting);
+    agents.gave_way();
+    assert!(
+        agents
+            .ask("server", Duration::ZERO, Instant::now())
+            .is_some()
+    );
+    agents.receive("server", &sessions("Other", true));
+    assert_eq!(
+        agents.session("server", "7").unwrap().standing().state,
+        "idle"
+    );
+}
+
+#[test]
+fn a_terminal_only_updates_its_own_group_and_does_not_renew_access() {
+    use togle_session::AgentStatus;
+    let mut agents = hosts();
+    for host in ["pc", "server"] {
+        agents.receive(host, &sessions("Build", true));
+    }
+    let checked = agents.hosts["pc"].checked;
+    agents.terminal_status("pc", "7", AgentStatus::Waiting);
+    assert_eq!(
+        agents.session("pc", "7").unwrap().standing().state,
+        "waiting"
+    );
+    assert_eq!(
+        agents.session("server", "7").unwrap().standing().state,
+        "idle"
+    );
+    agents.terminal_status("pc", "7", AgentStatus::Ready);
+    assert_eq!(agents.session("pc", "7").unwrap().standing().state, "ready");
+    assert_eq!(agents.hosts["pc"].checked, checked);
+    let mut withdrawn = sessions("Build", true);
+    withdrawn.tasks[0].remote_terminal = false;
+    agents.receive("pc", &withdrawn);
+    agents.terminal_status("pc", "7", AgentStatus::Working);
+    assert_eq!(agents.session("pc", "7").unwrap().standing().state, "idle");
+}
+
+#[test]
 fn earlier_sessions_are_specific_to_the_host_and_rechecked_before_opening() {
     let mut agents = hosts();
     let mut report = sessions("Saved work", true);
@@ -406,6 +469,46 @@ fn a_tap_shows_the_terminal_before_its_device_answers() {
     agents.unavailable("pc");
     choose(&mut agents, "pc", Open::Terminal("7".into()));
     assert!(page(&agents).is_none(), "its conversation opens instead");
+}
+
+#[test]
+fn the_first_missed_list_spends_more_time_reconnecting_without_restoring_grants() {
+    let mut agents = hosts();
+    agents.receive("pc", &sessions("On this PC", true));
+    agents.receive("server", &sessions("On the server", true));
+    assert_eq!(agents.list_retry_seconds("server"), None);
+    agents.unavailable("server");
+    // Several views can observe the same failure.
+    agents.unavailable("server");
+    let missed = agents.hosts["server"].checked.unwrap();
+    assert!(
+        agents
+            .next(None, missed + RETRY - Duration::from_millis(1))
+            .is_none()
+    );
+    assert_eq!(agents.next(None, missed + RETRY).as_deref(), Some("server"));
+    let seconds = agents.list_retry_seconds("server").unwrap();
+    assert_eq!(RETRY + Duration::from_secs(seconds), POLL + RECONNECT);
+    assert!(agents.report("server", missed + RETRY).is_none());
+    let retained = &agents.last_report("server").unwrap().tasks[0];
+    assert_eq!(retained.standing().state, "offline");
+    assert!(!retained.can_stop);
+    assert!(agents.report("pc", missed + RETRY).is_some());
+
+    agents.fail_read();
+    let second = agents.hosts["server"].checked.unwrap();
+    assert!(agents.next(None, second + RETRY).is_none());
+    assert_eq!(
+        agents.list_retry_seconds("server"),
+        Some(RECONNECT.as_secs())
+    );
+    agents.receive("server", &sessions("On the server", true));
+    assert_eq!(agents.list_retry_seconds("server"), None);
+    agents.unavailable("server");
+    assert!(agents.hosts["server"].retry_early);
+    agents.needs_update("server");
+    assert!(!agents.hosts["server"].retry_early);
+    assert_eq!(agents.link("server", Instant::now()), DeviceLink::Update);
 }
 
 #[test]

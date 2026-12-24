@@ -77,8 +77,11 @@ pub(crate) struct Look<'a> {
     pub above: Option<u64>,
     /// Takes the keyboard now. The key that led here belongs to the button.
     pub focus: bool,
-    /// Something else takes the keys that came with this frame.
+    /// A pane command or a press that changes focus owns this frame.
     pub quiet: bool,
+    /// A sibling already handled keyboard input. A wheel, swipe or file drop
+    /// over this pane still belongs to it regardless of the drawing order.
+    pub keys_taken: bool,
     /// Whether files can go in, and whether that works at the moment.
     pub files: Option<bool>,
     /// The program runs on another computer.
@@ -139,6 +142,9 @@ pub(crate) struct Touched {
 impl Screen {
     /// The marked words stay marked while the screen changes under them.
     pub fn set(&mut self, frame: Frame, view: ScreenView) {
+        if self.view.wheel != view.wheel {
+            self.turning = Turning::default();
+        }
         if let Some(before) = &self.frame {
             let marks = &self.view.marks;
             self.selection
@@ -184,6 +190,8 @@ impl Screen {
     pub fn stop_typing(&mut self) {
         self.composing = false;
         self.clip = None;
+        self.turning = Turning::default();
+        self.grip = None;
         self.gestures = pointer::Gestures::default();
     }
 
@@ -291,8 +299,14 @@ impl Screen {
                 theme::keep_terminals(ui.ctx());
             }
         };
-        let mouse =
-            (look.fit && !look.quiet && self.pointer && !wheel.is_history()).then_some(wheel);
+        // Split panes silence keyboard input during the press that switches
+        // panes. Still arm the targeted cell, even for a fast tap that starts
+        // and ends in one frame. A muted release alone cannot send input.
+        let mouse = (look.fit
+            && self.pointer
+            && !wheel.is_history()
+            && (!look.quiet || ui.input(|i| i.pointer.primary_pressed())))
+        .then_some(wheel);
         let (response, link) = if look.fit {
             let local = self.gestures.begin(ui, room, mouse, wheel);
             draw_terminal_with_pointer(ui, &grid, selection, &mut menu, local)
@@ -342,11 +356,14 @@ impl Screen {
         };
         self.turned(ui, look, cell, swipe, &mut touched);
         // A key that pressed a control of the pane must not reach the program.
-        let typing = !look.focus && !look.quiet && touched.response.has_focus();
+        let typing = !look.focus && !look.quiet && !look.keys_taken && touched.response.has_focus();
         if typing && look.writable {
-            let (events, modifiers) = ui.input(|input| (input.events.clone(), input.modifiers));
-            let own = program_pastes(cfg!(target_os = "linux"), look.away, modifiers);
-            paste |= self.typed(&events, own, look, &mut touched);
+            // Only encode here. Clipboard I/O and sending stay outside the
+            // input lock, without cloning a potentially large paste.
+            paste |= ui.input(|input| {
+                let own = program_pastes(cfg!(target_os = "linux"), look.away, input.modifiers);
+                self.typed(&input.events, own, look, &mut touched)
+            });
         } else {
             self.composing = false;
         }
@@ -378,6 +395,11 @@ impl Screen {
         swipe: f32,
         touched: &mut Touched,
     ) {
+        if look.quiet {
+            self.turning = Turning::default();
+            self.gestures.stop();
+            return;
+        }
         let room = touched.room;
         let over = ui.rect_contains_pointer(room);
         let mut letters = 0.;
@@ -392,6 +414,8 @@ impl Screen {
             if look.fit {
                 // Nothing around the terminal scrolls with it.
                 ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+            }
+            if look.fit && (turned.saved != 0. || turned.rows != 0.) {
                 let at = if swipe != 0. {
                     self.gestures.place()
                 } else {
@@ -407,16 +431,19 @@ impl Screen {
                 let own = self.wheel(look);
                 for (wheel, rows) in [(Wheel::History, turned.saved), (own, turned.rows)] {
                     let steps = self.turning.rows(wheel, rows);
+                    if steps == 0 {
+                        continue;
+                    }
                     match wheel.keys(steps, at) {
                         Some(turns) => touched.turns += &turns,
-                        None => touched.scroll += steps,
+                        None => touched.scroll = touched.scroll.saturating_add(steps),
                     }
                 }
             }
         } else {
             self.turning = Turning::default();
         }
-        if look.fit && !look.quiet && !look.focus && touched.response.has_focus() {
+        if look.fit && !look.focus && !look.keys_taken && touched.response.has_focus() {
             // Handle history before the keyboard encoder. Unmodified keys
             // belong to the shell or editor, including in alternate screens.
             let shown = self.frame.as_ref().map_or(0, |frame| frame.rows.len());
@@ -438,10 +465,16 @@ impl Screen {
             touched.scroll = touched.scroll.clamp(-look.back.cast_signed(), most);
             if touched.scroll == 0 {
                 self.gestures.stop();
+            } else {
+                ui.ctx().request_repaint();
             }
-            ui.ctx().request_repaint();
         }
-        self.letters(ui, touched.response.has_focus(), over, letters);
+        self.letters(
+            ui,
+            !look.keys_taken && touched.response.has_focus(),
+            over,
+            letters,
+        );
     }
 
     /// Ctrl with plus, minus, zero or the wheel changes the size of the
@@ -449,19 +482,26 @@ impl Screen {
     /// when nothing else has it and the pointer is here.
     fn letters(&mut self, ui: &mut Ui, focused: bool, over: bool, turn: f32) {
         let ctx = ui.ctx();
-        let mut look = TerminalLook::of(ctx);
+        let mut reset = false;
         let mut steps = self.turning.letters(turn);
         if focused || (over && ctx.memory(|memory| memory.focused().is_none())) {
             ctx.input_mut(|input| {
                 input.events.retain(|event| {
                     match size_key(event) {
                         None => return true,
-                        Some(0) => (look.size, steps) = (None, 0),
-                        Some(step) => steps += step,
+                        Some(0) => (reset, steps) = (true, 0),
+                        Some(step) => steps = steps.saturating_add(step),
                     }
                     false
                 });
             });
+        }
+        if !reset && steps == 0 {
+            return;
+        }
+        let mut look = TerminalLook::of(ctx);
+        if reset {
+            look.size = None;
         }
         if steps != 0 {
             look = look.resized(Density::Desktop, steps);
@@ -476,7 +516,7 @@ impl Screen {
             above: look.above.unwrap_or_default().min(HISTORY.into()) as u32,
             shown: self.frame.as_ref().map_or(0, |frame| frame.rows.len()) as u32,
         };
-        if bar.above == 0 || bar.shown == 0 {
+        if bar.above == 0 || bar.shown == 0 || !bar.movable() {
             self.grip = None;
             return;
         }
@@ -495,9 +535,11 @@ impl Screen {
                 middle
             });
             let wanted = bar.back(at - grip);
-            touched.scroll += wanted.cast_signed() - back.cast_signed();
-            back = wanted;
-            ui.ctx().request_repaint();
+            if wanted != back {
+                touched.scroll += wanted.cast_signed() - back.cast_signed();
+                back = wanted;
+                ui.ctx().request_repaint();
+            }
         } else {
             self.grip = None;
         }
@@ -552,6 +594,7 @@ impl Screen {
                 continue;
             }
             match keyboard::capture(part, &mut self.composing, &mut Default::default()) {
+                Ok(words) if touched.words.is_empty() => touched.words = words,
                 Ok(words) => touched.words += &words,
                 Err(error) => problem = Some(error.to_string()),
             }
@@ -576,7 +619,12 @@ impl Screen {
                 pasted: true,
             });
         } else {
-            touched.words += &keyboard::paste(words, self.view.pastes);
+            let pasted = keyboard::paste(words, self.view.pastes);
+            if touched.words.is_empty() {
+                touched.words = pasted;
+            } else {
+                touched.words += &pasted;
+            }
         }
     }
 
@@ -809,6 +857,7 @@ mod tests {
         above: Some(0),
         focus: false,
         quiet: false,
+        keys_taken: false,
         files: Some(true),
         away: false,
     };
@@ -977,6 +1026,33 @@ mod tests {
     }
 
     #[test]
+    fn a_muted_or_changed_terminal_never_inherits_a_partial_wheel_report() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        let none = Modifiers::NONE;
+        let half = |stage: &mut Stage| stage.turn(&LOOK, 0.5, none);
+        let no_input = (0, String::new());
+        assert_eq!(half(&mut stage), no_input);
+        let quiet = Look {
+            quiet: true,
+            ..LOOK
+        };
+        assert_eq!(stage.turn(&quiet, 1., none), no_input);
+        assert_eq!(half(&mut stage), no_input);
+        for wheel in [Wheel::History, Wheel::Mouse] {
+            let frame = stage.screen.frame.take().unwrap();
+            stage.screen.set(
+                frame,
+                ScreenView {
+                    wheel,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(half(&mut stage), no_input);
+        assert_eq!(half(&mut stage).1, "\x1b[<64;7;4M");
+    }
+
+    #[test]
     fn only_an_explicit_live_mouse_mode_gets_a_click_on_a_real_cell() {
         let point = pos2(50., 50.);
         let click = |stage: &mut Stage, look: &Look<'_>, at: Pos2| {
@@ -1015,6 +1091,123 @@ mod tests {
                 .turns
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_click_cannot_cross_a_resize_or_start_in_padding() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        let look = Look {
+            follows: false,
+            ..LOOK
+        };
+        let at = pos2(42., 20.);
+        stage.frame(&look, vec![Event::PointerMoved(at)]);
+        stage.frame(&look, vec![button(at, true)]);
+        stage.window.x = 130.;
+        let up = stage.frame(&look, vec![button(at, false)]);
+        assert!(up.turns.is_empty(), "resized: {:?}", up.turns);
+
+        stage.window.x = 500.;
+        // The grid is 160 points wide. A short press in the padding
+        // finishing just inside the grid is still a local gesture.
+        let empty = pos2(161., 20.);
+        let last = pos2(159., 20.);
+        stage.frame(&look, vec![Event::PointerMoved(empty)]);
+        stage.frame(&look, vec![button(empty, true)]);
+        let up = stage.frame(&look, vec![Event::PointerMoved(last), button(last, false)]);
+        assert!(up.turns.is_empty(), "padding: {:?}", up.turns);
+        let up = stage.frame(&look, vec![button(last, true), button(last, false)]);
+        assert_eq!(up.turns, "\x1b[<0;20;2M\x1b[<0;20;2m");
+    }
+
+    #[test]
+    fn clicking_the_program_after_selection_restores_terminal_input() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        let select = key(egui::Key::A, Modifiers::CTRL | Modifiers::SHIFT);
+        let keys = stage.frame(&LOOK, vec![select]);
+        assert!(keys.words.is_empty() && !stage.screen.selection.is_empty());
+        let at = pos2(50., 50.);
+        stage.frame(&LOOK, vec![button(at, true)]);
+        let up = stage.frame(&LOOK, vec![button(at, false)]);
+        assert!(!up.turns.is_empty());
+        assert!(stage.screen.selection.is_empty());
+        assert!(
+            stage
+                .ctx
+                .data(|d| d.get_temp::<eframe::RawControlKeys>(up.response.id))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn split_panes_only_deliver_to_the_cell_that_was_pressed() {
+        let ctx = egui::Context::default();
+        let mut panes = [screen(true), screen(true)];
+        for pane in &mut panes {
+            pane.view.wheel = Wheel::Mouse;
+            pane.pointer = true;
+        }
+        let mut draw = |events, initial| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500., 300.))),
+                events,
+                ..Default::default()
+            };
+            let mut sent = [String::new(), String::new()];
+            let _ = ctx.run(input, |ctx| {
+                let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                page.show(ctx, |ui| {
+                    let quiet = ui.input(|i| i.pointer.any_pressed());
+                    let mut keys_taken = false;
+                    for (id, pane) in panes.iter_mut().enumerate() {
+                        let origin = pos2(250. * id as f32, 0.);
+                        let bounds = Rect::from_min_size(origin, vec2(250., 300.));
+                        let mut child = ui.new_child(UiBuilder::new().id(id).max_rect(bounds));
+                        child.set_clip_rect(bounds);
+                        let look = Look {
+                            focus: initial && id == 0,
+                            quiet,
+                            keys_taken,
+                            away: true,
+                            ..LOOK
+                        };
+                        let got = pane.show(&mut child, &look);
+                        if got.response.clicked() {
+                            got.response.request_focus();
+                        }
+                        keys_taken |= !look.focus && got.response.has_focus();
+                        sent[id] = got.words + &got.turns;
+                    }
+                });
+            });
+            sent
+        };
+        draw(vec![], true);
+        for (pane, x) in [(1, 270.), (0, 20.)] {
+            let at = pos2(x, 36.);
+            draw(vec![Event::PointerMoved(at)], false);
+            let wheel = Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0., 1.),
+                modifiers: Modifiers::NONE,
+            };
+            let over = draw(vec![wheel, Event::Text("w".into())], false);
+            assert!(
+                over[pane].starts_with("\x1b[<64;"),
+                "hovered {pane}: {over:?}"
+            );
+            assert_eq!(over[1 - pane], "w");
+            let down = draw(vec![button(at, true)], false);
+            assert_eq!(down, ["", ""]);
+            let up = draw(vec![button(at, false)], false);
+            assert_eq!(up[pane], "\x1b[<0;3;3M\x1b[<0;3;3m");
+            assert!(up[1 - pane].is_empty());
+            let typed = draw(vec![Event::Text("k".into())], false);
+            assert_eq!(typed[pane], "k");
+            assert!(typed[1 - pane].is_empty());
+        }
     }
 
     #[test]
@@ -1132,6 +1325,20 @@ mod tests {
         let mut stage = Stage::new(Wheel::History);
         TerminalLook::read("togle app 24").set(&stage.ctx);
         assert_eq!(slide(&mut stage, 60.), 2);
+    }
+
+    #[test]
+    fn a_scrollbar_too_short_to_drag_cannot_jump_to_the_first_line() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.window.y = 24.;
+        let look = Look {
+            above: Some(700),
+            back: 45,
+            ..LOOK
+        };
+        let point = pos2(stage.window.x - 5., 12.);
+        stage.frame(&look, vec![Event::PointerMoved(point)]);
+        assert_eq!(stage.frame(&look, vec![button(point, true)]).scroll, 0);
     }
 
     #[test]

@@ -180,7 +180,12 @@ mod tests {
         assert!(TaskStatus::Open.includes(TaskStatus::Ready));
         assert!(TaskStatus::Open.includes(TaskStatus::Stopped));
         assert_eq!(TaskStatus::linked("failed", false), TaskStatus::Failed);
-        assert_eq!(TaskStatus::linked("failed", true), TaskStatus::NeedsInput);
+        assert_eq!(TaskStatus::linked("failed", true), TaskStatus::Failed);
+        assert_eq!(TaskStatus::linked("stopped", true), TaskStatus::Stopped);
+        assert_eq!(TaskStatus::linked("offline", true), TaskStatus::Offline);
+        assert_eq!(TaskStatus::linked("working", true), TaskStatus::NeedsInput);
+        assert_eq!(TaskStatus::linked("idle", false), TaskStatus::Open);
+        assert_eq!(TaskStatus::linked("ready", false), TaskStatus::Ready);
     }
 
     #[test]

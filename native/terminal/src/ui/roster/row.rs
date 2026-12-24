@@ -49,7 +49,8 @@ pub(super) fn show<'a>(
         words.unwrap_or(status.word(Density::Touch))
     });
     let pill_width = pill.map_or(0., |words| status.width_of(ui, Density::Touch, words));
-    let stacked = place.look.stacked || status == SessionStatus::Watching;
+    let stacked =
+        place.look.stacked || matches!(status, SessionStatus::Watching | SessionStatus::Ready);
     let both = row.chat && row.terminal;
     let tail = if both {
         TAIL + CHAT / 2.

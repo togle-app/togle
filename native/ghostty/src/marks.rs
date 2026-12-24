@@ -1,12 +1,10 @@
 //! What the screen says besides its letters: the links that a program set,
 //! the rows that go on below, and whether a paste arrives as one piece.
-use super::{OK, OUT_OF_SPACE, Raw, Terminal, check, read};
+use super::{Frame, OK, OUT_OF_SPACE, Raw, Terminal, check, read};
 use anyhow::Result;
 use std::{ffi::c_int, ptr};
-use togle_session::{ScreenView, TerminalLink, TerminalMarks, Wheel};
+use togle_session::{CellStyle, ScreenView, TerminalLink, TerminalMarks, Wheel};
 
-const DATA_ROWS: c_int = 2;
-const DATA_COLS: c_int = 1;
 const DATA_ACTIVE_SCREEN: c_int = 6;
 const DATA_MOUSE_TRACKING: c_int = 11;
 const DATA_MODE: c_int = 37;
@@ -149,19 +147,23 @@ impl Terminal {
     }
 
     /// Reads the rows in view. Call it before the view moves again.
-    pub(super) fn view(&mut self) -> Result<ScreenView> {
-        let get = self.api.ghostty_terminal_get;
-        let size = |field| unsafe { read::<u16>(get, self.terminal.0, field, None) };
-        let (cols, rows) = (size(DATA_COLS)?, size(DATA_ROWS)?);
+    pub(super) fn view(&mut self, frame: &Frame) -> Result<ScreenView> {
         let mut marks = TerminalMarks::default();
-        for y in 0..rows {
+        for (y, row) in frame.rows.iter().enumerate() {
+            let y = y as u16;
             if self.row(y, ROW_WRAPS) {
                 marks.wrapped.push(y);
             }
             if !self.row(y, ROW_HAS_LINKS) {
                 continue;
             }
-            for x in 0..cols {
+            for (x, cell) in row.iter().enumerate() {
+                // Concealed text can carry an OSC 8 address of its own.
+                // Skip its URI entirely and split links across hidden gaps.
+                if cell.style.has(CellStyle::HIDDEN) {
+                    continue;
+                }
+                let x = x as u16;
                 let Some(url) = self.address(x, y) else {
                     continue;
                 };
@@ -186,5 +188,33 @@ impl Terminal {
             marks,
             packed: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn concealed_cells_never_send_their_links() -> Result<()> {
+        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let mut terminal = unsafe { Terminal::load(Path::new(&library), 30, 4) }?;
+        terminal.write(b"\x1b]8;;https://private.test\x1b\\\x1b[8mX\x1b[28m\x1b]8;;\x1b\\");
+        terminal.write(b"\x1b]8;;https://public.test\x1b\\A\x1b[8mX\x1b[28mB\x1b]8;;\x1b\\");
+        let (frame, view) = terminal.screen()?;
+        for x in [0, 2] {
+            assert!(frame.rows[0][x].style.has(CellStyle::HIDDEN));
+            assert!(frame.rows[0][x].text.is_empty());
+        }
+        let links = view.marks.links;
+        assert_eq!(links.len(), 2);
+        for (link, x) in links.iter().zip([1, 3]) {
+            assert_eq!(link.url, "https://public.test");
+            assert_eq!((link.row, link.from, link.to), (0, x, x + 1));
+        }
+        Ok(())
     }
 }

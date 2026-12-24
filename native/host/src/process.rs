@@ -1,4 +1,5 @@
 mod attached;
+mod status;
 use crate::renderer::Renderer;
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -19,6 +20,8 @@ const SIZE: (u16, u16) = (80, 24);
 
 #[derive(Default)]
 struct Transcript {
+    /// Only terminal agents need this. Chat agents use their own journal.
+    monitor: Option<status::Monitor>,
     bytes: VecDeque<u8>,
     updated: Option<std::time::SystemTime>,
     next: u64,
@@ -30,15 +33,27 @@ struct Transcript {
     interrupted: Option<std::time::SystemTime>,
     /// Someone typed, or the agent got a message.
     used: bool,
+    /// The host stopped the process deliberately. Shared with its journal.
+    stopped: bool,
     exit_code: Option<u32>,
 }
 
 impl Transcript {
+    fn exit(&self) -> Option<togle_session::ProgramExit> {
+        let code = self.exit_code?;
+        let last = self.interrupted.zip(self.updated);
+        let since = last.and_then(|(at, end)| end.duration_since(at).ok());
+        Some(ending(code, self.stopped, since))
+    }
+
     fn append(&mut self, bytes: &[u8], renderer: Option<&Renderer>) {
         // Queue the terminal update before publishing its revision. A snapshot
         // requested for this revision must include these exact bytes.
         if let Some(renderer) = renderer {
             renderer.feed(bytes);
+        }
+        if let Some(monitor) = &mut self.monitor {
+            monitor.observe(bytes);
         }
         self.revision = self.revision.wrapping_add(1);
         self.pending_input = false;
@@ -99,7 +114,6 @@ pub struct Process {
     /// When a window or a device last asked for its screen.
     seen: Mutex<Instant>,
     watch: Arc<Watch>,
-    stopped: bool,
 }
 
 /// The agent and Terminal share one PTY. This handle cannot launch a shell or
@@ -138,6 +152,10 @@ impl Process {
 }
 
 impl AgentPort {
+    pub(crate) fn exit(&self) -> Option<togle_session::ProgramExit> {
+        self.transcript.lock().unwrap().exit()
+    }
+
     pub(crate) fn ended(&self) -> bool {
         self.transcript.lock().unwrap().exit_code.is_some()
     }
@@ -270,8 +288,17 @@ impl Stage {
     }
 
     pub(crate) fn end(&self) {
+        self.finish(0);
+    }
+
+    pub(crate) fn fail(&self, code: u32) {
+        assert_ne!(code, 0);
+        self.finish(code);
+    }
+
+    fn finish(&self, code: u32) {
         *self.live.lock().unwrap() = false;
-        self.transcript.lock().unwrap().exit_code = Some(0);
+        self.transcript.lock().unwrap().exit_code = Some(code);
     }
 }
 
@@ -417,6 +444,31 @@ impl Process {
         folder: PathBuf,
         profile: Option<(Provider, &std::path::Path)>,
     ) -> Result<Self> {
+        Self::spawn_configured(id, program, args, folder, profile, None)
+    }
+
+    pub(crate) fn spawn_program(
+        id: u64,
+        program: PathBuf,
+        args: Vec<String>,
+        folder: PathBuf,
+        executable: &str,
+        submitted: bool,
+    ) -> Result<Self> {
+        let monitor = status::Monitor::new(executable, submitted);
+        let mut process = Self::spawn_configured(id, program, args, folder, None, Some(monitor))?;
+        process.session.set_agent_status(process.program_status());
+        Ok(process)
+    }
+
+    fn spawn_configured(
+        id: u64,
+        program: PathBuf,
+        args: Vec<String>,
+        folder: PathBuf,
+        profile: Option<(Provider, &std::path::Path)>,
+        monitor: Option<status::Monitor>,
+    ) -> Result<Self> {
         anyhow::ensure!(
             program.is_absolute() && program.is_file(),
             "Choose an absolute executable path"
@@ -448,6 +500,9 @@ impl Process {
             }
         }
         show_colors(&mut command);
+        if let Some(monitor) = &monitor {
+            monitor.environment(&mut command);
+        }
         let mut child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
         let Some(pid) = child.process_id() else {
@@ -476,6 +531,7 @@ impl Process {
         };
         let live = Arc::new(Mutex::new(Some(live)));
         let transcript = Arc::new(Mutex::new(Transcript {
+            monitor,
             updated: Some(std::time::SystemTime::now()),
             ..Transcript::default()
         }));
@@ -577,6 +633,7 @@ impl Process {
                 waiting: 0,
                 commands_running: false,
                 new_turn: None,
+                agent_status: None,
                 working: false,
                 background_job: None,
                 can_resume: false,
@@ -596,7 +653,6 @@ impl Process {
             size: Mutex::new(SIZE),
             seen: Mutex::new(Instant::now()),
             watch,
-            stopped: false,
         })
     }
 
@@ -639,12 +695,9 @@ impl Process {
     }
 
     /// How the program ended.
+    #[cfg(feature = "reach-setup")]
     pub(crate) fn exit(&self) -> Option<togle_session::ProgramExit> {
-        let transcript = self.transcript.lock().unwrap();
-        let code = transcript.exit_code?;
-        let last = transcript.interrupted.zip(transcript.updated);
-        let since = last.and_then(|(at, end)| end.duration_since(at).ok());
-        Some(ending(code, self.stopped, since))
+        self.transcript.lock().unwrap().exit()
     }
 
     pub fn screen(&self, revision: Option<u64>, history_rows: u32) -> Result<Option<Screen>> {
@@ -652,8 +705,17 @@ impl Process {
             return Ok(None);
         };
         *self.seen.lock().unwrap() = Instant::now();
-        let exit_code = self.transcript.lock().unwrap().exit_code;
+        let (exit_code, observed) = {
+            let output = self.transcript.lock().unwrap();
+            (output.exit_code, output.revision)
+        };
         let mut screen = renderer.snapshot(revision, history_rows)?;
+        if history_rows == 0
+            && self.session.program.is_some()
+            && let Some(frame) = &screen.frame
+        {
+            self.inspect_program(observed, frame);
+        }
         screen.exit_code = exit_code;
         Ok(Some(screen))
     }
@@ -688,6 +750,10 @@ impl Process {
         // A longer sequence that starts with Escape is another key.
         let interrupts = bytes == b"\x1b" || bytes.contains(&3);
         let mut output = self.transcript.lock().unwrap();
+        let next = output
+            .monitor
+            .as_ref()
+            .and_then(|monitor| monitor.after_keys(&bytes));
         self.input
             .as_ref()
             .context("Session is stopping")?
@@ -701,6 +767,9 @@ impl Process {
         output.revision = output.revision.wrapping_add(1);
         output.used = true;
         output.pending_input = true;
+        if let (Some(monitor), Some(turn)) = (&mut output.monitor, next) {
+            monitor.turn = turn;
+        }
         if interrupts {
             output.interrupts = output.interrupts.wrapping_add(1);
             output.interrupted = Some(std::time::SystemTime::now());
@@ -738,7 +807,7 @@ impl Process {
     pub fn stop(&mut self) -> Result<()> {
         if let Some(live) = self.live.lock().unwrap().as_mut() {
             live.stop()?;
-            self.stopped = true;
+            self.transcript.lock().unwrap().stopped = true;
         }
         self.input.take();
         Ok(())

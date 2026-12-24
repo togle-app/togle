@@ -237,6 +237,7 @@ fn new_archive(id: u64, title: &str, copy: &Copy) -> Archive {
         waiting: 0,
         commands_running: false,
         new_turn: None,
+        agent_status: None,
         working: false,
         background_job: None,
         can_resume: false,

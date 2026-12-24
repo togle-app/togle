@@ -43,9 +43,6 @@ impl Phone {
             return;
         }
         let asked = operation.target().map(str::to_owned);
-        let silent = asked
-            .as_deref()
-            .is_some_and(|host| self.agents.is_silent(host));
         let looks = matches!(&operation, Operation::Sessions(_) | Operation::TaskFeed(..));
         let look = looks.then(|| (Instant::now(), Way::default()));
         let way = look
@@ -167,6 +164,11 @@ impl Phone {
                 | Operation::Invite(..)
         );
         let root = self.store.clone();
+        let list_limit = match &operation {
+            Operation::Sessions(host) => self.agents.list_retry_seconds(host),
+            Operation::TaskFeed(host, ..) if self.agents.is_silent(host) => Some(6),
+            _ => None,
+        };
         let worker = std::thread::Builder::new()
             .name("togle-phone-devices".into())
             .spawn(move || {
@@ -203,8 +205,7 @@ impl Phone {
                         let limit = match &operation {
                             Operation::Project(..) | Operation::GeniDiscover(..) => Some(5),
                             Operation::Chat(..) | Operation::EarlierChat(..) => Some(10),
-                            // It did not answer the last time either.
-                            Operation::Sessions(_) | Operation::TaskFeed(..) if silent => Some(6),
+                            Operation::Sessions(_) | Operation::TaskFeed(..) => list_limit,
                             _ => review.then_some(8),
                         };
                         let deadline = limit.map(|limit| started + Duration::from_secs(limit));

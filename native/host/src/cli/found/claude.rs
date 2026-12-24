@@ -2,14 +2,14 @@
 //! The start says where it ran and what was asked first, the end has the name
 //! it goes by now.
 use super::{Head, Heads, Record, Row, heads, millis, number, open, stamp, title};
-use crate::cli::{legacy_claude, transcript::claude::asked};
+use crate::cli::{legacy_claude, status, transcript::claude::asked};
 use serde_json::Value;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
-use togle_session::{AgentProfile, Provider};
+use togle_session::{AgentProfile, AgentStatus, Provider};
 
 const START: u64 = 64 * 1024;
 const END: [u64; 3] = [64 * 1024, 1024 * 1024, 4 * 1024 * 1024];
@@ -47,22 +47,25 @@ pub(super) fn rows(
     kept: &mut Heads,
 ) -> Vec<Row> {
     let running = open::claude(home);
-    heads(records(home), before, kept, head)
-        .into_iter()
-        .map(|(record, head)| Row {
-            id: number(Provider::Claude, &profile.id, &record.thread),
-            profile: profile.clone(),
-            open: running.get(&record.thread).cloned(),
-            home: home.to_owned(),
-            file: record.path.strip_prefix(home).ok().map(Path::to_owned),
-            thread: record.thread,
-            folder: head.folder,
-            title: head.title,
-            created: head.created,
-            updated: millis(record.stamp.changed),
-            continues: head.continues,
-        })
-        .collect()
+    heads(records(home), before, kept, |record| {
+        head(record, running.contains_key(&record.thread))
+    })
+    .into_iter()
+    .map(|(record, head)| Row {
+        id: number(Provider::Claude, &profile.id, &record.thread),
+        profile: profile.clone(),
+        open: running.get(&record.thread).cloned(),
+        result: head.result,
+        home: home.to_owned(),
+        file: record.path.strip_prefix(home).ok().map(Path::to_owned),
+        thread: record.thread,
+        folder: head.folder,
+        title: head.title,
+        created: head.created,
+        updated: millis(record.stamp.changed),
+        continues: head.continues,
+    })
+    .collect()
 }
 
 /// A conversation that only a program had, such as `claude -p` in a script.
@@ -151,7 +154,28 @@ fn belongs(folder: &Path, bucket: &str) -> bool {
     })
 }
 
-fn head(record: &Record) -> Option<Head> {
+/// Check only the already-loaded tail of a running CLI. A new user turn
+/// invalidates the previous answer even before the assistant speaks.
+fn result(end: &str, thread: &str) -> Option<(u64, AgentStatus)> {
+    let mut remaining = START as usize;
+    for line in end.lines().rev() {
+        remaining = remaining.checked_sub(line.len() + 1)?;
+        let row = object(line)?;
+        if row["sessionId"] != thread || row["isSidechain"] == true || row["isMeta"] == true {
+            continue;
+        }
+        if let Some(event) = status::claude(&row) {
+            let at = time(&row);
+            return (event.ended() && at > 0).then(|| (at, event.status()));
+        }
+        if matches!(row["type"].as_str(), Some("user" | "call-started")) {
+            return None;
+        }
+    }
+    None
+}
+
+fn head(record: &Record, running: bool) -> Option<Head> {
     let bucket = record.path.parent()?.file_name()?.to_str()?;
     let mut file = File::open(&record.path).ok()?;
     let size = record.stamp.size;
@@ -217,6 +241,7 @@ fn head(record: &Record) -> Option<Head> {
         created: start.created,
         continues,
         window: false,
+        result: running.then(|| result(end, &record.thread)).flatten(),
     })
 }
 

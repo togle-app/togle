@@ -15,12 +15,16 @@ const SWIPES: usize = 3;
 pub(super) struct Typed {
     /// Keys that wait here, and since when.
     pub keys: String,
+    /// Locally queued suffix already counted by the prediction engine.
+    predicted_unsent: usize,
+    /// The most recent byte receipt. Status-only pushes can repeat it.
+    taken: Option<u64>,
     since: Option<Instant>,
     /// The host takes keys while others are on their way.
     pub instant: bool,
     ahead: Ahead,
-    /// The newest screen of the host.
-    screen: Option<(Frame, Option<ScreenPlace>)>,
+    /// Do not base a prediction on a cached tab or a history page.
+    received: bool,
     /// The page shows letters that are not on it, until then or longer.
     pub(super) shows: bool,
     until: Option<Instant>,
@@ -30,23 +34,40 @@ impl LiveTerminal {
     /// The host sent its screen. `taken` is how many of the typed bytes its
     /// program had time to show.
     pub(super) fn came(&mut self, frame: Frame, place: Option<ScreenPlace>, taken: Option<u64>) {
-        self.typed.ahead.came(&frame, taken, Instant::now());
-        self.typed.screen = Some((frame, place));
-        self.draw_typed(true);
+        let now = Instant::now();
+        self.typed.taken = taken;
+        self.typed.ahead.came(&frame, taken, now);
+        self.typed.received = true;
+        let ahead = self.typed.ahead.line(&frame, now);
+        self.typed.until = self.typed.ahead.changes_in(now).map(|left| now + left);
+        self.typed.shows = ahead.is_some();
+        self.screen.receive(frame, place, ahead);
+    }
+
+    /// Acknowledging input or changing status does not replace any pixels.
+    /// Reconcile only the pending input row, using the actual host cells.
+    pub(super) fn receipt(&mut self, taken: Option<u64>) {
+        if taken.is_none() || taken <= self.typed.taken {
+            return;
+        }
+        if let Some(frame) = self.screen.received().filter(|_| self.typed.received) {
+            self.typed.taken = taken;
+            self.typed.ahead.came(frame, taken, Instant::now());
+            self.draw_typed();
+        }
     }
 
     /// Shows the newest screen of the host with what was typed since.
-    fn draw_typed(&mut self, new: bool) {
-        let Some((frame, place)) = &self.typed.screen else {
+    fn draw_typed(&mut self) {
+        let Some(frame) = self.screen.received().filter(|_| self.typed.received) else {
             return;
         };
         let now = Instant::now();
-        let ahead = self.typed.ahead.screen(frame, now);
+        let ahead = self.typed.ahead.line(frame, now);
         self.typed.until = self.typed.ahead.changes_in(now).map(|left| now + left);
         let shown = std::mem::replace(&mut self.typed.shows, ahead.is_some());
-        if new || shown || self.typed.shows {
-            let frame = ahead.unwrap_or_else(|| frame.clone());
-            self.screen.live(frame, *place);
+        if shown || self.typed.shows {
+            self.screen.preview(ahead);
         }
     }
 
@@ -57,7 +78,7 @@ impl LiveTerminal {
             Some(until.saturating_duration_since(Instant::now()))
         };
         if left(&self.typed) == Some(Duration::ZERO) {
-            self.draw_typed(false);
+            self.draw_typed();
         }
         if let Some(left) = left(&self.typed) {
             ctx.request_repaint_after(left);
@@ -66,10 +87,11 @@ impl LiveTerminal {
 
     /// No keys are on their way any more. Only what the host sent is true.
     pub(super) fn drop_typed(&mut self) {
+        let unsent = std::mem::take(&mut self.typed.predicted_unsent);
+        self.typed.ahead.discard_unsent(unsent);
         self.typed.keys.clear();
         self.typed.since = None;
-        self.typed.ahead.clear();
-        self.draw_typed(false);
+        self.draw_typed();
     }
 
     /// An older host shows earlier lines in place of its live screen. Nobody
@@ -107,9 +129,9 @@ impl LiveTerminal {
     }
 
     fn on_the_way(&mut self, keys: &str) {
-        if let Some((frame, _)) = &self.typed.screen {
+        if let Some(frame) = self.screen.received().filter(|_| self.typed.received) {
             self.typed.ahead.typed(frame, keys, Instant::now());
-            self.draw_typed(false);
+            self.draw_typed();
         }
     }
 
@@ -130,6 +152,9 @@ impl LiveTerminal {
         }
         self.typed.since.get_or_insert_with(Instant::now);
         self.typed.keys.push_str(keys);
+        if self.typed.received && self.screen.received().is_some() {
+            self.typed.predicted_unsent += keys.len();
+        }
         self.on_the_way(keys);
         if self.typed.shows {
             // The keyboard stands below the terminal, which was drawn before.
@@ -150,7 +175,7 @@ impl LiveTerminal {
             if !now && since.elapsed() < INPUT_BATCH {
                 break;
             }
-            let end = keys.floor_char_boundary(keys.len().min(MAX_TERMINAL_WRITE));
+            let end = togle_session::terminal_chunk_len(keys);
             let write = Message::Keys {
                 pane: self.selected_pane(),
                 bytes: keys[..end].to_owned(),
@@ -158,6 +183,8 @@ impl LiveTerminal {
             match self.worker.try_send(write) {
                 Ok(()) => {
                     self.typed.keys.drain(..end);
+                    self.typed.predicted_unsent =
+                        self.typed.predicted_unsent.min(self.typed.keys.len());
                     if self.typed.keys.is_empty() {
                         self.typed.since = None;
                     }

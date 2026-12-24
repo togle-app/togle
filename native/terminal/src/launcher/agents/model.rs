@@ -139,8 +139,13 @@ impl<'a> Directory<'a> {
                     result.matches.push(row);
                 }
             }
-            if matches!(state, SessionStatus::Waiting | SessionStatus::Working)
-                || row.new_turn.is_some()
+            if matches!(
+                state,
+                SessionStatus::Waiting
+                    | SessionStatus::Working
+                    | SessionStatus::Ready
+                    | SessionStatus::Failed
+            ) || row.new_turn.is_some()
                 || (row.updated_at == 0 && !row.ended)
                 || SessionFilter::Recent.matches(state, row.updated_at, now)
             {

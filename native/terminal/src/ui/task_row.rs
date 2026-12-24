@@ -71,7 +71,7 @@ impl TaskRow<'_> {
         let room = right - left - aside;
         let title = Passage::clamped(ui, self.title, semibold(size), colors.ink, LINE, room, 2);
         let state = Some((self.status.summary(), self.status.color(ui)));
-        let status = caption(ui, state, self.detail, right - left);
+        let status = caption(ui, state, self.detail(), right - left);
         let words = title.height() + BETWEEN + status.height();
         let height = (words + 20.).max(60.);
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
@@ -106,9 +106,14 @@ impl TaskRow<'_> {
         action
     }
 
+    fn detail(&self) -> Option<&str> {
+        self.detail
+            .filter(|text| !text.trim().is_empty() && !self.status.repeats(text))
+    }
+
     fn spoken(&self) -> String {
         let mut label = format!("{}, {}", self.title, self.status.summary());
-        if let Some(detail) = self.detail.filter(|detail| !detail.is_empty()) {
+        if let Some(detail) = self.detail() {
             label.push_str(", ");
             label.push_str(detail);
         }

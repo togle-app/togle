@@ -567,7 +567,7 @@ impl eframe::App for Launcher {
         if let Some(geometry) = self.geometry.take() {
             geometry.apply(ctx);
         }
-        self.desk.next_frame();
+        self.desk.next_frame(ctx);
         self.paired.next_frame();
         self.looks.next_frame();
         #[cfg(any(windows, target_os = "macos"))]

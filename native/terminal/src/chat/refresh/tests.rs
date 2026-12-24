@@ -33,6 +33,69 @@ impl Fixture {
 }
 
 #[test]
+fn terminal_reads_suppress_identical_results_but_keep_approvals_and_usage_current() {
+    let view = working(vec![]);
+    let mut approval = view.clone();
+    approval.pending.push(ChatRequest {
+        id: 1,
+        prompt: Prompt::Command {
+            command: "echo fixture".into(),
+            folder: "fixture".into(),
+            approve: true,
+            deny: true,
+            details: Default::default(),
+        },
+    });
+    assert_ne!(terminal_state(&view), terminal_state(&approval));
+    let mut usage = view.clone();
+    usage.usage.session_tokens = Some(100);
+    assert_ne!(terminal_state(&view), terminal_state(&usage));
+    let mut stopped = view.clone();
+    stopped.working = false;
+    assert_ne!(terminal_state(&view), terminal_state(&stopped));
+    let mut views = [view.clone(), view, approval].into_iter();
+    let (ask, requests) = sync_channel(1);
+    ask.send(()).unwrap();
+    let mut pending = Vec::new();
+    read(
+        true,
+        requests,
+        || Ok(views.next().unwrap()),
+        |snapshot| {
+            pending.push(snapshot.unwrap().pending.len());
+            if pending.len() == 1 {
+                ask.send(()).unwrap();
+                true
+            } else {
+                false
+            }
+        },
+    );
+    assert_eq!(pending, [0, 1]);
+}
+
+#[test]
+fn a_terminal_watch_has_no_repaint_timer_and_switching_to_chat_cancels_it() {
+    let mut fixture = Fixture::new();
+    for _ in 0..3 {
+        let _ = fixture.ctx.run(Default::default(), |_| {});
+    }
+    fixture.reader.terminal = true;
+    assert!(fixture.poll(1).is_none());
+    fixture.start.try_recv().unwrap();
+    assert!(!fixture.ctx.has_requested_repaint());
+    fixture.reader.terminal(false);
+    assert!(
+        fixture
+            .done
+            .send((Instant::now(), Ok(working(vec![]))))
+            .is_err()
+    );
+    assert!(fixture.reader.waiting.is_none());
+    assert!(fixture.reader.updated.is_none());
+}
+
+#[test]
 fn a_slow_read_never_queues_more_work_and_an_action_discards_the_result() {
     let mut fixture = Fixture::new();
     assert!(fixture.poll(4).is_none());

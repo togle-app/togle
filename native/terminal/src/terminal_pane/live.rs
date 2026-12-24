@@ -1,11 +1,16 @@
 //! The connection of a pane to its program: the screen it reads, the keys it
 //! sends and the size it asks for.
+mod watch;
+mod writes;
+
 use anyhow::{Context, Result, bail};
+use eframe::egui;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{Frame, Terminal};
-use togle_session::{Action, Provider, Reply, ScreenView, Session, Wheel};
+use togle_session::{Action, Provider, Reply, Screen, ScreenView, Session, Wheel};
 
 /// The furthest that a pane looks back.
 const HISTORY: u32 = 50_000;
@@ -24,6 +29,8 @@ pub(crate) struct Live {
     agent: Option<Provider>,
     pub(super) output: u64,
     pub(super) revision: Option<u64>,
+    watch: Option<watch::Watch>,
+    retry_after: Option<Instant>,
     pub(crate) host_screen: bool,
     pub(super) history_rows: u32,
     /// How many rows above the live screen the host still has. An earlier
@@ -39,7 +46,7 @@ pub(crate) struct Live {
     /// Someone goes on with the agent in a terminal of their own.
     pub(crate) handed_back: bool,
     /// Typed words that the program did not take yet.
-    outbox: String,
+    outbox: writes::Writes,
     pub(crate) ended: bool,
     /// Comes with each screen of a host that packs them. Such a host also
     /// takes large sizes.
@@ -56,6 +63,8 @@ impl Live {
             agent: session.cli.as_ref().map(|cli| cli.provider),
             output: 0,
             revision: None,
+            watch: None,
+            retry_after: None,
             host_screen: true,
             history_rows: 0,
             kept: None,
@@ -64,7 +73,7 @@ impl Live {
             input: None,
             typed: None,
             handed_back: false,
-            outbox: String::new(),
+            outbox: writes::Writes::default(),
             ended: false,
             view: None,
         })
@@ -72,24 +81,66 @@ impl Live {
 
     /// Starts over with the same program after the connection ended.
     pub(super) fn reconnect(&mut self) -> Result<()> {
+        self.pause_screen();
         self.client = Client::connect(&self.endpoint)?;
         self.output = 0;
         self.revision = None;
+        self.retry_after = None;
         self.host_screen = true;
         self.grid = None;
+        self.shown = None;
+        self.kept = None;
         self.input = None;
+        self.typed = None;
         self.outbox.clear();
         self.view = None;
         Ok(())
     }
 
+    /// A hidden pane must not keep asking for frames. On return, or after
+    /// local input, the pane reads once immediately on its own connection.
+    pub(crate) fn pause_screen(&mut self) {
+        self.watch = None;
+    }
+
     /// Returns the screen when it changed.
-    pub(super) fn refresh(&mut self, terminal: &mut Terminal) -> Result<Option<Frame>> {
+    pub(super) fn refresh(
+        &mut self,
+        terminal: &mut Terminal,
+        ctx: &egui::Context,
+    ) -> Result<Option<Frame>> {
         if self.ended && (!self.host_screen || self.revision.is_some()) {
             return Ok(None);
         }
         if self.host_screen {
-            if let Some(changed) = self.screen(true)? {
+            let ready = match self.watch.as_ref().map(watch::Watch::update) {
+                Some(Err(TryRecvError::Empty)) => return Ok(None),
+                Some(Err(TryRecvError::Disconnected)) => {
+                    self.retry_after = Some(Instant::now() + watch::BACKOFF);
+                    None
+                }
+                Some(Ok(screen)) => Some(screen),
+                None => None,
+            };
+            self.pause_screen();
+            if let Some(changed) = self.screen(true, ready)? {
+                if !self.ended
+                    && !self.sending()
+                    && let Some(revision) = self.revision
+                    && self.retry_after.is_none_or(|after| Instant::now() >= after)
+                {
+                    self.watch = watch::Watch::start(
+                        ctx,
+                        self.client.endpoint(),
+                        self.session,
+                        revision,
+                        self.history_rows,
+                        changed.is_some() || self.recent_input(),
+                    );
+                    if self.watch.is_none() {
+                        self.retry_after = Some(Instant::now() + watch::BACKOFF);
+                    }
+                }
                 return Ok(changed);
             }
             self.host_screen = false;
@@ -114,19 +165,24 @@ impl Live {
     }
 
     /// None when the host has no screen of its own.
-    fn screen(&mut self, follow: bool) -> Result<Option<Option<Frame>>> {
-        let reply = self.client.call(Action::Screen {
-            session: self.session,
-            revision: self.revision,
-            history_rows: self.history_rows,
-            packed: true,
-        })?;
-        let mut screen = match reply {
-            Reply::Screen(screen) => screen,
-            Reply::ScreenUnavailable => return Ok(None),
-            Reply::Error(error) if error == "Ghostty renderer is busy" => return Ok(Some(None)),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not read the host terminal screen"),
+    fn screen(&mut self, follow: bool, ready: Option<Screen>) -> Result<Option<Option<Frame>>> {
+        let mut screen = if let Some(screen) = ready {
+            screen
+        } else {
+            match self.client.call(Action::Screen {
+                session: self.session,
+                revision: self.revision,
+                history_rows: self.history_rows,
+                packed: true,
+            })? {
+                Reply::Screen(screen) => screen,
+                Reply::ScreenUnavailable => return Ok(None),
+                Reply::Error(error) if error == "Ghostty renderer is busy" => {
+                    return Ok(Some(None));
+                }
+                Reply::Error(error) => bail!("{error}"),
+                _ => bail!("Could not read the host terminal screen"),
+            }
         };
         self.revision = Some(screen.revision);
         self.history_rows = screen.history_rows;
@@ -152,7 +208,11 @@ impl Live {
                     self.history_rows
                         .saturating_add(more.min(u64::from(HISTORY)) as u32),
                 );
-                return self.screen(false);
+                // At the history limit this is already the right frame.
+                // Reading again at the same revision would throw it away.
+                if self.revision.is_none() {
+                    return self.screen(false, None);
+                }
             }
         }
         Ok(Some(frame))
@@ -182,35 +242,53 @@ impl Live {
             })
     }
 
-    pub(super) fn refresh_after(&self) -> Duration {
-        // Fetch the program's echo on the next frame during interaction.
-        // Quiet panes can wait without tying up the UI thread.
-        if self.sending()
-            || self
-                .typed
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(180))
-        {
-            Duration::from_millis(10)
-        } else {
-            Duration::from_millis(40)
+    fn recent_input(&self) -> bool {
+        self.typed.is_some_and(|at| at.elapsed() < watch::BURST)
+    }
+
+    /// With a watcher there is no frame timer. New output, user input and
+    /// the cursor blink wake the window independently.
+    pub(super) fn schedule(&self, ctx: &egui::Context) {
+        if self.sending() {
+            ctx.request_repaint();
+        } else if self.watch.is_none() && !self.ended {
+            // Earlier hosts and a failed or unavailable read-only client.
+            let ms = if self.recent_input() { 10 } else { 40 };
+            after(ctx, Duration::from_millis(ms));
         }
     }
 
     pub(crate) fn release(&mut self) -> Result<()> {
+        // An explicit release can be required even before the acquisition
+        // sequence is installed, e.g. a legacy agent identity check failed.
         self.input = None;
         self.outbox.clear();
-        // Another viewer can give the program its own size from now on.
         self.grid = None;
-        match self.client.call(Action::Release {
+        writes::released(self.client.call(Action::Release {
             session: self.session,
-        })? {
-            Reply::Ok => Ok(()),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not release input"),
-        }
+        })?)
     }
 
-    pub(super) fn sending(&self) -> bool {
+    pub(super) fn suspend(&mut self, ctx: Option<&egui::Context>) -> Result<Option<String>> {
+        let held = self.input.is_some();
+        let report = self
+            .outbox
+            .hide(&mut self.input, self.session, ctx.is_some(), |action| {
+                self.client.call(action)
+            });
+        if held && self.input.is_none() {
+            // Another viewer can give the program its own size from now on.
+            self.grid = None;
+        }
+        if self.sending()
+            && let Some(ctx) = ctx
+        {
+            ctx.request_repaint();
+        }
+        report
+    }
+
+    pub(crate) fn sending(&self) -> bool {
         !self.outbox.is_empty()
     }
 
@@ -225,63 +303,46 @@ impl Live {
 
     /// Adds words for the program. Returns a note of the host about them.
     pub(super) fn send(&mut self, words: &str) -> Result<Option<String>> {
-        self.outbox.push_str(words);
+        self.outbox.append(words)?;
+        self.pause_screen();
         self.flush()
     }
 
-    /// Lets others type once nobody does here. `front` says that this app has
-    /// the keyboard.
-    pub(super) fn rest(&mut self, front: bool) {
-        let quiet = if front { REST } else { REST_BEHIND };
-        if self.input.is_some()
-            && self.outbox.is_empty()
-            && self.typed.is_none_or(|at| at.elapsed() >= quiet)
-        {
-            // The program keeps the size that it has from here.
-            let grid = self.grid;
-            let _ = self.release();
-            self.grid = grid;
+    /// Release the lease even if no output or cursor blink wakes this window.
+    pub(super) fn rest(&mut self, ctx: &egui::Context) {
+        if self.input.is_none() || !self.outbox.is_empty() {
+            return;
         }
+        let front = ctx.input(|input| input.focused);
+        let quiet = if front { REST } else { REST_BEHIND };
+        if let Some(at) = self.typed
+            && let Some(left) = quiet.checked_sub(at.elapsed())
+        {
+            after(ctx, left);
+            return;
+        }
+        // The program keeps the size that it has from here.
+        let grid = self.grid;
+        let _ = self.release();
+        self.grid = grid;
     }
 
-    /// Long words go in pieces, as fast as the program takes them.
+    /// Give a paste part of this frame, leaving time for the user to scroll,
+    /// resize a split or type in another terminal.
     pub(super) fn flush(&mut self) -> Result<Option<String>> {
-        let mut note = None;
-        while !self.outbox.is_empty() {
-            // An error leaves the pane without input. It must be taken again.
-            let Some(sequence) = self.input.take() else {
-                self.outbox.clear();
-                break;
-            };
-            let end = super::piece(&self.outbox);
-            let reply = self.client.call(Action::Input {
+        self.outbox.flush(&mut self.input, |sequence, bytes| {
+            self.client.call(Action::Input {
                 session: self.session,
                 sequence,
-                bytes: self.outbox.as_bytes()[..end].to_vec(),
-            });
-            match reply {
-                Ok(Reply::Queued) => {}
-                Ok(Reply::InputNotice(text)) => note = Some(text),
-                Ok(Reply::Error(error)) if error == "Terminal input queue is full" => {
-                    // The same words go again with the next refresh.
-                    self.input = Some(sequence);
-                    break;
-                }
-                reply => {
-                    self.outbox.clear();
-                    match reply? {
-                        Reply::Error(error) => bail!("{error}"),
-                        _ => bail!("Could not confirm terminal input"),
-                    }
-                }
-            }
-            self.input = Some(sequence + 1);
-            self.outbox.drain(..end);
-        }
-        Ok(note)
+                bytes: bytes.to_vec(),
+            })
+        })
     }
 
     pub(crate) fn finish_agent(&mut self, pid: u32) -> Result<()> {
+        if self.sending() {
+            bail!("Wait for the paste to finish before ending the agent.");
+        }
         let temporary_input = self.input.is_none();
         if temporary_input {
             self.take_input()?;
@@ -309,19 +370,19 @@ impl Live {
 
     /// Asks once for each size. Another window can choose its own afterwards,
     /// until someone types here again.
-    pub(super) fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
+    pub(super) fn resize(&mut self, cols: u16, rows: u16) -> Result<bool> {
         if self.handed_back || self.grid == Some((cols, rows)) {
-            return Ok(());
+            return Ok(false);
         }
         let first = self.input.is_none();
         self.grid = Some((cols, rows));
         if self.shown == self.grid {
-            return Ok(());
+            return Ok(false);
         }
         // Someone else types there now, and keeps their size.
         if first && self.take_input().is_err() {
             self.grid = Some((cols, rows));
-            return Ok(());
+            return Ok(false);
         }
         self.grid = Some((cols, rows));
         match self.client.call(Action::Resize {
@@ -329,7 +390,10 @@ impl Live {
             cols,
             rows,
         })? {
-            Reply::Ok => Ok(()),
+            Reply::Ok => {
+                self.pause_screen();
+                Ok(true)
+            }
             Reply::Error(error) => bail!("{error}"),
             _ => bail!("Could not resize the terminal"),
         }
@@ -345,6 +409,7 @@ impl Live {
     pub(super) fn history(&mut self, rows: u32) {
         let rows = rows.min(HISTORY);
         if self.history_rows != rows {
+            self.pause_screen();
             self.history_rows = rows;
             self.revision = None;
         }
@@ -383,4 +448,12 @@ impl Live {
         }
         result
     }
+}
+
+/// egui subtracts the predicted frame duration. Keep a short poll or the
+/// last few milliseconds of the lease from becoming a busy redraw loop.
+pub(crate) fn after(ctx: &egui::Context, wait: Duration) {
+    let frame =
+        ctx.input(|input| Duration::try_from_secs_f32(input.predicted_dt).unwrap_or_default());
+    ctx.request_repaint_after(wait.saturating_add(frame));
 }

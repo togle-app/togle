@@ -293,6 +293,22 @@ impl ChatPanel {
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context, client: &Client, session: &Session) {
+        self.refresh_for(ctx, client, session, false);
+    }
+
+    pub fn pause_terminal(&mut self) {
+        self.reads.pause();
+        #[cfg(windows)]
+        self.console.pause();
+    }
+
+    pub fn refresh_for(
+        &mut self,
+        ctx: &egui::Context,
+        client: &Client,
+        session: &Session,
+        terminal: bool,
+    ) {
         let change = self
             .reads
             .select(client.endpoint(), client.generation(), session);
@@ -311,8 +327,9 @@ impl ChatPanel {
                 self.pictures = images::Pictures::default();
             }
         }
-        self.steady =
-            (!client.knows_agent_states()).then(|| self.steady.take().unwrap_or_default());
+        self.steady = (!terminal && !client.knows_agent_states())
+            .then(|| self.steady.take().unwrap_or_default());
+        self.reads.terminal(terminal);
         if let Some(snapshot) = self.reads.poll(ctx, self.draft.version) {
             self.snapshot(snapshot);
         }

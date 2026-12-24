@@ -38,11 +38,13 @@ pub(super) struct Response {
     pub lease: String,
     pub revision: u64,
     pub screen: Option<PairedTerminalScreen>,
+    pub agent_status: Option<togle_session::AgentStatus>,
     pub panes: Option<Vec<SharedTerminalPane>>,
     pub pane_token: Option<String>,
     pub master_ended: bool,
     pub pane_error: Option<String>,
     pub input_notice: Option<String>,
+    pub input_refused: bool,
     pub added_pane: Option<String>,
     pub files: bool,
     /// The host sends each new screen by itself.
@@ -59,13 +61,19 @@ impl Response {
     pub fn add(&mut self, later: Self) {
         let earlier = std::mem::replace(self, later);
         self.screen = self.screen.take().or(earlier.screen);
+        self.agent_status = self.agent_status.or(earlier.agent_status);
         if self.panes.is_none() {
             self.panes = earlier.panes;
             self.pane_token = earlier.pane_token;
             self.master_ended = earlier.master_ended;
         }
         self.pane_error = self.pane_error.take().or(earlier.pane_error);
-        self.input_notice = self.input_notice.take().or(earlier.input_notice);
+        if earlier.input_refused && !self.input_refused {
+            self.input_notice = earlier.input_notice;
+        } else {
+            self.input_notice = self.input_notice.take().or(earlier.input_notice);
+        }
+        self.input_refused |= earlier.input_refused;
         self.added_pane = self.added_pane.take().or(earlier.added_pane);
         self.sequence = self.sequence.or(earlier.sequence);
         self.taken = self.taken.or(earlier.taken);
@@ -75,11 +83,13 @@ impl Response {
         Reply::PairedTerminal(PairedTerminalView {
             handle,
             screen: self.screen,
+            agent_status: self.agent_status,
             panes: self.panes,
             pane_token: self.pane_token,
             master_ended: self.master_ended,
             pane_error: self.pane_error,
             input_notice: self.input_notice,
+            input_refused: self.input_refused,
             added_pane: self.added_pane,
             files: self.files,
             live: self.live,
@@ -515,11 +525,13 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
         .map(|text| text.chars().take(180).collect());
     Ok(Response {
         master_ended,
+        agent_status: togle_session::AgentStatus::deserialize(&frame["agentStatus"]).ok(),
         pane_token,
         pane_error,
         input_notice: frame["inputNotice"]
             .as_str()
             .map(|text| text.chars().take(180).collect()),
+        input_refused: false,
         added_pane,
         lease: lease.into(),
         revision,
@@ -553,4 +565,50 @@ fn valid_id(id: &str) -> bool {
 
 fn valid_pane(id: &str) -> bool {
     id.strip_prefix("pane/").is_some_and(valid_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use togle_session::AgentStatus;
+
+    fn frame() -> Value {
+        json!({"lease":"0123456789abcdefghijkL", "next":17, "end":17, "data":"", "live":true})
+    }
+
+    #[test]
+    fn status_changes_without_screen_output_are_delivered_in_order() {
+        let mut packet = frame();
+        packet["agentStatus"] = json!("working");
+        let mut combined = response(&packet).unwrap();
+        assert!(combined.screen.is_none());
+        packet["agentStatus"] = json!("waiting");
+        combined.add(response(&packet).unwrap());
+        assert_eq!(combined.agent_status, Some(AgentStatus::Waiting));
+        packet["agentStatus"] = json!("ready");
+        combined.add(response(&packet).unwrap());
+        combined.add(response(&frame()).unwrap());
+        let Reply::PairedTerminal(shown) = combined.view(99) else {
+            panic!()
+        };
+        assert_eq!(shown.agent_status, Some(AgentStatus::Ready));
+        assert_eq!(shown.handle, 99);
+        assert!(shown.screen.is_none());
+        assert!(shown.panes.is_none() && !shown.files);
+    }
+
+    #[test]
+    fn old_and_future_hosts_can_still_send_their_terminal() {
+        let mut packet = frame();
+        assert!(response(&packet).unwrap().agent_status.is_none());
+        for value in [
+            json!("new-status"),
+            json!(true),
+            json!({"working":true}),
+            Value::Null,
+        ] {
+            packet["agentStatus"] = value;
+            assert!(response(&packet).unwrap().agent_status.is_none());
+        }
+    }
 }

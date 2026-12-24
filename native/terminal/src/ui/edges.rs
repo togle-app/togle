@@ -11,6 +11,13 @@ pub struct Edges {
     pub typing: bool,
 }
 
+impl Edges {
+    /// The on-screen keyboard can be dismissed while its field keeps focus.
+    pub fn keyboard_open(ctx: &Context) -> bool {
+        edges(ctx).typing
+    }
+}
+
 fn id() -> Id {
     Id::new("phone-edges")
 }

@@ -35,12 +35,15 @@ pub(super) unsafe fn attributes(
     fg: Rgb,
     bg: Rgb,
 ) -> Result<(Rgb, Rgb, CellStyle)> {
-    let foreground = unsafe { read(get, cells, CELL_FOREGROUND, Some(fg))? };
+    // Ghostty also stores colored blanks directly in the cell. Background
+    // is still meaningful on those cells even when there is no style.
     let background = unsafe { read(get, cells, CELL_BACKGROUND, Some(bg))? };
-    let style: GhosttyStyle = if unsafe { read::<bool>(get, cells, CELL_STYLED, None)? } {
-        unsafe { read(get, cells, CELL_STYLE, None)? }
+    let (foreground, style) = if unsafe { read::<bool>(get, cells, CELL_STYLED, None)? } {
+        let foreground = unsafe { read(get, cells, CELL_FOREGROUND, Some(fg))? };
+        let style = unsafe { read::<GhosttyStyle>(get, cells, CELL_STYLE, None)? };
+        (foreground, style)
     } else {
-        GhosttyStyle::default()
+        (fg, GhosttyStyle::default())
     };
     Ok((
         foreground,

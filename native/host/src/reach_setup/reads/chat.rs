@@ -216,10 +216,11 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
         .collect();
     // An agent without a window goes on while its screen opens.
     let background = note["native_background"] == true;
-    let rests = note["working"] == false
-        && note["state"]
-            .as_str()
-            .is_some_and(togle_native_reach::rests);
+    let state = note["state"]
+        .as_str()
+        .and_then(togle_native_reach::reported_agent_status)
+        .map(togle_session::AgentStatus::as_str);
+    let rests = note["working"] == false && state.is_some_and(togle_native_reach::rests);
     let free = note["canSend"] == false && note["pending"].as_array().is_some_and(Vec::is_empty);
     let takeover = serde_json::from_value::<CliTakeover>(note["native_takeover"].clone());
     let takeover = takeover.ok().filter(|takeover| {
@@ -234,13 +235,13 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
         None
     };
     let can_send = note["canSend"] == true;
-    let asks = note["state"] == "waiting" && pending.is_empty();
+    let asks = state == Some("waiting") && pending.is_empty();
     let progress = note["progress"].as_str().filter(|s| {
         display(s, 600) && s.encode_utf16().count() <= 600 && !s.chars().any(char::is_control)
     });
     let working = togle_session::agent_work::reported_working(
         note["working"].as_bool(),
-        note["state"].as_str(),
+        state.or_else(|| note["state"].as_str()),
         progress,
     );
     Ok(PairedChat {
@@ -253,10 +254,7 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
             .filter(PairedQueue::valid),
         taken: taken(note),
         terminal: note["native_terminal"].as_bool(),
-        state: note["state"]
-            .as_str()
-            .filter(|state| matches!(*state, "idle" | "waiting" | "working" | "stopped"))
-            .map(str::to_owned),
+        state: state.map(str::to_owned),
         continuation,
         background,
         takeover,
@@ -386,9 +384,23 @@ mod tests {
         note["progress"] = json!("Reading\nprivate");
         assert!(!latest(&note).working && latest(&note).progress.is_none());
         note["progress"] = json!("Editing files");
-        for state in ["idle", "waiting", "stopped"] {
+        for state in [
+            "idle", "waiting", "stopped", "ready", "failed", "watching", "offline",
+        ] {
             note["state"] = json!(state);
+            assert_eq!(latest(&note).state.as_deref(), Some(state));
             assert!(!latest(&note).working && latest(&note).progress.is_none());
+        }
+        note["state"] = json!("future-state");
+        assert!(latest(&note).state.is_none() && !latest(&note).working);
+        for (old, canonical) in [
+            ("error", "failed"),
+            ("ended", "stopped"),
+            ("running", "working"),
+        ] {
+            note["state"] = json!(old);
+            assert_eq!(latest(&note).state.as_deref(), Some(canonical));
+            assert_eq!(latest(&note).working, canonical == "working");
         }
         note["state"] = json!("working");
         assert_eq!(latest(&note).progress.as_deref(), Some("Editing files"));
@@ -415,6 +427,10 @@ mod tests {
         assert!(!format!("{op:?}").contains(&"A".repeat(43)));
         for (field, value) in [
             ("state", json!("waiting")),
+            ("state", json!("working")),
+            ("state", json!("watching")),
+            ("state", json!("offline")),
+            ("state", json!("unknown")),
             ("canSend", json!(true)),
             ("working", json!(true)),
             ("pending", json!([{}])),
@@ -427,10 +443,15 @@ mod tests {
             assert!(stale.continuation.is_none());
             assert!(authorize(&stale, &op).is_err());
         }
-        // A conversation from outside Togle never ran here, so it did not stop.
-        let mut found = note.clone();
-        found["state"] = json!("idle");
-        authorize(&view(&found, "17").unwrap(), &op).unwrap();
+        // A saved turn may retain its outcome. Open terminals with the same
+        // state cannot authorize continuation.
+        for state in ["idle", "failed", "ready"] {
+            let mut saved = note.clone();
+            saved["state"] = json!(state);
+            authorize(&view(&saved, "17").unwrap(), &op).unwrap();
+            saved["canSend"] = json!(true);
+            assert!(authorize(&view(&saved, "17").unwrap(), &op).is_err());
+        }
         note["native_continue"]["token"] = json!("B".repeat(43));
         assert!(authorize(&view(&note, "17").unwrap(), &op).is_err());
     }

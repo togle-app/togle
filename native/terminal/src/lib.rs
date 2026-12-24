@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::Path;
-pub use togle_native_ghostty::{Cell, Frame, Rgb, Terminal};
+pub use togle_native_ghostty::{Cell, Engine, Frame, Rgb, Terminal};
 
 #[cfg(feature = "canvas")]
 pub mod agent_setup;

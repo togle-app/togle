@@ -8,7 +8,7 @@ use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
-use togle_session::INPUT_BYTES;
+use togle_session::terminal_chunk_len;
 
 /// A host lets go of a viewer that says nothing for 24 seconds.
 const BEAT: Duration = Duration::from_secs(8);
@@ -126,7 +126,7 @@ impl LiveTerminal {
         let mut request = json!({"lease": self.lease, "from": self.seen,
             "keepYolo": self.keeps_yolo});
         let keys = if !self.typed.is_empty() {
-            let end = piece(&self.typed);
+            let end = terminal_chunk_len(&self.typed);
             let words: String = self.typed.drain(..end).collect();
             let bytes = words.len() as u64;
             self.sequence += 1;
@@ -243,20 +243,10 @@ impl LiveTerminal {
     }
 }
 
-/// How much of these words goes in one message. A key sequence stays whole,
-/// because the start of one is the Escape key.
-fn piece(words: &str) -> usize {
-    let end = words.floor_char_boundary(words.len().min(INPUT_BYTES));
-    let escape = words.as_bytes()[..end].iter().rposition(|b| *b == 0x1b);
-    match escape {
-        Some(at) if end < words.len() && at > 0 && end - at < 8 => at,
-        _ => end,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use togle_session::INPUT_BYTES;
 
     fn ms(count: u64) -> Duration {
         Duration::from_millis(count)
@@ -302,6 +292,19 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert_eq!(input(0).len(), INPUT_BYTES - 1);
         assert!(input(1).starts_with("\x1b[A"));
+    }
+
+    #[test]
+    fn coalescing_a_paste_and_a_click_keeps_the_click_in_one_request() {
+        let now = Instant::now();
+        let mut live = LiveTerminal::new("a".into(), 0, now);
+        let click = togle_session::Wheel::Mouse.click((237, 151)).unwrap();
+        let prefix = "p".repeat(INPUT_BYTES - click.len() + 1);
+        assert!(live.type_keys(&prefix) && live.type_keys(&click));
+        let sent = all(&mut live, now);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].request["input"], prefix);
+        assert_eq!(sent[1].request["input"], click);
     }
 
     #[test]

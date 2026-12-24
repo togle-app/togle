@@ -50,6 +50,8 @@ pub struct ScreenPlace {
     /// Only a program that explicitly requested mouse reports accepts taps.
     /// Some older agents take the wheel without reporting a mouse mode.
     pub mouse: Option<Wheel>,
+    /// Shape chosen by the application on the host.
+    pub cursor: togle_session::CursorShape,
 }
 
 /// What this device may do with the terminal now.
@@ -123,12 +125,32 @@ impl Scrollback {
 
     /// The live screen as it is now. Someone who reads further up stays there.
     pub fn live(&mut self, frame: Frame, place: Option<ScreenPlace>) {
+        self.receive(frame, place, None);
+    }
+
+    /// The screen last received from this terminal, without type-ahead.
+    pub fn received(&self) -> Option<&Frame> {
+        self.page.received()
+    }
+
+    /// Show a new host frame together with any input still in flight.
+    pub fn receive(
+        &mut self,
+        frame: Frame,
+        place: Option<ScreenPlace>,
+        input: Option<crate::ahead::Line<'_>>,
+    ) {
         if self.page.wheel() != place.unwrap_or_default().wheel {
             self.left = 0.;
             self.motion.cancel();
             self.touch = touch::Touch::default();
         }
-        self.page.live(frame, place);
+        self.page.receive(frame, place, input);
+    }
+
+    /// Typing changes one line. It does not deliver another host screen.
+    pub fn preview(&mut self, input: Option<crate::ahead::Line<'_>>) {
+        self.page.preview(input);
     }
 
     /// The lines that `Viewed::load` asked for.
@@ -168,7 +190,9 @@ impl Scrollback {
     /// It is put away, and begins at its end the next time. Someone who
     /// `stays` still reads it.
     fn rest(&mut self, stays: bool) {
-        if !stays {
+        if stays {
+            self.page.preview(None);
+        } else {
             self.page.rest(RESTS);
         }
         *self = Self {
@@ -194,6 +218,8 @@ impl Scrollback {
             height,
         });
         self.swipe(ui, area, cell, viewer, &mut viewed);
+        let typing = viewer.types && !viewer.away && !self.page.away();
+        let cursor = self.page.cursor();
         let (frame, hidden) = self.page.look();
         // Only a narrow screen can shrink the reflowed rows further.
         let cell = if area.width() < LEAST_COLUMNS * cell.x {
@@ -204,7 +230,10 @@ impl Scrollback {
             cell
         };
         let tap = rows(ui, area, hidden, |ui| {
-            draw_touch_terminal(ui, frame, None, height + cell.y)
+            let mut drawing =
+                super::Drawing::touch(frame, Some(super::across(ui)), height + cell.y, typing);
+            drawing.cursor = cursor;
+            drawing.show(ui, super::Hands::None)
         });
         self.contact(ui, &tap, area, cell, viewer, &mut viewed);
         self.position(ui, area);
@@ -265,6 +294,13 @@ impl Scrollback {
         viewed: &mut Viewed,
     ) {
         let drag = ui.interact(area, ui.id().with("terminal-page"), Sense::drag());
+        if ui.input(touch::cancelled) {
+            // There might never be a release. Drop both inertia and any
+            // reports still waiting for the program, and accept a new drag.
+            self.motion = Motion::default();
+            self.left = 0.;
+            return;
+        }
         let takes = self.page.wheel();
         let program = viewer.types && !takes.is_history();
         if self.program != program {
@@ -430,8 +466,12 @@ impl Frozen {
                 // not act as a fresh tap selecting the whole row.
                 ui.disable();
                 ui.set_opacity(1.);
-                let (down, motion) =
-                    ui.input(|i| (i.pointer.primary_down(), i.pointer.total_drag_delta()));
+                let (down, motion) = ui.input(|i| {
+                    (
+                        i.pointer.primary_down() && !touch::cancelled(i),
+                        i.pointer.total_drag_delta(),
+                    )
+                });
                 if !down {
                     self.holding = None;
                 } else if let Some(delta) = motion {

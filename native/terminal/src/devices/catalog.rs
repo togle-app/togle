@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
+use togle_session::AgentStatus;
 
 const REFRESH: Duration = Duration::from_secs(8);
 const EXPIRY: Duration = Duration::from_secs(20);
@@ -40,6 +41,9 @@ pub(super) struct Entry {
     pub update: bool,
     requested: Option<Instant>,
     ticket: Option<(u64, Instant)>,
+    // A live update received while this particular directory read is in flight.
+    // The next read starts with no override, even if the status never changes.
+    live_status: Option<(String, AgentStatus)>,
     snapshot: Option<Snapshot>,
 }
 
@@ -67,6 +71,7 @@ impl Entry {
             update: false,
             requested: None,
             ticket: None,
+            live_status: None,
             snapshot: None,
         }
     }
@@ -145,6 +150,7 @@ impl Entry {
             return;
         }
         self.ticket = None;
+        let live_status = self.live_status.take();
         // A group change superseded this ticket. Leave the user's active
         // session intact while refresh() requests the updated directory.
         if self.requested.is_none() {
@@ -181,9 +187,16 @@ impl Entry {
             }
         };
         self.snapshot = value.and_then(
-            |(rows, history, can_setup, can_usage, group_access, services)| {
+            |(mut rows, history, can_setup, can_usage, group_access, services)| {
                 let at = self.requested?;
                 self.page = history.map_or(0, |window| window.page);
+                // The directory remains authoritative for membership, titles
+                // and permissions. Never revive a removed or revoked terminal.
+                if let Some((key, status)) = live_status
+                    && let Some(row) = rows.iter_mut().find(|row| row.key == key && row.terminal)
+                {
+                    set_status(row, status);
+                }
                 (now.saturating_duration_since(at) < EXPIRY).then_some(Snapshot {
                     at,
                     history,
@@ -256,6 +269,7 @@ impl Catalog {
             }
             if source.snapshot.is_some() && source.current(now).is_none() {
                 source.snapshot = None;
+                source.live_status = None;
                 source.failed = true;
             }
         }
@@ -294,6 +308,17 @@ impl Catalog {
     }
 }
 
+fn set_status(row: &mut SharedSession, status: AgentStatus) -> bool {
+    let waiting = status == AgentStatus::Waiting;
+    if row.state == status.as_str() && row.waiting == waiting {
+        return false;
+    }
+    row.state.clear();
+    row.state.push_str(status.as_str());
+    row.waiting = waiting;
+    true
+}
+
 impl PairedSessions {
     pub(crate) fn refresh_groups(&mut self, device: &str) {
         if let Some(entry) = self.catalog.entries.get_mut(device) {
@@ -301,6 +326,43 @@ impl PairedSessions {
             if let Some(snapshot) = &mut entry.snapshot {
                 snapshot.group_access = None;
             }
+        }
+    }
+
+    /// Only the current device and session can be updated by its live view.
+    /// Neither the list's age nor any of its permissions are renewed here.
+    pub(super) fn report_status(&mut self, status: AgentStatus) -> bool {
+        let (Some(device), Some((key, _))) = (&self.device, &self.selected) else {
+            return false;
+        };
+        let Some(header) = self
+            .sessions
+            .iter_mut()
+            .find(|row| row.key == *key && row.terminal)
+        else {
+            return false;
+        };
+        let mut changed = set_status(header, status);
+        if let Some(entry) = self.catalog.entries.get_mut(device)
+            && let Some(snapshot) = &mut entry.snapshot
+            && let Some(row) = snapshot
+                .rows
+                .iter_mut()
+                .find(|row| row.key == *key && row.terminal)
+        {
+            changed |= set_status(row, status);
+            if entry.ticket.is_some() && entry.requested.is_some() {
+                entry.live_status = Some((key.clone(), status));
+            }
+        }
+        changed
+    }
+
+    pub(super) fn forget_live_status(&mut self) {
+        if let Some(id) = &self.device
+            && let Some(entry) = self.catalog.entries.get_mut(id)
+        {
+            entry.live_status = None;
         }
     }
 

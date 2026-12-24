@@ -78,10 +78,17 @@ impl Desk {
 
     /// Runs before each frame. An agent that the last one did not show, such
     /// as on another page, leaves the typing to a phone or another window.
-    pub fn next_frame(&mut self) {
+    pub fn next_frame(&mut self, ctx: &eframe::egui::Context) {
         self.hidden = !std::mem::take(&mut self.drawn);
-        if self.hidden {
-            self.suspend();
+        if self.hidden
+            && let Some(window) = self.window()
+        {
+            window.suspend_input(Some(ctx));
+        }
+        for (_, window) in &mut self.behind {
+            if window.typing() {
+                window.suspend_input(Some(ctx));
+            }
         }
     }
 
@@ -166,7 +173,7 @@ impl Desk {
     /// The agent in front goes behind, and gives its keyboard back.
     pub fn put_back(&mut self) {
         if let Some((id, mut window)) = self.active.take() {
-            window.suspend_input();
+            window.suspend_input(None);
             self.behind.push((id, window));
         }
         let open: Vec<_> = self
@@ -199,7 +206,7 @@ impl Desk {
 
     pub fn suspend(&mut self) {
         if let Some(window) = self.window() {
-            window.suspend_input();
+            window.suspend_input(None);
         }
     }
 

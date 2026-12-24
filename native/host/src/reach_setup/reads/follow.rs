@@ -16,6 +16,10 @@ use togle_native_reach::LiveTerminal;
 /// A window that shows a terminal asks much more often than this.
 const FORGOTTEN: Duration = Duration::from_secs(20);
 const LOST: &str = "The paired host disconnected";
+// A relay takes 34 messages per second. Leave room for other traffic even
+// when the window receives hundreds of small keyboard or pointer events.
+const KEY_SLOT: Duration = Duration::from_millis(36);
+const BURST: Duration = KEY_SLOT.saturating_mul(3);
 
 #[derive(Clone, Default)]
 pub struct Follows(Arc<Mutex<BTreeMap<String, Follow>>>);
@@ -27,6 +31,9 @@ struct Follow {
     news: Option<Response>,
     fault: Option<String>,
     asked: Instant,
+    /// End of the slots used by recent input. An idle window can immediately
+    /// send four writes. After that, group the suffix in the live byte queue.
+    keys_until: Option<Instant>,
     /// The window is done with it. Its last keys may still wait.
     closing: bool,
 }
@@ -44,6 +51,7 @@ impl Follows {
             news: None,
             fault: None,
             asked: now,
+            keys_until: None,
             closing: false,
         };
         self.all().insert(lease, follow);
@@ -74,7 +82,7 @@ impl Follows {
         if let Some(fault) = &follow.fault {
             bail!("{fault}");
         }
-        Ok((None, follow.live.wait(now).is_zero()))
+        Ok((None, follow.wait(now).is_zero()))
     }
 
     pub fn seen(&self, lease: &str) -> Option<u64> {
@@ -85,7 +93,17 @@ impl Follows {
     pub fn type_keys(&self, lease: &str, words: &str) -> Result<bool> {
         let mut all = self.all();
         let follow = all.get_mut(lease).filter(|follow| follow.fault.is_none());
-        Ok(follow.context(LOST)?.live.type_keys(words))
+        let follow = follow.context(LOST)?;
+        // A refusal may have arrived between polling and typing. Leave
+        // the suffix with the window until it has heard that refusal.
+        if follow
+            .news
+            .as_ref()
+            .is_some_and(|news| news.input_refused || news.master_ended)
+        {
+            return Ok(false);
+        }
+        Ok(follow.live.type_keys(words))
     }
 
     /// The requests that go out now, with the device that gets each.
@@ -106,6 +124,12 @@ impl Follows {
                 follow.fault = Some(error.to_string());
                 continue;
             }
+            let forgotten = now.saturating_duration_since(follow.asked) >= FORGOTTEN;
+            if !forgotten && !follow.wait(now).is_zero() {
+                continue;
+            }
+            let writing = follow.live.unsent();
+            let previous = notes.len();
             let device = &follow.binding.remote;
             while notes.len() < room
                 && (!follow.closing || follow.live.unsent())
@@ -113,7 +137,15 @@ impl Follows {
             {
                 notes.push((device.clone(), next.id, next.request));
             }
-            follow.closing |= now.saturating_duration_since(follow.asked) >= FORGOTTEN;
+            // Drain the whole available batch, including both ends of a
+            // bracketed paste. Never charge a slot when the relay was full.
+            if writing && notes.len() != previous {
+                let start = follow.keys_until.unwrap_or(now).max(now);
+                follow.keys_until = Some(start + KEY_SLOT);
+            }
+            // Let a forgotten viewer send its last pending acknowledgement
+            // in the same order as a viewer that explicitly closes the tab.
+            follow.closing |= forgotten;
             if follow.closing && !follow.live.unsent() && notes.len() < room {
                 let request = json!({"op": "close", "lease": follow.live.lease()});
                 notes.push((device.clone(), request_id()?, request));
@@ -131,11 +163,7 @@ impl Follows {
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         let all = self.all();
         let live = all.values().filter(|follow| follow.fault.is_none());
-        let wait = |follow: &Follow| match follow.closing {
-            true => Duration::ZERO,
-            false => follow.live.wait(now),
-        };
-        live.map(wait).min()
+        live.map(|follow| follow.wait(now)).min()
     }
 
     /// The secure channel to this device ended, or to all of them.
@@ -189,6 +217,18 @@ impl Follows {
 }
 
 impl Follow {
+    fn wait(&self, now: Instant) -> Duration {
+        if self.closing {
+            return Duration::ZERO;
+        }
+        if self.live.unsent()
+            && let Some(end) = self.keys_until
+        {
+            return end.saturating_duration_since(now).saturating_sub(BURST);
+        }
+        self.live.wait(now)
+    }
+
     fn fail(&mut self, error: &str) {
         let words = error.chars().take(240).collect();
         self.fault.get_or_insert(words);
@@ -203,6 +243,7 @@ impl Follow {
             ..Response::default()
         });
         news.input_notice = Some(words.chars().take(180).collect());
+        news.input_refused = true;
     }
 
     fn install(&mut self, frame: &Value, now: Instant) {
@@ -275,6 +316,7 @@ mod tests {
         let news = news.unwrap();
         assert_eq!(news.screen.unwrap().ansi, "four");
         assert_eq!(news.input_notice.as_deref(), Some("Look"));
+        assert!(!news.input_refused);
         assert_eq!((news.taken, news.revision), (Some(3), 4));
         assert!(follows.take(LEASE, None, now).unwrap().0.is_none());
         // Another device cannot say anything about it.
@@ -296,10 +338,20 @@ mod tests {
         let refusal = json!({"kind": "terminal-response", "id": id, "error": "In use",
             "code": "in-use"});
         assert!(follows.receive(DEVICE, &refusal, now));
+        // New output coalesces with the pending refusal, even if it
+        // contains a routine advisory about a single key.
+        let later = screen(2, "new", json!({"inputNotice": "Navigation"}));
+        assert!(follows.receive(DEVICE, &later, now));
+        assert!(!follows.type_keys(LEASE, "tail").unwrap());
         let (news, _) = follows.take(LEASE, None, now).unwrap();
-        assert_eq!(news.unwrap().input_notice.as_deref(), Some("In use"));
-        follows.type_keys(LEASE, "x").unwrap();
-        assert_eq!(due(&follows, now)[0].2["sequence"], 1);
+        let news = news.unwrap();
+        assert!(news.input_refused);
+        assert_eq!(news.input_notice.as_deref(), Some("In use"));
+        assert_eq!(news.screen.unwrap().ansi, "new");
+        assert!(follows.type_keys(LEASE, "x").unwrap());
+        let request = &due(&follows, now)[0].2;
+        assert_eq!(request["sequence"], 1);
+        assert_eq!(request["input"], "x");
         // Answers to other requests are left alone.
         let other = json!({"kind": "terminal-response", "id": "other", "frame": {}});
         assert!(!follows.receive(DEVICE, &other, now));
@@ -337,6 +389,65 @@ mod tests {
         assert_eq!(sent[1].2, json!({"op": "close", "lease": LEASE}));
         assert!(follows.take(LEASE, None, later).is_err());
         assert!(due(&follows, later).is_empty() && follows.wait(later).is_none());
+    }
+
+    #[test]
+    fn bursts_share_relay_messages_without_delaying_ordinary_typing_or_close() {
+        let now = Instant::now();
+        let follows = follows(now);
+        let mut sent = String::new();
+        for c in "open".chars() {
+            assert!(follows.type_keys(LEASE, &c.to_string()).unwrap());
+            let batch = due(&follows, now);
+            assert_eq!(batch.len(), 1);
+            sent.push_str(batch[0].2["input"].as_str().unwrap());
+        }
+        for key in [" ", "é", "雪", "\x1b[D", "\x7f", "📱"] {
+            assert!(follows.type_keys(LEASE, key).unwrap());
+            assert!(due(&follows, now).is_empty());
+        }
+        assert_eq!(follows.wait(now), Some(KEY_SLOT));
+        let at = now + KEY_SLOT;
+        assert!(follows.due(at, 0, |_| true).unwrap().is_empty());
+        let batch = due(&follows, at);
+        assert_eq!(batch.len(), 1);
+        sent.push_str(batch[0].2["input"].as_str().unwrap());
+        assert_eq!(sent, "open é雪\x1b[D\x7f📱");
+        follows.type_keys(LEASE, "\r").unwrap();
+        assert!(due(&follows, at).is_empty());
+        follows.close(LEASE);
+        let batch = due(&follows, at);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].2["input"], "\r");
+        assert_eq!(batch[1].2["op"], "close");
+    }
+
+    #[test]
+    fn sustained_fast_input_leaves_room_for_replies_and_never_reorders() {
+        let now = Instant::now();
+        let follows = follows(now);
+        let mut expected = String::new();
+        let mut sent = String::new();
+        let mut count = 0;
+        for i in 0..1000 {
+            let key = (i % 10).to_string();
+            let at = now + Duration::from_millis(i);
+            assert!(follows.type_keys(LEASE, &key).unwrap());
+            expected.push_str(&key);
+            for (_, _, note) in due(&follows, at) {
+                sent.push_str(note["input"].as_str().unwrap());
+                count += 1;
+            }
+            assert!(expected.len() - sent.len() <= KEY_SLOT.as_millis() as usize);
+        }
+        assert!(count <= 31);
+        let rested = now + Duration::from_secs(2);
+        for (_, _, note) in due(&follows, rested) {
+            sent.push_str(note["input"].as_str().unwrap());
+        }
+        assert_eq!(sent, expected);
+        assert!(follows.type_keys(LEASE, "x").unwrap());
+        assert_eq!(due(&follows, rested)[0].2["input"], "x");
     }
 
     #[test]

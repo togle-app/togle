@@ -1,9 +1,11 @@
 //! How long the other computer takes to show a key.
 use std::time::Duration;
 
-/// A guess waits at least and at most this long for the real screen.
+/// A peer without byte receipts can take several seconds to return the
+/// first frame. Keep the stricter ceiling once the host confirms a read.
 const LEAST: Duration = Duration::from_millis(300);
-pub(super) const MOST: Duration = Duration::from_secs(2);
+pub(super) const MOST: Duration = Duration::from_secs(6);
+const READ: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Pace {
@@ -32,5 +34,9 @@ impl Pace {
         let limit =
             |(mean, spread): (f32, f32)| Duration::from_secs_f32(1.5 * mean + 4. * spread + 0.2);
         self.known.map_or(MOST, limit).clamp(LEAST, MOST)
+    }
+
+    pub fn confirmed(&self) -> Duration {
+        self.limit().min(READ)
     }
 }

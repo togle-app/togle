@@ -1,7 +1,7 @@
 //! Only the writer owns a terminal. These events tell a reader which turn
 //! it is looking at, even if a long turn already pushed its start offscreen.
 use super::{Record, millis, open::Open};
-use crate::cli::transcript::codex_ends;
+use crate::cli::status::{self, Event};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -13,85 +13,7 @@ use togle_session::Outside;
 /// explicit turn event can inhibit Continue briefly, never grant control.
 const RECENT: u64 = 60_000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Turn {
-    Working,
-    Waiting,
-    Ended,
-    /// A completion belongs to a previous action. It cannot start a turn.
-    ToolFinished,
-}
-
-fn message(item: &Value) -> Option<Turn> {
-    if item["questions"]
-        .as_array()
-        .is_some_and(|questions| !questions.is_empty())
-    {
-        return Some(Turn::Waiting);
-    }
-    match item["phase"].as_str() {
-        Some("commentary" | "progress") => Some(Turn::Working),
-        Some("final_answer" | "finalAnswer" | "final") => Some(Turn::Ended),
-        _ => None,
-    }
-}
-
-fn event(row: &Value, thread: &str) -> Option<Turn> {
-    let p = &row["payload"];
-    if !p["thread_id"].is_null() && p["thread_id"] != thread {
-        return None;
-    }
-    if row["type"] == "response_item" {
-        return match p["type"].as_str()? {
-            "function_call" | "custom_tool_call" => match p["name"].as_str()? {
-                "request_user_input" | "request_permissions" => Some(Turn::Waiting),
-                _ => Some(Turn::Working),
-            },
-            "function_call_output" | "custom_tool_call_output" => Some(Turn::ToolFinished),
-            "message" if p["role"] == "assistant" => message(p),
-            _ => None,
-        };
-    }
-    if row["type"] != "event_msg" {
-        return None;
-    }
-    if let Some(ended) = codex_ends(row) {
-        return Some(if ended { Turn::Ended } else { Turn::Working });
-    }
-    match p["type"].as_str()? {
-        "turn_cancelled" | "task_aborted" | "shutdown_complete" | "error" => Some(Turn::Ended),
-        "exec_approval_request"
-        | "apply_patch_approval_request"
-        | "request_permissions"
-        | "request_user_input"
-        | "elicitation_request" => Some(Turn::Waiting),
-        "agent_message" => message(p),
-        "item_completed" | "item_started" => match p["item"]["type"].as_str()? {
-            "AgentMessage" | "agentMessage" => message(&p["item"]),
-            "CommandExecution" | "commandExecution" | "FileChange" | "fileChange"
-            | "McpToolCall" | "mcpToolCall" | "WebSearch" | "webSearch" | "DynamicToolCall"
-            | "dynamicToolCall" => Some(if p["type"] == "item_completed" {
-                Turn::ToolFinished
-            } else {
-                Turn::Working
-            }),
-            _ => None,
-        },
-        "exec_command_begin"
-        | "patch_apply_begin"
-        | "web_search_begin"
-        | "mcp_tool_call_begin"
-        | "dynamic_tool_call_begin" => Some(Turn::Working),
-        "exec_command_end"
-        | "patch_apply_end"
-        | "web_search_end"
-        | "mcp_tool_call_end"
-        | "dynamic_tool_call_end" => Some(Turn::ToolFinished),
-        _ => None,
-    }
-}
-
-fn latest(record: &Record) -> Option<(Turn, Option<u64>)> {
+fn latest(record: &Record) -> Option<(Event, Option<u64>)> {
     let mut file = File::open(&record.path).ok()?;
     let mut bytes = Vec::new();
     // Read the usual small tail first. A single tool result or screenshot
@@ -110,6 +32,7 @@ fn latest(record: &Record) -> Option<(Turn, Option<u64>)> {
         }
         lines.next_back();
         let mut completed = None;
+        let mut replies = Vec::new();
         for line in lines
             .rev()
             .filter(|line| !line.is_empty() && line.len() <= 256 * 1024)
@@ -117,7 +40,7 @@ fn latest(record: &Record) -> Option<(Turn, Option<u64>)> {
             let Ok(row) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };
-            let Some(turn) = event(&row, &record.thread) else {
+            let Some(turn) = status::codex(&row, &record.thread) else {
                 continue;
             };
             let at = row["timestamp"]
@@ -126,14 +49,20 @@ fn latest(record: &Record) -> Option<(Turn, Option<u64>)> {
                 .and_then(|time| u64::try_from(time.timestamp_millis()).ok());
             // A late command result can arrive after cancellation, even
             // while the CLI still holds its lock. Only resume an open turn.
-            if turn == Turn::ToolFinished {
+            if matches!(turn, Event::Reply(_)) && replies.len() < 64 {
+                replies.push(turn);
+            }
+            if matches!(turn, Event::ToolFinished | Event::Reply(_)) {
                 completed.get_or_insert(at);
                 continue;
             }
-            if turn != Turn::Ended
+            if turn.waiting() && !replies.iter().any(|reply| turn.answered_by(*reply)) {
+                return Some((turn, at));
+            }
+            if !turn.ended()
                 && let Some(finished_at) = completed
             {
-                return Some((Turn::Working, finished_at.or(at)));
+                return Some((Event::Work, finished_at.or(at)));
             }
             return Some((turn, at));
         }
@@ -150,10 +79,10 @@ pub(super) fn read(record: &Record, window: bool, writer: bool, now: u64) -> (Op
     if !writer && !recent(changed) {
         return (None, changed);
     }
-    let (turn, at) = latest(record).unwrap_or((Turn::Ended, None));
+    let (turn, at) = latest(record).unwrap_or((Event::Interrupted, None));
     // Windows may retain the old modified time until the writer closes.
     let updated = changed.max(at.unwrap_or_default().min(now));
-    if !writer && (turn == Turn::Ended || !recent(at.unwrap_or(changed))) {
+    if !writer && (turn.ended() || !recent(at.unwrap_or(changed))) {
         return (None, updated);
     }
     (
@@ -164,8 +93,9 @@ pub(super) fn read(record: &Record, window: bool, writer: bool, now: u64) -> (Op
                 Outside::Terminal
             },
             pid: 0,
-            working: turn == Turn::Working,
-            waiting: turn == Turn::Waiting,
+            working: turn == Event::Work,
+            waiting: turn.waiting(),
+            reported: Some(turn.status()),
             #[cfg(feature = "reach-setup")]
             commands: false,
             job: None,
@@ -183,6 +113,7 @@ mod tests {
         io::Write,
         time::{Duration, SystemTime},
     };
+    use togle_session::AgentStatus;
 
     #[test]
     fn a_long_running_codex_turn_tracks_approvals_and_never_takes_the_keyboard()
@@ -221,6 +152,12 @@ mod tests {
             assert!(state(json!({"type":"task_started"}))?.working);
             let stopped = state(json!({"type":end}))?;
             assert!(!stopped.working && !stopped.waiting);
+            let expected = match end {
+                "task_complete" => AgentStatus::Ready,
+                "turn_failed" => AgentStatus::Failed,
+                _ => AgentStatus::Idle,
+            };
+            assert_eq!(stopped.status(), expected);
         }
         Ok(())
     }
@@ -245,6 +182,12 @@ mod tests {
         assert!(state("event_msg", json!({"type":"turn_started"}))?.working);
         assert!(state("event_msg", json!({"type":"request_user_input"}))?.waiting);
         assert!(state("response_item", output.clone())?.working);
+        let ask = json!({"type":"function_call","name":"request_user_input","call_id":"one"});
+        let reply = |id| json!({"type":"function_call_output","call_id":id});
+        assert!(state("response_item", ask)?.waiting);
+        assert!(state("event_msg", json!({"type":"exec_command_end"}))?.waiting);
+        assert!(state("response_item", reply("two"))?.waiting);
+        assert!(state("response_item", reply("one"))?.working);
         assert!(!state("event_msg", json!({"type":"turn_aborted"}))?.working);
         for (kind, event) in [
             ("response_item", output),

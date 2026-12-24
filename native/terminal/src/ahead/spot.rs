@@ -47,6 +47,8 @@ pub(super) struct Place {
     pub left: usize,
     /// Nothing near it says that the program asks something first.
     pub sure: bool,
+    /// A sign-in prompt can appear below the ordinary input box.
+    private: bool,
     /// Whether the keys of vim type letters now. Only some boxes say so.
     pub inserts: Option<bool>,
     /// It is Claude Code's or Codex'. A first `!` opens a shell in it, and a
@@ -98,6 +100,43 @@ fn line(row: &[Cell]) -> String {
         text => text,
     });
     words.collect::<String>().trim().to_lowercase()
+}
+
+/// Credential prompts can echo the first character, or leave an agent's
+/// usual box in place. Ordinary prose about passwords is still editable.
+fn credential_prompt(text: &str) -> bool {
+    let text = text.trim_start_matches(['❯', '›', '!', '$', ' ', '>']);
+    // The label comes before the colon. A shell prompt such as
+    // "PS C:\work>" can have commands mentioning a password after it.
+    let label = match text.split_once(':') {
+        Some((label, _)) => label,
+        None if ["enter ", "paste ", "type ", "provide ", "input "]
+            .iter()
+            .any(|start| text.starts_with(start)) =>
+        {
+            text
+        }
+        None => return false,
+    };
+    [
+        "passw",
+        "passphrase",
+        "passcode",
+        "access token",
+        "api token",
+        "api key",
+        "api_key",
+        "private key",
+        "secret",
+        "one-time",
+        "verification code",
+        "auth code",
+    ]
+    .iter()
+    .any(|word| label.contains(word))
+        || label
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "pin" | "otp" | "2fa" | "mfa" | "token"))
 }
 
 /// The last row that has something in it.
@@ -203,6 +242,7 @@ impl Place {
             bottom,
             left,
             sure: named && !asks,
+            private: foot.iter().any(|line| credential_prompt(line)),
             inserts,
             opens: true,
             shell: mark == "!",
@@ -241,6 +281,7 @@ impl Place {
             bottom: last + 1,
             left,
             sure: true,
+            private: false,
             inserts: None,
             opens: false,
             shell: false,
@@ -331,7 +372,11 @@ impl Spot {
 
     fn boxed(rows: &[Vec<Cell>], place: Place, cursor: Option<(usize, usize)>) -> Self {
         let drawn = place.drawn(rows).filter(|_| cursor.is_none());
-        let at = cursor.or(drawn);
+        // Hermes hides the cursor while the placeholder fills an empty
+        // input box. The chevron marks where the first letter replaces it.
+        let at = cursor
+            .or(drawn)
+            .or_else(|| (place.hint && place.letter.is_some()).then_some((place.left, place.top)));
         let last = place.bottom - 1;
         let (x, y) = at.unwrap_or_else(|| (end(&rows[last]).max(place.left), last));
         let mut words = Words::default();
@@ -421,6 +466,16 @@ impl Spot {
         }
     }
 
+    pub fn private(&self, rows: &[Vec<Cell>]) -> bool {
+        let private = |cells: &[Cell]| {
+            cells.iter().any(|cell| cell.style.has(CellStyle::HIDDEN))
+                || credential_prompt(&line(cells))
+        };
+        self.place().is_some_and(|place| {
+            place.private || (self.row != place.top && private(&rows[place.top]))
+        }) || private(&self.cells)
+    }
+
     /// These words the way this screen has them. None when it has others.
     pub fn shows(&self, words: &Words, cut: bool) -> Option<Words> {
         if self.col.is_none() {
@@ -444,7 +499,15 @@ impl Spot {
     /// Whether letters in this row may prove that the program shows them.
     pub fn secret(&self) -> bool {
         let words: String = self.words.before.iter().collect::<String>().to_lowercase();
-        let asks = ["passw", "passphrase", "passcode"];
+        let asks = [
+            "passw",
+            "passphrase",
+            "passcode",
+            "(y/n)",
+            "[y/n]",
+            "(yes/no)",
+            "[yes/no]",
+        ];
         // What a program that runs in a shell does with keys is not known yet
         // when it has said nothing. An editor has something below.
         let silent = words.trim().is_empty() && self.last;

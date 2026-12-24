@@ -9,35 +9,18 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui::{self, Rect, Ui};
-pub(crate) use live::Live;
+pub(crate) use live::{Live, after};
 pub(crate) use screen::{Files, Look, Screen, latest};
 use std::path::Path;
 use togle_native_terminal::{
     Frame, Terminal, canvas,
     ui::{Density, Vacant},
 };
-use togle_session::{INPUT_BYTES, Session};
+use togle_session::Session;
+pub(crate) use togle_session::terminal_chunk_len as piece;
 
 /// More than anyone types, and more than an agent reads.
 const PASTE: usize = 1024 * 1024;
-
-/// How much of these words goes to a program in one piece. A key sequence
-/// stays whole, because the start of one is the Escape key.
-pub(crate) fn piece(words: &str) -> usize {
-    let end = words.floor_char_boundary(words.len().min(INPUT_BYTES));
-    if end == words.len() {
-        return end;
-    }
-    // A mouse report can have two five-digit coordinates. Look only in
-    // the tail, even for a large paste, and keep the escape sequence intact.
-    let from = end.saturating_sub(20);
-    words.as_bytes()[from..end]
-        .iter()
-        .rposition(|b| *b == 0x1b)
-        .map(|at| from + at)
-        .filter(|at| *at > 0)
-        .unwrap_or(end)
-}
 
 pub(crate) struct Pane {
     terminal: Terminal,
@@ -121,32 +104,50 @@ impl Pane {
         self.screen.busy() || self.live.as_ref().is_some_and(Live::sending)
     }
 
+    /// Stop reading hidden output immediately. Let a paste already accepted
+    /// by the UI finish on its own writer without waking the renderer.
+    pub(crate) fn hide(&mut self, ctx: Option<&egui::Context>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        live.pause_screen();
+        match live.suspend(ctx) {
+            Ok(Some(note)) => self.screen.told(&note),
+            Ok(None) => {}
+            Err(error) => self.message = Some(error.to_string()),
+        }
+    }
+
     pub(crate) fn refresh(&mut self, ctx: &egui::Context) {
         if self.follow_failed {
             return;
         }
         let Some(live) = &mut self.live else { return };
-        live.rest(ctx.input(|input| input.focused));
+        live.rest(ctx);
         let first = live.revision.is_none() && self.screen.frame.is_none();
         if first {
             self.look_back = places(ctx, |places| places.get(&live.session).copied());
         }
-        let update = live.refresh(&mut self.terminal).and_then(|frame| {
+        let update = live.refresh(&mut self.terminal, ctx).and_then(|frame| {
             if let Some(frame) = frame {
                 let view = live.view.clone().unwrap_or_default();
                 self.screen.pointer = live.reports_mouse();
-                if !blank(&frame) {
+                if self.opens.is_some() && !blank(&frame) {
                     self.opens = None;
                 }
                 self.screen.set(frame, view);
                 if let Some(line) = self.look_back.take() {
                     live.look_back_to(line);
+                    if live.revision.is_none() {
+                        ctx.request_repaint();
+                    }
                 }
             }
             live.flush()
         });
         match update {
             Err(error) => {
+                live.pause_screen();
                 // Release the lease on a connection that can no longer show fresh output.
                 if live.input.is_some() {
                     let _ = live.release();
@@ -155,7 +156,10 @@ impl Pane {
                 self.message = Some(error.to_string());
                 self.screen.stop_typing();
             }
-            Ok(Some(note)) => self.screen.told(&note),
+            Ok(Some(note)) => {
+                self.screen.told(&note);
+                live.schedule(ctx);
+            }
             // A resize or acquire can race the last screen. The status below
             // already conveys that result. Keep unrelated errors visible.
             Ok(None) if live.ended => {
@@ -163,7 +167,7 @@ impl Pane {
                     self.message = None;
                 }
             }
-            Ok(None) => ctx.request_repaint_after(live.refresh_after()),
+            Ok(None) => live.schedule(ctx),
         }
     }
 
@@ -252,6 +256,7 @@ impl Pane {
             above: self.live.as_ref().and_then(Live::above),
             focus,
             quiet,
+            keys_taken: false,
             files: running.then_some(true),
             away: false,
         };
@@ -304,7 +309,11 @@ impl Pane {
             && let Some(live) = &mut self.live
             && live.take_keyboard().is_ok()
         {
-            let _ = live.send(&touched.turns);
+            match live.send(&touched.turns) {
+                Ok(Some(note)) => self.screen.told(&note),
+                Ok(None) => {}
+                Err(error) => self.message = Some(error.to_string()),
+            }
             ui.ctx().request_repaint();
         }
         response.has_focus()
@@ -319,11 +328,11 @@ impl Pane {
             self.screen.note(title, "Paste a smaller amount of text.");
             return;
         }
-        live.history(0);
         if let Err(error) = live.take_keyboard() {
             self.screen.note("Can’t type here yet.", error.to_string());
             return;
         }
+        live.history(0);
         let sent = live.send(words);
         ctx.request_repaint();
         self.message = None;
@@ -338,8 +347,14 @@ impl Pane {
     fn resize(&mut self, ui: &mut Ui) {
         if let Some(live) = &mut self.live {
             let (cols, rows) = canvas::fit(ui, live.large());
-            if let Err(error) = live.resize(cols, rows) {
-                self.message = Some(error.to_string());
+            match live.resize(cols, rows) {
+                Ok(true) => ui.ctx().request_repaint(),
+                Ok(false) => {}
+                Err(error) => {
+                    self.message = Some(error.to_string());
+                    // A temporary resize lease still needs releasing.
+                    ui.ctx().request_repaint();
+                }
             }
         }
     }
@@ -384,6 +399,7 @@ impl Pane {
         {
             live.history(0);
             self.keep_place(ui.ctx());
+            ui.ctx().request_repaint();
         }
         None
     }
@@ -410,6 +426,7 @@ fn places<R>(ctx: &egui::Context, read: impl FnOnce(&mut Places) -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use togle_session::INPUT_BYTES;
 
     #[test]
     fn long_words_leave_in_pieces_that_a_program_can_read() {

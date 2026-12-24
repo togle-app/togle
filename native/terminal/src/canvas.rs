@@ -1,3 +1,4 @@
+mod blink;
 mod colors;
 mod links;
 mod paint;
@@ -169,7 +170,7 @@ impl Hands<'_> {
 
 pub fn draw_terminal(ui: &mut egui::Ui, frame: &Frame, fit_width: bool) -> egui::Response {
     let room = fit_width.then(|| across(ui));
-    Drawing::touch(frame, room, 0.).show(ui, Hands::None)
+    Drawing::touch(frame, room, 0., false).show(ui, Hands::None)
 }
 
 /// The second column of a wide character belongs to the same glyph.
@@ -183,14 +184,28 @@ fn wide_tail(row: &[crate::Cell], x: usize) -> bool {
             .is_some_and(|glyph| unicode_width::UnicodeWidthChar::width(glyph) == Some(2))
 }
 
+/// Copy and screen readers see the same cells. A concealed wide glyph
+/// leaves two spaces, even if the peer sent text for its leading cell.
+fn cell_text(row: &[crate::Cell], x: usize) -> &str {
+    use togle_session::CellStyle;
+    let part = &row[x];
+    if part.style.has(CellStyle::HIDDEN) {
+        return " ";
+    }
+    if !part.text.is_empty() {
+        return &part.text;
+    }
+    if x > 0 && !row[x - 1].style.has(CellStyle::HIDDEN) && wide_tail(row, x) {
+        ""
+    } else {
+        " "
+    }
+}
+
 fn row_text(row: &[crate::Cell], include: impl Fn(usize) -> bool) -> String {
-    let mut text = String::new();
-    for (x, cell) in row.iter().enumerate().filter(|(x, _)| include(*x)) {
-        if cell.text.is_empty() && !wide_tail(row, x) {
-            text.push(' ');
-        } else {
-            text.push_str(&cell.text);
-        }
+    let mut text = String::with_capacity(row.len());
+    for x in (0..row.len()).filter(|&x| include(x)) {
+        text.push_str(cell_text(row, x));
     }
     text
 }
@@ -269,12 +284,12 @@ pub fn draw_touch_terminal(
     selection: Option<&mut Selection>,
     height: f32,
 ) -> egui::Response {
-    let drawing = Drawing::touch(frame, Some(across(ui)), height);
+    let drawing = Drawing::touch(frame, Some(across(ui)), height, false);
     drawing.show(ui, selection.map_or(Hands::None, Hands::Touch))
 }
 
 impl<'a> Drawing<'a> {
-    fn touch(frame: &'a Frame, room: Option<Vec2>, min_height: f32) -> Self {
+    fn touch(frame: &'a Frame, room: Option<Vec2>, min_height: f32, typing: bool) -> Self {
         Self {
             frame,
             density: Density::Touch,
@@ -282,7 +297,7 @@ impl<'a> Drawing<'a> {
             title: "Terminal",
             min_height,
             cursor: CursorShape::Block,
-            typing: true,
+            typing,
         }
     }
 
@@ -341,9 +356,13 @@ impl<'a> Drawing<'a> {
         let mut link = None;
         if cols != 0 && !frame.rows.is_empty() {
             let index = |point: Pos2| {
-                let x = ((point.x - rect.left()) / cell.x).floor() as usize;
-                let y = ((point.y - rect.top()) / cell.y).floor() as usize;
-                y.min(frame.rows.len() - 1) * cols + x.min(cols - 1)
+                let at = (point - rect.min) / cell;
+                let (x, y) = (at.x as usize, at.y as usize);
+                // A drag can run past the edge, but padding is never a link
+                // or a word at the last column of the screen.
+                let inside =
+                    at.x >= 0. && at.y >= 0. && frame.rows.get(y).is_some_and(|row| x < row.len());
+                (y.min(frame.rows.len() - 1) * cols + x.min(cols - 1), inside)
             };
             link = hands.act(ui, &response, frame, index);
         }
@@ -363,13 +382,18 @@ impl<'a> Drawing<'a> {
             terminal_selected || selection.is_some_and(|marked| marked.selected(y * cols + x))
         };
         // On a computer, only the pane with the keyboard has a solid cursor.
-        let here = !desk || (response.has_focus() && ui.input(|input| input.focused));
+        let solid = self.typing
+            && ui.is_enabled()
+            && (!desk || response.has_focus())
+            && ui.input(|input| input.focused);
+        let show_cursor = blink::visible(ui, &response, frame, rect, cell, solid);
         let style = paint::Style {
             palette: TerminalLook::of(ui.ctx()).palette(ui.visuals()),
             font,
             cell,
             shape: self.cursor,
-            solid: self.typing && here,
+            solid,
+            show_cursor,
         };
         paint::grid(ui, rect, frame, &style, selected);
         if let Some(link) = link {
@@ -404,7 +428,7 @@ impl Hands<'_> {
         ui: &mut egui::Ui,
         response: &egui::Response,
         frame: &Frame,
-        index: impl Fn(Pos2) -> usize,
+        index: impl Fn(Pos2) -> (usize, bool),
     ) -> Option<links::Link> {
         let cols = frame.rows.first().map_or(0, Vec::len);
         let (selection, desk, local) = match self {
@@ -442,13 +466,15 @@ impl Hands<'_> {
         }
         let shift = desk.is_some() && ui.input(|input| input.modifiers.shift);
         let primary = egui::PointerButton::Primary;
-        if local
-            && response.clicked()
+        if response.clicked_by(primary)
             && !copied
             && let Some(point) = response.interact_pointer_pos()
         {
-            let at = index(point);
-            if shift {
+            let (at, inside) = index(point);
+            if !local || (!inside && desk.is_some() && !shift) {
+                // A click back in the program gives Ctrl+C back to it too.
+                selection.clear();
+            } else if shift {
                 selection.begin(at, true);
             } else if let Some((marks, ..)) = &desk {
                 let repeated = response.double_clicked() || response.triple_clicked();
@@ -464,13 +490,13 @@ impl Hands<'_> {
             && let Some(start) = ui.input(|input| input.pointer.press_origin())
         {
             response.request_focus();
-            selection.begin(index(start), shift);
+            selection.begin(index(start).0, shift);
         }
         if local
             && (response.dragged_by(primary) || response.drag_stopped_by(primary))
             && let Some(point) = response.interact_pointer_pos()
         {
-            selection.end_at(index(point));
+            selection.end_at(index(point).0);
         }
         let (marks, menu, opened) = desk?;
         // The look of the terminals can change while the list stays open.
@@ -494,9 +520,12 @@ impl Hands<'_> {
         let point = response
             .hover_pos()
             .filter(|_| local && !shift && !response.dragged())?;
-        let link = links::at(frame, marks, index(point))?;
+        let (at, true) = index(point) else {
+            return None;
+        };
+        let link = links::at(frame, marks, at)?;
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if response.clicked() && !copied && selection.is_empty() {
+        if response.clicked_by(primary) && !copied && selection.is_empty() {
             **opened = Some(link.url.to_string());
         }
         Some(link)
@@ -511,6 +540,9 @@ fn describe_terminal(
     font: &FontId,
     cell: Vec2,
 ) {
+    if !ui.is_visible() {
+        return;
+    }
     let ctx = ui.ctx();
     let enabled = ctx.accesskit_node_builder(response.id, |node| node.set_read_only());
     let visible = response.rect.intersect(ui.clip_rect());
@@ -528,28 +560,41 @@ fn describe_terminal(
     if start_row >= end_row || start_col >= end_col {
         return;
     }
-    let columns = start_col..end_col;
-    let text = frame.rows[start_row..end_row]
-        .iter()
-        .map(|row| {
-            let mut line = row_text(row, |col| columns.contains(&col));
-            line.truncate(line.trim_end_matches(' ').len());
-            line
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut layout = egui::text::LayoutJob::simple(
-        text,
-        font.clone(),
-        egui::Color32::TRANSPARENT,
-        f32::INFINITY,
-    );
-    // As far apart as the letters that a person sees.
-    let advance = ctx.fonts_mut(|fonts| fonts.glyph_width(font, 'M'));
-    let format = &mut layout.sections[0].format;
-    format.extra_letter_spacing = cell.x - advance;
-    format.line_height = Some(cell.y);
-    let galley = ctx.fonts_mut(|fonts| fonts.layout_job(layout));
+    // Only the visible cells belong to assistive technology. Build one
+    // buffer, preserving blank rows and gaps left by concealed words.
+    let rows = &frame.rows[start_row..end_row];
+    let capacity = (end_col - start_col + 1).saturating_mul(rows.len());
+    let mut text = String::with_capacity(capacity.min(LARGE_TERMINAL_CELLS as usize));
+    for (y, row) in rows.iter().enumerate() {
+        if y != 0 {
+            text.push('\n');
+        }
+        let hidden = |part: &crate::Cell| part.style.has(togle_session::CellStyle::HIDDEN);
+        let visible = &row[start_col.min(row.len())..end_col.min(row.len())];
+        let Some(last) = visible
+            .iter()
+            .rposition(|part| !hidden(part) && !matches!(part.text.as_str(), "" | " "))
+        else {
+            continue;
+        };
+        for x in start_col..=start_col + last {
+            text.push_str(cell_text(row, x));
+        }
+        text.truncate(text.trim_end_matches(' ').len());
+    }
+    let galley = ctx.fonts_mut(|fonts| {
+        let mut layout = egui::text::LayoutJob::simple(
+            text,
+            font.clone(),
+            egui::Color32::TRANSPARENT,
+            f32::INFINITY,
+        );
+        // As far apart as the letters that a person sees.
+        let format = &mut layout.sections[0].format;
+        format.extra_letter_spacing = cell.x - fonts.glyph_width(font, 'M');
+        format.line_height = Some(cell.y);
+        fonts.layout_job(layout)
+    });
     let origin =
         response.rect.min + egui::vec2(start_col as f32 * cell.x, start_row as f32 * cell.y);
     let transform = ctx
@@ -845,6 +890,17 @@ mod tests {
     }
 
     #[test]
+    fn padding_after_a_link_is_not_the_last_cell() {
+        use egui::PointerButton::Primary;
+        let mut desk = Desk::new(&["https://example.test"], 20);
+        desk.frame(vec![]);
+        desk.click(desk.at(0, 35), Primary);
+        assert!(desk.opened.is_empty());
+        desk.click(desk.at(0, 19), Primary);
+        assert_eq!(desk.opened, ["https://example.test/"]);
+    }
+
+    #[test]
     fn a_press_opens_an_address_and_the_menu_has_more_choices() {
         use egui::PointerButton::{Primary, Secondary};
         let mut desk = Desk::new(&["go to https://example.test/a now"], 34);
@@ -901,6 +957,15 @@ mod tests {
         let (pane, _) = fits[1];
         assert!((85..95).contains(&pane.0) && pane.1 == 42, "{pane:?}");
         assert_eq!(fits[2], ((20, 8), (20, 8)));
+    }
+
+    #[test]
+    fn copying_concealed_cells_keeps_the_columns_but_never_their_contents() {
+        let mut row = ["A", "private", "雪", "", "B", "雪", "", "C"].map(cell);
+        row[1].style.flags = togle_session::CellStyle::HIDDEN;
+        row[2].style.flags = togle_session::CellStyle::HIDDEN;
+        assert_eq!(row_text(&row, |_| true), "A   B雪C");
+        assert_eq!(row_text(&row, |x| (3..=4).contains(&x)), " B");
     }
 
     #[test]
@@ -975,6 +1040,81 @@ mod tests {
                 .collect();
             assert_eq!(text, expected);
         }
+    }
+
+    #[cfg(feature = "terminal-accessibility")]
+    #[test]
+    fn accessible_terminal_omits_concealed_and_offscreen_cells_in_ragged_rows() {
+        let hidden = |text| {
+            let mut concealed = cell(text);
+            concealed.style.flags = togle_session::CellStyle::HIDDEN;
+            concealed
+        };
+        let frame = Frame {
+            rows: vec![
+                vec![cell("above"); 8],
+                vec![
+                    cell("left"),
+                    cell("A"),
+                    hidden("secret"),
+                    cell("B"),
+                    cell(""),
+                    hidden("trailing"),
+                    cell("right"),
+                ],
+                vec![],
+                vec![cell("left"), cell("雪"), cell(""), cell("C")],
+                vec![cell("left"), cell("D"), hidden("雪"), cell(""), cell("E")],
+                vec![cell("below"); 8],
+            ],
+            cursor: None,
+            background: Rgb::default(),
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let size = Letters::of(ui, Density::Touch).cell(ui);
+                ui.set_clip_rect(egui::Rect::from_min_size(
+                    ui.cursor().min + size,
+                    size * egui::vec2(5., 4.),
+                ));
+                draw_terminal(ui, &frame, false);
+            });
+        });
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let terminal = nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Terminal)
+            .unwrap();
+        let words = terminal
+            .1
+            .children()
+            .iter()
+            .map(|id| {
+                nodes
+                    .iter()
+                    .find(|(child, _)| child == id)
+                    .unwrap()
+                    .1
+                    .value()
+                    .unwrap()
+            })
+            .collect::<String>();
+        assert_eq!(words, "A B\n\n雪C\nD  E");
+
+        let hidden = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_invisible();
+                draw_terminal(ui, &frame, false);
+            });
+        });
+        let nodes = hidden.platform_output.accesskit_update.unwrap().nodes;
+        assert!(
+            nodes
+                .iter()
+                .all(|(_, node)| node.role() != egui::accesskit::Role::TextRun)
+        );
     }
 
     #[cfg(feature = "terminal-accessibility")]

@@ -67,7 +67,13 @@ impl Picture {
         if spot.drawn {
             under.style.flags &= !CellStyle::INVERSE;
         }
-        let empty = cells[col + tail..].iter().find(|cell| blank(cell));
+        // Spaces inside a placeholder are styled like its text. Use the
+        // trailing empty cell so no suggestion color survives the first key.
+        let empty = if hint {
+            cells.last()
+        } else {
+            cells[col + tail..].iter().find(|cell| blank(cell))
+        };
         let empty = plain(empty.or(cells.last())?);
         // A shell can write each word in a color of its own.
         let before = cells[..col]
@@ -155,8 +161,8 @@ impl Picture {
             return false;
         }
         if self.hint {
-            self.hint = false;
             self.clear(self.left);
+            self.hint = false;
         } else if self.tail == 0 && self.cells[free].text.chars().ne([letter]) {
             // A suggestion stays as long as someone types the same.
             self.clear(free);
@@ -183,7 +189,7 @@ impl Picture {
             if gap >= APART {
                 break;
             }
-            if !blank(cell) || faint(cell) {
+            if self.hint || !blank(cell) || faint(cell) {
                 *cell = self.empty.clone();
             }
         }

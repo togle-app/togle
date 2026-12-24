@@ -50,6 +50,127 @@ fn frame(rows: Vec<Vec<Cell>>) -> Frame {
     }
 }
 
+#[test]
+fn editing_wrapping_and_erasing_match_a_clean_layout_even_after_rotation() {
+    use crate::ahead::Line;
+    let mut original = frame(vec![row("top"), row(""), row("$ "), row(""), row("")]);
+    original.cursor = Some((2, 2));
+    let mut phone = Scrollback::default();
+    phone.live(original.clone(), Some(ScreenPlace::default()));
+    let words = [
+        "x",
+        "edit two words",
+        "a very long line of text",
+        "a",
+        "",
+        "  ",
+    ];
+    for columns in [13, 24, 8, 39] {
+        phone.page.fit(Room {
+            columns,
+            row: 16.,
+            height: 1024.,
+        });
+        for y in [2, 4, 1, 0, 3] {
+            for (index, text) in words.into_iter().enumerate() {
+                let mut edited = original.clone();
+                edited.rows[y] = row(text);
+                edited.cursor = (index != 4).then_some((text.len() as u16, y as u16));
+                if index == 2 {
+                    edited.rows[y][0].text = "雪".into();
+                    edited.rows[y][1].text.clear();
+                    edited.rows[y][2].text = "e\u{301}".into();
+                    edited.rows[y][2].style.flags = togle_session::CellStyle::UNDERLINE;
+                }
+                phone.preview(Some(Line {
+                    row: y,
+                    cells: &edited.rows[y],
+                    cursor: edited.cursor,
+                }));
+                let actual = phone.page.look().0;
+                let expected = Reflow::fit(&edited, columns);
+                assert_eq!(
+                    actual.cursor, expected.frame.cursor,
+                    "{columns}, {y}, {index}"
+                );
+                assert_eq!(actual.rows.len(), expected.frame.rows.len());
+                for (line, reference) in actual.rows.iter().zip(&expected.frame.rows) {
+                    assert_eq!(line.len(), reference.len());
+                    for (a, b) in line.iter().zip(reference) {
+                        assert_eq!((&a.text, a.style), (&b.text, b.style));
+                    }
+                }
+            }
+        }
+        phone.preview(None);
+        assert_eq!(phone.page.look().0.cursor, original.cursor);
+    }
+}
+
+#[test]
+fn a_local_edit_reflows_only_its_own_row_and_never_enters_history() {
+    use crate::ahead::Line;
+    let mut phone = Scrollback::default();
+    let source = || frame(vec![row("first"), row("$ "), row("foot")]);
+    let mut original = source();
+    original.cursor = Some((2, 1));
+    let place = ScreenPlace::default();
+    phone.live(original.clone(), Some(place));
+    let room = Room {
+        columns: 12,
+        row: 16.,
+        height: 320.,
+    };
+    phone.page.fit(room);
+    let before = phone.page.look().0.rows[0].as_ptr();
+    for words in ["$ a", "$ ab", "$ a very long line over two wraps", "$ abc"] {
+        let cells = row(words);
+        let cursor = Some((words.len() as u16, 1));
+        phone.preview(Some(Line {
+            row: 1,
+            cells: &cells,
+            cursor,
+        }));
+        let mut expected = source();
+        expected.rows[1] = cells;
+        expected.cursor = cursor;
+        let fitted = Reflow::fit(&expected, room.columns);
+        let shown = phone.page.look().0;
+        assert_eq!(
+            serde_json::to_value(shown).unwrap(),
+            serde_json::to_value(fitted.frame).unwrap()
+        );
+        if words == "$ a" {
+            assert_eq!(before, shown.rows[0].as_ptr(), "untouched rows are reused");
+        }
+        assert_eq!(phone.received().unwrap().cursor, original.cursor);
+        assert_eq!(phone.received().unwrap().rows[1][2].text, " ");
+    }
+    phone.page.fit(Room {
+        columns: 15,
+        ..room
+    });
+    assert_eq!(phone.page.look().0.rows[1][2].text, "a");
+    phone.preview(None);
+    assert_eq!(phone.page.look().0.rows[1][2].text, " ");
+    let cells = row("$ pending");
+    phone.preview(Some(Line {
+        row: 1,
+        cells: &cells,
+        cursor: Some((9, 1)),
+    }));
+    phone.live(
+        source(),
+        Some(ScreenPlace {
+            scrolled: 2,
+            kept: 2,
+            ..place
+        }),
+    );
+    let stored = phone.page.lines().cells(1).unwrap();
+    assert!(stored.iter().all(|cell| cell.text != "p"));
+}
+
 impl Host {
     fn new(printed: u64) -> Self {
         Self {
@@ -71,6 +192,7 @@ impl Host {
             back: back.min(kept as u32),
             wheel: self.wheel,
             mouse: None,
+            cursor: Default::default(),
         }
     }
 
@@ -735,6 +857,93 @@ fn a_new_touch_or_typing_cancels_program_scroll_waiting_for_a_slow_device() {
         phone.wait(&host, 0.3);
         assert!(phone.seen().keys.is_none());
     }
+}
+
+#[test]
+fn a_cancelled_touch_cannot_turn_into_a_long_press_or_a_delayed_swipe() {
+    let mut host = Host::new(10);
+    (host.wheel, host.rows) = (Wheel::Mouse, 10);
+    let mut phone = Phone::with(&host);
+    let at = pos2(5., 5.);
+    let start = || {
+        vec![
+            touch(1, TouchPhase::Start, at),
+            Event::PointerMoved(at),
+            button(at, true),
+        ]
+    };
+    let cancel = || vec![touch(1, TouchPhase::Cancel, at), Event::PointerGone];
+    phone.frame(start());
+    phone.frame(cancel());
+    phone.wait(&host, 0.55);
+    let seen = phone.seen();
+    assert!(
+        seen.held.is_none() && !seen.tapped && seen.click.is_none(),
+        "{seen:?}"
+    );
+    phone.viewer.free = false;
+    phone.frame(start());
+    let moved = at + vec2(0., 170.);
+    phone.frame(vec![
+        touch(1, TouchPhase::Move, moved),
+        Event::PointerMoved(moved),
+    ]);
+    assert!(phone.screen.left > 0.);
+    phone.frame(cancel());
+    phone.viewer.free = true;
+    phone.wait(&host, 0.4);
+    assert!(phone.seen().keys.is_none());
+    phone.swipe(&host, 200.);
+    assert!(phone.seen().keys.is_some());
+}
+
+#[test]
+fn a_tap_cannot_activate_a_different_row_repainted_under_the_finger() {
+    let host = Host::new(1);
+    let mut phone = Phone::new();
+    let mut place = host.place(0);
+    place.wheel = Wheel::Mouse;
+    place.mouse = Some(Wheel::Mouse);
+    phone.viewer.clicks = true;
+    let at = pos2(5., 5.);
+    phone.screen.live(frame(vec![row("Show")]), Some(place));
+    phone.frame(Vec::new());
+    phone.press(at);
+    phone.screen.live(frame(vec![row("Stop")]), Some(place));
+    phone.lift(at);
+    let seen = phone.seen();
+    assert!(seen.click.is_none() && !seen.tapped, "{seen:?}");
+    // An update elsewhere must not eat a real tap.
+    phone.press(at);
+    phone
+        .screen
+        .live(frame(vec![row("Stop"), row("busy")]), Some(place));
+    phone.lift(at);
+    assert!(phone.seen().click.is_some());
+}
+
+#[test]
+fn a_label_moving_into_an_empty_cell_cancels_a_tap() {
+    let mut phone = Phone::new();
+    phone.viewer.clicks = true;
+    let place = ScreenPlace {
+        wheel: Wheel::Mouse,
+        mouse: Some(Wheel::Mouse),
+        ..Default::default()
+    };
+    let mut cells = row("A B");
+    cells[1].text.clear();
+    phone.screen.live(frame(vec![cells.clone()]), Some(place));
+    phone.frame(Vec::new());
+    let at = pos2(5., 5.);
+    phone.press(at);
+    cells.swap(0, 1);
+    phone.screen.live(frame(vec![cells]), Some(place));
+    phone.lift(at);
+    let seen = phone.seen();
+    assert!(seen.click.is_none() && !seen.tapped, "{seen:?}");
+    phone.tap(at);
+    assert!(phone.seen().click.is_some(), "the next tap works");
 }
 
 #[test]
