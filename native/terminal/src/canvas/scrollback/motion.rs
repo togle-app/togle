@@ -26,7 +26,7 @@ enum Finger {
 }
 
 #[derive(Default)]
-pub(super) struct Motion {
+pub struct Motion {
     finger: Finger,
     /// In points per second, down above zero.
     speed: f32,
@@ -130,6 +130,16 @@ impl Motion {
 
     pub fn stop(&mut self) {
         self.speed = 0.;
+    }
+
+    /// Do not let the rest of a drag or its momentum cross into a different
+    /// program. A finger already on the screen has to lift before starting over.
+    pub(super) fn cancel(&mut self) {
+        let down = self.finger != Finger::Up;
+        *self = Self::default();
+        if down {
+            self.finger = Finger::Ignored;
+        }
     }
 }
 

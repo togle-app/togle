@@ -83,6 +83,7 @@ fn place(back: u32, wheel: Wheel) -> Option<ScreenPlace> {
         kept: 1_000,
         back,
         wheel,
+        mouse: None,
     })
 }
 
@@ -508,6 +509,7 @@ fn an_agent_of_an_older_host_takes_the_swipes() {
     let old = |agent, above| worker::place(None, above, agent);
     let (claude, codex) = (Some(Provider::Claude), Some(Provider::Codex));
     assert_eq!(old(codex, Some(0)).unwrap().wheel, Wheel::Codex);
+    assert_eq!(old(codex, Some(0)).unwrap().mouse, None);
     // Its lines are above the screen, it is a shell, or the host is too old
     // to count them.
     assert_eq!(old(claude, Some(380)), None);
@@ -522,6 +524,7 @@ fn an_agent_of_an_older_host_takes_the_swipes() {
             wheel,
         };
         let at = worker::place(Some(at), None, agent).unwrap();
+        assert_eq!(at.mouse, (wheel == Wheel::Mouse).then_some(Wheel::Mouse));
         (at.scrolled, at.kept, at.back, at.wheel)
     };
     assert_eq!(new(claude, Wheel::Mouse), (900, 400, 30, Wheel::Claude));
@@ -541,6 +544,31 @@ fn an_agent_of_an_older_host_takes_the_swipes() {
         };
         assert!(bytes.starts_with("\x1b[<64;"), "{bytes:?}");
     }
+}
+
+#[test]
+fn a_long_press_freezes_the_word_and_revoking_access_forgets_it() {
+    let mut page = Page::connected(&KeptScreens::default());
+    let at = pos2(13., 320.);
+    page.touch(at, true);
+    for _ in 0..32 {
+        page.draw(Vec::new());
+    }
+    assert!(!page.touch(at, false));
+    let selection = page.page.marking.as_ref().expect("held word");
+    assert_eq!(selection.rows.text(&selection.cells), "line");
+    assert!(
+        !page
+            .commands()
+            .iter()
+            .any(|item| matches!(item, Message::Keys { .. }))
+    );
+    let mut mailbox = page.page.shared.mailbox();
+    mailbox.denied = true;
+    mailbox.result = Some(Err("No longer shared.".into()));
+    drop(mailbox);
+    page.draw(Vec::new());
+    assert!(page.page.marking.is_none() && page.page.screen.is_empty());
 }
 
 #[test]

@@ -36,7 +36,7 @@ impl Pane {
     /// Follows the waiting words that are new. They all pass here before they
     /// go out, because the other device counts them too.
     pub(super) fn foresee(&mut self) {
-        let live = self.handle.is_some() && self.history == 0 && self.scroll.is_none();
+        let live = self.handle.is_some() && self.history == 0 && self.position() == 0;
         let new = &self.input[self.told..];
         if live
             && !new.is_empty()
@@ -54,7 +54,7 @@ impl Pane {
 
     /// What to draw in place of a real row, and when that changes by itself.
     pub(super) fn ahead(&self) -> (Option<Row>, Option<Duration>) {
-        let live = self.history == 0 && self.scroll.is_none();
+        let live = self.history == 0 && self.position() == 0;
         let Some(frame) = self.screen.frame.as_ref().filter(|_| live) else {
             return (None, None);
         };

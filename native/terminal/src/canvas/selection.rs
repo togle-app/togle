@@ -8,6 +8,8 @@ pub struct Selection {
     pub(super) cells: Option<(usize, usize)>,
     /// All the words, once some of them left the screen.
     gone: Option<String>,
+    /// The last primary click in this pane. A single click also anchors Shift.
+    click: Option<(usize, u8)>,
 }
 
 impl Selection {
@@ -22,6 +24,94 @@ impl Selection {
     pub(super) fn start(&mut self, first: usize, last: usize) {
         self.cells = Some((first, last));
         self.gone = None;
+        self.click = None;
+    }
+
+    /// A path, an option or a word, including any part of it across a soft wrap.
+    pub fn word(&mut self, frame: &Frame, at: usize, continues: impl Fn(usize) -> bool) {
+        let cols = frame.rows.first().map_or(0, Vec::len);
+        if at >= cols * frame.rows.len() {
+            return self.clear();
+        }
+        let kind = |index: usize| {
+            let row = &frame.rows[index / cols];
+            let x = index % cols;
+            let x = if super::wide_tail(row, x) { x - 1 } else { x };
+            let ch = row
+                .get(x)
+                .and_then(|c| c.text.chars().next())
+                .unwrap_or(' ');
+            if ch.is_whitespace() {
+                ' '
+            } else if ch.is_alphanumeric() || r"_./\-~:@+".contains(ch) {
+                'a'
+            } else {
+                ch
+            }
+        };
+        let target = kind(at);
+        let (mut first, mut last) = (at, at);
+        while first > 0
+            && (!first.is_multiple_of(cols) || continues(first / cols - 1))
+            && kind(first - 1) == target
+        {
+            first -= 1;
+        }
+        while last + 1 < cols * frame.rows.len()
+            && (!(last + 1).is_multiple_of(cols) || continues(last / cols))
+            && kind(last + 1) == target
+        {
+            last += 1;
+        }
+        self.start(first, last);
+    }
+
+    pub(super) fn begin(&mut self, at: usize, extend: bool) {
+        let mut anchor = at;
+        if extend {
+            if let Some((first, last)) = self.cells {
+                // Keep the entire double- or triple-clicked span when extending left.
+                anchor = if self.click.is_some() && at < first {
+                    last
+                } else {
+                    first
+                };
+            } else if let Some((old, _)) = self.click {
+                anchor = old;
+            }
+        }
+        self.start(anchor, at);
+    }
+
+    /// egui counts clicks across the whole window, even in different widgets.
+    /// Only count repeats on the same part of this terminal.
+    pub(super) fn click(
+        &mut self,
+        frame: &Frame,
+        at: usize,
+        continues: impl Fn(usize) -> bool,
+        repeated: bool,
+    ) {
+        let cols = frame.rows[0].len();
+        let count = match self.click {
+            Some((old, n)) if repeated && old / cols == at / cols && old.abs_diff(at) <= 1 => n + 1,
+            _ => 1,
+        };
+        match count {
+            2 => self.word(frame, at, continues),
+            3 => {
+                let (mut first, mut last) = (at / cols, at / cols);
+                while first > 0 && continues(first - 1) {
+                    first -= 1;
+                }
+                while last + 1 < frame.rows.len() && continues(last) {
+                    last += 1;
+                }
+                self.start(first * cols, (last + 1) * cols - 1);
+            }
+            _ => self.clear(),
+        }
+        self.click = Some((at, if count > 3 { 1 } else { count }));
     }
 
     pub(super) fn end_at(&mut self, last: usize) {
@@ -65,9 +155,9 @@ impl Selection {
 
     /// Moves with its words when `after` takes the place of `before`.
     pub fn follow(&mut self, before: &Frame, after: &Frame, continues: impl Fn(usize) -> bool) {
-        let Some((a, b)) = self.cells else {
+        if self.cells.is_none() && self.click.is_none() {
             return;
-        };
+        }
         let cols = before.rows.first().map_or(0, Vec::len);
         let same_size = before.rows.len() == after.rows.len()
             && after.rows.first().is_some_and(|row| row.len() == cols);
@@ -75,11 +165,15 @@ impl Selection {
             // The program laid its lines out anew.
             return self.clear();
         }
+        let Some((a, b)) = self.cells else {
+            return;
+        };
         let (first, last) = (a.min(b) / cols, a.max(b) / cols);
         let moved = scrolled(before, after, first, last);
         if moved == Some(0) {
             return;
         }
+        self.click = None;
         let end = (before.rows.len() * cols) as isize;
         let places = moved.map(|up| {
             let up = up * cols as isize;
@@ -163,6 +257,36 @@ mod tests {
     }
 
     const NONE: fn(usize) -> bool = |_| false;
+
+    #[test]
+    fn words_include_wide_characters_and_respect_real_line_breaks() {
+        let mut frame = screen(&["x=中 1234", "word:4, "]);
+        frame.rows[0][4].text = "e\u{301}".into();
+        let mut selection = Selection::default();
+        // Press on the empty second column of a wide glyph.
+        selection.word(&frame, 3, NONE);
+        assert_eq!(selection.cells, Some((2, 7)));
+        assert_eq!(selection.text(&frame, NONE), "中e\u{301}234");
+        selection.word(&frame, 10, NONE);
+        assert_eq!(selection.text(&frame, NONE), "word:4");
+        selection.word(&frame, 10, |row| row == 0);
+        assert_eq!(
+            selection.text(&frame, |row| row == 0),
+            "中e\u{301}234word:4"
+        );
+        selection.word(&frame, usize::MAX, NONE);
+        assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn extension_to_the_left_includes_the_original_word() {
+        let frame = screen(&["one two"]);
+        let mut selection = Selection::default();
+        selection.click(&frame, 5, NONE, false);
+        selection.click(&frame, 5, NONE, true);
+        selection.begin(0, true);
+        assert_eq!(selection.text(&frame, NONE), "one two");
+    }
 
     #[test]
     fn a_selection_moves_with_its_words_and_survives_new_output() {

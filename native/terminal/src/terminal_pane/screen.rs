@@ -2,6 +2,7 @@
 //! one. It draws, marks and scrolls, and collects what a person types, pastes
 //! and drops on it. The pane around it decides where that goes.
 mod motion;
+mod pointer;
 
 use crate::clipboard::{self, Clip, Reading};
 use anyhow::Result;
@@ -17,7 +18,7 @@ use std::{
 };
 use togle_native_terminal::{
     Frame,
-    canvas::{self, Grid, Selection, draw_selectable_terminal},
+    canvas::{self, Grid, Selection, draw_selectable_terminal, draw_terminal_with_pointer},
     keyboard,
     terminal_look::{self, TerminalLook},
     theme::{self, palette},
@@ -45,6 +46,9 @@ struct Note {
 pub(crate) struct Screen {
     pub frame: Option<Frame>,
     pub view: ScreenView,
+    /// Set only for a live screen with an explicit mouse mode from the host.
+    pub pointer: bool,
+    gestures: pointer::Gestures,
     selection: Selection,
     composing: bool,
     note: Option<Note>,
@@ -180,6 +184,7 @@ impl Screen {
     pub fn stop_typing(&mut self) {
         self.composing = false;
         self.clip = None;
+        self.gestures = pointer::Gestures::default();
     }
 
     pub fn show(&mut self, ui: &mut Ui, look: &Look<'_>) -> Touched {
@@ -272,6 +277,7 @@ impl Screen {
             cursor: self.view.cursor,
         };
         let cell = grid.cell(ui);
+        let wheel = self.wheel(look);
         let mut paste = false;
         let selection = &mut self.selection;
         let mut menu = |ui: &mut Ui| {
@@ -285,8 +291,11 @@ impl Screen {
                 theme::keep_terminals(ui.ctx());
             }
         };
+        let mouse =
+            (look.fit && !look.quiet && self.pointer && !wheel.is_history()).then_some(wheel);
         let (response, link) = if look.fit {
-            draw_selectable_terminal(ui, &grid, selection, &mut menu)
+            let local = self.gestures.begin(ui, room, mouse, wheel);
+            draw_terminal_with_pointer(ui, &grid, selection, &mut menu, local)
         } else {
             let area = egui::ScrollArea::both();
             area.show(ui, |ui| {
@@ -325,7 +334,13 @@ impl Screen {
             rests: false,
             response,
         };
-        self.turned(ui, look, cell, &mut touched);
+        let swipe = if look.fit {
+            self.gestures
+                .update(ui, &mut touched, cell, self.frame.as_ref(), mouse)
+        } else {
+            0.
+        };
+        self.turned(ui, look, cell, swipe, &mut touched);
         // A key that pressed a control of the pane must not reach the program.
         let typing = !look.focus && !look.quiet && touched.response.has_focus();
         if typing && look.writable {
@@ -345,32 +360,51 @@ impl Screen {
         touched
     }
 
+    fn wheel(&self, look: &Look<'_>) -> Wheel {
+        if look.writable && look.back == 0 {
+            self.view.wheel
+        } else {
+            Wheel::History
+        }
+    }
+
     /// The wheel moves through the lines, turns for the program, or changes
     /// the size of the letters.
-    fn turned(&mut self, ui: &mut Ui, look: &Look<'_>, cell: Vec2, touched: &mut Touched) {
+    fn turned(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look<'_>,
+        cell: Vec2,
+        swipe: f32,
+        touched: &mut Touched,
+    ) {
         let room = touched.room;
         let over = ui.rect_contains_pointer(room);
         let mut letters = 0.;
-        if over {
-            let turned = ui.input(|input| turned(&input.events, cell.y, room.height() / cell.y));
+        if over || swipe != 0. {
+            let mut turned = if over {
+                ui.input(|input| turned(&input.events, cell.y, room.height() / cell.y))
+            } else {
+                motion::Turned::default()
+            };
+            turned.rows += swipe / cell.y;
             letters = turned.letters;
             if look.fit {
                 // Nothing around the terminal scrolls with it.
                 ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
-                let at = ui
-                    .input(|input| input.pointer.hover_pos())
-                    .unwrap_or_default();
+                let at = if swipe != 0. {
+                    self.gestures.place()
+                } else {
+                    ui.input(|input| input.pointer.hover_pos())
+                }
+                .unwrap_or(room.center());
                 let at = (at - touched.response.rect.min) / cell;
                 let rows = self.frame.as_ref().map_or(&[][..], |frame| &frame.rows);
                 let last = (rows.first().map_or(0, Vec::len), rows.len());
                 let place = |at: f32, count: usize| at.clamp(0., count.max(1) as f32 - 1.) as u16;
                 let at = (place(at.x, last.0), place(at.y, last.1));
                 // Lines that someone looks back at are not the program's.
-                let own = if look.writable && look.back == 0 {
-                    self.view.wheel
-                } else {
-                    Wheel::History
-                };
+                let own = self.wheel(look);
                 for (wheel, rows) in [(Wheel::History, turned.saved), (own, turned.rows)] {
                     let steps = self.turning.rows(wheel, rows);
                     match wheel.keys(steps, at) {
@@ -382,11 +416,29 @@ impl Screen {
         } else {
             self.turning = Turning::default();
         }
+        if look.fit && !look.quiet && !look.focus && touched.response.has_focus() {
+            // Handle history before the keyboard encoder. Unmodified keys
+            // belong to the shell or editor, including in alternate screens.
+            let shown = self.frame.as_ref().map_or(0, |frame| frame.rows.len());
+            let page = ((room.height() / cell.y) as usize).min(shown).max(2) as i32 - 1;
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    let Some(amount) = motion::history_key(event, page) else {
+                        return true;
+                    };
+                    touched.scroll = touched.scroll.saturating_add(amount);
+                    false
+                });
+            });
+        }
         if touched.scroll != 0 {
             // No further than the first line and the last one.
             let most = look.above.unwrap_or(u64::MAX).min(HISTORY.into()) as u32;
             let most = most.saturating_sub(look.back).cast_signed();
             touched.scroll = touched.scroll.clamp(-look.back.cast_signed(), most);
+            if touched.scroll == 0 {
+                self.gestures.stop();
+            }
             ui.ctx().request_repaint();
         }
         self.letters(ui, touched.response.has_focus(), over, letters);
@@ -922,6 +974,140 @@ mod tests {
         // Over the button below, the wheel is not for the terminal.
         editor.frame(&long, vec![Event::PointerMoved(pos2(450., 290.))]);
         assert_eq!(editor.turn(&long, 1., none), lines(0));
+    }
+
+    #[test]
+    fn only_an_explicit_live_mouse_mode_gets_a_click_on_a_real_cell() {
+        let point = pos2(50., 50.);
+        let click = |stage: &mut Stage, look: &Look<'_>, at: Pos2| {
+            stage.frame(look, vec![Event::PointerMoved(at)]);
+            let down = stage.frame(look, vec![button(at, true)]);
+            assert!(down.turns.is_empty());
+            stage.frame(look, vec![button(at, false)]).turns
+        };
+        // Older agent hosts infer a wheel. A click must still be local.
+        let mut stage = Stage::new(Wheel::Codex);
+        assert_eq!(click(&mut stage, &LOOK, point), "");
+        stage.screen.pointer = true;
+        let away = Look { away: true, ..LOOK };
+        for view in [&LOOK, &away] {
+            assert_eq!(click(&mut stage, view, point), "\x1b[<0;7;4M\x1b[<0;7;4m");
+        }
+        for view in [
+            Look { back: 4, ..LOOK },
+            Look {
+                writable: false,
+                ..LOOK
+            },
+            Look {
+                quiet: true,
+                ..LOOK
+            },
+        ] {
+            assert_eq!(click(&mut stage, &view, point), "");
+        }
+        assert_eq!(click(&mut stage, &LOOK, pos2(445., 50.)), "");
+        stage.frame(&LOOK, vec![Event::PointerMoved(point), button(point, true)]);
+        stage.screen.pointer = false;
+        assert!(
+            stage
+                .frame(&LOOK, vec![button(point, false)])
+                .turns
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn shift_drag_selects_text_even_if_the_program_owns_clicks() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        let at = pos2(50., 50.);
+        let mut down = button(at, true);
+        if let Event::PointerButton { modifiers, .. } = &mut down {
+            *modifiers = Modifiers::SHIFT;
+        }
+        stage.frame(&LOOK, vec![down]);
+        let end = at + vec2(30., 0.);
+        stage.frame(&LOOK, vec![Event::PointerMoved(end)]);
+        let moved = stage.frame(&LOOK, vec![button(end, false)]);
+        assert!(moved.words.is_empty() && moved.turns.is_empty());
+        assert!(!stage.screen.selection.is_empty());
+    }
+
+    #[test]
+    fn a_touchscreen_swipe_reads_saved_rows_without_marking_or_clicking() {
+        let mut stage = Stage::new(Wheel::History);
+        let look = Look {
+            above: Some(300),
+            ..LOOK
+        };
+        let touch = |phase, pos| Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        };
+        let at = pos2(50., 18.);
+        stage.frame(
+            &look,
+            vec![
+                Event::PointerMoved(at),
+                touch(egui::TouchPhase::Start, at),
+                button(at, true),
+            ],
+        );
+        let mut rows = 0;
+        for i in 1..=4 {
+            let p = at + vec2(0., i as f32 * 12.);
+            let shown = stage.frame(
+                &look,
+                vec![touch(egui::TouchPhase::Move, p), Event::PointerMoved(p)],
+            );
+            assert!(shown.words.is_empty() && shown.turns.is_empty());
+            rows += shown.scroll;
+        }
+        let p = at + vec2(0., 48.);
+        stage.frame(
+            &look,
+            vec![
+                touch(egui::TouchPhase::End, p),
+                button(p, false),
+                Event::PointerGone,
+            ],
+        );
+        assert!(rows >= 2);
+        assert!(stage.screen.selection.is_empty());
+        stage.screen.view.wheel = Wheel::Arrows;
+        let next = stage.frame(&look, vec![]);
+        assert!(next.turns.is_empty() && next.words.is_empty());
+        assert_eq!(next.scroll, 0);
+    }
+
+    #[test]
+    fn paging_shortcuts_read_history_and_do_not_reach_the_application() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        let jump = Modifiers::CTRL | Modifiers::SHIFT;
+        let view = Look {
+            above: Some(100),
+            back: 6,
+            writable: false,
+            ..LOOK
+        };
+        for (k, mods, want) in [
+            (egui::Key::PageUp, Modifiers::SHIFT, 4),
+            (egui::Key::PageDown, Modifiers::SHIFT, -4),
+            (egui::Key::Home, jump, 94),
+            (egui::Key::End, jump, -6),
+        ] {
+            for writable in [true, false] {
+                let out = stage.frame(&Look { writable, ..view }, vec![key(k, mods)]);
+                assert_eq!(out.scroll, want);
+                assert!(out.words.is_empty() && out.turns.is_empty());
+            }
+        }
+        let out = stage.frame(&LOOK, vec![key(egui::Key::PageUp, Modifiers::NONE)]);
+        assert_eq!((out.scroll, out.words.as_str()), (0, "\x1b[5~"));
     }
 
     #[test]

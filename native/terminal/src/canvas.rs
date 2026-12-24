@@ -11,6 +11,7 @@ use crate::{Frame, terminal_look::TerminalLook, ui::Density};
 pub(crate) use colors::readable;
 use egui::{FontId, Pos2, Vec2};
 pub use reflow::Reflow;
+pub use scrollback::Motion as TouchMotion;
 pub use scrollback::{
     Frozen, KeptScreens, OpenScreen, ScreenPlace, Scrollback, TerminalKey, Turn, Viewed, Viewer,
 };
@@ -46,8 +47,18 @@ impl Letters {
     fn cell(self, ui: &egui::Ui) -> Vec2 {
         let font = FontId::monospace(self.size);
         let width = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'M'));
+        // A view can be measured before the monospace font is available.
+        // Never divide the viewport by an empty glyph advance.
+        let width = if width.is_finite() && width > 0. {
+            width
+        } else {
+            self.size * 0.6
+        };
         let scale = ui.pixels_per_point();
-        (Vec2::new(width, self.row) * scale).round() / scale
+        (Vec2::new(width, self.row) * scale)
+            .round()
+            .max(Vec2::splat(1.))
+            / scale
     }
 
     /// The size of a cell when the whole screen fits the room, and how much
@@ -138,6 +149,8 @@ enum Hands<'a> {
     Desk {
         selection: &'a mut Selection,
         marks: &'a TerminalMarks,
+        /// Primary gestures belong to text selection in this pane.
+        local: bool,
         /// More choices under Copy selection.
         menu: &'a mut dyn FnMut(&mut egui::Ui),
         /// The address that was pressed.
@@ -159,18 +172,21 @@ pub fn draw_terminal(ui: &mut egui::Ui, frame: &Frame, fit_width: bool) -> egui:
     Drawing::touch(frame, room, 0.).show(ui, Hands::None)
 }
 
+/// The second column of a wide character belongs to the same glyph.
+fn wide_tail(row: &[crate::Cell], x: usize) -> bool {
+    x > 0
+        && row.get(x).is_some_and(|cell| cell.text.is_empty())
+        && row[x - 1]
+            .text
+            .chars()
+            .next()
+            .is_some_and(|glyph| unicode_width::UnicodeWidthChar::width(glyph) == Some(2))
+}
+
 fn row_text(row: &[crate::Cell], include: impl Fn(usize) -> bool) -> String {
     let mut text = String::new();
     for (x, cell) in row.iter().enumerate().filter(|(x, _)| include(*x)) {
-        if cell.text.is_empty()
-            && !row[..x].last().is_some_and(|previous| {
-                previous
-                    .text
-                    .chars()
-                    .next()
-                    .is_some_and(|glyph| unicode_width::UnicodeWidthChar::width(glyph) == Some(2))
-            })
-        {
+        if cell.text.is_empty() && !wide_tail(row, x) {
             text.push(' ');
         } else {
             text.push_str(&cell.text);
@@ -185,7 +201,19 @@ pub fn draw_selectable_terminal(
     ui: &mut egui::Ui,
     grid: &Grid<'_>,
     selection: &mut Selection,
+    menu: impl FnMut(&mut egui::Ui),
+) -> (egui::Response, Option<String>) {
+    draw_terminal_with_pointer(ui, grid, selection, menu, true)
+}
+
+/// While the program takes primary pointer input, keep the local context
+/// menu and clipboard available without opening links or marking text.
+pub fn draw_terminal_with_pointer(
+    ui: &mut egui::Ui,
+    grid: &Grid<'_>,
+    selection: &mut Selection,
     mut menu: impl FnMut(&mut egui::Ui),
+    local: bool,
 ) -> (egui::Response, Option<String>) {
     let mut opened = None;
     let drawing = Drawing {
@@ -200,6 +228,7 @@ pub fn draw_selectable_terminal(
     let hands = Hands::Desk {
         selection,
         marks: grid.marks,
+        local,
         menu: &mut menu,
         opened: &mut opened,
     };
@@ -350,6 +379,23 @@ impl<'a> Drawing<'a> {
     }
 }
 
+/// Take only the terminal's exact shortcuts. Plain Ctrl+A goes to the program.
+fn select_screen(ui: &egui::Ui) -> bool {
+    use egui::{Event, Key, Modifiers, Popup};
+    if Popup::is_any_open(ui.ctx()) {
+        return false;
+    }
+    ui.input_mut(|input| {
+        let before = input.events.len();
+        input.events.retain(|event| {
+            !matches!(event, Event::Key { key: Key::A, pressed: true, modifiers, .. }
+                if modifiers.matches_exact(Modifiers::MAC_CMD)
+                    || (!modifiers.mac_cmd && modifiers.matches_exact(Modifiers::CTRL | Modifiers::SHIFT)))
+        });
+        input.events.len() != before
+    })
+}
+
 impl Hands<'_> {
     /// Marks cells, copies them and opens addresses. Returns the address
     /// under the pointer.
@@ -361,17 +407,22 @@ impl Hands<'_> {
         index: impl Fn(Pos2) -> usize,
     ) -> Option<links::Link> {
         let cols = frame.rows.first().map_or(0, Vec::len);
-        let (selection, desk) = match self {
+        let (selection, desk, local) = match self {
             Self::None => return None,
-            Self::Touch(selection) => (&mut **selection, None),
+            Self::Touch(selection) => (&mut **selection, None, true),
             Self::Desk {
                 selection,
                 marks,
+                local,
                 menu,
                 opened,
-            } => (&mut **selection, Some((*marks, menu, opened))),
+            } => (&mut **selection, Some((*marks, menu, opened)), *local),
         };
         let wraps = |marks: &TerminalMarks, row: usize| marks.wrapped.contains(&(row as u16));
+        let all = |selection: &mut Selection| selection.start(0, frame.rows.len() * cols - 1);
+        if desk.is_some() && response.enabled() && response.has_focus() && select_screen(ui) {
+            all(selection);
+        }
         let mut copied = false;
         if let Some((marks, ..)) = &desk
             && response.has_focus()
@@ -389,24 +440,34 @@ impl Hands<'_> {
                 selection.clear();
             }
         }
-        if response.clicked() && !copied {
-            if desk.is_none()
-                && let Some(point) = response.interact_pointer_pos()
-            {
-                let row = index(point) / cols;
+        let shift = desk.is_some() && ui.input(|input| input.modifiers.shift);
+        let primary = egui::PointerButton::Primary;
+        if local
+            && response.clicked()
+            && !copied
+            && let Some(point) = response.interact_pointer_pos()
+        {
+            let at = index(point);
+            if shift {
+                selection.begin(at, true);
+            } else if let Some((marks, ..)) = &desk {
+                let repeated = response.double_clicked() || response.triple_clicked();
+                selection.click(frame, at, |row| wraps(marks, row), repeated);
+            } else {
+                let row = at / cols;
                 let first = row * cols;
                 let last = first + frame.rows[row].len().saturating_sub(1);
                 selection.start(first, last);
-            } else {
-                selection.clear();
             }
-        } else if response.drag_started()
+        } else if local
+            && response.drag_started_by(primary)
             && let Some(start) = ui.input(|input| input.pointer.press_origin())
         {
             response.request_focus();
-            selection.start(index(start), index(start));
+            selection.begin(index(start), shift);
         }
-        if (response.dragged() || response.drag_stopped())
+        if local
+            && (response.dragged_by(primary) || response.drag_stopped_by(primary))
             && let Some(point) = response.interact_pointer_pos()
         {
             selection.end_at(index(point));
@@ -415,18 +476,27 @@ impl Hands<'_> {
         // The look of the terminals can change while the list stays open.
         let popup = egui::Popup::context_menu(response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        crate::ui::show_menu(popup, response, |ui| {
+        let selected = crate::ui::show_menu(popup, response, |ui| {
             let copy = crate::ui::MenuItem::new("Copy selection");
             if copy.show(ui, !selection.is_empty()) {
                 let words = selection.text(frame, |row| wraps(marks, row));
                 ui.ctx().copy_text(words);
             }
+            let select = crate::ui::MenuItem::new("Select all on screen").show(ui, true);
             menu(ui);
+            select
         });
-        let point = response.hover_pos().filter(|_| !response.dragged())?;
+        if selected == Some(true) {
+            all(selection);
+            // Restore focus after the popup has finished handling its own keys.
+            response.request_focus();
+        }
+        let point = response
+            .hover_pos()
+            .filter(|_| local && !shift && !response.dragged())?;
         let link = links::at(frame, marks, index(point))?;
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if response.clicked() {
+        if response.clicked() && !copied && selection.is_empty() {
             **opened = Some(link.url.to_string());
         }
         Some(link)
@@ -556,6 +626,8 @@ mod tests {
         frame: Frame,
         marks: TerminalMarks,
         selection: Selection,
+        local: bool,
+        modifiers: egui::Modifiers,
         opened: Vec<String>,
         chosen: usize,
         cell: Vec2,
@@ -578,6 +650,8 @@ mod tests {
                 },
                 marks: TerminalMarks::default(),
                 selection: Selection::default(),
+                local: true,
+                modifiers: egui::Modifiers::NONE,
                 opened: Vec::new(),
                 chosen: 0,
                 cell: Vec2::ZERO,
@@ -588,6 +662,7 @@ mod tests {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.))),
                 events,
+                modifiers: self.modifiers,
                 ..Default::default()
             };
             let (frame, marks) = (&self.frame, &self.marks);
@@ -605,11 +680,16 @@ mod tests {
                         cursor: CursorShape::Block,
                     };
                     *cell = grid.cell(ui);
-                    let (_, link) = draw_selectable_terminal(ui, &grid, selection, |ui| {
+                    let menu = |ui: &mut egui::Ui| {
                         if crate::ui::MenuItem::new("Paste").show(ui, true) {
                             *chosen += 1;
                         }
-                    });
+                    };
+                    let (response, link) =
+                        draw_terminal_with_pointer(ui, &grid, selection, menu, self.local);
+                    if response.clicked() {
+                        response.request_focus();
+                    }
                     opened.extend(link);
                 });
             })
@@ -676,6 +756,95 @@ mod tests {
     }
 
     #[test]
+    fn clicks_select_a_path_then_the_whole_wrapped_command() {
+        use egui::PointerButton::Primary;
+        let mut desk = Desk::new(&["echo src/mai", "n.rs -q", "other output"], 12);
+        desk.marks.wrapped.push(0);
+        desk.frame(vec![]);
+        let at = desk.at(1, 1);
+        desk.click(at, Primary);
+        assert!(desk.selection.is_empty());
+        desk.click(at, Primary);
+        let output = desk.frame(vec![egui::Event::Copy]);
+        assert_eq!(Desk::copied(&output), Some("src/main.rs"));
+        desk.click(at, Primary);
+        let output = desk.frame(vec![egui::Event::Copy]);
+        assert_eq!(Desk::copied(&output), Some("echo src/main.rs -q"));
+        // A fast click elsewhere starts a new gesture.
+        desk.click(desk.at(2, 2), Primary);
+        assert!(desk.selection.is_empty());
+    }
+
+    #[test]
+    fn shift_extends_from_the_first_click_without_opening_a_link() {
+        use egui::PointerButton::Primary;
+        let mut desk = Desk::new(&["see https://example.test now"], 32);
+        desk.frame(vec![]);
+        desk.click(desk.at(0, 0), Primary);
+        desk.modifiers = egui::Modifiers::SHIFT;
+        desk.click(desk.at(0, 23), Primary);
+        let output = desk.frame(vec![egui::Event::Copy]);
+        assert_eq!(Desk::copied(&output), Some("see https://example.test"));
+        assert!(desk.opened.is_empty());
+        desk.click(desk.at(0, 2), Primary);
+        let output = desk.frame(vec![egui::Event::Copy]);
+        assert_eq!(Desk::copied(&output), Some("see"));
+    }
+
+    #[test]
+    fn select_screen_shortcuts_belong_only_to_the_focused_terminal() {
+        use egui::{Event, Key, Modifiers as M, PointerButton};
+        let mut desk = Desk::new(&["a", "b"], 8);
+        let press = |desk: &mut Desk, modifiers| {
+            desk.frame(vec![Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                modifiers,
+                repeat: false,
+            }]);
+            desk.ctx.input(|input| input.key_pressed(Key::A))
+        };
+        let ctrl = M::CTRL | M::COMMAND;
+        assert!(press(&mut desk, ctrl | M::SHIFT));
+        assert!(desk.selection.is_empty());
+        desk.click(desk.at(0, 0), PointerButton::Primary);
+        assert!(press(&mut desk, ctrl));
+        assert!(press(&mut desk, ctrl | M::SHIFT | M::ALT));
+        assert!(desk.selection.is_empty());
+        for keys in [ctrl | M::SHIFT, M::MAC_CMD | M::COMMAND] {
+            assert!(!press(&mut desk, keys));
+            let output = desk.frame(vec![Event::Copy]);
+            assert_eq!(Desk::copied(&output), Some("a\nb"));
+            desk.selection.clear();
+        }
+        desk.click(desk.at(0, 2), PointerButton::Secondary);
+        assert!(press(&mut desk, ctrl | M::SHIFT));
+        assert!(desk.selection.is_empty());
+    }
+
+    #[test]
+    fn a_program_taking_the_pointer_still_offers_local_copy_actions() {
+        use egui::PointerButton::{Primary, Secondary};
+        let mut desk = Desk::new(&["https://example.test", "next line"], 22);
+        desk.local = false;
+        desk.frame(vec![]);
+        let at = desk.at(0, 2);
+        desk.click(at, Primary);
+        desk.click(at, Primary);
+        assert!(desk.opened.is_empty() && desk.selection.is_empty());
+        desk.click(at, Secondary);
+        desk.frame(vec![]);
+        desk.click(at + Vec2::new(40., 6. + 34. + 17.), Primary);
+        assert_eq!(desk.selection.cells, Some((0, 43)));
+        let output = desk.frame(vec![egui::Event::Copy]);
+        assert_eq!(
+            Desk::copied(&output),
+            Some("https://example.test\nnext line")
+        );
+    }
+
+    #[test]
     fn a_press_opens_an_address_and_the_menu_has_more_choices() {
         use egui::PointerButton::{Primary, Secondary};
         let mut desk = Desk::new(&["go to https://example.test/a now"], 34);
@@ -688,10 +857,25 @@ mod tests {
         let at = desk.at(0, 2);
         desk.click(at, Secondary);
         desk.frame(vec![]);
-        // Copy selection is off, so Paste is the second row of the list.
-        let paste = at + Vec2::new(40., 6. + 34. + 17.);
+        // Paste follows Copy selection and Select all on screen.
+        let paste = at + Vec2::new(40., 6. + 2. * 34. + 17.);
         desk.click(paste, Primary);
         assert_eq!(desk.chosen, 1);
+    }
+
+    #[test]
+    fn a_missing_font_still_gives_a_usable_terminal_grid() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for density in [Density::Touch, Density::Desktop] {
+                    let cell = Letters::of(ui, density).cell(ui);
+                    assert!(cell.is_finite() && cell.min_elem() >= 1.);
+                    assert!((20.0..100.0).contains(&(360. / cell.x)));
+                }
+            });
+        });
     }
 
     #[test]

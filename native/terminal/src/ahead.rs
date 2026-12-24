@@ -594,9 +594,16 @@ impl Ahead {
         let Some(base) = &self.base else {
             return;
         };
-        let Some(way) = self.ways.first().filter(|_| self.agree(base)) else {
+        let Some(way) = self.ways.first() else {
             return;
         };
+        // Most updates have a single interpretation. Don't simulate a long
+        // queue twice, or copy an unchanged row when nothing is pending.
+        if (way.keys == self.open.len() && self.hidden.is_none())
+            || (self.ways.len() > 1 && !self.agree(base))
+        {
+            return;
+        }
         let Some(mut picture) = Picture::new(base, &way.words) else {
             return;
         };

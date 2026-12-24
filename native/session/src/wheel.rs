@@ -67,6 +67,27 @@ impl Wheel {
         *self == Self::History
     }
 
+    /// A primary click at a zero-based cell. Only call this when the live
+    /// program explicitly enabled mouse reporting. A wheel fallback on an
+    /// older host is not evidence that it accepts clicks.
+    pub fn click(self, (x, y): (u16, u16)) -> Option<String> {
+        match self {
+            Self::Mouse | Self::Claude | Self::Codex => {
+                // Codex routes wheel reports to the transcript, but a click
+                // must keep the exact row the user chose.
+                let x = u32::from(x) + 1;
+                let y = u32::from(y) + 1;
+                Some(format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"))
+            }
+            Self::MouseBytes if x <= LAST_BYTE && y <= LAST_BYTE => {
+                let x = char::from(33 + x as u8);
+                let y = char::from(33 + y as u8);
+                Some(format!("\x1b[M {x}{y}\x1b[M#{x}{y}"))
+            }
+            _ => None,
+        }
+    }
+
     /// The rows that a wheel turns for one step. Most programs move about
     /// three lines for each report of the mouse.
     pub fn rows(self) -> f32 {
@@ -130,6 +151,24 @@ impl Wheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_reports_its_exact_cell_and_releases_the_button() {
+        for mode in [Wheel::Mouse, Wheel::Codex, Wheel::Claude] {
+            assert_eq!(
+                mode.click((113, 27)).as_deref(),
+                Some("\x1b[<0;114;28M\x1b[<0;114;28m")
+            );
+        }
+        assert_eq!(
+            Wheel::MouseBytes.click((4, 9)).as_deref(),
+            Some("\x1b[M %*\x1b[M#%*")
+        );
+        assert_eq!(Wheel::MouseBytes.click((95, 0)), None);
+        for mode in [Wheel::History, Wheel::Arrows, Wheel::Keypad] {
+            assert_eq!(mode.click((0, 0)), None);
+        }
+    }
 
     #[test]
     fn a_program_gets_the_wheel_in_the_form_it_asked_for() {

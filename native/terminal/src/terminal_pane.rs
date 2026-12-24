@@ -11,7 +11,7 @@ use anyhow::Result;
 use eframe::egui::{self, Rect, Ui};
 pub(crate) use live::Live;
 pub(crate) use screen::{Files, Look, Screen, latest};
-use std::{path::Path, time::Duration};
+use std::path::Path;
 use togle_native_terminal::{
     Frame, Terminal, canvas,
     ui::{Density, Vacant},
@@ -25,11 +25,18 @@ const PASTE: usize = 1024 * 1024;
 /// stays whole, because the start of one is the Escape key.
 pub(crate) fn piece(words: &str) -> usize {
     let end = words.floor_char_boundary(words.len().min(INPUT_BYTES));
-    let escape = words.as_bytes()[..end].iter().rposition(|b| *b == 0x1b);
-    match escape {
-        Some(at) if end < words.len() && at > 0 && end - at < 8 => at,
-        _ => end,
+    if end == words.len() {
+        return end;
     }
+    // A mouse report can have two five-digit coordinates. Look only in
+    // the tail, even for a large paste, and keep the escape sequence intact.
+    let from = end.saturating_sub(20);
+    words.as_bytes()[from..end]
+        .iter()
+        .rposition(|b| *b == 0x1b)
+        .map(|at| from + at)
+        .filter(|at| *at > 0)
+        .unwrap_or(end)
 }
 
 pub(crate) struct Pane {
@@ -127,6 +134,7 @@ impl Pane {
         let update = live.refresh(&mut self.terminal).and_then(|frame| {
             if let Some(frame) = frame {
                 let view = live.view.clone().unwrap_or_default();
+                self.screen.pointer = live.reports_mouse();
                 if !blank(&frame) {
                     self.opens = None;
                 }
@@ -155,7 +163,7 @@ impl Pane {
                     self.message = None;
                 }
             }
-            Ok(None) => ctx.request_repaint_after(Duration::from_millis(40)),
+            Ok(None) => ctx.request_repaint_after(live.refresh_after()),
         }
     }
 
@@ -297,6 +305,7 @@ impl Pane {
             && live.take_keyboard().is_ok()
         {
             let _ = live.send(&touched.turns);
+            ui.ctx().request_repaint();
         }
         response.has_focus()
     }
@@ -316,6 +325,7 @@ impl Pane {
             return;
         }
         let sent = live.send(words);
+        ctx.request_repaint();
         self.message = None;
         match sent {
             Ok(note) => note.iter().for_each(|note| self.screen.told(note)),
@@ -412,5 +422,10 @@ mod tests {
         assert_eq!(end, INPUT_BYTES - 3);
         assert_eq!(piece(&words[end..]), 6);
         assert_eq!(piece("\x1b[A"), 3);
+        let report = "\x1b[<0;114;208M";
+        for split in 1..report.len() {
+            let start = INPUT_BYTES - split;
+            assert_eq!(piece(&format!("{}{report}", "x".repeat(start))), start);
+        }
     }
 }

@@ -9,7 +9,7 @@ use crate::{
 };
 use egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, emath::GuiRounding as _, lerp, pos2, vec2};
 use loading::Loading;
-use motion::Motion;
+pub use motion::Motion;
 use page::{Page, Room};
 use togle_session::Wheel;
 
@@ -20,6 +20,7 @@ mod motion;
 mod page;
 #[cfg(test)]
 mod tests;
+mod touch;
 
 pub use kept::{KeptScreens, OpenScreen, TerminalKey};
 
@@ -46,6 +47,9 @@ pub struct ScreenPlace {
     /// How many rows this screen is above the live one.
     pub back: u32,
     pub wheel: Wheel,
+    /// Only a program that explicitly requested mouse reports accepts taps.
+    /// Some older agents take the wheel without reporting a mouse mode.
+    pub mouse: Option<Wheel>,
 }
 
 /// What this device may do with the terminal now.
@@ -53,6 +57,8 @@ pub struct ScreenPlace {
 pub struct Viewer {
     /// Its swipes can go to a program that takes the wheel.
     pub types: bool,
+    /// The keyboard is already open and no modifier or input review is pending.
+    pub clicks: bool,
     /// The program has the keys that it got last.
     pub free: bool,
     /// The host can send lines.
@@ -65,6 +71,10 @@ pub struct Viewer {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Viewed {
     pub tapped: bool,
+    /// An explicit click on a live program, separate from a tap to start typing.
+    pub click: Option<String>,
+    /// Cell of the frozen screen under a long press.
+    pub held: Option<usize>,
     /// For the program that takes the wheel.
     pub keys: Option<String>,
     /// The host should send the screen this many rows above the live one.
@@ -87,8 +97,11 @@ pub enum Turn {
 pub struct Scrollback {
     page: Page,
     motion: Motion,
+    touch: touch::Touch,
     loading: Loading,
     pinch: Option<Pinch>,
+    /// The screen was accepting program swipes in the previous frame.
+    program: bool,
     /// What the edge of the page left of a swipe, down above zero.
     left: f32,
     /// When a program got a part of a swipe last.
@@ -110,6 +123,11 @@ impl Scrollback {
 
     /// The live screen as it is now. Someone who reads further up stays there.
     pub fn live(&mut self, frame: Frame, place: Option<ScreenPlace>) {
+        if self.page.wheel() != place.unwrap_or_default().wheel {
+            self.left = 0.;
+            self.motion.cancel();
+            self.touch = touch::Touch::default();
+        }
         self.page.live(frame, place);
     }
 
@@ -128,6 +146,7 @@ impl Scrollback {
     /// of a program that fills the screen.
     pub fn typed(&mut self) {
         self.motion.stop();
+        self.left = 0.;
         if self.page.wheel().is_history() {
             self.page.go_to_end();
         } else {
@@ -137,6 +156,7 @@ impl Scrollback {
 
     pub fn to_latest(&mut self) {
         self.motion.stop();
+        self.left = 0.;
         self.page.go_to_end();
     }
 
@@ -166,17 +186,27 @@ impl Scrollback {
         };
         let cell = Letters::of(ui, Density::Touch).cell(ui);
         self.page.fit(Room {
-            columns: (area.width() / cell.x).floor().max(LEAST_COLUMNS) as usize,
+            columns: (area.width() / cell.x)
+                .floor()
+                .clamp(LEAST_COLUMNS, f32::from(togle_session::TERMINAL_SIDE))
+                as usize,
             row: cell.y,
             height,
         });
         self.swipe(ui, area, cell, viewer, &mut viewed);
         let (frame, hidden) = self.page.look();
+        // Only a narrow screen can shrink the reflowed rows further.
+        let cell = if area.width() < LEAST_COLUMNS * cell.x {
+            Letters::of(ui, Density::Touch)
+                .fitted(ui, frame, Some(super::across(ui)))
+                .0
+        } else {
+            cell
+        };
         let tap = rows(ui, area, hidden, |ui| {
             draw_touch_terminal(ui, frame, None, height + cell.y)
         });
-        // A finger that stops the page does nothing else.
-        viewed.tapped = tap.clicked() && !self.motion.caught();
+        self.contact(ui, &tap, area, cell, viewer, &mut viewed);
         self.position(ui, area);
         if (viewer.away || self.page.away()) && to_end(ui, Density::Touch, area, LATEST, LATEST) {
             self.to_latest();
@@ -235,15 +265,25 @@ impl Scrollback {
         viewed: &mut Viewed,
     ) {
         let drag = ui.interact(area, ui.id().with("terminal-page"), Sense::drag());
+        let takes = self.page.wheel();
+        let program = viewer.types && !takes.is_history();
+        if self.program != program {
+            self.program = program;
+            self.left = 0.;
+            self.motion.cancel();
+        }
         let mut by = self.motion.step(ui, &drag);
+        // A new gesture stops an earlier swipe, even if the device is still
+        // waiting for the remote program to catch up.
+        if self.pinch.is_some() || ui.input(|i| i.pointer.primary_pressed()) {
+            self.left = 0.;
+        }
         let wheel = if ui.rect_contains_pointer(area) {
             ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y))
         } else {
             0.
         };
         by += wheel;
-        let takes = self.page.wheel();
-        let program = viewer.types && !takes.is_history();
         if !program && self.page.numbered() {
             // Nobody else gets what was left over for a program.
             self.left = 0.;
@@ -334,7 +374,11 @@ impl Scrollback {
     pub fn freeze(&self, ui: &Ui) -> Option<Frozen> {
         let tallest = ui.ctx().content_rect().height();
         let (rows, hidden) = self.page.copy(tallest)?;
-        Some(Frozen { rows, hidden })
+        Some(Frozen {
+            rows,
+            hidden,
+            holding: None,
+        })
     }
 }
 
@@ -356,16 +400,59 @@ pub struct Frozen {
     /// How much of the first row is above the view. None shows the last row,
     /// also when the keyboard makes room for more.
     hidden: Option<f32>,
+    /// Word bounds and the pressed cell until the finger lifts.
+    holding: Option<(usize, usize, usize)>,
 }
 
 impl Frozen {
-    pub fn show(&self, ui: &mut Ui, height: f32, marked: &mut Selection) {
+    /// Begin a selection at the cell from `Viewed::held`. Soft wraps on the
+    /// phone do not split a path or word.
+    pub fn word(&mut self, at: usize) -> Option<Selection> {
+        let mut marked = Selection::default();
+        marked.word(&self.rows.frame, at, |y| self.rows.parts[y].continued);
+        let (first, last) = marked.cells?;
+        if self.text(&marked).trim().is_empty() {
+            return None;
+        }
+        self.holding = Some((first, last, at));
+        Some(marked)
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, height: f32, marked: &mut Selection) {
         let size = vec2(ui.available_width(), height);
         let (area, _) = ui.allocate_exact_size(size, Sense::hover());
         let row = Letters::of(ui, Density::Touch).cell(ui).y;
         let over = self.rows.frame.rows.len() as f32 * row - height;
         let hidden = self.hidden.unwrap_or(over.max(0.));
         rows(ui, area, hidden, |ui| {
+            if let Some((first, last, at)) = self.holding {
+                // The original press belongs to the word. Its release must
+                // not act as a fresh tap selecting the whole row.
+                ui.disable();
+                ui.set_opacity(1.);
+                let (down, motion) =
+                    ui.input(|i| (i.pointer.primary_down(), i.pointer.total_drag_delta()));
+                if !down {
+                    self.holding = None;
+                } else if let Some(delta) = motion {
+                    let frame = &self.rows.frame;
+                    let columns = frame.rows[0].len();
+                    let cell = Letters::of(ui, Density::Touch)
+                        .fitted(ui, frame, Some(super::across(ui)))
+                        .0;
+                    // Relative movement keeps the same anchor when hiding the
+                    // software keyboard changes the height of the terminal.
+                    let by = delta / cell;
+                    let x = (at % columns)
+                        .saturating_add_signed(by.x.round() as isize)
+                        .min(columns - 1);
+                    let y = (at / columns)
+                        .saturating_add_signed(by.y.round() as isize)
+                        .min(frame.rows.len() - 1);
+                    let end = y * columns + x;
+                    marked.start(first.min(end), last.max(end));
+                }
+            }
             draw_touch_terminal(ui, &self.rows.frame, Some(marked), height + hidden);
         });
     }

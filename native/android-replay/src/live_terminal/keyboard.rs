@@ -16,8 +16,20 @@ pub(super) struct Keyboard {
     pub active: bool,
     composing: bool,
     held: Held,
+    repeat: Option<Repeat>,
     paste: Option<String>,
 }
+
+/// Repetition starts only after a stationary hold. A horizontal swipe
+/// through the shortcuts must never send a key to the program.
+struct Repeat {
+    key: Key,
+    next: f64,
+    sent: bool,
+}
+
+const FIRST_REPEAT: f64 = 0.36;
+const REPEAT: f64 = 0.075;
 
 impl Keyboard {
     pub(super) fn reviewing_input(&self) -> bool {
@@ -26,6 +38,48 @@ impl Keyboard {
 
     pub(super) fn pending(&self) -> bool {
         self.reviewing_input() || self.held != Held::default()
+    }
+
+    fn arrow(&mut self, response: &egui::Response, key: Key, free: bool) -> bool {
+        let (now, pressed, down, moved) = response.ctx.input(|i| {
+            let pointer = &i.pointer;
+            let moved = !i.focused
+                || i.multi_touch().is_some()
+                || pointer
+                    .total_drag_delta()
+                    .is_some_and(|delta| delta.length() > 6.);
+            (
+                i.time,
+                pointer.primary_pressed(),
+                pointer.primary_down(),
+                moved,
+            )
+        });
+        if pressed && response.is_pointer_button_down_on() && !self.pending() {
+            self.repeat = Some(Repeat {
+                key,
+                next: now + FIRST_REPEAT,
+                sent: false,
+            });
+        }
+        let Some(held) = self.repeat.as_mut().filter(|r| r.key == key) else {
+            return response.clicked();
+        };
+        if !down || moved || self.composing || self.paste.is_some() {
+            let clicked = response.clicked() && !held.sent && !moved;
+            self.repeat = None;
+            return clicked;
+        }
+        // Under backpressure, skip ticks. Never catch up in a burst.
+        let due = now >= held.next;
+        if due {
+            held.next = now + REPEAT;
+        }
+        response
+            .ctx
+            .request_repaint_after_secs((held.next - now) as f32);
+        held.sent |= due && free;
+        due && free
     }
 }
 
@@ -39,7 +93,7 @@ enum Action {
     Done,
 }
 
-fn key(ui: &mut Ui, label: &str, name: &str, held: bool) -> bool {
+fn key(ui: &mut Ui, label: &str, name: &str, held: bool) -> egui::Response {
     let colors = palette(ui.visuals());
     let arrow = matches!(label, "↑" | "↓" | "←" | "→");
     let font = egui::FontId::monospace(if arrow { 21. } else { 14. });
@@ -60,10 +114,10 @@ fn key(ui: &mut Ui, label: &str, name: &str, held: bool) -> bool {
         font,
         if active { colors.accent } else { colors.ink },
     );
-    response.clicked()
+    response
 }
 
-fn row(ui: &mut Ui, held: Held) -> Option<Action> {
+fn row(ui: &mut Ui, keys: &mut Keyboard, free: bool) -> Option<Action> {
     let mut result = None;
     ui.add_space(ABOVE_KEYS);
     let width = (ui.available_width() - 46.).max(50.);
@@ -87,18 +141,38 @@ fn row(ui: &mut Ui, held: Held) -> Option<Action> {
                         ("Alt", "Alt", Action::Alt),
                         ("Left", "←", Action::Key(Key::ArrowLeft, Modifiers::NONE)),
                         ("Right", "→", Action::Key(Key::ArrowRight, Modifiers::NONE)),
+                        ("Home", "Home", Action::Key(Key::Home, Modifiers::NONE)),
+                        ("End", "End", Action::Key(Key::End, Modifiers::NONE)),
+                        ("Page up", "PgUp", Action::Key(Key::PageUp, Modifiers::NONE)),
+                        (
+                            "Page down",
+                            "PgDn",
+                            Action::Key(Key::PageDown, Modifiers::NONE),
+                        ),
+                        ("Delete", "Del", Action::Key(Key::Delete, Modifiers::NONE)),
                     ] {
                         let selected = match action {
-                            Action::Ctrl => held.ctrl,
-                            Action::Alt => held.alt,
+                            Action::Ctrl => keys.held.ctrl,
+                            Action::Alt => keys.held.alt,
                             _ => false,
                         };
-                        if key(ui, label, name, selected) {
+                        let button = key(ui, label, name, selected);
+                        let pressed = match action {
+                            Action::Key(
+                                direction @ (Key::ArrowUp
+                                | Key::ArrowDown
+                                | Key::ArrowLeft
+                                | Key::ArrowRight),
+                                _,
+                            ) => keys.arrow(&button, direction, free),
+                            _ => button.clicked(),
+                        };
+                        if pressed {
                             result = Some(action);
                         }
                     }
                     for text in ["|", "/", "-", "~", "_", "\u{60}", "'", "\""] {
-                        if key(ui, text, text, false) {
+                        if key(ui, text, text, false).clicked() {
                             result = Some(Action::Text(text));
                         }
                     }
@@ -167,7 +241,8 @@ impl LiveTerminal {
                 Err(error) => self.shared.say(error.to_string()),
             }
         }
-        let pressed = row(ui, self.keys.held);
+        let free = self.takes_swipes();
+        let pressed = row(ui, &mut self.keys, free);
         let action = if paste { Some(Action::Paste) } else { pressed };
         if self.keys.paste.is_some() {
             self.confirm_paste(ui);
@@ -253,5 +328,62 @@ impl LiveTerminal {
         if modal.should_close() {
             self.keys.paste = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, RawInput, pos2};
+
+    #[test]
+    fn arrow_holds_repeat_only_while_still_and_do_not_build_a_backlog() {
+        let ctx = egui::Context::default();
+        let mut keys = Keyboard::default();
+        let at = pos2(20., 20.);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut draw = |time, events, free| {
+            let mut sent = false;
+            let _ = ctx.run(
+                RawInput {
+                    time: Some(time),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            let arrow = key(ui, "↑", "Up", false);
+                            sent |= keys.arrow(&arrow, Key::ArrowUp, free);
+                        });
+                },
+            );
+            sent
+        };
+        assert!(!draw(0., vec![], true));
+        assert!(!draw(
+            0.1,
+            vec![Event::PointerMoved(at), button(true)],
+            true
+        ));
+        assert!(draw(0.2, vec![button(false)], true));
+        assert!(!draw(0.3, vec![button(true)], true));
+        assert!(!draw(0.55, vec![], true));
+        assert!(draw(0.67, vec![], true));
+        assert!(!draw(0.76, vec![], false));
+        assert!(!draw(0.77, vec![], true));
+        assert!(draw(0.85, vec![], true));
+        assert!(!draw(0.9, vec![button(false)], true));
+        assert!(!draw(1., vec![button(true)], true));
+        assert!(!draw(1.1, vec![Event::PointerMoved(pos2(0., 20.))], true));
+        assert!(!draw(1.4, vec![], true));
+        assert!(!draw(1.5, vec![button(false)], true));
     }
 }

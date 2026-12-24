@@ -545,6 +545,34 @@ impl Page {
         (column.min(last) as u16, line as u16)
     }
 
+    /// Unlike a wheel turn, a click must have an exact destination. History,
+    /// padding inserted by wrapping and the space below the last row have none.
+    pub fn click_at(&self, x: usize, y: usize) -> Option<(Wheel, (u16, u16))> {
+        let place = self.place?;
+        let row = *self.view.rows.get(y)?;
+        let line = row.line.checked_sub(self.first_live())? as usize;
+        let part = self.view.page.parts.get(y)?;
+        if place.back != 0 || x >= part.shown || self.away() {
+            return None;
+        }
+        let col = part.start + x;
+        self.live.as_ref()?.rows.get(line)?.get(col)?;
+        Some((place.mouse?, (col as u16, line as u16)))
+    }
+
+    /// At the end the frozen screen includes live rows above the viewport.
+    pub fn copy_index(&self, x: usize, y: usize) -> Option<usize> {
+        if x >= self.view.page.parts.get(y)?.shown {
+            return None;
+        }
+        let offset = if self.at_end() {
+            self.live_row(self.end())?
+        } else {
+            0
+        };
+        Some((offset + y) * self.room.columns + x)
+    }
+
     /// How many rows a line of the live screen takes here on average.
     pub fn rows_per_line(&self) -> f32 {
         self.fitted.rows().max(1) as f32 / self.fitted.lines().max(1) as f32

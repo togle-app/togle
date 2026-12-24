@@ -88,6 +88,41 @@ impl Words {
                 self.before.pop();
                 self.typed -= 1;
             }
+            // Only erase a character known to be input, never a suggestion
+            // or a character from the next row.
+            Key::Delete
+                if self.passed > 0
+                    && self.after.last().is_some_and(|c| c.width() == Some(1))
+                    && self
+                        .after
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_none_or(|c| c.width() != Some(0)) =>
+            {
+                self.after.pop();
+                self.passed -= 1;
+            }
+            // Home and End mean different things in a shell, a wrapped
+            // message and an editor. Only a complete single input row has
+            // unambiguous edges.
+            Key::Home | Key::End
+                if place.is_some_and(|p| p.sure && !p.cut && p.top + 1 == p.bottom)
+                    && !self.is_empty()
+                    && self
+                        .before
+                        .iter()
+                        .chain(&self.after)
+                        .all(|c| c.width() == Some(1)) =>
+            {
+                if key == Key::Home {
+                    self.after.extend(self.before.drain(..).rev());
+                } else {
+                    self.before.extend(self.after.drain(..).rev());
+                }
+                self.typed = self.before.len();
+                self.passed = self.after.len();
+            }
             // The start of a message holds the cursor. In an empty box this
             // key can open another page.
             Key::Left if self.before.is_empty() && !self.after.is_empty() && place.is_some() => {}

@@ -101,6 +101,29 @@ fn steps(rest: &mut f32, turn: f32) -> i32 {
     steps as i32
 }
 
+/// Shift+Page traverses saved rows. Ctrl+Shift+Home/End go to either edge.
+pub(super) fn history_key(event: &Event, page: i32) -> Option<i32> {
+    let Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if !modifiers.shift || modifiers.alt {
+        return None;
+    }
+    match (modifiers.command || modifiers.ctrl, key) {
+        (false, Key::PageUp) => Some(page),
+        (false, Key::PageDown) => Some(-page),
+        (true, Key::Home) => Some(HISTORY as i32),
+        (true, Key::End) => Some(-(HISTORY as i32)),
+        _ => None,
+    }
+}
+
 /// One size up or down for Ctrl with plus or minus, and 0 for the usual size.
 pub(super) fn size_key(event: &Event) -> Option<i32> {
     let Event::Key {

@@ -6,7 +6,7 @@ mod windows;
 
 use crate::{
     terminal_layout,
-    terminal_pane::{Look, Screen},
+    terminal_pane::{Look, Screen, latest},
 };
 use anyhow::Result;
 use eframe::egui::{Context, Ui};
@@ -52,6 +52,7 @@ struct Reader {
     answers: Receiver<Answer>,
     polling: bool,
     last: Instant,
+    last_back: u16,
 }
 
 impl Reader {
@@ -108,6 +109,7 @@ impl Reader {
             answers,
             polling: false,
             last: Instant::now(),
+            last_back: 0,
         })
     }
 }
@@ -198,9 +200,12 @@ impl LocalConsole {
                     }
                     if let Some(view) = answer.view {
                         self.history = view.history;
-                        if self.back == answer.back {
-                            self.back = view.offset;
+                        if self.back != answer.back {
+                            // The reader moved again while this page was in flight.
+                            // Don't briefly paint it over a newer position.
+                            continue;
                         }
+                        self.back = view.offset;
                         self.screen.set(
                             view.frame,
                             ScreenView {
@@ -231,7 +236,8 @@ impl LocalConsole {
             220
         };
         let every = Duration::from_millis(delay);
-        if !reader.polling && (!self.ready || reader.last.elapsed() >= every) {
+        let moved = screen && reader.last_back != self.back;
+        if !reader.polling && (!self.ready || moved || reader.last.elapsed() >= every) {
             let request = Poll {
                 screen,
                 back: self.back,
@@ -240,6 +246,7 @@ impl LocalConsole {
             };
             if reader.ask.try_send(request).is_ok() {
                 reader.polling = true;
+                reader.last_back = self.back;
                 reader.last = Instant::now();
             }
         }
@@ -303,6 +310,12 @@ impl LocalConsole {
         if touched.scroll != 0 {
             self.back =
                 (i32::from(self.back) + touched.scroll).clamp(0, i32::from(self.history)) as u16;
+        }
+        let id = pane.id().with("terminal-latest");
+        if self.back > 0 && latest(&mut pane, rect, id) {
+            self.back = 0;
+            touched.response.request_focus();
+            ui.ctx().request_repaint();
         }
         let mut words = touched.words;
         if let Some(files) = touched.files {

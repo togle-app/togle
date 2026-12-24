@@ -104,6 +104,24 @@ impl Picture {
             // The start of a message holds the cursor.
             Key::Back | Key::Left if self.boxed && self.above == 0 && self.col == self.left => true,
             Key::Back => self.delete(),
+            Key::Delete
+                if self.tail > 0 && self.narrow(self.col) && !(self.boxed && self.moves()) =>
+            {
+                self.cells.remove(self.col);
+                self.tail -= 1;
+                self.cells.insert(self.col + self.tail, self.empty.clone());
+                true
+            }
+            Key::Home if self.boxed && self.col >= self.left => {
+                self.tail += self.col - self.left;
+                self.col = self.left;
+                true
+            }
+            Key::End if self.boxed && self.col + self.tail < self.cells.len() => {
+                self.col += self.tail;
+                self.tail = 0;
+                true
+            }
             Key::Left if self.col > self.left && self.narrow(self.col - 1) => {
                 self.col -= 1;
                 self.tail += 1;

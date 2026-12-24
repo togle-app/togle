@@ -380,6 +380,40 @@ fn a_letter_in_the_middle_pushes_the_rest_of_the_row() {
 }
 
 #[test]
+fn editing_a_line_stays_instant_with_a_slow_or_partial_echo() {
+    for (program, mark) in [(claude as fn(&str) -> Frame, '❯'), (codex, '›')] {
+        let mut desk = Desk::new(program("ab|cd"));
+        assert_eq!(desk.types("\x1b[H"), format!("{mark} |abcd"));
+        assert_eq!(desk.types("\x1b[3~"), format!("{mark} |bcd"));
+        assert_eq!(desk.types("A"), format!("{mark} A|bcd"));
+        assert_eq!(desk.types("\x1b[F!"), format!("{mark} Abcd!|"));
+        // The first few screens travelled for nearly a second. None of
+        // them may move the cursor back or repeat a confirmed character.
+        let line = format!("{mark} Abcd!|");
+        for (seen, count) in [("ab|cd", 0), ("|abcd", 3), ("|bcd", 7), ("A|bcd", 8)] {
+            assert_eq!(desk.waits(230).gets_with(program(seen), Some(count)), line);
+        }
+        assert_eq!(desk.waits(100).gets(program("Abcd!|")), line);
+        assert!(!desk.guesses());
+    }
+}
+
+#[test]
+fn uncertain_edits_wait_for_the_host() {
+    for (frame, keys) in [
+        (shell("Password: |"), "\x1b[Hsecret"),
+        (claude("one\n  tw|o"), "\x1b[F!"),
+        (codex("a|中"), "\x1b[3~x"),
+        (claude("end|"), "\x1b[3~x"),
+        (codex("a|b"), "\x1b[<0;4;7M\x1b[<0;4;7mx"),
+    ] {
+        let mut desk = Desk::new(frame);
+        let before = desk.sees();
+        assert_eq!(desk.types(keys), before);
+    }
+}
+
+#[test]
 fn the_left_arrow_in_an_empty_box_can_open_another_page() {
     let mut desk = Desk::new(claude("|"));
     assert_eq!(desk.types("\x1b[D"), "❯ |");

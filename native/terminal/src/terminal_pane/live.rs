@@ -171,6 +171,31 @@ impl Live {
         self.view.is_some()
     }
 
+    /// Older hosts imply a wheel for some agents, but never imply clicks.
+    pub(super) fn reports_mouse(&self) -> bool {
+        self.kept.is_some()
+            && self.view.as_ref().is_some_and(|view| {
+                matches!(
+                    view.wheel,
+                    Wheel::Mouse | Wheel::MouseBytes | Wheel::Claude | Wheel::Codex
+                )
+            })
+    }
+
+    pub(super) fn refresh_after(&self) -> Duration {
+        // Fetch the program's echo on the next frame during interaction.
+        // Quiet panes can wait without tying up the UI thread.
+        if self.sending()
+            || self
+                .typed
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(180))
+        {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(40)
+        }
+    }
+
     pub(crate) fn release(&mut self) -> Result<()> {
         self.input = None;
         self.outbox.clear();

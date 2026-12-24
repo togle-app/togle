@@ -11,8 +11,11 @@ pub(super) enum Key {
     /// it. The words are known then, but not where the next one goes.
     Wide(char),
     Back,
+    Delete,
     Left,
     Right,
+    Home,
+    End,
     /// The message goes on in the next row.
     Break,
     Enter,
@@ -115,6 +118,8 @@ fn escape(text: &str) -> (Key, usize) {
         Some((_, 'O')) => match letters.next() {
             Some((at, 'C')) => (Key::Right, end(at, 'C')),
             Some((at, 'D')) => (Key::Left, end(at, 'D')),
+            Some((at, 'H')) => (Key::Home, end(at, 'H')),
+            Some((at, 'F')) => (Key::End, end(at, 'F')),
             Some((at, last)) => (Key::Other, end(at, last)),
             None => (Key::Other, text.len()),
         },
@@ -126,6 +131,9 @@ fn escape(text: &str) -> (Key, usize) {
             match (&text[2..length - 1], last) {
                 ("", 'C') => (Key::Right, length),
                 ("", 'D') => (Key::Left, length),
+                ("", 'H') | ("1" | "7", '~') => (Key::Home, length),
+                ("", 'F') | ("4" | "8", '~') => (Key::End, length),
+                ("3", '~') => (Key::Delete, length),
                 ("", 'Z') => (Key::Mode, length),
                 ("", 'I' | 'O') => (Key::Still, length),
                 // The old report of the mouse has three more bytes.
@@ -167,6 +175,9 @@ mod tests {
         assert_eq!(keys("aé\x7f\r"), [Letter('a'), Letter('é'), Back, Enter]);
         assert_eq!(keys("\x18a"), [Chord, Letter('a')]);
         assert_eq!(keys("\x1b[D\x1b[C\x1bOD\x1bOC"), [Left, Right, Left, Right]);
+        let edges = "\x1b[H\x1b[F\x1bOH\x1bOF\x1b[1~\x1b[4~\x1b[7~\x1b[8~";
+        assert_eq!(keys(edges), [Home, End].repeat(4));
+        assert_eq!(keys("\x1b[3~\x1b[3;5~\x1b[1;2H"), [Delete, Other, Other]);
         assert_eq!(keys("\x1b\x1b[A\x1b[1;5D\t\x15"), [Other; 5]);
         assert_eq!(
             keys("\x1b\rb\x1bb\x1b[Z"),

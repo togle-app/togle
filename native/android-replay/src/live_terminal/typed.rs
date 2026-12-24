@@ -22,7 +22,7 @@ pub(super) struct Typed {
     /// The newest screen of the host.
     screen: Option<(Frame, Option<ScreenPlace>)>,
     /// The page shows letters that are not on it, until then or longer.
-    shows: bool,
+    pub(super) shows: bool,
     until: Option<Instant>,
 }
 
@@ -82,6 +82,7 @@ impl LiveTerminal {
     /// Nothing of this terminal stays on the phone.
     pub(super) fn forget_screen(&mut self) {
         self.typed = Typed::default();
+        self.marking = None;
         self.screen.forget();
     }
 
@@ -91,14 +92,18 @@ impl LiveTerminal {
         self.typed.keys.is_empty() && self.worker.waiting() < most
     }
 
-    pub(super) fn send_swipe(&mut self, keys: String) {
+    /// Pointer reports must not move the viewport to the text cursor or wait
+    /// in a batch of typed keys. Both could change the target of the next tap.
+    pub(super) fn send_pointer(&mut self, keys: String) -> bool {
         let message = Message::Keys {
             pane: self.selected_pane(),
             bytes: keys.clone(),
         };
-        if self.worker.try_send(message).is_ok() {
-            self.on_the_way(&keys);
+        if self.worker.try_send(message).is_err() {
+            return false;
         }
+        self.on_the_way(&keys);
+        true
     }
 
     fn on_the_way(&mut self, keys: &str) {

@@ -70,6 +70,7 @@ impl Host {
             kept,
             back: back.min(kept as u32),
             wheel: self.wheel,
+            mouse: None,
         }
     }
 
@@ -116,6 +117,7 @@ impl Phone {
             screen: Scrollback::default(),
             viewer: Viewer {
                 types: true,
+                clicks: false,
                 free: true,
                 loads: true,
                 away: false,
@@ -161,6 +163,8 @@ impl Phone {
             self.asks += 1;
         }
         self.seen.tapped |= viewed.tapped;
+        self.seen.click = viewed.click.or(self.seen.click.take());
+        self.seen.held = viewed.held.or(self.seen.held);
         self.seen.latest |= viewed.latest;
         self.seen.resized |= viewed.resized;
         self.seen.turn = viewed.turn.or(self.seen.turn);
@@ -630,6 +634,136 @@ fn larger_letters_keep_the_first_words_in_view() {
     assert_eq!(size, *SIZES.end());
     assert!(phone.screen.page.columns() < columns);
     assert!(phone.numbers()[0].abs_diff(first) <= 1);
+}
+
+#[test]
+fn holding_a_word_selects_it_without_typing_or_turning_the_wheel() {
+    let host = Host::new(625);
+    let mut phone = Phone::with(&host);
+    let cell = phone.cell();
+    phone.frame(Vec::new());
+    let y = phone.finds("623").unwrap();
+    let at = pos2(1.5 * cell.x, y + cell.y * 0.5);
+    phone.press(at);
+    phone.wait(&host, 0.3);
+    assert!(phone.seen().held.is_none());
+    phone.wait(&host, 0.2);
+    let pressed = phone.seen().held.expect("word under the finger");
+    phone.lift(at);
+    let seen = phone.seen();
+    assert!(!seen.tapped && seen.click.is_none() && seen.keys.is_none() && seen.held.is_none());
+    let mut frozen = None;
+    let _ = phone.ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| frozen = phone.screen.freeze(ui));
+    });
+    let mut frozen = frozen.unwrap();
+    let selected = frozen.word(pressed).unwrap();
+    assert_eq!(frozen.text(&selected), "623");
+    phone.live(&Host::new(690));
+    assert_eq!(frozen.text(&selected), "623");
+}
+
+#[test]
+fn a_mouse_tap_maps_the_displayed_part_of_a_wrapped_line_to_the_host() {
+    let host = Host::new(2);
+    let mut phone = Phone::new();
+    let letters = "a".repeat(79);
+    let frame = frame(vec![row("first"), row(&letters)]);
+    let mut place = host.place(0);
+    place.wheel = Wheel::Codex;
+    place.mouse = Some(Wheel::Mouse);
+    phone.screen.live(frame.clone(), Some(place));
+    phone.frame(Vec::new());
+    let width = phone.screen.page.columns();
+    let cell = phone.cell();
+    phone.frame(Vec::new());
+    let at = pos2(cell.x * 2.5, cell.y * 2.5);
+    phone.tap(at);
+    let seen = phone.seen();
+    assert!(
+        seen.tapped && seen.click.is_none(),
+        "first tap opens keyboard"
+    );
+    phone.viewer.clicks = true;
+    phone.tap(at);
+    let seen = phone.seen();
+    assert!(!seen.tapped && seen.held.is_none());
+    let col = width + 3;
+    assert_eq!(
+        seen.click.unwrap(),
+        format!("\x1b[<0;{col};2M\x1b[<0;{col};2m")
+    );
+    phone.tap(pos2(cell.x * 6., cell.y * 0.5));
+    assert!(phone.seen().click.is_none(), "padding");
+    phone.tap(MIDDLE);
+    assert!(phone.seen().click.is_none(), "blank area");
+    phone.press(at);
+    phone.viewer.types = false;
+    phone.lift(at);
+    assert!(phone.seen().click.is_none(), "write access lost");
+    phone.viewer.types = true;
+    phone.press(at);
+    place.mouse = None;
+    phone.screen.live(frame, Some(place));
+    phone.lift(at);
+    assert!(
+        phone.seen().click.is_none(),
+        "program stopped accepting clicks"
+    );
+    phone.tap(at);
+    assert!(
+        phone.seen().click.is_none(),
+        "older host inferred a wheel only"
+    );
+}
+
+#[test]
+fn a_new_touch_or_typing_cancels_program_scroll_waiting_for_a_slow_device() {
+    let mut host = Host::new(10);
+    (host.wheel, host.rows) = (Wheel::Codex, 10);
+    let mut phone = Phone::with(&host);
+    for typed in [false, true] {
+        phone.viewer.free = false;
+        phone.swipe(&host, 220.);
+        assert!(phone.screen.left > 0.);
+        if typed {
+            phone.screen.typed();
+        } else {
+            phone.tap(MIDDLE);
+        }
+        phone.viewer.free = true;
+        phone.wait(&host, 0.3);
+        assert!(phone.seen().keys.is_none());
+    }
+}
+
+#[test]
+fn a_drag_cannot_cross_a_change_of_program_or_access() {
+    for mode_change in [false, true] {
+        let mut host = Host::new(10);
+        (host.wheel, host.rows) = (Wheel::Codex, 10);
+        let mut phone = Phone::with(&host);
+        phone.viewer.free = false;
+        phone.press(MIDDLE);
+        phone.frame(vec![Event::PointerMoved(MIDDLE + vec2(0., 60.))]);
+        assert!(phone.screen.left > 0.);
+        if mode_change {
+            host.wheel = Wheel::Arrows;
+            phone.live(&host);
+        } else {
+            phone.viewer.types = false;
+            phone.frame(Vec::new());
+            phone.viewer.types = true;
+        }
+        phone.viewer.free = true;
+        let at = MIDDLE + vec2(0., 140.);
+        phone.frame(vec![Event::PointerMoved(at)]);
+        phone.lift(at);
+        phone.wait(&host, 0.3);
+        assert!(phone.seen().keys.is_none());
+        phone.swipe(&host, 200.);
+        assert!(phone.seen().keys.is_some(), "the next swipe works");
+    }
 }
 
 #[test]

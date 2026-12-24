@@ -471,6 +471,7 @@ pub(super) fn place(
         kept: at.kept,
         back: at.back,
         wheel: agent.map_or(at.wheel, wheel),
+        mouse: matches!(at.wheel, Wheel::Mouse | Wheel::MouseBytes).then_some(at.wheel),
     })
 }
 

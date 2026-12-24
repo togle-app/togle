@@ -509,6 +509,11 @@ impl LiveTerminal {
         let native = self.task.native_panes.is_some();
         let viewer = Viewer {
             types: writable && !self.keys.reviewing_input() && !self.yolo_control.is_open(),
+            clicks: self.keys.active
+                && !self.keys.pending()
+                && !self.typed.shows
+                && self.typed.keys.is_empty()
+                && self.requested_pane.is_none(),
             free: self.takes_swipes(),
             loads: self.live && self.history == 0 && self.error.is_none(),
             away: self.history > 0,
@@ -523,8 +528,23 @@ impl LiveTerminal {
                 .label(words);
         }
         self.restyled |= viewed.resized;
+        if let Some(at) = viewed.held
+            && !self.keys.reviewing_input()
+            && !self.yolo_control.is_open()
+            && let Some(mut rows) = self.screen.freeze(ui)
+            && let Some(cells) = rows.word(at)
+        {
+            self.wants_keys = false;
+            self.marking = Some(Marking { rows, cells });
+            self.stop_typing(ui);
+        }
+        if let Some(click) = viewed.click
+            && !self.send_pointer(click)
+        {
+            self.shared.say("The terminal was busy. Tap again.");
+        }
         if let Some(keys) = viewed.keys {
-            self.send_swipe(keys);
+            self.send_pointer(keys);
         }
         if let Some(rows) = viewed.load {
             let pane = self.selected_pane();

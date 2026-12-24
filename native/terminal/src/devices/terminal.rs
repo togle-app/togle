@@ -12,6 +12,7 @@ use togle_session::{
     ScreenView, Wheel,
 };
 
+mod history;
 mod live;
 mod panes;
 mod restore;
@@ -96,6 +97,10 @@ struct Pane {
     printed: u64,
     /// How many rows above the live screen can be read.
     above: u64,
+    /// The position requested by the outstanding history ticket, relative
+    /// to the screen the user is still reading.
+    seeking: Option<u32>,
+    /// The newest position chosen since that request.
     scroll: Option<u32>,
     input: String,
     /// What the screen shows of the typed words before the other device does.
@@ -281,10 +286,13 @@ impl Pane {
             });
         }
         self.ticket = None;
+        self.seeking = None;
         self.live.close();
         self.echo = None;
         self.screen.progress_over();
         self.screen.frame = None;
+        self.screen.pointer = false;
+        self.screen.view.wheel = Wheel::History;
         self.edit = None;
         self.token = None;
         self.read_only = false;
@@ -448,9 +456,25 @@ impl Pane {
         found
     }
 
+    /// Keep moving the scrollbar immediately, even if several wheel events
+    /// arrive in the time it takes to fetch one page.
+    fn position(&self) -> u32 {
+        self.scroll.or(self.seeking).unwrap_or(self.history)
+    }
+
+    fn seek(&mut self, rows: u32) {
+        self.scroll = (rows != self.seeking.unwrap_or(self.history)).then_some(rows);
+        self.show_known(rows);
+    }
+
+    fn move_by(&mut self, rows: i32) {
+        self.seek(self.position().saturating_add_signed(rows).min(BACK as u32));
+    }
+
     /// Asks for the lines so many rows up from the ones on the screen. New
     /// lines since then pushed them further.
     fn back(&mut self, rows: u32) -> PairedTerminalRequest {
+        self.seeking = Some(rows);
         let shown = self.screen.view.scrolled;
         let newest = self.live.newest.as_ref().map(|screen| screen.scrolled);
         self.printed = newest.unwrap_or(shown).max(shown);
@@ -485,7 +509,14 @@ impl Pane {
                 self.screen.progress_over();
             }
         }
-        let skip = !pushed && std::mem::take(&mut self.live.skip);
+        // Pushed updates are independent of the request. A late page may
+        // still carry permissions and acknowledgements, but it must never
+        // displace a newer scroll target or a return to the prompt.
+        let redirected = !pushed && self.seeking.take().is_some() && self.scroll.is_some();
+        let skip = !pushed && (std::mem::take(&mut self.live.skip) || redirected);
+        if redirected && self.scroll == Some(0) && self.history == 0 {
+            self.scroll = None;
+        }
         self.handle = Some(view.handle);
         self.takes_files = view.files;
         if view.panes.is_some() {
@@ -494,6 +525,7 @@ impl Pane {
             self.read_only = view.master_ended;
             if self.read_only {
                 self.screen.stop_typing();
+                self.ahead.clear();
                 if !self.input.is_empty() {
                     self.input.clear();
                     self.told = 0;
@@ -514,6 +546,7 @@ impl Pane {
             }
         }
         if let Some(notice) = view.input_notice {
+            self.ahead.clear();
             self.screen.told(&notice);
         }
         let newest = opens || pushed;
@@ -523,8 +556,9 @@ impl Pane {
             self.real();
         }
         if let Some(screen) = view.screen.filter(|_| !skip) {
-            if pushed && self.history > 0 {
+            if pushed && (self.history > 0 || self.position() > 0) {
                 // Someone reads further back. The rows there stay in place.
+                self.live.pages.clear();
                 self.above = screen.kept.unwrap_or(screen.scrolled);
                 self.live.stale = true;
             } else if !returns {
@@ -555,7 +589,11 @@ impl Pane {
         let view = ScreenView {
             pastes: decoder.pastes()?,
             scrolled: screen.scrolled,
-            wheel: self.agent.map_or(screen.wheel, wheel),
+            wheel: if screen.history == 0 {
+                self.agent.map_or(screen.wheel, wheel)
+            } else {
+                Wheel::History
+            },
             marks: screen.marks.clone(),
             ..ScreenView::default()
         };
@@ -564,6 +602,15 @@ impl Pane {
         let before = self.screen.frame.as_ref().map(size);
         if self.history > 0 || before != Some(size(&frame)) {
             self.ahead.clear();
+        }
+        // Only explicit mouse tracking from a live screen permits clicks.
+        // Older agent hosts can infer wheel handling, never mouse input.
+        self.screen.pointer = screen.history == 0
+            && said.is_some_and(|w| matches!(w, Wheel::Mouse | Wheel::MouseBytes));
+        if screen.kept.is_some() {
+            self.remember_page(screen.history, &frame, &view);
+        } else {
+            self.live.pages.clear();
         }
         self.screen.set(frame, view);
         self.history = screen.history;
@@ -593,13 +640,13 @@ impl Pane {
             return false;
         }
         // An earlier row is only a picture of what the program printed.
-        let live = self.history == 0 && self.scroll.is_none();
+        let live = self.history == 0 && self.position() == 0;
         let look = Look {
             title: &self.title,
             fit: true,
             follows: true,
-            writable: live && !self.read_only,
-            back: self.scroll.unwrap_or(self.history),
+            writable: !self.read_only && (live || self.handle.is_some()),
+            back: self.position(),
             above: Some(self.above).filter(|rows| *rows > 0),
             focus: std::mem::take(&mut self.focus),
             quiet: *input_handled,
@@ -608,9 +655,14 @@ impl Pane {
         };
         let (mut row, changes) = self.ahead();
         let screen = &mut self.screen;
+        // A predicted row is only for display. It can't place a program
+        // click until the host has confirmed the cells under the pointer.
+        let pointer = screen.pointer;
+        screen.pointer &= row.is_none() && live && self.handle.is_some();
         row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
         let touched = screen.show(ui, &look);
         row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
+        screen.pointer = pointer;
         if let Some(time) = changes {
             ui.ctx().request_repaint_after(time);
         }
@@ -622,13 +674,11 @@ impl Pane {
             let grid = egui::UiBuilder::new().max_rect(touched.room);
             self.size = Some(canvas::fit(&ui.new_child(grid), true));
         }
+        *input_handled |= !look.focus && response.has_focus();
         if touched.scroll != 0 && self.input.is_empty() {
-            let from = self.scroll.unwrap_or(self.history);
-            let rows = from.saturating_add_signed(touched.scroll).min(BACK as u32);
-            self.scroll = Some(rows).filter(|rows| *rows != self.history);
+            self.move_by(touched.scroll);
             ui.ctx().request_repaint();
         }
-        *input_handled |= !look.focus && response.has_focus();
         self.write(ui.ctx(), &(touched.words + &touched.turns));
         if let Some(files) = touched.files {
             self.attach(files);
@@ -637,8 +687,8 @@ impl Pane {
         }
         self.screen.notes(ui, pane, None);
         let id = ui.id().with("terminal-latest");
-        if self.history > 0 && latest(ui, pane, id) {
-            self.scroll = Some(0);
+        if self.position() > 0 && latest(ui, pane, id) {
+            self.seek(0);
             ui.ctx().request_repaint();
         }
         response.has_focus()
@@ -714,10 +764,7 @@ impl Pane {
         }
         if self.input.len() + words.len() <= PASTE {
             self.input.push_str(words);
-            if self.history > 0 {
-                // The program only takes words at its newest line.
-                self.scroll = Some(0);
-            }
+            self.seek(0);
             self.foresee();
             ctx.request_repaint();
         } else if words.len() > PASTE {

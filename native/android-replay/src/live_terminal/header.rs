@@ -145,6 +145,7 @@ impl LiveTerminal {
                 }
                 Words::Title.show(ui, TOUCH, "Terminal colors and text");
                 self.restyled |= terminal_look::controls(ui, TOUCH);
+                Words::Note.show(ui, TOUCH, "Hold a word to select it. Drag to extend the selection. In apps that accept mouse clicks, tap with the keyboard open to click.");
                 controls.action.is_some()
             }) {
                 self.details = false;
