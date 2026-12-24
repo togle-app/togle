@@ -6,7 +6,7 @@ use eframe::{egui, egui_wgpu, wgpu};
 use egui::{Pos2, RawInput, Rect, vec2};
 use togle_native_terminal::{
     Cell, Frame, Rgb,
-    canvas::{Grid, Selection, draw_selectable_terminal},
+    canvas::{Grid, Selection, draw_selectable_terminal, draw_terminal_with_pointer},
 };
 use togle_session::{CellStyle, CursorShape, TerminalMarks};
 use wgpu::*;
@@ -127,6 +127,105 @@ impl Surface {
     }
 }
 
+fn changes(before: &[u8], after: &[u8]) -> Rect {
+    let mut bounds = Rect::NOTHING;
+    let (before, _) = before.as_chunks::<4>();
+    let (after, _) = after.as_chunks::<4>();
+    for (i, (a, b)) in before.iter().zip(after).enumerate() {
+        if a != b {
+            let x = (i as u32 % WIDTH) as f32;
+            let y = (i as u32 / WIDTH) as f32;
+            bounds.extend_with(Pos2::new(x, y));
+            bounds.extend_with(Pos2::new(x + 1., y + 1.));
+        }
+    }
+    bounds
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn drag_highlight_survives_release_and_cached_repaint() {
+    use egui::{Event, PointerButton};
+    let mut surface = Surface::new();
+    let row = "select visible text"
+        .chars()
+        .map(|ch| Cell {
+            text: ch.to_string(),
+            foreground: Rgb(240, 240, 240),
+            background: Rgb::default(),
+            style: Default::default(),
+            selected: false,
+        })
+        .collect::<Vec<_>>();
+    let frame = Frame {
+        cursor: None,
+        background: Rgb::default(),
+        rows: vec![row; 3],
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    for scale in [1., 1.25, 1.5, 2.] {
+        for local in [true, false] {
+            let ctx = egui::Context::default();
+            togle_native_terminal::theme::apply(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let mut selection = Selection::default();
+            let mut render = |events| {
+                let mut word = Rect::NOTHING;
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        vec2(WIDTH as f32, HEIGHT as f32) / scale,
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let grid = Grid {
+                            frame: &frame,
+                            marks: &TerminalMarks::default(),
+                            room: (!local).then_some(vec2(120., 90.)),
+                            title: "Selection",
+                            typing: true,
+                            cursor: CursorShape::Block,
+                        };
+                        let (response, _) =
+                            draw_terminal_with_pointer(ui, &grid, &mut selection, |_| {}, local);
+                        let cell = grid.cell(ui);
+                        word = Rect::from_min_max(
+                            response.rect.min + cell * vec2(7., 1.),
+                            response.rect.min + cell * vec2(14., 2.),
+                        );
+                    });
+                });
+                (surface.paint(&ctx, output), word)
+            };
+            render(vec![]);
+            let (plain, word) = render(vec![]);
+            let at = word.left_center() + vec2(word.width() / 14., 0.);
+            let end = word.right_center() - vec2(word.width() / 14., 0.);
+            render(vec![Event::PointerMoved(at), button(at, true)]);
+            let (drag, _) = render(vec![Event::PointerMoved(end)]);
+            let bounds = changes(&plain, &drag);
+            let expected = Rect::from_min_max(word.min * scale, word.max * scale);
+            assert!(
+                expected.expand(1.).contains_rect(bounds)
+                    && bounds.contains_rect(expected.shrink(1.)),
+                "scale {scale}, local={local}, highlight {bounds:?}, expected {expected:?}"
+            );
+            assert!(drag == render(vec![button(end, false)]).0);
+            assert!(drag == render(vec![]).0);
+            assert_eq!(selection.text(&frame, |_| false), "visible");
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a wgpu adapter"]
 fn only_the_cursor_blinks_at_every_display_scale() {
@@ -217,17 +316,7 @@ fn check(surface: &mut Surface, glyph: &str, flags: u16, fitted: bool) {
             assert!(
                 on == render(1.06, true) && off == render(1.56, true) && on == render(2.06, true)
             );
-            let mut bounds = Rect::NOTHING;
-            let (visible, _) = on.as_chunks::<4>();
-            let (hidden, _) = off.as_chunks::<4>();
-            for (i, (a, b)) in visible.iter().zip(hidden).enumerate() {
-                if a != b {
-                    let x = (i as u32 % WIDTH) as f32;
-                    let y = (i as u32 / WIDTH) as f32;
-                    bounds.extend_with(Pos2::new(x, y));
-                    bounds.extend_with(Pos2::new(x + 1., y + 1.));
-                }
-            }
+            let bounds = changes(&on, &off);
             println!("glyph {glyph} scale {scale} {cursor:?} changed {bounds:?} in {cell:?}");
             assert!(bounds.is_positive() && cell.contains_rect(bounds));
             match cursor {

@@ -152,7 +152,7 @@ enum Hands<'a> {
     Desk {
         selection: &'a mut Selection,
         marks: &'a TerminalMarks,
-        /// Primary gestures belong to text selection in this pane.
+        /// Unmodified clicks belong to this pane. Mouse drags always mark text.
         local: bool,
         /// The row being edited ahead of confirmation from a remote host.
         preview: Option<usize>,
@@ -224,7 +224,7 @@ pub fn draw_selectable_terminal(
     draw_terminal_with_pointer(ui, grid, selection, menu, true)
 }
 
-/// While the program takes primary pointer input, keep the context
+/// While the program takes clicks, keep mouse selection, the context
 /// menu, clipboard and web links local to the window.
 pub fn draw_terminal_with_pointer(
     ui: &mut egui::Ui,
@@ -441,6 +441,22 @@ fn select_screen(ui: &egui::Ui) -> bool {
     })
 }
 
+/// The native event loop decides whether Ctrl+C means interrupt using the
+/// previous frame. Selection and copy can both happen before the next paint.
+/// Only consume the shortcut when this focused grid actually has text marked.
+fn take_copy(ui: &egui::Ui) -> bool {
+    use egui::{Event, Key};
+    ui.input_mut(|input| {
+        let before = input.events.len();
+        input.events.retain(|event| {
+            !matches!(event, Event::Copy)
+                && !matches!(event, Event::Key { key: Key::C, pressed: true, modifiers, .. }
+                    if modifiers.ctrl && !modifiers.mac_cmd && !modifiers.alt)
+        });
+        before != input.events.len()
+    })
+}
+
 impl Hands<'_> {
     /// Marks cells, copies them and opens addresses. Returns the address
     /// under the pointer.
@@ -470,32 +486,19 @@ impl Hands<'_> {
         };
         let wraps = |marks: &TerminalMarks, row: usize| marks.wrapped.contains(&(row as u16));
         let all = |selection: &mut Selection| selection.start(0, frame.rows.len() * cols - 1);
+        let primary = egui::PointerButton::Primary;
         if desk.is_some() && response.enabled() && response.has_focus() && select_screen(ui) {
             all(selection);
         }
-        let mut copied = false;
-        if let Some((marks, ..)) = &desk
-            && response.has_focus()
-            && !selection.is_empty()
-            && ui.input(|input| {
-                let mut events = input.events.iter();
-                events.any(|event| matches!(event, egui::Event::Copy))
-            })
-        {
-            let words = selection.text(frame, |row| wraps(marks, row));
-            ui.ctx().copy_text(words);
-            copied = true;
-            if selection.cells.is_none() {
-                // Nobody sees it any more. The next Ctrl+C is for the program.
-                selection.clear();
-            }
-        }
+        let marked = desk.is_some() && selection.mouse_drag(response, &index);
         let shift = desk.is_some() && ui.input(|input| input.modifiers.shift);
-        let primary = egui::PointerButton::Primary;
-        if response.clicked_by(primary)
-            && !copied
+        if !marked
+            && response.clicked_by(primary)
             && let Some(point) = response.interact_pointer_pos()
         {
+            if desk.is_some() {
+                response.request_focus();
+            }
             let (at, inside) = index(point);
             if !local || (!inside && desk.is_some() && !shift) {
                 // A click back in the program gives Ctrl+C back to it too.
@@ -511,20 +514,29 @@ impl Hands<'_> {
                 let last = first + frame.rows[row].len().saturating_sub(1);
                 selection.start(first, last);
             }
-        } else if local
+        } else if desk.is_none()
             && response.drag_started_by(primary)
             && let Some(start) = ui.input(|input| input.pointer.press_origin())
         {
             response.request_focus();
             selection.begin(index(start).0, shift);
         }
-        if local
+        if desk.is_none()
             && (response.dragged_by(primary) || response.drag_stopped_by(primary))
             && let Some(point) = response.interact_pointer_pos()
         {
             selection.end_at(index(point).0);
         }
         let (marks, menu, link, preview) = desk?;
+        let copied = response.has_focus() && !selection.is_empty() && take_copy(ui);
+        if copied {
+            let words = selection.text(frame, |row| wraps(marks, row));
+            ui.ctx().copy_text(words);
+            if selection.cells.is_none() {
+                // Nobody sees it any more. The next Ctrl+C is for the program.
+                selection.clear();
+            }
+        }
         // The look of the terminals can change while the list stays open.
         let popup = egui::Popup::context_menu(response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -550,7 +562,14 @@ impl Hands<'_> {
             }
             links::at(frame, marks, at, preview)
         };
-        link.desktop(response, hit, !copied && selection.is_empty())
+        if marked || response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        let hovered = link.desktop(response, hit, !marked && !copied && selection.is_empty());
+        // A fast drag may look like a click to the windowing backend.
+        // Suppress both the program report and any pending link activation.
+        link.claimed |= marked;
+        hovered
     }
 }
 

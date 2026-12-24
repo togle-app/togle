@@ -58,7 +58,7 @@ pub(crate) struct Screen {
     /// Where someone holds the handle beside the screen, from its top.
     grip: Option<f32>,
     /// The keyboard was here with the last frame.
-    focused: bool,
+    focused: Option<egui::Id>,
 }
 
 /// How a screen stands in its pane this time.
@@ -206,6 +206,21 @@ impl Screen {
         preview: Option<usize>,
     ) -> Touched {
         let pane = ui.available_rect_before_wrap();
+        // A sibling can draw later in this frame. Release the previous
+        // grid on press so its CLI cannot receive Ctrl+C during a drag
+        // there. The scrollbar and footer still belong to this pane.
+        if let Some(id) = self.focused
+            && ui.input(|i| {
+                i.pointer.primary_pressed()
+                    && i.events.iter().any(|e| {
+                        matches!(e, Event::PointerButton {
+                        pos, button: egui::PointerButton::Primary, pressed: true, ..
+                    } if !pane.contains(*pos))
+                    })
+            })
+        {
+            ui.memory_mut(|memory| memory.surrender_focus(id));
+        }
         let letters = TerminalLook::of(ui.ctx());
         // The rows seldom end where the pane does.
         let ground = letters.palette(ui.visuals()).background;
@@ -235,7 +250,7 @@ impl Screen {
         if look.fit {
             self.bar(ui, track, look, &mut touched);
         }
-        self.focused = touched.response.has_focus();
+        self.focused = touched.response.has_focus().then_some(touched.response.id);
         ui.advance_cursor_after_rect(pane);
         let ctx = ui.ctx().clone();
         // The clipboard and files.
@@ -561,7 +576,7 @@ impl Screen {
         } else {
             self.grip = None;
         }
-        if hold.clicked() && self.focused {
+        if hold.clicked() && self.focused.is_some() {
             // The keyboard stays with the program.
             touched.response.request_focus();
         }
@@ -908,6 +923,7 @@ mod tests {
         window: Vec2,
         shapes: Vec<egui::epaint::ClippedShape>,
         opened: Vec<String>,
+        copied: Vec<String>,
         preview: Option<usize>,
         /// The sizes that its program got.
         told: Vec<(u16, u16)>,
@@ -922,6 +938,7 @@ mod tests {
                 window: vec2(500., 300.),
                 shapes: Vec::new(),
                 opened: Vec::new(),
+                copied: Vec::new(),
                 preview: None,
                 told: Vec::new(),
             };
@@ -965,6 +982,10 @@ mod tests {
                     .into_iter()
                     .filter_map(|command| match command {
                         egui::OutputCommand::OpenUrl(link) => Some(link.url),
+                        egui::OutputCommand::CopyText(text) => {
+                            self.copied.push(text);
+                            None
+                        }
                         _ => None,
                     }),
             );
@@ -1230,8 +1251,15 @@ mod tests {
 
     #[test]
     fn split_panes_only_deliver_to_the_cell_that_was_pressed() {
+        for away in [false, true] {
+            check_split_input(away);
+        }
+    }
+
+    fn check_split_input(away: bool) {
         let ctx = egui::Context::default();
         let mut panes = [screen(true), screen(true)];
+        let mut copies = Vec::new();
         for pane in &mut panes {
             pane.view.wheel = Wheel::Mouse;
             pane.pointer = true;
@@ -1243,10 +1271,13 @@ mod tests {
                 ..Default::default()
             };
             let mut sent = [String::new(), String::new()];
-            let _ = ctx.run(input, |ctx| {
+            let output = ctx.run(input, |ctx| {
                 let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
                 page.show(ctx, |ui| {
-                    let quiet = ui.input(|i| i.pointer.any_pressed());
+                    let quiet = away
+                        && ui.input(|i| {
+                            i.pointer.press_origin().is_some() && i.pointer.any_pressed()
+                        });
                     let mut keys_taken = false;
                     for (id, pane) in panes.iter_mut().enumerate() {
                         let origin = pos2(250. * id as f32, 0.);
@@ -1257,18 +1288,23 @@ mod tests {
                             focus: initial && id == 0,
                             quiet,
                             keys_taken,
-                            away: true,
+                            away,
                             ..LOOK
                         };
                         let got = pane.show(&mut child, &look);
                         if got.response.clicked() {
                             got.response.request_focus();
                         }
-                        keys_taken |= !look.focus && got.response.has_focus();
+                        keys_taken |= away && !look.focus && got.response.has_focus();
                         sent[id] = got.words + &got.turns;
                     }
                 });
             });
+            for command in output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    copies.push(text);
+                }
+            }
             sent
         };
         draw(vec![], true);
@@ -1295,6 +1331,130 @@ mod tests {
             assert_eq!(typed[pane], "k");
             assert!(typed[1 - pane].is_empty());
         }
+        // The first pane renders with the previous focus. Copying a selection
+        // in the second one must never send an interrupt to either process.
+        let from = pos2(270., 36.);
+        let end = pos2(302., 36.);
+        for buffered in [false, true] {
+            draw(vec![], true);
+            draw(vec![Event::PointerMoved(from)], false);
+            let mut events = vec![button(from, true)];
+            if !buffered {
+                assert_eq!(draw(std::mem::take(&mut events), false), ["", ""]);
+            }
+            events.push(Event::PointerMoved(end));
+            if buffered {
+                events.push(button(end, false));
+            }
+            events.push(key(egui::Key::C, Modifiers::CTRL | Modifiers::COMMAND));
+            assert_eq!(
+                draw(events, false),
+                ["", ""],
+                "away={away}, buffered={buffered}"
+            );
+            if !buffered {
+                assert_eq!(draw(vec![button(end, false)], false), ["", ""]);
+            }
+            assert_eq!(draw(vec![Event::Text("k".into())], false), ["", "k"]);
+        }
+        assert_eq!(copies, ["xxxxx", "xxxxx"]);
+    }
+
+    #[test]
+    fn double_click_and_copy_in_one_frame_copies_the_word() {
+        let mut stage = Stage::new(Wheel::History);
+        let at = pos2(50., 50.);
+        stage.frame(&LOOK, vec![button(at, true), button(at, false)]);
+        let result = stage.frame(
+            &LOOK,
+            vec![
+                button(at, true),
+                button(at, false),
+                key(egui::Key::C, Modifiers::CTRL | Modifiers::COMMAND),
+            ],
+        );
+        assert!(result.words.is_empty() && result.turns.is_empty());
+        assert_eq!(stage.copied, ["xxxxxxxxxxxxxxxxxxxx"]);
+    }
+
+    #[test]
+    fn mouse_drags_copy_locally_even_when_a_cli_takes_clicks() {
+        let from = pos2(50., 50.);
+        let to = pos2(82., 50.);
+        for wheel in [
+            Wheel::History,
+            Wheel::Mouse,
+            Wheel::MouseBytes,
+            Wheel::Codex,
+            Wheel::Claude,
+        ] {
+            for away in [false, true] {
+                let look = Look { away, ..LOOK };
+                for frames in [3, 2, 1] {
+                    let mut stage = Stage::new(wheel);
+                    stage.screen.pointer = true;
+                    let mut events = vec![button(from, true)];
+                    if frames > 1 {
+                        let press = stage.frame(&look, std::mem::take(&mut events));
+                        assert!(press.turns.is_empty() && press.words.is_empty());
+                    }
+                    events.push(Event::PointerMoved(to));
+                    if frames == 3 {
+                        let moved = stage.frame(&look, std::mem::take(&mut events));
+                        assert!(moved.turns.is_empty() && moved.words.is_empty());
+                        assert!(
+                            !stage.screen.selection.is_empty(),
+                            "no live marking in {wheel:?}"
+                        );
+                    }
+                    events.push(button(to, false));
+                    let up = stage.frame(&look, events);
+                    assert!(up.turns.is_empty() && up.words.is_empty());
+                    let copied = stage.frame(&look, vec![Event::Copy]);
+                    assert!(copied.turns.is_empty() && copied.words.is_empty());
+                    assert_eq!(
+                        stage.copied,
+                        ["xxxxx"],
+                        "{wheel:?} away={away} frames={frames}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_over_a_link_and_immediate_ctrl_c_never_reach_the_program() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        stage
+            .screen
+            .view
+            .marks
+            .links
+            .push(togle_session::TerminalLink {
+                row: 3,
+                from: 0,
+                to: 20,
+                url: "https://example.test/docs".into(),
+            });
+        let at = pos2(50., 50.);
+        let end = pos2(18., 50.);
+        let copy = key(egui::Key::C, Modifiers::CTRL | Modifiers::COMMAND);
+        let up = stage.frame(
+            &LOOK,
+            vec![
+                button(at, true),
+                Event::PointerMoved(end),
+                button(end, false),
+                copy.clone(),
+            ],
+        );
+        assert!(stage.opened.is_empty());
+        assert!(up.turns.is_empty() && up.words.is_empty());
+        assert_eq!(stage.copied, ["xxxxx"]);
+        // After deselection the same key must still interrupt the program.
+        stage.frame(&LOOK, vec![button(at, true), button(at, false)]);
+        assert_eq!(stage.frame(&LOOK, vec![copy]).words, "\x03");
     }
 
     #[test]

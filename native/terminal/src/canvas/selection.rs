@@ -2,6 +2,13 @@
 //! on printing, and the words can be copied after they scrolled away.
 use super::row_text;
 use crate::Frame;
+use egui::{Event, PointerButton, Pos2, Response};
+
+struct MouseDrag {
+    origin: Pos2,
+    extend: bool,
+    marking: bool,
+}
 
 #[derive(Default)]
 pub struct Selection {
@@ -10,6 +17,8 @@ pub struct Selection {
     gone: Option<String>,
     /// The last primary click in this pane. A single click also anchors Shift.
     click: Option<(usize, u8)>,
+    /// Only a press on this grid can start marking, even across split panes.
+    mouse: Option<MouseDrag>,
 }
 
 impl Selection {
@@ -120,6 +129,89 @@ impl Selection {
         }
     }
 
+    /// Programs receive completed clicks. The window owns mouse drags, even
+    /// over a link or while an application is reporting mouse events. Keep the
+    /// press until release: egui forgets its origin when motion and release
+    /// arrive together, and can miss the entire drag between two repaints.
+    pub(super) fn mouse_drag(
+        &mut self,
+        response: &Response,
+        index: &impl Fn(Pos2) -> (usize, bool),
+    ) -> bool {
+        use PointerButton::Primary;
+        let Some((position, released)) = response.ctx.input(|input| {
+            let pointer = &input.pointer;
+            if !response.enabled()
+                || !input.focused
+                || !(pointer.primary_down() || pointer.primary_released())
+                || input.key_pressed(egui::Key::Escape)
+                || input
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::Touch { .. }))
+            {
+                self.mouse = None;
+                return None;
+            }
+            let released = !pointer.primary_down();
+            let mut end = pointer.interact_pos();
+            for event in &input.events {
+                match event {
+                    Event::PointerButton {
+                        pos,
+                        button: Primary,
+                        pressed: true,
+                        modifiers,
+                    } => {
+                        let owned = response.is_pointer_button_down_on()
+                            || (released && response.contains_pointer());
+                        self.mouse =
+                            (owned && response.interact_rect.contains(*pos) && index(*pos).1)
+                                .then_some(MouseDrag {
+                                    origin: *pos,
+                                    extend: modifiers.shift,
+                                    marking: false,
+                                });
+                    }
+                    Event::PointerButton {
+                        pos,
+                        button: Primary,
+                        pressed: false,
+                        ..
+                    } if released => {
+                        end = Some(*pos);
+                    }
+                    _ => {}
+                }
+            }
+            Some((end, released))
+        }) else {
+            return false;
+        };
+        let Some(mut drag) = self.mouse.take() else {
+            return false;
+        };
+        if let Some(point) = position {
+            if !drag.marking
+                && (response.dragged_by(Primary)
+                    || drag.origin.distance(point)
+                        > response.ctx.options(|o| o.input_options.max_click_dist))
+            {
+                response.request_focus();
+                self.begin(index(drag.origin).0, drag.extend);
+                drag.marking = true;
+            }
+            if drag.marking {
+                self.end_at(index(point).0);
+            }
+        }
+        let marked = drag.marking;
+        if !released {
+            self.mouse = Some(drag);
+        }
+        marked
+    }
+
     pub(super) fn selected(&self, index: usize) -> bool {
         self.cells
             .is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&index))
@@ -155,7 +247,7 @@ impl Selection {
 
     /// Moves with its words when `after` takes the place of `before`.
     pub fn follow(&mut self, before: &Frame, after: &Frame, continues: impl Fn(usize) -> bool) {
-        if self.cells.is_none() && self.click.is_none() {
+        if self.cells.is_none() && self.click.is_none() && self.mouse.is_none() {
             return;
         }
         let cols = before.rows.first().map_or(0, Vec::len);
