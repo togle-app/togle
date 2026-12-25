@@ -59,6 +59,7 @@ pub(crate) struct Screen {
     grip: Option<f32>,
     /// The keyboard was here with the last frame.
     focused: Option<egui::Id>,
+    focused_pane: Option<(egui::Id, egui::Rect)>,
 }
 
 /// How a screen stands in its pane this time.
@@ -187,7 +188,26 @@ impl Screen {
         self.composing || self.clip.is_some()
     }
 
+    /// A key can precede drawing only when the last settled grid is still
+    /// the focused widget in the very same pane. Otherwise let grid() decide.
+    pub(super) fn settled_focus(&self, ui: &Ui) -> Option<egui::Id> {
+        let id = self.focused?;
+        if self.busy()
+            || !self.selection.is_empty()
+            || self.grip.is_some()
+            || self.focused_pane != Some((ui.id(), ui.available_rect_before_wrap()))
+            || !ui.is_enabled()
+            || !ui.is_visible()
+            || !ui.memory(|m| m.has_focus(id) && m.top_modal_layer().is_none())
+            || egui::Popup::is_any_open(ui.ctx())
+        {
+            return None;
+        }
+        Some(id)
+    }
+
     pub fn stop_typing(&mut self) {
+        self.focused_pane = None;
         self.composing = false;
         self.clip = None;
         self.turning = Turning::default();
@@ -251,6 +271,7 @@ impl Screen {
             self.bar(ui, track, look, &mut touched);
         }
         self.focused = touched.response.has_focus().then_some(touched.response.id);
+        self.focused_pane = (touched.rests && self.focused.is_some()).then_some((ui.id(), pane));
         ui.advance_cursor_after_rect(pane);
         let ctx = ui.ctx().clone();
         // The clipboard and files.

@@ -13,6 +13,8 @@ use togle_session::{Action, Reply};
 #[derive(Clone, Copy)]
 pub(crate) enum Query {
     Sessions,
+    AgentGroups(Option<u64>),
+    Tasks,
     Devices,
     Attention,
 }
@@ -21,6 +23,8 @@ impl Query {
     fn action(self) -> Action {
         match self {
             Self::Sessions => Action::List,
+            Self::AgentGroups(known) => Action::AgentGroups { known },
+            Self::Tasks => Action::Tasks,
             Self::Devices => Action::DeviceSetup,
             Self::Attention => Action::Attention,
         }
@@ -38,7 +42,7 @@ fn reader(ctx: &Context, endpoint: &Path) -> Option<SyncSender<Request>> {
     if let Some(sender) = ctx.data(|data| data.get_temp(id)) {
         return Some(sender);
     }
-    let (sender, requests) = sync_channel::<Request>(4);
+    let (sender, requests) = sync_channel::<Request>(5);
     let path = endpoint.to_owned();
     std::thread::Builder::new()
         .name("terminal-sidebar".into())
@@ -149,7 +153,7 @@ impl Pending {
             self.missed = None;
             Some(Ok(reply))
         } else {
-            // Keep all three lists intact while the host cannot admit a
+            // Keep the lists intact while the host cannot admit a
             // reader. Never issue their potentially slow queries in a frame.
             ctx.request_repaint_after(self.failed(version, now));
             None

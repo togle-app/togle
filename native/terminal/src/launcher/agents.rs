@@ -8,13 +8,16 @@ mod model;
 mod paired;
 mod subjects;
 
-use super::{chrome, usage::UsagePane};
+use super::{chrome, refresh, usage::UsagePane};
 use crate::agent_group::places::{self, Places, Report};
 use crate::devices::{FilteredFolds, Scope};
 use editor::{Dismiss, Editor, Subject};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use model::Directory;
-use std::{path::PathBuf, time::SystemTime};
+use std::{
+    path::PathBuf,
+    time::{Instant, SystemTime},
+};
 use togle_native_host::Client;
 use togle_native_terminal::{
     theme::{palette, semibold},
@@ -25,6 +28,7 @@ use togle_session::{Action, AgentGroups, GroupChange, Reply, Session};
 #[derive(Default)]
 pub(super) struct AgentList {
     groups: AgentGroups,
+    groups_read: Option<(Instant, refresh::Pending)>,
     pub(super) names: ui::SessionNames,
     known: bool,
     editor: Option<Editor>,
@@ -96,6 +100,7 @@ impl AgentList {
     }
 
     pub(super) fn reconnected(&mut self) {
+        self.groups_read = None;
         self.known = false;
         self.groups = AgentGroups::default();
         self.drag = drag::Drag::default();
@@ -115,14 +120,53 @@ impl AgentList {
         self.names = ui::SessionNames::local(rows, &self.groups);
     }
 
+    /// Publish fresh session status immediately. Even if the next list arrives
+    /// first, let the outstanding group read finish and use the newest rows.
+    pub(super) fn observe(&mut self, rows: &[Session]) {
+        self.names = ui::SessionNames::local(rows, &self.groups);
+        self.groups_read
+            .get_or_insert_with(|| (Instant::now(), refresh::Pending::default()));
+    }
+
+    pub(super) fn poll_groups(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut Client,
+        rows: &[Session],
+    ) {
+        let Some((started, pending)) = &mut self.groups_read else {
+            return;
+        };
+        if !client.supports_agent_groups() {
+            self.groups_read = None;
+            self.known = false;
+            return;
+        }
+        let query = refresh::Query::AgentGroups(self.known.then_some(self.groups.version));
+        let Some(reply) = pending.poll(ctx, client, *started, query) else {
+            return;
+        };
+        self.groups_read = None;
+        let updated = matches!(&reply, Ok(Reply::AgentGroups(_)));
+        self.apply_groups(reply);
+        if updated {
+            self.names = ui::SessionNames::local(rows, &self.groups);
+        }
+    }
+
     fn refresh_groups(&mut self, client: &mut Client) {
+        self.groups_read = None;
         if !client.supports_agent_groups() {
             self.known = false;
             return;
         }
-        match client.call(Action::AgentGroups {
+        self.apply_groups(client.call(Action::AgentGroups {
             known: self.known.then_some(self.groups.version),
-        }) {
+        }));
+    }
+
+    fn apply_groups(&mut self, reply: std::io::Result<Reply>) {
+        match reply {
             Ok(Reply::Ok) if self.known => {}
             Ok(Reply::AgentGroups(groups)) => {
                 self.groups = groups;
@@ -137,6 +181,7 @@ impl AgentList {
     }
 
     fn save(&mut self, client: &mut Client, version: u64, change: GroupChange) {
+        self.groups_read = None;
         let setting = matches!(change, GroupChange::SortSubjects { .. });
         match client.call(Action::ChangeAgentGroups { version, change }) {
             Ok(Reply::AgentGroups(groups)) => {
@@ -411,5 +456,36 @@ fn error(failed: std::io::Result<Reply>) -> String {
     match failed {
         Ok(Reply::Error(message)) => message,
         _ => "Could not confirm agent groups on this computer.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_updates_share_one_group_read_until_reconnect() {
+        let mut list = AgentList::default();
+        list.observe(&[]);
+        let started = Instant::now() + std::time::Duration::from_secs(1);
+        list.groups_read.as_mut().unwrap().0 = started;
+        list.observe(&[]);
+        assert_eq!(list.groups_read.as_ref().unwrap().0, started);
+        list.reconnected();
+        assert!(list.groups_read.is_none());
+    }
+
+    #[test]
+    fn unchanged_groups_retain_the_cached_version() {
+        let mut list = AgentList::default();
+        let groups = AgentGroups {
+            version: 42,
+            ..Default::default()
+        };
+        list.apply_groups(Ok(Reply::AgentGroups(groups)));
+        list.apply_groups(Ok(Reply::Ok));
+        assert!(list.known);
+        assert_eq!(list.groups.version, 42);
+        assert!(list.problem.is_none());
     }
 }

@@ -1,4 +1,5 @@
 use crate::devices::{News, PairedSessions};
+use crate::launcher::refresh;
 use eframe::egui;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -130,6 +131,7 @@ pub struct TaskPanel {
     status_stamps: BTreeMap<u64, TaskStamp>,
     latest_change: u64,
     refreshed: Option<Instant>,
+    task_read: refresh::Pending,
     selected: Option<u64>,
     selected_shared: Option<(String, u64)>,
     restore_shared: Option<crate::devices::TaskReference>,
@@ -179,6 +181,7 @@ impl Default for TaskPanel {
             status_stamps: BTreeMap::new(),
             latest_change: 0,
             refreshed: None,
+            task_read: refresh::Pending::default(),
             selected: None,
             selected_shared: None,
             restore_shared: None,
@@ -329,6 +332,7 @@ enum Command {
 impl TaskPanel {
     pub fn open_task(&mut self, id: u64) {
         self.tab = TaskTab::All;
+        self.task_read.cancel();
         self.refreshed = None;
         self.filter = None;
         self.device = None;
@@ -866,21 +870,43 @@ impl TaskPanel {
         }
     }
 
+    /// The terminal only needs task links for its sidebar. Keep the current
+    /// links visible while the host loads the next list.
+    pub(crate) fn refresh_terminal(&mut self, ctx: &egui::Context, client: &mut Client) {
+        let Some(last) = self.refreshed else {
+            return self.refresh(ctx, client);
+        };
+        let interval = Duration::from_secs(1);
+        ctx.request_repaint_after(interval);
+        if last.elapsed() >= interval
+            && let Some(reply) = self
+                .task_read
+                .poll(ctx, client, last, refresh::Query::Tasks)
+        {
+            self.apply_tasks(reply);
+        }
+    }
+
     pub(crate) fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
+        self.task_read.cancel();
         let interval = Duration::from_secs(1);
         ctx.request_repaint_after(interval);
         if self.refreshed.is_none_or(|last| last.elapsed() >= interval) {
-            self.refreshed = Some(Instant::now());
-            self.unread = match client.call(Action::Tasks) {
-                Ok(Reply::Tasks(tasks)) => {
-                    self.tasks = tasks;
-                    self.listed = true;
-                    None
-                }
-                Ok(Reply::Error(error)) => Some(error),
-                _ => Some("Could not read Tasks.".into()),
-            };
+            self.apply_tasks(client.call(Action::Tasks));
         }
+    }
+
+    fn apply_tasks(&mut self, reply: std::io::Result<Reply>) {
+        self.refreshed = Some(Instant::now());
+        self.unread = match reply {
+            Ok(Reply::Tasks(tasks)) => {
+                self.tasks = tasks;
+                self.listed = true;
+                None
+            }
+            Ok(Reply::Error(error)) => Some(error),
+            _ => Some("Could not read Tasks.".into()),
+        };
     }
 
     fn apply(&mut self, ctx: &egui::Context, client: &mut Client, command: Command) {
@@ -1202,6 +1228,20 @@ pub(crate) fn task_age(at: Option<i64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_task_refresh_keeps_the_last_list_on_error_and_recovers() {
+        let mut panel = TaskPanel::default();
+        panel.apply_tasks(Ok(Reply::Tasks(vec![task(1, "First", false)])));
+        panel.apply_tasks(Ok(Reply::Error("Try again".into())));
+        assert_eq!(panel.tasks[0].id, 1);
+        assert_eq!(panel.unread.as_deref(), Some("Try again"));
+        panel.apply_tasks(Ok(Reply::Tasks(vec![task(2, "Second", false)])));
+        assert_eq!(panel.tasks[0].id, 2);
+        assert!(panel.unread.is_none());
+        assert!(panel.listed);
+        assert!(panel.refreshed.is_some());
+    }
 
     fn task(id: u64, title: &str, done: bool) -> Task {
         Task {

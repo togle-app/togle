@@ -121,7 +121,12 @@ impl Pane {
         };
         live.pause_screen();
         match live.suspend(ctx) {
-            Ok(Some(note)) => self.screen.told(&note),
+            Ok(Some(note)) => {
+                if note.denied {
+                    self.preview.rejected();
+                }
+                self.screen.told(&note.message);
+            }
             Ok(None) => {}
             Err(error) => {
                 self.message = Some(error.to_string());
@@ -174,8 +179,12 @@ impl Pane {
                 self.screen.stop_typing();
             }
             Ok(Some(note)) => {
-                self.preview.cancel();
-                self.screen.told(&note);
+                if note.denied {
+                    self.preview.rejected();
+                } else {
+                    self.preview.cancel();
+                }
+                self.screen.told(&note.message);
                 live.schedule(ctx);
             }
             // A resize or acquire can race the last screen. The status below
@@ -271,7 +280,7 @@ impl Pane {
     /// The screen, and what someone typed, pasted or dropped on it.
     fn program(&mut self, ui: &mut Ui, title: &str, focus: bool, quiet: bool) -> bool {
         let running = self.runs();
-        let look = Look {
+        let mut look = Look {
             title,
             fit: self.live.as_ref().is_some_and(|live| live.host_screen),
             follows: true,
@@ -296,6 +305,12 @@ impl Pane {
             let words = opens.as_deref().unwrap_or("Opening the screen…");
             opening(words).show(ui, Density::Desktop);
             return false;
+        }
+        if let Some((words, id)) =
+            self.preview
+                .early(ui, &mut look, &self.screen, self.live.as_ref())
+        {
+            self.send(ui.ctx(), &words, Some(id), true);
         }
         let (touched, typing) = self
             .preview
@@ -330,7 +345,7 @@ impl Pane {
                     .note("Couldn’t attach the file.", error.to_string()),
             }
         }
-        self.send(ui.ctx(), &words, typing);
+        self.send(ui.ctx(), &words, typing, false);
         if !touched.turns.is_empty()
             && let Some(live) = &mut self.live
             && let Err(error) = live.send(ui.ctx(), &touched.turns)
@@ -340,7 +355,13 @@ impl Pane {
         response.has_focus()
     }
 
-    fn send(&mut self, ctx: &egui::Context, words: &str, typing: Option<egui::Id>) {
+    fn send(
+        &mut self,
+        ctx: &egui::Context,
+        words: &str,
+        typing: Option<egui::Id>,
+        before_paint: bool,
+    ) {
         let Some(live) = self.live.as_mut().filter(|_| !words.is_empty()) else {
             return;
         };
@@ -351,12 +372,14 @@ impl Pane {
             return;
         }
         live.history(0);
-        let sequence = live.preview_serial();
+        let sequence = live.queue_serial();
         let sent = live.send(ctx, words);
-        let queued = sequence.filter(|_| sent.is_ok());
+        let queued = sent.is_ok().then_some(sequence);
         self.preview
             .sent(live, self.screen.frame.as_ref(), typing, words, queued);
-        ctx.request_repaint();
+        if !before_paint || sent.is_err() {
+            ctx.request_repaint();
+        }
         self.message = None;
         match sent {
             Ok(()) => {}

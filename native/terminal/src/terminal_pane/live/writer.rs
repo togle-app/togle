@@ -10,6 +10,7 @@ use std::{
 
 type Job = Box<dyn FnOnce() + Send>;
 pub(super) enum Done {
+    Denied(anyhow::Error),
     Input(Result<(u64, Option<String>)>),
     Read(u64, io::Result<Box<Reply>>),
 }
@@ -155,7 +156,7 @@ pub(super) fn write(
         Some(next) => next,
         None => match crate::pane_input::acquire(client, session, pid) {
             Ok(next) => next,
-            Err(error) => return Done::Input(Err(error)),
+            Err(error) => return Done::Denied(error),
         },
     };
     let result = deliver(batch, sequence, |sequence, bytes| {

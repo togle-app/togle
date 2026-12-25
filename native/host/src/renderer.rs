@@ -1,10 +1,11 @@
 use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Duration;
 use togle_native_ghostty::Terminal;
-use togle_session::{Frame, Screen, ScreenView};
+use togle_session::{Frame, PackedFrame, Screen, ScreenView};
 
 pub fn check_library(path: &std::path::Path) -> Result<()> {
     let mut terminal = unsafe { Terminal::load(path, 40, 8) }?;
@@ -21,7 +22,7 @@ type Inspection = Box<dyn FnOnce(Option<&Frame>) + Send>;
 enum Render {
     Data(Vec<u8>),
     Resize(u16, u16),
-    Snapshot(Option<u64>, u32, bool, SyncSender<Result<Screen>>),
+    Snapshot(Option<u64>, u32, bool, SyncSender<Result<Snapshot>>),
     Inspect(Inspection),
 }
 
@@ -68,7 +69,11 @@ impl Renderer {
                         }
                     }
                     Render::Inspect(inspect) => {
-                        inspect(live.current(&mut terminal, revision).ok().map(|p| &p.frame));
+                        inspect(
+                            live.current(&mut terminal, revision)
+                                .ok()
+                                .map(|p| p.frame.as_ref()),
+                        );
                     }
                     Render::Snapshot(seen, history_rows, viewer, reply) => {
                         let _ = reply.send(live.snapshot(
@@ -96,14 +101,14 @@ impl Renderer {
             for request in queue {
                 match request {
                     Render::Snapshot(_, _, _, reply) => {
-                        let _ = reply.send(Ok(Screen {
+                        let _ = reply.send(Ok(Snapshot::owned(Screen {
                             revision: 0,
                             frame: Some(screen.lock().unwrap().clone()),
                             exit_code: None,
                             history_rows: 0,
                             kept: Some(0),
                             view: None,
-                        }));
+                        })));
                     }
                     Render::Inspect(inspect) => inspect(Some(&screen.lock().unwrap())),
                     Render::Data(_) | Render::Resize(_, _) => {}
@@ -140,20 +145,61 @@ impl Renderer {
     }
 
     pub fn snapshot(&self, revision: Option<u64>, history_rows: u32) -> Result<Screen> {
-        self.read(revision, history_rows, false)
+        Ok(self.read(revision, history_rows, false)?.raw())
     }
 
-    pub fn snapshot_for_viewer(&self, revision: Option<u64>, history_rows: u32) -> Result<Screen> {
-        self.read(revision, history_rows, true)
+    #[cfg(test)]
+    fn snapshot_for_viewer(&self, revision: Option<u64>, history_rows: u32) -> Result<Screen> {
+        Ok(self.read(revision, history_rows, true)?.raw())
     }
 
-    fn read(&self, revision: Option<u64>, history_rows: u32, viewer: bool) -> Result<Screen> {
+    pub(crate) fn read(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+        viewer: bool,
+    ) -> Result<Snapshot> {
         let (reply, read) = mpsc::sync_channel(1);
         self.0
             .try_send(Render::Snapshot(revision, history_rows, viewer, reply))
             .map_err(|_| anyhow!("Ghostty renderer is busy"))?;
         read.recv_timeout(Duration::from_millis(400))
             .context("Ghostty renderer did not answer")?
+    }
+}
+
+/// Live pixels stay shared until the reader has inspected and encoded them.
+/// This keeps packing and any required raw copies off the PTY renderer thread.
+pub(crate) struct Snapshot {
+    screen: Screen,
+    live: Option<Arc<Frame>>,
+}
+
+impl Snapshot {
+    fn owned(screen: Screen) -> Self {
+        Self { screen, live: None }
+    }
+
+    pub(crate) fn frame(&self) -> Option<&Frame> {
+        self.live.as_deref().or(self.screen.frame.as_ref())
+    }
+
+    pub(crate) fn raw(mut self) -> Screen {
+        if let Some(frame) = self.live {
+            self.screen.frame = Some(Arc::unwrap_or_clone(frame));
+        }
+        self.screen
+    }
+
+    pub(crate) fn sent(mut self, packed: bool) -> Screen {
+        if packed
+            && let Some(frame) = &self.live
+            && let Some(view) = &mut self.screen.view
+        {
+            view.packed = Some(PackedFrame::pack(frame));
+            return self.screen;
+        }
+        self.raw().sent(packed)
     }
 }
 
@@ -166,7 +212,7 @@ struct Picture(Option<Visible>);
 struct Visible {
     since: u64,
     revision: u64,
-    frame: Frame,
+    frame: Arc<Frame>,
     view: ScreenView,
     kept: Option<u64>,
 }
@@ -177,7 +223,7 @@ impl Picture {
             && revision > old.revision
             && old.kept == kept
             && old.view == view
-            && old.frame == frame
+            && *old.frame == frame
         {
             old.revision = revision;
             return;
@@ -185,7 +231,7 @@ impl Picture {
         self.0 = Some(Visible {
             since: revision,
             revision,
-            frame,
+            frame: Arc::new(frame),
             view,
             kept,
         });
@@ -206,42 +252,45 @@ impl Picture {
         seen: Option<u64>,
         rows: u32,
         viewer: bool,
-    ) -> Result<Screen> {
+    ) -> Result<Snapshot> {
         if seen == Some(revision) {
-            return Ok(Screen {
+            return Ok(Snapshot::owned(Screen {
                 revision,
                 history_rows: rows,
                 frame: None,
                 view: None,
                 kept: terminal.kept().ok(),
                 exit_code: None,
-            });
+            }));
         }
         if rows > 0 {
             let (frame, history_rows, view) = terminal.history(rows)?;
-            return Ok(Screen {
+            return Ok(Snapshot::owned(Screen {
                 revision,
                 history_rows,
                 frame: Some(frame),
                 view: Some(view),
                 kept: terminal.kept().ok(),
                 exit_code: None,
-            });
+            }));
         }
         Ok(self.current(terminal, revision)?.render(seen, viewer))
     }
 }
 
 impl Visible {
-    fn render(&self, seen: Option<u64>, viewer: bool) -> Screen {
+    fn render(&self, seen: Option<u64>, viewer: bool) -> Snapshot {
         let same = seen.filter(|rev| viewer && (self.since..=self.revision).contains(rev));
-        Screen {
-            revision: same.unwrap_or(self.revision),
-            frame: same.is_none().then(|| self.frame.clone()),
-            view: same.is_none().then(|| self.view.clone()),
-            kept: self.kept,
-            history_rows: 0,
-            exit_code: None,
+        Snapshot {
+            live: same.is_none().then(|| Arc::clone(&self.frame)),
+            screen: Screen {
+                revision: same.unwrap_or(self.revision),
+                frame: None,
+                view: same.is_none().then(|| self.view.clone()),
+                kept: self.kept,
+                history_rows: 0,
+                exit_code: None,
+            },
         }
     }
 }
@@ -250,6 +299,78 @@ impl Visible {
 mod tests {
     use super::*;
     use togle_session::{Cell, Rgb};
+
+    fn filled(cols: usize, rows: usize) -> Visible {
+        let cell = Cell {
+            text: "x".into(),
+            foreground: Rgb(1, 2, 3),
+            background: Rgb::default(),
+            style: Default::default(),
+            selected: false,
+        };
+        Visible {
+            since: 5,
+            revision: 7,
+            kept: Some(54),
+            frame: Arc::new(Frame {
+                rows: vec![vec![cell; cols]; rows],
+                cursor: Some((2, 1)),
+                background: Rgb::default(),
+            }),
+            view: ScreenView {
+                pastes: true,
+                ..ScreenView::default()
+            },
+        }
+    }
+
+    #[test]
+    fn packed_viewers_share_live_cells_and_match_owned_screens() -> Result<()> {
+        let visible = filled(80, 24);
+        for packed in [true, false] {
+            let snapshot = visible.render(None, true);
+            assert!(snapshot.screen.frame.is_none());
+            assert!(std::ptr::eq(
+                snapshot.frame().unwrap(),
+                visible.frame.as_ref()
+            ));
+            let sent = snapshot.sent(packed);
+            assert_eq!(Arc::strong_count(&visible.frame), 1);
+            let expected = visible.render(None, true).raw().sent(packed);
+            assert_eq!(serde_json::to_vec(&sent)?, serde_json::to_vec(&expected)?);
+            assert_eq!(sent.frame.is_none(), packed);
+            let mut history = visible.render(None, false).raw();
+            history.history_rows = 10;
+            let history = Snapshot::owned(history).sent(packed);
+            assert_eq!(history.history_rows, 10);
+            assert_eq!(history.frame.is_none(), packed);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Run optimized with --ignored --nocapture to compare viewer encoding costs"]
+    fn benchmark_live_viewer_packing() {
+        use std::{hint::black_box, time::Instant};
+        for (cols, rows) in [(80, 24), (200, 60)] {
+            let visible = filled(cols, rows);
+            for shared in [false, true] {
+                let start = Instant::now();
+                for _ in 0..200 {
+                    let snapshot = black_box(&visible).render(None, true);
+                    black_box(if shared {
+                        snapshot.sent(true)
+                    } else {
+                        snapshot.raw().sent(true)
+                    });
+                }
+                eprintln!(
+                    "{cols}x{rows} shared={shared} averaging {:?} per frame",
+                    start.elapsed() / 200
+                );
+            }
+        }
+    }
 
     #[test]
     fn duplicates_skip_only_matching_viewers_and_preserve_raw_output() {
@@ -271,7 +392,7 @@ mod tests {
         }
         let v = cache.0.as_ref().unwrap();
         for seen in [7, 8] {
-            let same = v.render(Some(seen), true);
+            let same = v.render(Some(seen), true).raw();
             assert_eq!(same.revision, seen);
             assert!(same.frame.is_none() && same.view.is_none());
         }
@@ -281,7 +402,7 @@ mod tests {
             (Some(7), false),
             (Some(11), true),
         ] {
-            let full = v.render(seen, viewer);
+            let full = v.render(seen, viewer).raw();
             assert_eq!(full.revision, 10);
             assert_eq!(full.frame.as_ref(), Some(&frame));
         }
@@ -300,7 +421,7 @@ mod tests {
                     .as_ref()
                     .unwrap()
                     .render(Some(rev - 1), true)
-                    .frame
+                    .frame()
                     .is_some()
             );
         }

@@ -61,7 +61,7 @@ pub(super) fn screen(
     let Some(reader) = reader else {
         return Ok(Reply::ScreenUnavailable);
     };
-    let screen = reader.viewer(revision, history_rows)?.sent(packed);
+    let screen = reader.viewer(revision, history_rows, packed)?;
     // A resumed terminal can reuse the same logical ID and even a PID.
     // Do not deliver its predecessor's pixels or mark the new one viewed.
     let mut host = host.lock().unwrap();

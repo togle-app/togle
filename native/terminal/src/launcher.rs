@@ -208,7 +208,9 @@ impl Launcher {
     fn refresh(&mut self) -> Result<()> {
         self.session_read.cancel();
         let reply = self.client.call(Action::List)?;
-        self.apply_sessions(reply)
+        self.apply_sessions(reply)?;
+        self.agents.refresh(&mut self.client, &self.sessions);
+        Ok(())
     }
 
     /// Opening a new session needs a current list. An already visible
@@ -222,6 +224,7 @@ impl Launcher {
                 return Ok(());
             };
             self.apply_sessions(result?)?;
+            self.agents.observe(&self.sessions);
         } else {
             self.refresh()?;
         }
@@ -241,8 +244,6 @@ impl Launcher {
         self.desk.follow(&sessions);
         self.sessions = sessions;
         self.see();
-        // Tasks, Quick Task and Geni use the same renamed session titles as Agents.
-        self.agents.refresh(&mut self.client, &self.sessions);
         self.refreshed = Some(Instant::now());
         Ok(())
     }
@@ -759,8 +760,10 @@ impl eframe::App for Launcher {
         ) {
             self.geni.open = true;
         }
-        if self.page == Page::Agents || self.covered() {
+        if self.covered() {
             self.tasks.refresh(ctx, &mut self.client);
+        } else if self.page == Page::Agents {
+            self.tasks.refresh_terminal(ctx, &mut self.client);
         }
         let mut waiting_tasks = 0;
         let mut waiting_agents = 0;
@@ -953,6 +956,8 @@ impl eframe::App for Launcher {
             self.error = Some(error.to_string());
             self.refreshed = Some(Instant::now());
         }
+        self.agents
+            .poll_groups(ctx, &mut self.client, &self.sessions);
         ctx.request_repaint_after(interval);
         let session_list_max = (ctx.available_rect().width() - 320.0).clamp(140.0, 560.0);
         let palette = togle_native_terminal::theme::palette(&ctx.style().visuals);

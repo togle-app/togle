@@ -127,6 +127,90 @@ impl Preview {
             .is_some_and(|edit| edit.ahead.has_pending_input());
     }
 
+    pub(super) fn rejected(&mut self) {
+        // A failed acquisition produces no host echo to wait for.
+        self.edit = None;
+        self.waiting = false;
+    }
+
+    /// Send plain edits before painting the focused Codex editor. All
+    /// ambiguous input stays on the usual post-layout keyboard path.
+    pub(super) fn early(
+        &mut self,
+        ui: &Ui,
+        look: &mut Look<'_>,
+        screen: &Screen,
+        live: Option<&Live>,
+    ) -> Option<(String, Id)> {
+        if !self.enabled || self.waiting {
+            return None;
+        }
+        let live = live.filter(|l| l.input.is_some() && live_editor(l))?;
+        self.early_keys(ui, look, screen, live.queue_serial())
+    }
+
+    fn early_keys(
+        &mut self,
+        ui: &Ui,
+        look: &mut Look<'_>,
+        screen: &Screen,
+        sequence: u64,
+    ) -> Option<(String, Id)> {
+        if !look.writable
+            || !look.fit
+            || look.quiet
+            || look.focus
+            || look.keys_taken
+            || look.away
+            || look.back != 0
+            || ui.input(|i| i.events.is_empty())
+        {
+            return None;
+        }
+        let id = screen.settled_focus(ui)?;
+        let words = ui.input(|i| {
+            if !i.focused
+                || i.pointer.any_down()
+                || shortcut(i.modifiers)
+                || !i.raw.dropped_files.is_empty()
+                || !i.raw.hovered_files.is_empty()
+                || i.events.iter().any(|e| {
+                    interrupts(e)
+                        || matches!(
+                            e,
+                            Event::PointerButton { .. }
+                                | Event::Touch { .. }
+                                | Event::WindowFocused(_)
+                                | Event::Key {
+                                    key: Key::Enter,
+                                    ..
+                                }
+                                | Event::Zoom(_)
+                        )
+                })
+            {
+                return None;
+            }
+            let words = togle_native_terminal::keyboard::capture(
+                &i.events,
+                &mut false,
+                &mut Held::default(),
+            )
+            .ok()?;
+            typed(&i.events, &words).then_some(words)
+        })?;
+        self.expire(Instant::now());
+        let frame = screen.frame.as_ref()?;
+        if !self.edit.as_ref().map_or_else(
+            || frame.cursor.is_some() && Ahead::codex_editor(frame),
+            |edit| edit.focus == id && edit.next == sequence && !edit.submitted,
+        ) {
+            return None;
+        }
+        look.keys_taken = true;
+        Some((words, id))
+    }
+
     fn expire(&mut self, now: Instant) {
         // A static editor may not deliver another frame after a complete
         // echo. Release its short redraw guard on a blink or the next key.
@@ -167,7 +251,13 @@ impl Preview {
             self.cancel();
             return (screen.show(ui, look), None);
         };
-        self.paint(ui, look, screen, live.preview_serial())
+        self.paint(
+            ui,
+            look,
+            screen,
+            live.preview_serial(),
+            live.input.is_some(),
+        )
     }
 
     fn paint(
@@ -176,6 +266,7 @@ impl Preview {
         look: &Look<'_>,
         screen: &mut Screen,
         sequence: Option<u64>,
+        owned: bool,
     ) -> (Touched, Option<Id>) {
         self.expire(Instant::now());
         if !look.writable
@@ -193,8 +284,10 @@ impl Preview {
             return (screen.show(ui, look), None);
         }
         let touched = match &self.edit {
-            Some(edit) => edit.draw(ui, look, screen),
-            None => screen.show(ui, look),
+            // Retain the first burst after idle while the host acquires
+            // input, but only show it after ownership is confirmed.
+            Some(edit) if owned => edit.draw(ui, look, screen),
+            _ => screen.show(ui, look),
         };
         if !touched.response.has_focus()
             || !touched.rests
@@ -607,25 +700,182 @@ mod tests {
     }
 
     #[test]
+    fn refused_input_needs_no_echo_before_the_next_edit() {
+        let mut preview = Preview::for_session(&codex());
+        let frame = prompt("");
+        let now = Instant::now();
+        preview.record(Some(&frame), None, "paste", Some(0), Some(1), now);
+        assert!(preview.waiting);
+        preview.rejected();
+        assert!(!preview.waiting && preview.edit.is_none());
+        preview.record(
+            Some(&frame),
+            Some(Id::new("grid")),
+            "abc",
+            Some(1),
+            Some(2),
+            now,
+        );
+        assert!(preview.edit.is_some());
+    }
+
+    fn editor_look(focus: bool) -> Look<'static> {
+        Look {
+            title: "Codex",
+            fit: true,
+            follows: true,
+            writable: true,
+            back: 0,
+            above: Some(0),
+            focus,
+            quiet: false,
+            keys_taken: false,
+            files: Some(true),
+            away: false,
+        }
+    }
+
+    #[test]
+    fn can_paint_received_keys_in_the_same_pass_and_waits_for_ownership_after_idle() {
+        let mut preview = Preview::for_session(&codex());
+        let mut screen = Screen::default();
+        screen.set(prompt(""), Default::default());
+        let ctx = egui::Context::default();
+        let mut sequence = 0;
+        // The host picture never changes during this test.
+        for (focus, owned, keys, expected) in [
+            (true, false, "", ""),
+            (false, false, "ab", ""),
+            (false, false, "c", ""),
+            (false, true, "", "abc"),
+            (false, true, "d", "abcd"),
+            (false, true, "ef", "abcdef"),
+        ] {
+            let input = egui::RawInput {
+                focused: true,
+                events: if keys.is_empty() {
+                    vec![]
+                } else {
+                    vec![Event::Text(keys.into())]
+                },
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(950., 440.),
+                )),
+                ..Default::default()
+            };
+            let mut sent = String::new();
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut look = editor_look(focus);
+                    if owned
+                        && let Some((words, id)) =
+                            preview.early_keys(ui, &mut look, &screen, sequence)
+                    {
+                        preview.record(
+                            screen.frame.as_ref(),
+                            Some(id),
+                            &words,
+                            Some(sequence),
+                            Some(sequence + 1),
+                            Instant::now(),
+                        );
+                        sequence += 1;
+                        sent += &words;
+                    }
+                    assert_eq!(look.keys_taken, owned && !keys.is_empty());
+                    let (touched, typing) =
+                        preview.paint(ui, &look, &mut screen, Some(sequence), owned);
+                    if !touched.words.is_empty() {
+                        preview.record(
+                            screen.frame.as_ref(),
+                            typing,
+                            &touched.words,
+                            Some(sequence),
+                            Some(sequence + 1),
+                            Instant::now(),
+                        );
+                        sequence += 1;
+                        sent += &touched.words;
+                    }
+                });
+            });
+            assert_eq!(sent, keys, "each key must reach the writer exactly once");
+            let text: String = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            if expected.is_empty() {
+                assert!(!text.contains("ab"), "{text:?}");
+            } else {
+                assert!(text.contains(expected), "expected {expected} in {text:?}");
+            }
+            let frame = screen.frame.as_ref().unwrap();
+            assert_eq!(frame.cursor, Some((2, 1)));
+            assert_eq!(frame.rows[1][2].text, " ");
+        }
+    }
+
+    #[test]
+    fn focus_transfers_paste_and_resize_stay_on_the_layout_path() {
+        let mut preview = Preview::for_session(&codex());
+        let mut screen = Screen::default();
+        screen.set(prompt(""), Default::default());
+        let ctx = egui::Context::default();
+        for (focus, width, events) in [
+            (true, 950., vec![]),
+            (
+                false,
+                950.,
+                vec![Event::Text("a".into()), Event::Paste("b".into())],
+            ),
+            (
+                false,
+                950.,
+                vec![
+                    Event::PointerButton {
+                        pos: egui::pos2(5., 10.),
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                    Event::Text("c".into()),
+                ],
+            ),
+            (false, 740., vec![Event::Text("d".into())]),
+        ] {
+            let input = egui::RawInput {
+                focused: true,
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 440.),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut look = editor_look(focus);
+                    assert!(preview.early_keys(ui, &mut look, &screen, 0).is_none());
+                    assert!(!look.keys_taken);
+                    screen.show(ui, &look);
+                });
+            });
+        }
+    }
+
+    #[test]
     fn paint_restores_host_pixels_and_only_the_new_text_is_sent() {
         let mut preview = Preview::for_session(&codex());
         let mut screen = Screen::default();
         screen.set(prompt(""), Default::default());
         let ctx = egui::Context::default();
         for (focus, keys) in [(true, ""), (false, "abc"), (false, "d")] {
-            let look = Look {
-                title: "Codex",
-                fit: true,
-                follows: true,
-                writable: true,
-                back: 0,
-                above: Some(0),
-                focus,
-                quiet: false,
-                keys_taken: false,
-                files: Some(true),
-                away: false,
-            };
+            let look = editor_look(focus);
             let input = egui::RawInput {
                 focused: true,
                 events: vec![Event::Text(keys.into())],
@@ -639,7 +889,7 @@ mod tests {
             let sequence = preview.edit.as_ref().map_or(0, |edit| edit.next);
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    result = Some(preview.paint(ui, &look, &mut screen, Some(sequence)));
+                    result = Some(preview.paint(ui, &look, &mut screen, Some(sequence), true));
                 });
             });
             let (touched, typing) = result.unwrap();

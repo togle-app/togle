@@ -13,6 +13,12 @@ use togle_native_host::Client;
 use togle_native_terminal::{Frame, Terminal};
 use togle_session::{Action, Provider, Reply, Screen, ScreenView, Session, Wheel};
 
+pub(super) struct InputNotice {
+    pub message: String,
+    /// The host refused the lease before a single byte could be delivered.
+    pub denied: bool,
+}
+
 /// The furthest that a pane looks back.
 const HISTORY: u32 = 50_000;
 /// A phone or another window can type here once nobody did in this one for
@@ -389,7 +395,7 @@ impl Live {
         })?)
     }
 
-    pub(super) fn suspend(&mut self, ctx: Option<&egui::Context>) -> Result<Option<String>> {
+    pub(super) fn suspend(&mut self, ctx: Option<&egui::Context>) -> Result<Option<InputNotice>> {
         let note = if let Some(ctx) = ctx {
             let note = self.collect()?;
             self.dispatch(ctx)?;
@@ -420,7 +426,11 @@ impl Live {
     }
 
     pub(super) fn preview_serial(&self) -> Option<u64> {
-        self.input.map(|_| self.serial)
+        (self.input.is_some() || self.pending_input()).then_some(self.serial)
+    }
+
+    pub(super) fn queue_serial(&self) -> u64 {
+        self.serial
     }
 
     pub(super) fn send(&mut self, ctx: &egui::Context, words: &str) -> Result<()> {
@@ -466,9 +476,11 @@ impl Live {
 
     /// Restore the connection before dispatching anything accepted while it
     /// was on the worker. A failed batch invalidates every dependent suffix.
-    pub(super) fn collect(&mut self) -> Result<Option<String>> {
+    pub(super) fn collect(&mut self) -> Result<Option<InputNotice>> {
         let mut note = None;
-        match self.client.poll()? {
+        let done = self.client.poll()?;
+        let denied = matches!(done, Some(writer::Done::Denied(_)));
+        match done {
             Some(writer::Done::Input(Ok((sequence, notice)))) if !self.ended => {
                 if self.input.is_none() {
                     self.grid = None;
@@ -480,14 +492,14 @@ impl Live {
                     watch.input(Instant::now());
                 }
             }
-            Some(writer::Done::Input(Err(error))) => {
+            Some(writer::Done::Denied(error) | writer::Done::Input(Err(error))) => {
                 self.input = None;
                 self.outbox.clear();
                 self.grid = None;
                 if error.is::<std::io::Error>() {
                     return Err(error);
                 }
-                return Ok(Some(error.to_string()));
+                note = Some(error.to_string());
             }
             Some(writer::Done::Read(epoch, result)) => {
                 let reply = result?;
@@ -497,7 +509,7 @@ impl Live {
             }
             _ => {}
         }
-        Ok(note)
+        Ok(note.map(|message| InputNotice { message, denied }))
     }
 
     pub(crate) fn finish_agent(&mut self, pid: u32) -> Result<()> {

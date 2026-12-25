@@ -153,28 +153,38 @@ impl ScreenRead {
         Arc::ptr_eq(&self.transcript, &process.transcript)
     }
 
-    pub(crate) fn viewer(&self, revision: Option<u64>, history_rows: u32) -> Result<Screen> {
-        self.read(history_rows, |renderer| {
-            renderer.snapshot_for_viewer(revision, history_rows)
-        })
+    pub(crate) fn viewer(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+        packed: bool,
+    ) -> Result<Screen> {
+        self.read(revision, history_rows, Some(packed))
     }
 
     fn read(
         &self,
+        revision: Option<u64>,
         history_rows: u32,
-        snapshot: impl FnOnce(&Renderer) -> Result<Screen>,
+        viewer_packed: Option<bool>,
     ) -> Result<Screen> {
         let (exit_code, observed) = {
             let output = self.transcript.lock().unwrap();
             (output.exit_code, output.revision)
         };
-        let mut screen = snapshot(&self.renderer)?;
+        let snapshot = self
+            .renderer
+            .read(revision, history_rows, viewer_packed.is_some())?;
         if history_rows == 0
             && self.program
-            && let Some(frame) = &screen.frame
+            && let Some(frame) = snapshot.frame()
         {
             self.inspect_program(observed, frame);
         }
+        let mut screen = match viewer_packed {
+            Some(packed) => snapshot.sent(packed),
+            None => snapshot.raw(),
+        };
         screen.exit_code = exit_code;
         Ok(screen)
     }
@@ -852,11 +862,7 @@ impl Process {
 
     pub fn screen(&self, revision: Option<u64>, history_rows: u32) -> Result<Option<Screen>> {
         self.screen_read()
-            .map(|reader| {
-                reader.read(history_rows, |renderer| {
-                    renderer.snapshot(revision, history_rows)
-                })
-            })
+            .map(|reader| reader.read(revision, history_rows, None))
             .transpose()
     }
 
