@@ -229,6 +229,19 @@ cat >"$output/Info.plist" <<PLIST
     <key>UIDeviceFamily</key><array><integer>1</integer></array>
     <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
     <key>UILaunchScreen</key><dict/>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key><false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key><string>Default Configuration</string>
+                </dict>
+            </array>
+        </dict>
+    </dict>
 </dict>
 </plist>
 PLIST
