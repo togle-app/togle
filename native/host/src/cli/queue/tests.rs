@@ -85,6 +85,57 @@ fn an_agent_at_its_prompt_gets_a_message_at_once() {
 }
 
 #[test]
+fn a_reserved_followup_holds_only_its_session_and_releases_after_failure() {
+    let cli = Cli::new(Mode::Working);
+    let outgoing = cli.journal.outgoing().unwrap();
+    assert!(cli.journal.outgoing().is_err());
+    // Simulate the editor holding state during the echo/Enter exchange.
+    // Reads of the sidebar and the other pane must still return.
+    {
+        let _editor = cli.journal.state.lock().unwrap();
+        assert!(cli.journal.live().working);
+        assert!(cli.journal.chat().working);
+        assert!(cli.journal.thread().is_none());
+        assert!(cli.journal.attention().is_none());
+        let other = Cli::new(Mode::Working);
+        other
+            .journal
+            .outgoing()
+            .unwrap()
+            .send("On another terminal".into(), None, None, false)
+            .unwrap();
+        other.until(|s| s.sent == ["On another terminal"]);
+    }
+    assert!(
+        outgoing
+            .send("Stale draft".into(), Some(42), None, false)
+            .is_err()
+    );
+    assert!(cli.sent().is_empty());
+    cli.journal
+        .outgoing()
+        .unwrap()
+        .send("Use the right session".into(), None, None, false)
+        .unwrap();
+    cli.until(|s| s.sent == ["Use the right session"]);
+    assert_eq!(cli.journal.state.lock().unwrap().archive.messages.len(), 1);
+}
+
+#[test]
+fn reserving_a_followup_never_confirms_or_hides_an_existing_prompt() {
+    let cli = Cli::new(Mode::Asking);
+    cli.stays();
+    let notice = cli.journal.attention().unwrap();
+    let sending = cli.journal.outgoing().unwrap();
+    assert_eq!(cli.journal.attention(), Some(notice));
+    let chat = cli.journal.chat();
+    assert!(chat.asks.is_some() && !chat.ready && !chat.queue.accepts);
+    assert!(cli.sent().is_empty());
+    drop(sending);
+    assert_eq!(cli.journal.attention(), Some(notice));
+}
+
+#[test]
 fn a_working_agent_gets_a_message_through_its_box() {
     let cli = Cli::new(Mode::Working);
     let text = "Use the new names.\n\nKeep the old ones as aliases.";

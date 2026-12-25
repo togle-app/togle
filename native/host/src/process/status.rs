@@ -228,6 +228,8 @@ impl Monitor {
 impl Transcript {
     fn idle_for_update(&self, prompt: Option<u64>, renderer: bool) -> bool {
         if self.pending_input
+            || self.chat_write
+            || self.feeding
             || self.exit_code.is_some()
             || prompt.is_some_and(|revision| revision != self.revision)
         {
@@ -270,8 +272,7 @@ impl Transcript {
         renderer.inspect(move |frame| {
             let Some(owner) = owner.upgrade() else { return };
             let _ = send.try_send(frame.map(|frame| adapter.inspect(frame)));
-            // A PTY writer can hold this mutex while feeding a full renderer
-            // queue. Never block it. The next observation can collect instead.
+            // Never hold up the renderer for a reader or a keystroke.
             if let Ok(mut output) = owner.try_lock() {
                 output.collect_probe();
             }
@@ -305,6 +306,7 @@ impl Transcript {
         self.collect_probe();
         let monitor = self.monitor.as_mut()?;
         if self.pending_input
+            || self.feeding
             || self.exit_code.is_some()
             || self.revision == 0
             || monitor.structured
@@ -327,6 +329,7 @@ impl Transcript {
     fn sample(&mut self, revision: u64, evidence: Option<Evidence>) {
         if self.revision == revision
             && !self.pending_input
+            && !self.feeding
             && self.exit_code.is_none()
             && let Some(monitor) = self.monitor.as_mut()
         {
@@ -385,7 +388,9 @@ impl Process {
         };
         (status, exit)
     }
+}
 
+impl super::ScreenRead {
     /// Reuse a frame the terminal is drawing. Inspect outside the PTY lock.
     pub(super) fn inspect_program(&self, revision: u64, frame: &Frame) {
         let mut output = self.transcript.lock().unwrap();

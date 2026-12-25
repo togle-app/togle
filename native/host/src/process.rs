@@ -27,6 +27,12 @@ struct Transcript {
     next: u64,
     revision: u64,
     pending_input: bool,
+    /// The sole PTY reader has bytes waiting on the full renderer queue.
+    /// A prompt is no longer safe until those bytes have been published.
+    feeding: bool,
+    /// Chat is in the middle of a reviewed paste / echo / Enter exchange.
+    /// Hold manual input for this PTY only, without advancing its sequence.
+    chat_write: bool,
     manual_edit: bool,
     /// How often a person pressed Escape or Ctrl+C.
     interrupts: u64,
@@ -46,12 +52,30 @@ impl Transcript {
         Some(ending(code, self.stopped, since))
     }
 
-    fn append(&mut self, bytes: &[u8], renderer: Option<&Renderer>) {
-        // Queue the terminal update before publishing its revision. A snapshot
-        // requested for this revision must include these exact bytes.
-        if let Some(renderer) = renderer {
-            renderer.feed(bytes);
+    /// Only the PTY reader calls this. Keep byte order and bounded backpressure
+    /// while leaving keyboard admission available during a long redraw.
+    fn output(shared: &Mutex<Self>, bytes: &[u8], renderer: Option<&Renderer>) {
+        let mut output = shared.lock().unwrap();
+        if let Some(renderer) = renderer
+            && let Err(data) = renderer.try_feed(bytes)
+        {
+            output.feeding = true;
+            // These bytes precede any keys admitted while we wait. They
+            // cannot be the echo that acknowledges a later edit.
+            output.pending_input = false;
+            drop(output);
+            renderer.feed_pending(data);
+            output = shared.lock().unwrap();
+            output.feeding = false;
+            let later_input = output.pending_input;
+            output.append(bytes);
+            output.pending_input = later_input;
+        } else {
+            output.append(bytes);
         }
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
         if let Some(monitor) = &mut self.monitor {
             monitor.observe(bytes);
         }
@@ -116,6 +140,46 @@ pub struct Process {
     watch: Arc<Watch>,
 }
 
+/// A read can outlive its entry in the session table. It owns no keyboard
+/// or process and can only ever sample this particular PTY.
+pub(crate) struct ScreenRead {
+    renderer: Renderer,
+    transcript: Arc<Mutex<Transcript>>,
+    program: bool,
+}
+
+impl ScreenRead {
+    pub(crate) fn current(&self, process: &Process) -> bool {
+        Arc::ptr_eq(&self.transcript, &process.transcript)
+    }
+
+    pub(crate) fn viewer(&self, revision: Option<u64>, history_rows: u32) -> Result<Screen> {
+        self.read(history_rows, |renderer| {
+            renderer.snapshot_for_viewer(revision, history_rows)
+        })
+    }
+
+    fn read(
+        &self,
+        history_rows: u32,
+        snapshot: impl FnOnce(&Renderer) -> Result<Screen>,
+    ) -> Result<Screen> {
+        let (exit_code, observed) = {
+            let output = self.transcript.lock().unwrap();
+            (output.exit_code, output.revision)
+        };
+        let mut screen = snapshot(&self.renderer)?;
+        if history_rows == 0
+            && self.program
+            && let Some(frame) = &screen.frame
+        {
+            self.inspect_program(observed, frame);
+        }
+        screen.exit_code = exit_code;
+        Ok(screen)
+    }
+}
+
 /// The agent and Terminal share one PTY. This handle cannot launch a shell or
 /// reconnect to a different process if the session is closed.
 pub(crate) struct AgentPort {
@@ -123,6 +187,66 @@ pub(crate) struct AgentPort {
     transcript: Arc<Mutex<Transcript>>,
     live: std::sync::Weak<dyn Program>,
     renderer: Option<Renderer>,
+}
+
+pub(crate) struct ChatWrite(Arc<Mutex<Transcript>>);
+
+/// Only a refusal before PTY admission is retryable. A retained remote
+/// burst must still belong to the same instance and unchanged prompt.
+#[derive(Debug)]
+pub(crate) struct InputFull {
+    owner: std::sync::Weak<Mutex<Transcript>>,
+    revision: u64,
+}
+
+impl InputFull {
+    fn new(owner: &Arc<Mutex<Transcript>>, output: &Transcript) -> Self {
+        Self {
+            owner: Arc::downgrade(owner),
+            revision: output.revision,
+        }
+    }
+
+    fn current(&self, owner: &Arc<Mutex<Transcript>>, output: &Transcript) -> bool {
+        self.owner.ptr_eq(&Arc::downgrade(owner))
+            && self.revision == output.revision
+            && !output.feeding
+            && !output.pending_input
+            && !output.stopped
+            && output.exit_code.is_none()
+    }
+}
+
+impl std::fmt::Display for InputFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Terminal input queue is full")
+    }
+}
+
+impl std::error::Error for InputFull {}
+
+#[cfg(test)]
+#[test]
+fn a_deferred_enter_can_only_reach_the_original_unmodified_terminal() {
+    let owner = Arc::new(Mutex::new(Transcript::default()));
+    let mut output = owner.lock().unwrap();
+    let guard = InputFull::new(&owner, &output);
+    assert_eq!(guard.to_string(), "Terminal input queue is full");
+    assert!(guard.current(&owner, &output));
+    assert!(!guard.current(&Arc::default(), &output));
+    output.feeding = true;
+    assert!(!guard.current(&owner, &output));
+    output.feeding = false;
+    output.pending_input = true;
+    assert!(!guard.current(&owner, &output));
+    output.append(b"Allow this action? [Y/n]");
+    assert!(!guard.current(&owner, &output));
+}
+
+impl Drop for ChatWrite {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().chat_write = false;
+    }
 }
 
 trait Program: Send + Sync {
@@ -152,6 +276,20 @@ impl Process {
 }
 
 impl AgentPort {
+    pub(crate) fn reserve_chat(&self) -> Result<ChatWrite> {
+        let mut output = self.transcript.lock().unwrap();
+        anyhow::ensure!(
+            !output.chat_write,
+            "A message is still sending. Try again shortly."
+        );
+        anyhow::ensure!(
+            output.exit_code.is_none() && !output.stopped,
+            "Session ended"
+        );
+        output.chat_write = true;
+        Ok(ChatWrite(self.transcript.clone()))
+    }
+
     pub(crate) fn exit(&self) -> Option<togle_session::ProgramExit> {
         self.transcript.lock().unwrap().exit()
     }
@@ -184,13 +322,15 @@ impl AgentPort {
 
     pub(crate) fn frame(&self, observed: u64) -> Option<(togle_session::Frame, bool)> {
         let transcript = self.transcript.lock().unwrap();
-        if observed != transcript.revision || transcript.pending_input {
+        if observed != transcript.revision || transcript.pending_input || transcript.feeding {
             return None;
         }
         let editing = transcript.manual_edit;
         drop(transcript);
         let frame = self.renderer.as_ref()?.snapshot(None, 0).ok()?.frame?;
-        (self.transcript.lock().unwrap().revision == observed).then_some((frame, editing))
+        let output = self.transcript.lock().unwrap();
+        (!output.feeding && output.revision == observed && !output.pending_input)
+            .then_some((frame, editing))
     }
 
     /// Only paste into the same unmodified prompt that was inspected. False
@@ -200,7 +340,7 @@ impl AgentPort {
         let live = self.live.upgrade().context("The session ended")?;
         let _open = live.hold().context("The session ended")?;
         let mut output = self.transcript.lock().unwrap();
-        if output.revision != observed || output.pending_input {
+        if output.revision != observed || output.pending_input || output.feeding || output.stopped {
             return Ok(false);
         }
         self.input.try_send(bytes).map_err(|_| {
@@ -279,7 +419,7 @@ impl Stage {
     pub(crate) fn show(&self, frame: togle_session::Frame) {
         let mut transcript = self.transcript.lock().unwrap();
         *self.screen.lock().unwrap() = frame;
-        transcript.append(&[], None);
+        transcript.append(&[]);
     }
 
     /// A person pressed Escape in the terminal.
@@ -551,7 +691,7 @@ impl Process {
                 let reply = prefix == b"\x1b[6n";
                 let _ = cursor_request.send(reply);
                 if !reply {
-                    output.lock().unwrap().append(&prefix, screen.as_ref());
+                    Transcript::output(&output, &prefix, screen.as_ref());
                 }
             }
             let mut bytes = [0u8; 4096];
@@ -559,10 +699,7 @@ impl Process {
                 match reader.read(&mut bytes) {
                     Ok(0) => break,
                     Ok(count) => {
-                        output
-                            .lock()
-                            .unwrap()
-                            .append(&bytes[..count], screen.as_ref());
+                        Transcript::output(&output, &bytes[..count], screen.as_ref());
                         watched.changed();
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -691,7 +828,10 @@ impl Process {
     }
 
     pub fn ended(&self) -> bool {
-        self.transcript.lock().unwrap().exit_code.is_some()
+        // A new process must not reuse an archive until the last write to
+        // this one's journal is durable, including a failed delivery.
+        let output = self.transcript.lock().unwrap();
+        output.exit_code.is_some() && !output.chat_write
     }
 
     /// How the program ended.
@@ -700,28 +840,39 @@ impl Process {
         self.transcript.lock().unwrap().exit()
     }
 
-    pub fn screen(&self, revision: Option<u64>, history_rows: u32) -> Result<Option<Screen>> {
-        let Some(renderer) = &self.renderer else {
-            return Ok(None);
-        };
+    pub(crate) fn screen_read(&self) -> Option<ScreenRead> {
+        let renderer = self.renderer.clone()?;
         *self.seen.lock().unwrap() = Instant::now();
-        let (exit_code, observed) = {
-            let output = self.transcript.lock().unwrap();
-            (output.exit_code, output.revision)
-        };
-        let mut screen = renderer.snapshot(revision, history_rows)?;
-        if history_rows == 0
-            && self.session.program.is_some()
-            && let Some(frame) = &screen.frame
-        {
-            self.inspect_program(observed, frame);
-        }
-        screen.exit_code = exit_code;
-        Ok(Some(screen))
+        Some(ScreenRead {
+            renderer,
+            transcript: self.transcript.clone(),
+            program: self.session.program.is_some(),
+        })
+    }
+
+    pub fn screen(&self, revision: Option<u64>, history_rows: u32) -> Result<Option<Screen>> {
+        self.screen_read()
+            .map(|reader| {
+                reader.read(history_rows, |renderer| {
+                    renderer.snapshot(revision, history_rows)
+                })
+            })
+            .transpose()
     }
 
     pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {
+        self.send_checked(bytes, None)
+    }
+
+    pub(crate) fn send_checked(
+        &self,
+        bytes: Vec<u8>,
+        retry: Option<&InputFull>,
+    ) -> Result<Option<String>> {
         anyhow::ensure!(self.live.lock().unwrap().is_some(), "Session ended");
+        // The owner retries a full queue on the same input sequence. Do
+        // not even update its key filter while Chat is checking an echo.
+        self.check_input(&self.transcript.lock().unwrap(), retry)?;
         if let Some(profile) = self
             .session
             .cli
@@ -736,20 +887,40 @@ impl Process {
             // Commit the line only after the PTY accepted the write. On a
             // full queue the same sequence can safely be tried again.
             if !filtered.bytes.is_empty() {
-                self.enqueue(filtered.bytes, filtered.editing)?;
+                self.enqueue_checked(filtered.bytes, filtered.editing, retry)?;
             }
             *keys = next;
             return Ok(filtered.notice);
         }
         let submitted = matches!(bytes.last(), Some(b'\r' | b'\n' | 3));
-        self.enqueue(bytes, Some(!submitted))?;
+        self.enqueue_checked(bytes, Some(!submitted), retry)?;
         Ok(None)
     }
 
+    fn check_input(&self, output: &Transcript, retry: Option<&InputFull>) -> Result<()> {
+        anyhow::ensure!(
+            retry.is_none_or(|held| held.current(&self.transcript, output)),
+            "The terminal prompt changed"
+        );
+        anyhow::ensure!(!output.chat_write, InputFull::new(&self.transcript, output));
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn enqueue(&self, bytes: Vec<u8>, editing: Option<bool>) -> Result<()> {
+        self.enqueue_checked(bytes, editing, None)
+    }
+
+    fn enqueue_checked(
+        &self,
+        bytes: Vec<u8>,
+        editing: Option<bool>,
+        retry: Option<&InputFull>,
+    ) -> Result<()> {
         // A longer sequence that starts with Escape is another key.
         let interrupts = bytes == b"\x1b" || bytes.contains(&3);
         let mut output = self.transcript.lock().unwrap();
+        self.check_input(&output, retry)?;
         let next = output
             .monitor
             .as_ref()
@@ -759,7 +930,9 @@ impl Process {
             .context("Session is stopping")?
             .try_send(bytes)
             .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => anyhow::anyhow!("Terminal input queue is full"),
+                mpsc::TrySendError::Full(_) => {
+                    anyhow::Error::new(InputFull::new(&self.transcript, &output))
+                }
                 mpsc::TrySendError::Disconnected(_) => {
                     anyhow::anyhow!("Terminal stopped accepting input")
                 }
@@ -795,6 +968,7 @@ impl Process {
                 "Terminal grid is too large"
             );
             let mut output = self.transcript.lock().unwrap();
+            anyhow::ensure!(!output.feeding, "Ghostty renderer is busy");
             renderer.resize(cols, rows)?;
             output.revision = output.revision.wrapping_add(1);
         }

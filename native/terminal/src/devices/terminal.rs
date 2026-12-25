@@ -1,17 +1,20 @@
+use crate::terminal_layout::PaneId;
 use crate::terminal_pane::{Files, Look, Screen, latest, piece};
 use eframe::egui;
 use std::{
     collections::BTreeMap,
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
-use togle_native_terminal::{Frame, Terminal, ahead::Ahead, canvas};
+use togle_native_terminal::{Frame, ahead::Ahead, canvas};
 use togle_session::{
     Action, AgentStatus, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Provider,
     Reply, ScreenView, Wheel,
 };
 
+mod decode;
 mod history;
 mod live;
 mod panes;
@@ -78,8 +81,7 @@ pub(super) struct Terminals {
 
 #[derive(Default)]
 struct Pane {
-    /// Retain the verified engine only. Each screen gets a clean VT parser.
-    engine: Option<togle_native_terminal::Engine>,
+    decoder: decode::Decoder,
     /// The agent whose own terminal this is.
     agent: Option<Provider>,
     /// A new report about the agent leading this group, even in a split.
@@ -245,7 +247,7 @@ impl Terminals {
         if !visible && self.panes.is_empty() {
             return;
         }
-        let session = Session {
+        let mut session = Session {
             ghostty,
             device,
             task,
@@ -256,6 +258,11 @@ impl Terminals {
             ..Pane::default()
         });
         primary.agent = self.agent;
+        // The primary discovers the siblings, including a restored zoomed
+        // shell. After opening, hidden splits shouldn't dictate the PTY size.
+        session.visible = visible
+            && (primary.handle.is_none()
+                || self.layout.zoom.is_none_or(|id| id == PaneId::Primary));
         let discovered = primary.update(ctx, client, &session, None);
         let added = primary.added.take();
         if primary.fault.is_some() && primary.handle.is_none() {
@@ -291,6 +298,10 @@ impl Terminals {
         let open = self.panes[&None].handle.is_some();
         for (id, pane) in &mut self.panes {
             if id.is_some() && (open || pane.handle.is_some() || pane.ticket.is_some()) {
+                session.visible = visible
+                    && self.layout.zoom.is_none_or(
+                        |zoom| matches!(zoom, PaneId::Shell(number) if Some(number) == pane.number),
+                    );
                 pane.update(ctx, client, &session, id.as_deref());
             }
         }
@@ -316,6 +327,7 @@ impl Pane {
         }
         self.ticket = None;
         self.seeking = None;
+        self.decoder = decode::Decoder::default();
         self.live.close();
         self.status = None;
         self.echo = None;
@@ -373,6 +385,10 @@ impl Pane {
             // Only an IME pre-edit is canceled on losing focus.
             self.screen.stop_typing();
         }
+        if let Err(error) = self.collect_picture() {
+            self.fail(client, error.to_string());
+            return None;
+        }
         let found = if self.live.on {
             self.follow(ctx, client, session)
         } else {
@@ -392,7 +408,7 @@ impl Pane {
                 Ok(Reply::PairedTerminal(view)) => {
                     self.ticket = None;
                     self.writing = false;
-                    match self.install(session.ghostty, view, false) {
+                    match self.accept(ctx, session.ghostty, view, false) {
                         Ok(panes) => {
                             if self.edit.is_some()
                                 || self.scroll.is_some()
@@ -489,11 +505,18 @@ impl Pane {
     /// Keep moving the scrollbar immediately, even if several wheel events
     /// arrive in the time it takes to fetch one page.
     fn position(&self) -> u32 {
-        self.scroll.or(self.seeking).unwrap_or(self.history)
+        self.scroll
+            .or(self.seeking)
+            .or_else(|| self.decoder.target())
+            .unwrap_or(self.history)
     }
 
     fn seek(&mut self, rows: u32) {
-        self.scroll = (rows != self.seeking.unwrap_or(self.history)).then_some(rows);
+        let current = self
+            .seeking
+            .or_else(|| self.decoder.target())
+            .unwrap_or(self.history);
+        self.scroll = (rows != current).then_some(rows);
         self.show_known(rows);
     }
 
@@ -517,8 +540,9 @@ impl Pane {
     }
 
     /// `pushed` says that the other device sent it without being asked.
-    fn install(
+    fn accept(
         &mut self,
+        ctx: &egui::Context,
         ghostty: &Path,
         view: PairedTerminalView,
         pushed: bool,
@@ -535,6 +559,11 @@ impl Pane {
             self.live.on = view.live;
             self.ahead = Ahead::default();
             self.told = 0;
+            if !returns {
+                // A retained prompt belonged to the previous lease. It
+                // cannot authorize preview or clicks on this connection.
+                self.screen.frame = None;
+            }
             if self.upload.is_none() {
                 self.screen.progress_over();
             }
@@ -549,7 +578,10 @@ impl Pane {
         let before_exit = self.read_only && view.panes.is_some() && !view.master_ended;
         let skip = (!pushed && (std::mem::take(&mut self.live.skip) || redirected))
             || (before_exit && !page);
-        if redirected && self.scroll == Some(0) && self.history == 0 {
+        if redirected
+            && self.scroll == Some(0)
+            && self.decoder.target().unwrap_or(self.history) == 0
+        {
             self.scroll = None;
         }
         self.handle = Some(view.handle);
@@ -618,7 +650,8 @@ impl Pane {
             self.ahead.receipt(self.live.taken, Instant::now());
         }
         if let Some(screen) = view.screen.filter(|_| !skip) {
-            if pushed && (self.history > 0 || self.position() > 0) {
+            let screen = Arc::new(screen);
+            if pushed && self.position() > 0 {
                 // Someone reads further back. The rows there stay in place.
                 self.live.pages.clear();
                 self.above = screen.kept.unwrap_or(screen.scrolled);
@@ -631,7 +664,7 @@ impl Pane {
                     let back = u64::from(screen.history).saturating_add(more);
                     self.scroll.get_or_insert(back.min(BACK) as u32);
                 }
-                self.display(ghostty, &screen)?;
+                self.decoder.submit(ctx, ghostty, screen.clone())?;
             }
             if self.live.on && newest {
                 self.live.newest = Some(screen);
@@ -641,24 +674,14 @@ impl Pane {
         Ok(view.panes.filter(|_| controls))
     }
 
-    fn display(&mut self, ghostty: &Path, screen: &PairedTerminalScreen) -> anyhow::Result<()> {
-        // The host owns the authoritative screen and answers terminal queries.
-        let mut decoder = match &self.engine {
-            Some(engine) => engine.terminal(screen.cols, screen.rows)?,
-            None => {
-                let decoder = unsafe { Terminal::load(ghostty, screen.cols, screen.rows)? };
-                self.engine = Some(decoder.engine());
-                decoder
-            }
-        };
-        decoder.write(screen.ansi.as_bytes());
-        let frame = decoder.frame()?;
+    fn display(&mut self, screen: &PairedTerminalScreen, picture: decode::Picture) {
+        let frame = picture.frame;
         // Hosts that count these lines also know the wheel.
         let said = screen.kept.map(|_| screen.wheel);
         let wheel = |agent| Wheel::of_agent(agent, said, screen.scrolled);
         let view = ScreenView {
-            cursor: decoder.cursor_shape()?,
-            pastes: decoder.pastes()?,
+            cursor: picture.cursor,
+            pastes: picture.pastes,
             scrolled: screen.scrolled,
             wheel: if screen.history == 0 {
                 self.agent.map_or(screen.wheel, wheel)
@@ -692,7 +715,7 @@ impl Pane {
         self.printed = screen.scrolled;
         self.above = screen.kept.unwrap_or(screen.scrolled);
         self.real(screen.taken);
-        Ok(())
+        self.foresee();
     }
 
     fn show(&mut self, ui: &mut egui::Ui, quiet: bool, keys_taken: &mut bool) -> bool {
@@ -1014,6 +1037,43 @@ mod tests {
         };
         pane.screen.view.pastes = true;
         pane
+    }
+
+    #[test]
+    fn zoomed_out_splits_keep_their_lease_without_resizing_the_program() {
+        let ctx = egui::Context::default();
+        let mut group = Terminals::default();
+        for (key, handle) in [(None, 5), (Some("shell".to_owned()), 6)] {
+            let mut pane = open_pane();
+            pane.live.on = true;
+            pane.handle = Some(handle);
+            pane.size = Some((100, 40));
+            group.panes.insert(key, pane);
+        }
+        group.arrange(None);
+        for (zoom, shown, hidden) in [(PaneId::Shell(1), 6, 5), (PaneId::Primary, 5, 6)] {
+            group.layout.zoom = Some(zoom);
+            let mut far = Far::answers(vec![Reply::DeviceReadPending, Reply::DeviceReadPending]);
+            group.update(&ctx, &mut far, Path::new("unused"), "far", "7", true);
+            assert_eq!(far.actions.len(), 2);
+            for action in far.actions {
+                let Action::PairedTerminal {
+                    handle,
+                    request: PairedTerminalRequest::Follow { size },
+                } = action
+                else {
+                    panic!("a zoom change should only follow the existing leases")
+                };
+                assert_eq!(
+                    (handle, size),
+                    if handle == shown {
+                        (shown, Some((100, 40)))
+                    } else {
+                        (hidden, None)
+                    }
+                );
+            }
+        }
     }
 
     fn files() -> Files {

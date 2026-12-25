@@ -39,7 +39,7 @@ fn archive() -> Result<Archive> {
 fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -> Result<()> {
     use crate::cli::{Journal, requests::Requests, scripted::screen};
     use crate::process::Stage;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use togle_session::{AgentStatus, Prompt as Asked};
 
     let root = tempfile::tempdir()?;
@@ -65,14 +65,14 @@ fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -
         frame
     };
     let (stage, port, typed) = Stage::new(frame(""));
-    let journal = Journal {
-        session: state.archive.session.clone(),
-        since: now(),
+    let journal = Journal::bound(
+        state.archive.session.clone(),
+        now(),
         port,
-        state: Mutex::new(state),
+        state,
         requests,
-        address: None,
-    };
+        None,
+    );
     let at = chrono::DateTime::from_timestamp_millis(now() as i64)
         .unwrap()
         .to_rfc3339();

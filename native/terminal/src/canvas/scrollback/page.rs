@@ -607,7 +607,8 @@ impl Page {
         let view = &self.view;
         let same = view.version == self.version && view.count == count;
         if !same || view.rows.first() != Some(&spot.row) {
-            let (rows, page) = self.rows(spot.row, count);
+            let previous = (view.version == self.version).then(|| std::mem::take(&mut self.view));
+            let (rows, page) = self.rows(spot.row, count, previous);
             self.view = View {
                 version: self.version,
                 count,
@@ -618,15 +619,34 @@ impl Page {
         (&self.view.page.frame, spot.hidden)
     }
 
-    /// The rows from this one on.
-    fn rows(&self, first: Row, count: usize) -> (Vec<Row>, Reflow) {
+    /// The rows from this one on. During a swipe the two views overlap.
+    /// Move those rows intact, including their reflow and cursor, so only
+    /// newly exposed rows need to be unpacked or cloned.
+    fn rows(&self, first: Row, count: usize, mut previous: Option<View>) -> (Vec<Row>, Reflow) {
         let live = &self.fitted.page;
         let (columns, background) = (self.room.columns, live.frame.background);
         let mut rows = Vec::with_capacity(count);
         let mut page = Reflow::empty(background);
         let mut line = (None, Vec::new(), Vec::new());
         let mut next = (self.fitted.rows() > 0).then_some(first);
+        let mut from = previous
+            .as_ref()
+            .map_or(0, |view| view.rows.partition_point(|row| *row < first));
         while let Some(row) = next.filter(|_| rows.len() < count) {
+            if let Some(view) = &mut previous
+                && view.rows.get(from) == Some(&row)
+            {
+                let frame = &mut view.page.frame;
+                if let Some((x, _)) = frame.cursor.filter(|(_, y)| usize::from(*y) == from) {
+                    page.frame.cursor = Some((x, rows.len() as u16));
+                }
+                page.frame.rows.push(std::mem::take(&mut frame.rows[from]));
+                page.parts.push(view.page.parts[from]);
+                rows.push(row);
+                from += 1;
+                next = view.rows.get(from).copied().or_else(|| self.below(row));
+                continue;
+            }
             next = self.below(row);
             let (cells, part) = match row.line.checked_sub(self.first_live()) {
                 Some(y) => {
@@ -671,14 +691,14 @@ impl Page {
         Some(match self.stand {
             Some(spot) => {
                 let count = (tallest / self.room.row).ceil() as usize + 1;
-                (self.rows(spot.row, count).1, Some(spot.hidden))
+                (self.rows(spot.row, count, None).1, Some(spot.hidden))
             }
             None => {
                 let first = Row {
                     line: self.first_live(),
                     part: 0,
                 };
-                (self.rows(first, self.fitted.rows()).1, None)
+                (self.rows(first, self.fitted.rows(), None).1, None)
             }
         })
     }

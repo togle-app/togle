@@ -1,5 +1,5 @@
 use crate::{
-    DeviceReader, LiveTerminal,
+    DeviceReader, LiveRequest, LiveTerminal,
     reader::{now, random_id, reported_status},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -19,6 +19,11 @@ use togle_session::TerminalMarks;
 const MAX_OUTPUT: usize = 384 * 1024;
 /// Keys leave the relay this room for other messages.
 const SPARE: usize = 3;
+/// As on desktop, the first four packets can leave together. After that
+/// collect the next few keys into one packet instead of exhausting the
+/// relay's one-second allowance on individual key repeats.
+const KEY_SLOT: Duration = Duration::from_millis(36);
+const BURST: Duration = KEY_SLOT.saturating_mul(3);
 /// Where keys and screens still take turns, a program gets this long to show
 /// a key.
 const ECHO: Duration = Duration::from_millis(80);
@@ -147,6 +152,19 @@ impl Frame {
         self.scrolled.filter(|_| self.place().is_none())
     }
 
+    fn history_update(self) -> Result<TerminalUpdate> {
+        let (size, bytes) = reset_frame(&self)?;
+        Ok(TerminalUpdate {
+            bytes,
+            size,
+            reset: true,
+            place: self.place(),
+            above: self.above(),
+            taken: None,
+            marks: self.into_marks(),
+        })
+    }
+
     /// Link coordinates refer to the complete host viewport. Optional
     /// metadata from an older or newer peer cannot invalidate its output.
     fn into_marks(self) -> TerminalMarks {
@@ -237,12 +255,29 @@ pub struct TerminalStream {
 /// What belongs to a terminal whose host sends the screens by itself.
 struct Live {
     terminal: LiveTerminal,
+    keys_until: Instant,
+    history: History,
     /// The newest full screen and newest receipt-only report, in arrival order.
     kept: Vec<Frame>,
     /// Updates that were there before the host turned keys away.
     ready: Vec<TerminalUpdate>,
     /// It turned keys away, and nobody said so yet.
     refused: bool,
+}
+
+/// A speculative page belongs to this lease alone. It never replaces a live
+/// screen or acknowledges input, even if it arrives during another request.
+#[derive(Default)]
+enum History {
+    #[default]
+    Idle,
+    Queued(u32),
+    Waiting {
+        id: String,
+        rows: u32,
+        deadline: Instant,
+    },
+    Ready(Option<Box<Frame>>),
 }
 
 /// While Chat borrows the connection, apply the same lease, input sequence
@@ -270,12 +305,52 @@ impl Listening {
 
 impl Live {
     fn new(open: &Frame) -> Self {
+        let now = Instant::now();
         Self {
-            terminal: LiveTerminal::new(open.lease.clone(), open.next, Instant::now()),
+            terminal: LiveTerminal::new(open.lease.clone(), open.next, now),
+            keys_until: now,
+            history: History::Idle,
             kept: Vec::new(),
             ready: Vec::new(),
             refused: false,
         }
+    }
+
+    fn wait(&self, now: Instant) -> Duration {
+        if self.terminal.unsent() {
+            self.keys_until
+                .saturating_duration_since(now)
+                .saturating_sub(BURST)
+        } else if matches!(self.history, History::Queued(_)) {
+            Duration::ZERO
+        } else {
+            self.terminal.wait(now)
+        }
+    }
+
+    fn next(&mut self, now: Instant, visible: bool) -> Result<Option<LiveRequest>> {
+        if !self.wait(now).is_zero() {
+            return Ok(None);
+        }
+        let keys = self.terminal.unsent();
+        if let Some(next) = self.terminal.due(now)? {
+            if keys {
+                self.keys_until = self.keys_until.max(now) + KEY_SLOT;
+            }
+            return Ok(Some(next));
+        }
+        let History::Queued(rows) = self.history else {
+            return Ok(None);
+        };
+        let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
+        self.history = History::Waiting {
+            id: id.clone(),
+            rows,
+            deadline: now + Duration::from_secs(10),
+        };
+        let request = json!({"op": "history", "lease": self.terminal.lease(),
+            "rows": rows, "keepYolo": visible});
+        Ok(Some(LiveRequest { id, request }))
     }
 
     /// What this note says about the terminal, if it is about this one.
@@ -289,6 +364,32 @@ impl Live {
             }
             Some("terminal-response") => {
                 let id = note["id"].as_str().unwrap_or_default();
+                if let History::Waiting {
+                    id: asked, rows, ..
+                } = &self.history
+                    && asked == id
+                {
+                    // Only losing access or the pane ends the live view.
+                    // A missing page can be requested again after a pause.
+                    if let Some(error) = refusal {
+                        if error.is::<NoTerminalAccess>() || error.is::<ClosedPane>() {
+                            self.history = History::Idle;
+                            return Err(error);
+                        }
+                        self.history = History::Ready(None);
+                    } else {
+                        let page = serde_json::from_value::<Frame>(note["frame"].clone())
+                            .ok()
+                            .filter(|frame| {
+                                frame.lease == self.terminal.lease()
+                                    && frame.reset
+                                    && frame.next <= frame.end
+                                    && frame.history_rows <= *rows
+                            });
+                        self.history = History::Ready(page.map(Box::new));
+                    }
+                    return Ok(None);
+                }
                 match &refusal {
                     Some(error) if error.is::<TerminalInUse>() => self.terminal.turned_away(id),
                     _ => self.terminal.answers(id),
@@ -300,6 +401,9 @@ impl Live {
             return Ok(None);
         }
         if let Some(error) = refusal {
+            if !error.is::<TerminalInUse>() {
+                self.history = History::Idle;
+            }
             return Err(error);
         }
         let frame: Frame =
@@ -430,7 +534,7 @@ impl TerminalStream {
             .map_or(0, |live| live.terminal.pending_bytes())
     }
 
-    /// Sends the keys at once and does not wait for the host. `follow` fails
+    /// Queues the keys without waiting for the host. `follow` fails
     /// with `TerminalInUse` if the host turned them away.
     pub fn type_keys(&mut self, words: &str) -> Result<()> {
         ensure!(
@@ -448,7 +552,10 @@ impl TerminalStream {
         ensure!(!words.contains('\0'), "Invalid terminal input");
         if !live.terminal.type_keys(words) {
             ensure!(live.terminal.unsent(), "Terminal input is too long");
-            return Ok(Some(self.reader.room_in(SPARE + 1)));
+            return Ok(Some(
+                live.wait(Instant::now())
+                    .max(self.reader.room_in(SPARE + 1)),
+            ));
         }
         self.say()?;
         Ok(None)
@@ -462,7 +569,7 @@ impl TerminalStream {
         let keeps = self.visible && self.yolo.is_some_and(|yolo| yolo.controlled);
         live.terminal.keep_yolo(keeps);
         while self.reader.room_in(SPARE + 1).is_zero()
-            && let Some(next) = live.terminal.due(Instant::now())?
+            && let Some(next) = live.next(Instant::now(), self.visible)?
         {
             self.reader.post(&json!({"kind": "terminal-request",
                 "id": next.id, "at": now()?, "request": next.request}))?;
@@ -507,13 +614,28 @@ impl TerminalStream {
         }
         while updates.is_empty() && self.agent_status == status && self.pending_bytes() == pending {
             let now = Instant::now();
-            let live = self.live.as_ref().context(REOPEN)?;
+            let live = self.live.as_mut().context(REOPEN)?;
             live.terminal.check(now)?;
-            let due = live.terminal.wait(now).max(self.reader.room_in(SPARE + 1));
-            let left = end.saturating_duration_since(now);
+            let due = live.wait(now).max(self.reader.room_in(SPARE + 1));
+            let until = match live.history {
+                History::Ready(_) => break,
+                History::Waiting { deadline, .. } if deadline <= now => {
+                    live.history = History::Ready(None);
+                    break;
+                }
+                History::Waiting { deadline, .. } => end.min(deadline),
+                _ => end,
+            };
+            let left = until.saturating_duration_since(now);
+            // With a zero limit the drain below is sufficient. Avoid a
+            // second nonblocking socket poll on every key repeat.
+            if left.is_zero() {
+                break;
+            }
             match self.reader.listen(left.min(due))? {
                 Some(note) => self.hear(&note, updates)?,
                 None if due < left && now + due <= Instant::now() => self.say()?,
+                None if until < end && Instant::now() >= until => continue,
                 None => break,
             }
         }
@@ -693,6 +815,38 @@ impl TerminalStream {
         self.reader
     }
 
+    /// Prefetch one page alongside keys and live output. Follow the stream as
+    /// usual and collect the answer with take_history.
+    pub fn request_history(&mut self, rows: u32) -> Result<()> {
+        ensure!(rows <= 50_000, "Invalid terminal history position");
+        let live = self.live.as_mut().context(REOPEN)?;
+        if matches!(live.history, History::Idle) {
+            live.history = History::Queued(rows);
+            self.say()?;
+        }
+        Ok(())
+    }
+
+    /// A failed prefetch leaves the live screen intact and permits a retry.
+    pub fn take_history(&mut self) -> Option<Result<TerminalUpdate>> {
+        let live = self.live.as_mut()?;
+        let History::Ready(page) = &mut live.history else {
+            return None;
+        };
+        let page = page.take();
+        live.history = History::Idle;
+        Some(
+            page.context("Terminal history is unavailable")
+                .and_then(|frame| frame.history_update()),
+        )
+    }
+
+    pub fn cancel_history(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.history = History::Idle;
+        }
+    }
+
     pub fn history(&mut self, rows: u32) -> Result<(TerminalUpdate, u32)> {
         ensure!(rows <= 50_000, "Invalid terminal history position");
         let (frame, _) = self.exchange(
@@ -704,19 +858,7 @@ impl TerminalStream {
         );
         let actual = frame.history_rows;
         self.beside(&frame);
-        let (size, bytes) = reset_frame(&frame)?;
-        Ok((
-            TerminalUpdate {
-                bytes,
-                size,
-                reset: true,
-                place: frame.place(),
-                above: frame.above(),
-                taken: None,
-                marks: frame.into_marks(),
-            },
-            actual,
-        ))
+        Ok((frame.history_update()?, actual))
     }
 
     pub fn input_notice(&self) -> Option<&str> {
@@ -757,6 +899,7 @@ impl TerminalStream {
     }
 
     pub fn close(&mut self) {
+        self.cancel_history();
         let Ok(n) = random_id::<16>() else { return };
         let Ok(at) = now() else { return };
         let _ = self.reader.send(
@@ -1244,6 +1387,154 @@ mod tests {
         }
         caller.join().unwrap();
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn prefetch_allows_keys_and_screens_before_the_page_and_never_confirms_input() {
+        let mut stream = open(|computer| {
+            let page = computer.hears();
+            assert_eq!(page["request"]["op"], "history");
+            assert_eq!(page["request"]["rows"], 3);
+            assert_eq!(computer.hears()["request"]["input"], "x");
+            sends(
+                computer,
+                shows(
+                    2,
+                    "$ x",
+                    json!({
+                        "sequence": 1, "taken": 1, "agentStatus": "working"
+                    }),
+                ),
+            );
+            // The phone must have displayed that screen before we answer.
+            assert_eq!(computer.hears()["request"]["input"], "y");
+            let old = shows(
+                2,
+                "older",
+                json!({
+                    "historyRows": 3, "sequence": 2, "taken": 2, "agentStatus": "waiting"
+                }),
+            );
+            answers(computer, &page, json!({"frame": old}));
+        });
+        stream.request_history(3).unwrap();
+        stream.type_keys("x").unwrap();
+        assert_eq!(follow(&mut stream).unwrap(), [("$ x".to_owned(), Some(1))]);
+        assert!(stream.take_history().is_none());
+        stream.type_keys("y").unwrap();
+        assert!(follow(&mut stream).unwrap().is_empty());
+        let page = stream.take_history().unwrap().unwrap();
+        assert_eq!(page.bytes, b"older");
+        assert_eq!(page.taken, None);
+        assert_eq!(stream.pending_bytes(), 1);
+        assert_eq!(
+            stream.agent_status(),
+            Some(togle_session::AgentStatus::Working)
+        );
+        assert!(stream.take_history().is_none());
+    }
+
+    #[test]
+    fn canceled_or_wrong_lease_pages_are_not_drawn_during_a_chat_read() {
+        let mut stream = open(|computer| {
+            let old = computer.hears();
+            let current = computer.hears();
+            assert_eq!(computer.hears()["kind"], "want");
+            answers(
+                computer,
+                &old,
+                json!({"frame":shows(2, "canceled", json!({}))}),
+            );
+            answers(
+                computer,
+                &current,
+                json!({"frame":shows(2, "wrong", json!({"lease":"gone"}))}),
+            );
+            computer.says(json!({"kind":"tasks","tasks":[]}));
+        });
+        stream.request_history(3).unwrap();
+        stream.cancel_history();
+        stream.request_history(6).unwrap();
+        let (report, updates) = stream.with_connection(DeviceReader::tasks).unwrap();
+        assert!(report.is_ok() && updates.is_empty());
+        assert!(stream.take_history().unwrap().is_err());
+    }
+
+    #[test]
+    fn an_expired_prefetch_releases_its_slot_without_closing_the_stream() {
+        let mut stream = open(|computer| {
+            let old = computer.hears();
+            let current = computer.hears();
+            answers(computer, &old, json!({"frame":shows(1, "late", json!({}))}));
+            answers(
+                computer,
+                &current,
+                json!({"frame":shows(2, "retry", json!({}))}),
+            );
+        });
+        stream.request_history(3).unwrap();
+        let History::Waiting { deadline, .. } = &mut stream.live.as_mut().unwrap().history else {
+            panic!("history request was not posted");
+        };
+        *deadline = Instant::now();
+        assert!(stream.follow(Duration::ZERO).unwrap().is_empty());
+        assert!(stream.take_history().unwrap().is_err());
+        stream.request_history(3).unwrap();
+        assert!(follow(&mut stream).unwrap().is_empty());
+        assert_eq!(stream.take_history().unwrap().unwrap().bytes, b"retry");
+    }
+
+    #[test]
+    fn a_history_denial_withdraws_access_even_during_a_chat_read() {
+        let mut stream = open(|computer| {
+            let asked = computer.hears();
+            assert_eq!(computer.hears()["kind"], "want");
+            sends(computer, shows(2, "discard", json!({})));
+            answers(
+                computer,
+                &asked,
+                json!({"code":"no-access", "error":"Revoked"}),
+            );
+        });
+        stream.request_history(3).unwrap();
+        let result = stream.with_connection(DeviceReader::tasks);
+        assert!(
+            result
+                .err()
+                .is_some_and(|error| error.is::<NoTerminalAccess>())
+        );
+        assert!(stream.take_history().is_none());
+        assert!(stream.live.as_ref().unwrap().kept.is_empty());
+    }
+
+    #[test]
+    fn key_repeats_stay_in_order_and_leave_room_for_control_messages() {
+        let mut live = Live::new(&frame(json!({})));
+        let start = Instant::now();
+        let mut packets = 0;
+        let mut typed = String::new();
+        let mut sent = String::new();
+        for i in 0..1000 {
+            let key = char::from(b'a' + (i % 26) as u8);
+            typed.push(key);
+            assert!(live.terminal.type_keys(&key.to_string()));
+            if let Some(next) = live.next(start + Duration::from_millis(i), true).unwrap() {
+                packets += 1;
+                assert_eq!(next.request["sequence"], packets);
+                sent.push_str(next.request["input"].as_str().unwrap());
+            }
+            if i < 4 {
+                assert_eq!(sent, typed);
+            }
+            assert!(typed.len() - sent.len() <= KEY_SLOT.as_millis() as usize);
+        }
+        assert!(packets <= 31);
+        let last = live
+            .next(start + Duration::from_secs(1) + KEY_SLOT, true)
+            .unwrap()
+            .unwrap();
+        sent.push_str(last.request["input"].as_str().unwrap());
+        assert_eq!(sent, typed);
     }
 
     #[test]

@@ -145,14 +145,14 @@ impl Cli {
         let path = root.path().join("7.json");
         let last = archive.next_review;
         let requests = Arc::new(super::requests::Requests::new(last, true));
-        let journal = Journal {
-            since: 0,
+        let journal = Journal::bound(
             session,
+            0,
             port,
-            state: Mutex::new(State::new(path, archive, requests.clone())),
-            requests: requests.clone(),
-            address: None,
-        };
+            State::new(path, archive, requests.clone()),
+            requests.clone(),
+            None,
+        );
         // A turn that Togle never saw is not one that it can stop.
         journal.chat();
         let program = Program {

@@ -86,7 +86,13 @@ impl Desk {
             window.suspend_input(Some(ctx));
         }
         for (_, window) in &mut self.behind {
-            if window.typing() {
+            // A hidden fallback read can still hold the original connection.
+            // Collect it for lease release without treating it as a draft.
+            if window.typing()
+                || std::iter::once(&window.primary)
+                    .chain(&window.shells)
+                    .any(|pane| pane.live.as_ref().is_some_and(|live| live.sending()))
+            {
                 window.suspend_input(Some(ctx));
             }
         }

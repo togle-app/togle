@@ -113,6 +113,41 @@ fn consecutive_scroll_events_start_the_latest_read_without_waiting_for_another_f
 }
 
 #[test]
+fn an_inflight_history_page_survives_a_faster_wheel_and_advances_to_the_latest_target() {
+    let ctx = idle();
+    let (watch, mut page) = watch_for(&ctx, 7, 4, 3, true);
+    page.view.revision = None;
+    let mut target = 3;
+    assert!(!page.poll(page.next, |_| {
+        // New gestures arrive after the host has already started reading.
+        for next in 4..=48 {
+            assert!(watch.progresses(0, next));
+            target = next;
+        }
+        let Reply::Screen(mut reply) = screen(4, None) else {
+            unreachable!()
+        };
+        reply.history_rows = 3;
+        reply.kept = Some(100);
+        Some(Reply::Screen(reply))
+    }));
+    let (mut reply, _) = watch.update().unwrap();
+    assert_eq!(reply.history_rows, 3);
+    assert_eq!(watch.remaining(target, &reply), Some(48));
+    // New output advanced the anchor by two rows.
+    reply.history_rows = 5;
+    assert_eq!(watch.remaining(target, &reply), Some(50));
+    // Reaching the beginning needs no more reads.
+    reply.history_rows = 2;
+    assert_eq!(watch.remaining(target, &reply), None);
+    assert!(!watch.progresses(0, 1));
+    assert!(!watch.progresses(0, 0));
+    assert!(!watch.progresses(3, 4));
+    assert!(watch.progresses(9, 1));
+    assert!(!watch.progresses(9, 5));
+}
+
+#[test]
 fn fresh_view_at_the_same_revision_follows_history_once_without_waking_for_the_wrong_rows() {
     let ctx = idle();
     let (watch, mut request) = Watch::new(
@@ -319,12 +354,21 @@ fn repeated_codex_redraws_skip_cell_expansion_but_not_a_mode_change_or_exit() {
     let (watch, mut request) = watch_for(&ctx, 7, 1, 0, true);
     request.view.previous = Picture::from_screen(&packed(1, true, None));
     for revision in 2..=81 {
-        assert!(request.poll(request.next, |action| {
+        let now = request.next;
+        assert!(request.poll(now, |action| {
             assert!(
                 matches!(action, Action::Screen {revision: Some(last), ..} if last == revision-1)
             );
             Some(Reply::Screen(packed(revision, true, None)))
         }));
+        assert_eq!(
+            request.next - now,
+            if now < request.active_until {
+                ACTIVE
+            } else {
+                QUIET
+            }
+        );
     }
     assert!(!ctx.has_requested_repaint());
     assert!(matches!(watch.update(), Err(TryRecvError::Empty)));

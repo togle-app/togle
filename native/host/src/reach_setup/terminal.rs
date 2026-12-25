@@ -1,7 +1,7 @@
 use super::Signal;
 use super::reports::{Peer, in_scope, read_id};
 use crate::cli::{Journal, YoloLease};
-use crate::process::Tell;
+use crate::process::{InputFull, Tell};
 use crate::server::SessionState;
 use crate::terminal_ansi::ansi;
 use anyhow::{Context, Result, ensure};
@@ -16,7 +16,7 @@ use std::{
     io::Write as _,
     path::Path,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use togle_native_reach::DeviceKind;
 use togle_session::{
@@ -107,8 +107,48 @@ struct Lease {
     session: u64,
     primary: u64,
     sequence: u64,
+    /// Only for live leases. Neither the sequence nor byte receipts move
+    /// until the host actually accepts this contiguous input.
+    held: Option<(InputFull, Burst)>,
     compressed: bool,
     size: Option<(u16, u16)>,
+}
+
+struct Burst {
+    request: String,
+    words: String,
+    count: u64,
+    retry: Instant,
+    expires: Instant,
+}
+
+impl Burst {
+    const RETRY: Duration = Duration::from_millis(24);
+
+    fn new(request: &str, words: &str, now: Instant) -> Self {
+        Self {
+            request: request.to_owned(),
+            words: words.to_owned(),
+            count: 1,
+            retry: now + Self::RETRY,
+            expires: now + Duration::from_millis(1500),
+        }
+    }
+
+    fn extend(&mut self, words: &str, now: Instant) -> Result<()> {
+        ensure!(
+            now < self.expires && self.words.len() + words.len() <= INPUT_BYTES,
+            Refusal::InUse
+        );
+        self.words.push_str(words);
+        self.count += 1;
+        Ok(())
+    }
+
+    fn ready(&self, now: Instant, free: bool) -> Result<bool> {
+        ensure!(free && now < self.expires, Refusal::InUse);
+        Ok(now >= self.retry)
+    }
 }
 
 impl Drop for Lease {
@@ -120,6 +160,48 @@ impl Drop for Lease {
 }
 
 impl Lease {
+    fn due(&self, now: Instant) -> Option<Instant> {
+        let draw = self.live.as_ref()?.due(now);
+        Some(
+            self.held
+                .as_ref()
+                .map_or(draw, |(_, burst)| draw.min(burst.retry)),
+        )
+    }
+
+    /// The peer, access, expiry, and project scope have just been checked
+    /// again. Never retry a write that might have reached the PTY.
+    fn retry(&mut self, state: &SessionState, now: Instant) -> Option<Value> {
+        let (guard, burst) = self.held.as_mut()?;
+        let ready = burst.ready(now, state.owner.is_none());
+        if matches!(ready, Ok(false)) {
+            return None;
+        }
+        if ready.is_ok() {
+            match state
+                .process
+                .send_checked(burst.words.as_bytes().to_vec(), Some(guard))
+            {
+                Ok(notice) => {
+                    self.sequence += burst.count;
+                    let live = self.live.as_mut().expect("live input");
+                    live.typed(burst.words.len(), now);
+                    live.notice = notice.or(live.notice.take());
+                    self.held = None;
+                    return None;
+                }
+                Err(error) if error.is::<InputFull>() => {
+                    burst.retry = (now + Burst::RETRY).min(burst.expires);
+                    return None;
+                }
+                Err(_) => {}
+            }
+        }
+        let note = refused(&burst.request, &Refusal::InUse.into());
+        self.held = None;
+        Some(note)
+    }
+
     /// What a followed terminal says when its screen is not asked for.
     fn word(&self, id: &str, screen: u64) -> Value {
         json!({"lease": id, "data": "", "next": screen, "end": screen, "live": true,
@@ -167,8 +249,10 @@ impl Terminals {
         if !self.ended.is_empty() {
             return Some(now);
         }
-        let live = self.leases.values().filter_map(|lease| lease.live.as_ref());
-        live.map(|live| live.due(now)).min()
+        self.leases
+            .values()
+            .filter_map(|lease| lease.due(now))
+            .min()
     }
 
     /// What a device hears now about the terminals that it follows.
@@ -206,7 +290,7 @@ impl Terminals {
             .leases
             .iter()
             .filter(|(_, lease)| owns(lease, peer))
-            .filter_map(|(id, lease)| Some((lease.live.as_ref()?.due(Instant::now()), id.clone())))
+            .filter_map(|(id, lease)| Some((lease.due(Instant::now())?, id.clone())))
             .collect();
         // The one that waits longest goes first when there is little room.
         own.sort_unstable();
@@ -216,9 +300,7 @@ impl Terminals {
             }
             match self.next(sessions, root, peer, access, &id) {
                 Ok(None) => {}
-                Ok(Some(frame)) => {
-                    notes.push(json!({"kind": "terminal-output", "frame": frame}));
-                }
+                Ok(Some(note)) => notes.push(note),
                 Err(error) => {
                     self.leases.remove(&id);
                     notes.push(turned_out(&id, &error));
@@ -240,8 +322,11 @@ impl Terminals {
         let now = Instant::now();
         let tell = self.tell.clone();
         let lease = self.leases.get_mut(id).context(DISCONNECTED)?;
-        let live = lease.live.as_mut().context(DISCONNECTED)?;
         let state = scoped(sessions, root, lease.primary, lease.session)?;
+        if let Some(refusal) = lease.retry(state, now) {
+            return Ok(Some(refusal));
+        }
+        let live = lease.live.as_mut().context(DISCONNECTED)?;
         if state.process.changed() {
             live.changed(now);
         }
@@ -283,7 +368,7 @@ impl Terminals {
             frame["inputNotice"] = json!(notice);
         }
         let same = !self.dress(sessions, peer, access, &mut frame, true)?;
-        Ok((wants || !same).then_some(frame))
+        Ok((wants || !same).then(|| json!({"kind":"terminal-output", "frame": frame})))
     }
 
     /// Ends a view that its device still follows.
@@ -400,7 +485,7 @@ impl Terminals {
         let result = if operation == "open" {
             self.open(sessions, root, peer, request)
         } else {
-            self.update(sessions, root, peer, operation, request, access)
+            self.update(sessions, root, peer, operation, &note, access)
         };
         let mut frame = match result {
             // A followed terminal says with its next screen that it got them.
@@ -485,6 +570,7 @@ impl Terminals {
                 session,
                 primary,
                 sequence: 0,
+                held: None,
                 compressed,
                 size,
             },
@@ -509,9 +595,10 @@ impl Terminals {
         root: &Path,
         peer: &Peer<'_>,
         operation: &str,
-        request: &Value,
+        note: &Value,
         access: &TerminalAccess<'_>,
     ) -> Result<Option<Value>> {
+        let request = &note["request"];
         let id = request["lease"]
             .as_str()
             .filter(|id| valid_id(id))
@@ -565,8 +652,9 @@ impl Terminals {
             let next = request["sequence"]
                 .as_u64()
                 .context("Invalid terminal input sequence")?;
+            let held = lease.held.as_ref().map_or(0, |(_, burst)| burst.count);
             ensure!(
-                next == lease.sequence.saturating_add(1),
+                next == lease.sequence.saturating_add(held).saturating_add(1),
                 "Stale terminal input"
             );
             ensure!(state.owner.is_none(), Refusal::InUse);
@@ -574,11 +662,26 @@ impl Terminals {
                 !input.is_empty() && input.len() <= INPUT_BYTES && !input.contains('\0'),
                 "Invalid terminal input length"
             );
-            // Advance before the delayed screen read. A lost response cannot repeat the keys.
-            notice = state.process.send(input.as_bytes().to_vec())?;
-            lease.sequence = next;
-            if let Some(live) = &mut lease.live {
-                live.typed(input.len(), Instant::now());
+            let now = Instant::now();
+            if let Some((_, burst)) = &mut lease.held {
+                burst.extend(input, now)?;
+            } else {
+                match state.process.send(input.as_bytes().to_vec()) {
+                    Ok(sent) => {
+                        // A lost response cannot repeat the keys.
+                        notice = sent;
+                        lease.sequence = next;
+                        if let Some(live) = &mut lease.live {
+                            live.typed(input.len(), now);
+                        }
+                    }
+                    Err(error) => {
+                        let full = error.downcast::<InputFull>()?;
+                        ensure!(lease.live.is_some(), Refusal::InUse);
+                        let request = note["id"].as_str().context("Missing terminal request ID")?;
+                        lease.held = Some((full, Burst::new(request, input, now)));
+                    }
+                }
             }
         } else {
             ensure!(
@@ -860,6 +963,26 @@ mod tests {
     use flate2::read::DeflateDecoder;
     use std::io::Read as _;
     use togle_session::{Cell, CellStyle, ColorSource, Rgb, TerminalLink};
+
+    #[test]
+    fn a_held_burst_retains_order_but_never_grows_or_extends_its_deadline() {
+        let now = Instant::now();
+        let mut burst = Burst::new("first", "go", now);
+        let expires = burst.expires;
+        assert!(!burst.ready(now, true).unwrap());
+        let due = now + Burst::RETRY;
+        burst.extend("é", due).unwrap();
+        burst.extend("\r", due).unwrap();
+        assert_eq!(burst.words, "goé\r");
+        assert_eq!(burst.count, 3);
+        assert!(burst.ready(due, true).unwrap());
+        assert!(burst.ready(due, false).is_err());
+        assert!(burst.extend(&"x".repeat(INPUT_BYTES), due).is_err());
+        assert!(burst.extend("x", expires).is_err());
+        assert!(burst.ready(expires, true).is_err());
+        assert_eq!(burst.count, 3);
+        assert_eq!(burst.request, "first");
+    }
 
     #[test]
     fn history_cannot_consume_the_only_live_status_change() {

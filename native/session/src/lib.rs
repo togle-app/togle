@@ -1983,7 +1983,7 @@ pub struct Output {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cell {
     #[serde(default, skip_serializing_if = "CellStyle::is_default")]
     pub style: CellStyle,
@@ -1993,7 +1993,7 @@ pub struct Cell {
     pub selected: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frame {
     pub rows: Vec<Vec<Cell>>,
     pub background: Rgb,

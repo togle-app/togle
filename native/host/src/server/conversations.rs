@@ -111,7 +111,9 @@ pub(super) fn end_for_device(
 fn older(host: &Mutex<Host>, root: &Path, id: u64, before: &str) {
     found::settle(root, id, CONTINUE);
     let live = {
-        let host = host.lock().unwrap();
+        let Ok(host) = super::interactive::after_send(host, id) else {
+            return;
+        };
         host.cli.get(&id).map(|agent| agent.older(before))
     };
     if let Some(part) = live.unwrap_or_else(|| cli::older_saved(root, id, before)) {

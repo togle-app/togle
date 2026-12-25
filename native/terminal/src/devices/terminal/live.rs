@@ -3,7 +3,10 @@
 use super::{Pane, Session, TerminalClient};
 use crate::terminal_pane::{after, piece};
 use eframe::egui;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use togle_session::{
     Action, PairedTerminalRequest, PairedTerminalScreen, Reply, SharedTerminalPane,
 };
@@ -28,7 +31,7 @@ pub(super) struct Live {
     /// A prefix was accepted but a suffix still sits in this window.
     pub partial: bool,
     /// The last screen that came, also while someone reads further back.
-    pub newest: Option<PairedTerminalScreen>,
+    pub newest: Option<Arc<PairedTerminalScreen>>,
     pub pages: super::history::Pages,
     /// The rows that someone reads can be different now.
     pub stale: bool,
@@ -98,7 +101,7 @@ impl Pace {
         } else if empty && now.duration_since(*self.quiet_since.get_or_insert(now)) >= TYPES {
             QUIET
         } else {
-            return LOOKS;
+            LOOKS
         };
         self.next = Some(now + delay);
         delay
@@ -128,7 +131,7 @@ impl Pane {
         client: &mut impl TerminalClient,
         session: &Session<'_>,
     ) -> Option<Vec<SharedTerminalPane>> {
-        self.newest_line(client, session);
+        self.newest_line(ctx, client, session);
         let handle = self.handle.filter(|_| self.live.on)?;
         let size = self.size.filter(|_| session.visible && !self.read_only);
         if !self.urgent()
@@ -142,10 +145,12 @@ impl Pane {
         let mut empty = false;
         match client.call(Action::PairedTerminal { handle, request }) {
             Ok(Reply::DeviceReadPending) => empty = true,
-            Ok(Reply::PairedTerminal(view)) => match self.install(session.ghostty, view, true) {
-                Ok(found) => panes = found,
-                Err(error) => self.fail(client, error.to_string()),
-            },
+            Ok(Reply::PairedTerminal(view)) => {
+                match self.accept(ctx, session.ghostty, view, true) {
+                    Ok(found) => panes = found,
+                    Err(error) => self.fail(client, error.to_string()),
+                }
+            }
             Ok(Reply::Error(error)) => self.lose(client, error),
             _ => self.lose(client, LOST.into()),
         }
@@ -167,25 +172,31 @@ impl Pane {
 
     /// Goes back from older lines to the screen that came last, without
     /// asking for it.
-    fn newest_line(&mut self, client: &mut impl TerminalClient, session: &Session<'_>) {
+    fn newest_line(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut impl TerminalClient,
+        session: &Session<'_>,
+    ) {
         if self.scroll != Some(0) {
             return;
         }
-        let Some(screen) = self.live.newest.take() else {
+        let Some(screen) = self.live.newest.clone() else {
             return;
         };
         self.scroll = None;
         self.live.stale = false;
         self.live.skip |= self.seeking.take().is_some();
-        match self.display(session.ghostty, &screen) {
-            Ok(()) => self.live.newest = Some(screen),
-            Err(error) => self.fail(client, error.to_string()),
+        if let Err(error) = self.decoder.submit(ctx, session.ghostty, screen) {
+            self.fail(client, error.to_string());
         }
     }
 
     /// Hands over the typed words. The host sends them on at once.
     pub(super) fn send_keys(&mut self, client: &mut impl TerminalClient) {
-        let reads = self.history > 0 || self.scroll.is_some() || self.seeking.is_some();
+        // A return to the prompt can be decoding. Keys belong to the
+        // live program already and don't have to wait for its pixels.
+        let reads = self.position() > 0 || self.scroll.is_some() || self.seeking.is_some();
         self.foresee();
         while !self.input.is_empty()
             && let Some(handle) = self
@@ -249,6 +260,7 @@ mod tests {
         let start = Instant::now();
         let size = Some((100, 40));
         assert_eq!(pace.checked(start, true, size, false, true), LOOKS);
+        assert_eq!(pace.wait(start, true, size), Some(LOOKS));
         let now = start + TYPES;
         assert_eq!(pace.checked(now, true, size, false, true), QUIET);
         assert_eq!(pace.wait(now, true, size), Some(QUIET));
@@ -260,6 +272,8 @@ mod tests {
         assert_eq!(pace.checked(now, true, size, true, true), TYPING);
         assert_eq!(pace.wait(now, true, size), None);
         assert_eq!(pace.checked(now, true, size, false, false), LOOKS);
+        assert_eq!(pace.wait(now, true, size), Some(LOOKS));
+        assert_eq!(pace.wait(now + LOOKS, true, size), None);
     }
 
     #[test]
@@ -389,6 +403,7 @@ mod tests {
             visible: true,
         };
         pane.update(&egui::Context::default(), near, &session, None);
+        pane.finish_decoding().unwrap();
     }
 
     // Deliver a scripted remote reply on the next scheduled poll.

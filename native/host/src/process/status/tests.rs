@@ -120,10 +120,10 @@ fn screen(monitor: &mut Monitor, rows: &[&str], cursor: Option<u16>) -> AgentSta
 #[test]
 fn update_close_requires_the_same_prompt_and_no_pending_terminal_input() {
     let mut output = Transcript::default();
-    output.append(b"prompt", None);
+    output.append(b"prompt");
     let prompt = Some(output.revision);
     assert!(output.idle_for_update(prompt, true));
-    output.append(b"new output", None);
+    output.append(b"new output");
     assert!(!output.idle_for_update(prompt, true));
     assert!(output.idle_for_update(None, false));
     output.pending_input = true;
@@ -167,13 +167,13 @@ fn update_close_requires_positive_evidence_even_when_the_status_stays_idle() {
         ..Transcript::default()
     };
     let now = Instant::now();
-    output.append(b"editor", None);
+    output.append(b"editor");
     assert!(!output.idle_for_update(None, false));
     let (first, _) = output.probe(now).unwrap();
     output.sample(first, Some(Evidence::Prompt(None)));
     assert!(output.idle_for_update(None, true));
 
-    output.append(b"unrecognized dialog", None);
+    output.append(b"unrecognized dialog");
     let (next, _) = output.probe(now + Duration::from_millis(200)).unwrap();
     // A foreground inspection releases the transcript lock before sampling.
     assert!(!output.idle_for_update(None, true));
@@ -183,7 +183,7 @@ fn update_close_requires_positive_evidence_even_when_the_status_stays_idle() {
     assert_eq!(turn.last, Evidence::Prompt(None));
     assert!(!output.idle_for_update(None, true));
 
-    output.append(b"editor again", None);
+    output.append(b"editor again");
     let (last, _) = output.probe(now + Duration::from_millis(400)).unwrap();
     output.sample(last, None);
     assert!(!output.idle_for_update(None, true));
@@ -198,16 +198,16 @@ fn update_close_waits_for_current_screen_evidence_or_an_idle_report() {
         monitor: Some(Monitor::new("agy", false)),
         ..Transcript::default()
     };
-    output.append(b"editor", None);
+    output.append(b"editor");
     assert!(!output.idle_for_update(None, true));
     let (revision, _) = output.probe(Instant::now()).unwrap();
     output.sample(revision, Some(Evidence::Prompt(None)));
     assert!(output.idle_for_update(None, true));
-    output.append(b"new screen", None);
+    output.append(b"new screen");
     assert!(!output.idle_for_update(None, true));
-    output.append(b"\x1b]7501;state=blocked\x07", None);
+    output.append(b"\x1b]7501;state=blocked\x07");
     assert!(!output.idle_for_update(None, true));
-    output.append(b"\x1b]7501;state=done\x07", None);
+    output.append(b"\x1b]7501;state=done\x07");
     assert!(output.idle_for_update(None, true));
     output.manual_edit = true;
     assert!(!output.idle_for_update(None, true));
@@ -223,19 +223,19 @@ fn update_close_waits_for_a_fresh_structured_report_after_submit() {
             monitor: Some(Monitor::new("agy", false)),
             ..Transcript::default()
         };
-        output.append(b"\x1b]7501;state=done\x07", None);
+        output.append(b"\x1b]7501;state=done\x07");
         // A rejected write leaves the confirmed idle state intact.
         let _ = output.monitor.as_ref().unwrap().after_keys(keys);
         assert!(output.idle_for_update(None, true));
         sent(output.monitor.as_mut().unwrap(), keys);
         output.pending_input = true;
-        output.append(b"echo and redraw", None);
+        output.append(b"echo and redraw");
         assert!(!output.idle_for_update(None, true));
         let turn = output.monitor.as_ref().unwrap().turn;
         assert_eq!(turn.display(Instant::now()), Ready);
-        output.append(b"\x1b]7501;state=done:id=helper\x07", None);
+        output.append(b"\x1b]7501;state=done:id=helper\x07");
         assert!(!output.idle_for_update(None, true));
-        output.append(format!("\x1b]7501;state={report}\x07").as_bytes(), None);
+        output.append(format!("\x1b]7501;state={report}\x07").as_bytes());
         assert!(output.idle_for_update(None, true));
         assert_eq!(output.monitor.as_ref().unwrap().turn.status, expected);
     }
@@ -696,10 +696,10 @@ fn only_current_live_frames_can_change_status_and_unchanged_frames_are_skipped()
     let now = Instant::now();
     let time = |millis| now + Duration::from_millis(millis);
     assert!(output.probe(now).is_none());
-    output.append(b"editor", None);
+    output.append(b"editor");
     let (first, _) = output.probe(now).unwrap();
     assert!(output.probe(time(1)).is_none());
-    output.append(b"new", None);
+    output.append(b"new");
     output.sample(first, Some(Evidence::Working));
     assert_eq!(output.monitor.as_ref().unwrap().turn.status, Idle);
     assert!(output.probe(time(199)).is_none());
@@ -708,7 +708,7 @@ fn only_current_live_frames_can_change_status_and_unchanged_frames_are_skipped()
     assert!(output.probe(time(400)).is_none());
     output.sample(second, Some(Evidence::Question(1)));
     assert_eq!(output.monitor.as_ref().unwrap().turn.status, Idle);
-    output.append(b"query", None);
+    output.append(b"query");
     let (last, _) = output.probe(time(400)).unwrap();
     output.sample(last, None);
     assert!(output.probe(time(599)).is_none());
@@ -716,7 +716,7 @@ fn only_current_live_frames_can_change_status_and_unchanged_frames_are_skipped()
     output.sample(last, Some(Evidence::Question(1)));
     assert_eq!(output.monitor.as_ref().unwrap().turn.status, Waiting);
     assert!(output.probe(time(1200)).is_none());
-    output.append(b"\x1b]7501;state=done\x07", None);
+    output.append(b"\x1b]7501;state=done\x07");
     assert!(output.probe(time(1201)).is_none());
     assert_eq!(output.monitor.as_ref().unwrap().turn.status, Ready);
 }
@@ -733,7 +733,7 @@ fn a_status_request_returns_before_the_renderer_and_publishes_without_another_po
     let now = Instant::now();
     {
         let mut output = transcript.lock().unwrap();
-        output.append(b"menu", None);
+        output.append(b"menu");
         output.inspect_later(&transcript, &renderer, now);
         let monitor = output.monitor.as_ref().unwrap();
         assert!(monitor.pending.is_some());
@@ -760,14 +760,14 @@ fn a_busy_transcript_never_blocks_the_renderer_or_accepts_stale_evidence() {
         }));
         let held = screen.lock().unwrap();
         let mut output = transcript.lock().unwrap();
-        output.append(b"menu", None);
+        output.append(b"menu");
         let now = Instant::now();
         output.inspect_later(&transcript, &renderer, now);
         match change {
-            "redraw" => output.append(b"another frame", None),
+            "redraw" => output.append(b"another frame"),
             "typing" => output.pending_input = true,
             "exit" => output.exit_code = Some(0),
-            "report" => output.append(b"\x1b]7501;state=done\x07", None),
+            "report" => output.append(b"\x1b]7501;state=done\x07"),
             _ => {}
         }
         drop(held);
@@ -787,6 +787,64 @@ fn a_busy_transcript_never_blocks_the_renderer_or_accepts_stale_evidence() {
 }
 
 #[test]
+fn waiting_for_renderer_space_does_not_hold_keyboard_admission() {
+    let (_stage, port, typed) = super::super::Stage::new(frame(&[">"], Some(0)));
+    let renderer = port.renderer.as_ref().unwrap();
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    renderer.inspect(move |_| {
+        started.send(()).unwrap();
+        let _ = held.recv_timeout(Duration::from_secs(5));
+    });
+    running.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!((0..64).any(|_| renderer.resize(80, 24).is_err()));
+    let owner = port.transcript.clone();
+    let blocked = renderer.clone();
+    let writer = std::thread::spawn(move || {
+        Transcript::output(&owner, b"before", Some(&blocked));
+    });
+    let start = Instant::now();
+    while !port
+        .transcript
+        .try_lock()
+        .is_ok_and(|output| output.feeding)
+    {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        std::thread::yield_now();
+    }
+    assert!(port.frame(0).is_none());
+    let process = Process {
+        session: serde_json::from_value(serde_json::json!({
+            "id": 1, "pid": 21, "folder": "."
+        }))
+        .unwrap(),
+        attached: Mutex::default(),
+        profile_home: None,
+        transcript: port.transcript.clone(),
+        live: Arc::new(Mutex::new(None)),
+        input: Some(port.input.clone()),
+        renderer: Some(renderer.clone()),
+        size: Mutex::new(super::super::SIZE),
+        seen: Mutex::new(Instant::now()),
+        watch: Default::default(),
+    };
+    let lease = port.reserve_chat().unwrap();
+    assert!(process.enqueue(b"x".to_vec(), Some(true)).is_err());
+    assert!(typed.try_recv().is_err());
+    drop(lease);
+    process.enqueue(b"x".to_vec(), Some(true)).unwrap();
+    assert_eq!(typed.try_recv().unwrap(), b"x");
+    release.send(()).unwrap();
+    writer.join().unwrap();
+    assert_eq!(process.read(0).unwrap().bytes, b"before");
+    // The delayed output was already in flight when the key was pressed.
+    assert!(port.transcript.lock().unwrap().pending_input);
+    Transcript::output(&port.transcript, b"x", Some(renderer));
+    assert!(!port.transcript.lock().unwrap().pending_input);
+    assert_eq!(process.read(0).unwrap().bytes, b"beforex");
+}
+
+#[test]
 fn a_full_renderer_queue_allows_retry_on_the_same_quiet_frame() {
     let renderer = Renderer::drawn(Arc::new(Mutex::new(frame(&[">"], Some(0)))));
     let (started, running) = mpsc::channel();
@@ -802,7 +860,7 @@ fn a_full_renderer_queue_allows_retry_on_the_same_quiet_frame() {
         ..Transcript::default()
     }));
     let mut output = transcript.lock().unwrap();
-    output.append(b"quiet", None);
+    output.append(b"quiet");
     let now = Instant::now();
     output.inspect_later(&transcript, &renderer, now);
     let monitor = output.monitor.as_ref().unwrap();
@@ -841,7 +899,7 @@ fn all_readers_share_five_screen_checks_per_second_and_osc_bypasses_them() {
     let mut reads = 0;
     for ms in 0..1000 {
         let at = now + Duration::from_millis(ms);
-        output.append(b"spinner", None);
+        output.append(b"spinner");
         for _ in 0..3 {
             if let Some((revision, _)) = output.probe(at) {
                 reads += 1;
@@ -851,7 +909,7 @@ fn all_readers_share_five_screen_checks_per_second_and_osc_bypasses_them() {
     }
     assert_eq!(reads, 5);
     for (word, state) in [("blocked", Waiting), ("working", Working), ("done", Ready)] {
-        output.append(format!("\x1b]7501;state={word}\x07").as_bytes(), None);
+        output.append(format!("\x1b]7501;state={word}\x07").as_bytes());
         assert_eq!(output.monitor.as_ref().unwrap().turn.status, state);
         assert!(output.probe(now + Duration::from_secs(2)).is_none());
     }

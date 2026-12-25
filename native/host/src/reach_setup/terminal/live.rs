@@ -12,8 +12,12 @@ const DRAWS: Duration = Duration::from_millis(5);
 /// batch behind, coalesce again instead of filling its entire window.
 const INTERACTIVE: Duration = Duration::from_millis(16);
 const INTERACTIVE_WINDOW: usize = 4;
-/// The time between two screens while someone types there, and otherwise.
+/// The time between two screens while someone types there.
 const TYPING: Duration = Duration::from_millis(40);
+/// Streaming output can use up to 23 of the 26 unsolicited messages
+/// available each second. Back off after one unconfirmed batch so slow
+/// viewers see the latest output rather than a queue of intermediate frames.
+const STREAMING: Duration = Duration::from_millis(45);
 const WATCHING: Duration = Duration::from_millis(100);
 /// Someone types for this long after a key.
 const TYPES: Duration = Duration::from_secs(1);
@@ -109,6 +113,11 @@ impl Live {
         let pace = match self.last_key.map(|at| now.saturating_duration_since(at)) {
             Some(age) if age < SETTLES && self.open.len() < INTERACTIVE_WINDOW => INTERACTIVE,
             Some(age) if age < TYPES => TYPING,
+            _ if self.open.len() < INTERACTIVE_WINDOW
+                && self.noticed.is_some_and(|at| at < self.at + WATCHING) =>
+            {
+                STREAMING
+            }
             _ => WATCHING,
         };
         let noticed = self.noticed.filter(|_| self.open.len() < WINDOW);
@@ -265,6 +274,46 @@ mod tests {
     }
 
     #[test]
+    fn streaming_follows_a_fast_viewer_without_polling_while_idle() {
+        let (mut live, at) = quiet();
+        let mut sent = Vec::new();
+        for step in 0..1_000 {
+            let now = at + ms(step);
+            live.changed(now);
+            if live.wants(now) {
+                sent.push(step);
+                live.drawn(Some(live.sent() + 1), now);
+                if sent.len().is_multiple_of(INTERACTIVE_WINDOW) {
+                    live.confirmed(live.sent());
+                }
+            }
+        }
+        assert_eq!(sent.len(), 23);
+        assert!(sent.windows(2).all(|pair| pair[1] - pair[0] == 45));
+        let last = at + ms(*sent.last().unwrap());
+        live.drawn(None, last + STREAMING);
+        assert!(live.looks(last + STREAMING));
+        assert_eq!(live.due(last + STREAMING), last + STREAMING + LOOKS);
+    }
+
+    #[test]
+    fn a_backlogged_stream_coalesces_then_speeds_up_on_confirmation() {
+        let (mut live, start) = quiet();
+        for step in 0..INTERACTIVE_WINDOW {
+            let at = start + STREAMING * step as u32;
+            live.changed(at);
+            assert!(live.wants(at + DRAWS));
+            live.drawn(Some(live.sent() + 1), at + DRAWS);
+        }
+        let last = live.at;
+        live.changed(last + ms(1));
+        assert_eq!(live.due(last + ms(1)), last + WATCHING);
+        assert!(!live.wants(last + STREAMING));
+        live.confirmed(live.sent());
+        assert!(live.wants(last + STREAMING));
+    }
+
+    #[test]
     fn a_busy_program_fills_neither_the_way_nor_a_slow_viewer() {
         let (mut live, at) = quiet();
         let mut screen = 1;
@@ -283,7 +332,8 @@ mod tests {
         assert_eq!(run(&mut live, 0, 1_000), WINDOW);
         assert_eq!(run(&mut live, 1_000, 3_000), 0);
         live.confirmed(live.sent());
-        assert_eq!(run(&mut live, 3_000, 3_500), 5);
+        // Four quick frames, then only one per 100 ms without confirmation.
+        assert_eq!(run(&mut live, 3_000, 3_500), 7);
         live.confirmed(live.sent());
         live.typed(1, at + ms(3_500));
         assert!((6..=12).contains(&run(&mut live, 3_500, 3_900)));

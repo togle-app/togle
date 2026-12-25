@@ -1,5 +1,5 @@
 //! Read-only screen updates. All panes on one host share one extra client.
-//! The client that owns the keyboard stays on the UI thread. Each watch has
+//! The keyboard connection is independent of this reader. Each watch has
 //! exactly one answer, so a slow or hidden window cannot collect a backlog.
 use eframe::egui::{Context, Id};
 use std::{
@@ -25,6 +25,8 @@ pub(super) struct Watch {
     answer: Receiver<Option<Update>>,
     sender: SyncSender<Command>,
     active_until: Instant,
+    /// Relative to the last painted viewport, before any anchor correction.
+    requested: u32,
 }
 
 enum Command {
@@ -88,6 +90,38 @@ struct Request {
 }
 
 impl Watch {
+    /// Let a slow history request finish while the wheel keeps moving. The
+    /// UI holds the newest target, so a hundred events cost at most one
+    /// additional read. Never show a page past the target or away from it.
+    pub(super) fn progresses(&self, painted: u32, target: u32) -> bool {
+        target > 0
+            && self.requested > 0
+            && ((painted < self.requested && self.requested <= target)
+                || (painted > self.requested && self.requested >= target))
+    }
+
+    /// A completed page can include extra rows printed during the read.
+    /// Keep the target anchored to the same lines as that intermediate page.
+    pub(super) fn remaining(&self, target: u32, screen: &Screen) -> Option<u32> {
+        if target == self.requested || target == 0 || screen.history_rows == 0 {
+            return None;
+        }
+        let shown = screen.history_rows;
+        let limit = if shown < self.requested {
+            // The renderer clamped our first request at the top of history.
+            shown
+        } else {
+            screen
+                .kept
+                .unwrap_or(u64::MAX)
+                .min(u64::from(super::HISTORY)) as u32
+        };
+        let next = target
+            .saturating_add(shown.saturating_sub(self.requested))
+            .min(limit);
+        (next != shown).then_some(next)
+    }
+
     pub(super) fn start(
         ctx: &Context,
         endpoint: &Path,
@@ -140,6 +174,7 @@ impl Watch {
         sender: SyncSender<Command>,
     ) -> (Self, Request) {
         let alive = Arc::new(ctx.clone());
+        let requested = view.history_rows;
         let (answer, receive) = mpsc::sync_channel(1);
         let now = Instant::now();
         let active_until = if active { now + BURST } else { now };
@@ -157,6 +192,7 @@ impl Watch {
                 answer: receive,
                 sender,
                 active_until,
+                requested,
             },
             request,
         )
@@ -238,17 +274,16 @@ impl Request {
                     // Acknowledge the bytes only on this watch. A scroll,
                     // reconnect or change of pane always fetches its own image.
                     self.view.revision = Some(screen.revision);
-                    self.next = now + ACTIVE;
-                    return true;
+                } else {
+                    // Unpack once, here, before waking the window.
+                    let previous = Picture::from_screen(&screen);
+                    let frame = screen.picture();
+                    self.finish(frame.ok().map(|frame| {
+                        screen.frame = frame;
+                        (screen, previous)
+                    }));
+                    return false;
                 }
-                // Unpack once, here, before waking the window.
-                let previous = Picture::from_screen(&screen);
-                let frame = screen.picture();
-                self.finish(frame.ok().map(|frame| {
-                    screen.frame = frame;
-                    (screen, previous)
-                }));
-                return false;
             }
             Some(Reply::Screen(_)) => {}
             Some(Reply::Error(message)) if message == "Ghostty renderer is busy" => {}
@@ -257,6 +292,7 @@ impl Request {
                 return false;
             }
         }
+        // Repeated byte revisions with identical pixels are idle too.
         self.next = now
             + if now < self.active_until {
                 ACTIVE

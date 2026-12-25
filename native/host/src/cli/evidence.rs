@@ -10,6 +10,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::PathBuf,
+    sync::mpsc::{Receiver, TryRecvError, sync_channel},
     time::{Duration, Instant, SystemTime},
 };
 use togle_session::{
@@ -33,6 +34,9 @@ const BEGINS: Duration = Duration::from_secs(2);
 const MOST: u64 = 4 * 1024 * 1024;
 /// Bound the cost of joining a turn or catching up after a large burst.
 const CATCH_UP: u64 = 16 * MOST;
+/// Only a short append belongs in a list or badge read. Large image and
+/// tool records can otherwise make every terminal wait for the same disk.
+const INLINE: u64 = 128 * 1024;
 
 /// What the program itself says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +85,7 @@ pub(super) struct Evidence {
     behind: Option<u32>,
     searched: Option<Instant>,
     turns: Option<Turns>,
+    reading: Option<Receiver<Turns>>,
     /// What counted last.
     state: Prompt,
     /// What does not count yet, and since when it is there.
@@ -132,6 +137,9 @@ impl Evidence {
             return;
         }
         self.looked = Some(Instant::now());
+        // A direct operation (e.g. confirming an answer) supersedes the
+        // outstanding display sample. It must not later rewind the cursor.
+        self.reading = None;
         self.said = match &archive.session.cli {
             Some(cli) if cli.provider == Provider::Claude => self.claude(&cli.id, archive),
             Some(cli) if cli.provider == Provider::Codex => self.codex(archive),
@@ -160,14 +168,110 @@ impl Evidence {
         said
     }
 
-    fn codex(&mut self, archive: &Archive) -> Option<Said> {
-        let source = archive.resume.as_ref()?;
-        let same = |turns: &Turns| turns.thread == source.thread;
-        if !self.turns.as_ref().is_some_and(same) {
-            self.turns = Some(Turns::new(source.file().ok()?, &source.thread, self.after));
+    fn bind_turns(&mut self, archive: &Archive) -> Option<()> {
+        if let (Some(turns), Some(source)) = (&self.turns, &archive.resume)
+            && turns.thread == source.thread
+            && (self.reading.is_none() || source.file().as_ref().ok() == Some(&turns.path))
+        {
+            return Some(());
         }
+        self.reading = None;
+        self.turns = None;
+        let source = archive.resume.as_ref()?;
+        self.turns = Some(Turns::new(source.file().ok()?, &source.thread, self.after));
+        Some(())
+    }
+
+    fn codex(&mut self, archive: &Archive) -> Option<Said> {
+        self.bind_turns(archive)?;
         let works = self.turns.as_mut()?.look(self.since)?;
         Some(if works { Said::Works } else { Said::Rests })
+    }
+
+    /// False asks a display-only caller to reuse its last status. No worker
+    /// can write to the program, approve an action or acquire a journal lock.
+    pub(super) fn display_ready(&mut self, archive: &Archive) -> bool {
+        if self.looked.is_some_and(|at| at.elapsed() < LOOK)
+            || !archive
+                .session
+                .cli
+                .as_ref()
+                .is_some_and(|cli| cli.provider == Provider::Codex)
+            || self.bind_turns(archive).is_none()
+        {
+            return true;
+        }
+        self.poll_turns()
+    }
+
+    fn poll_turns(&mut self) -> bool {
+        let Some(turns) = &mut self.turns else {
+            return true;
+        };
+        if let Some(worker) = self.reading.take() {
+            match worker.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    self.reading = Some(worker);
+                    return false;
+                }
+                Ok(next) if next.path == turns.path && next.thread == turns.thread => *turns = next,
+                _ => {}
+            }
+        }
+        // A locked file can still advertise its size. Let the screen settle
+        // while waiting to retry, even if the writer keeps appending to it.
+        if turns
+            .retry_after
+            .is_some_and(|until| Instant::now() < until)
+        {
+            self.said = None;
+            self.looked = Some(Instant::now());
+            return true;
+        }
+        let Ok(data) = turns.path.metadata() else {
+            return true;
+        };
+        let stamp = Stamp::new(&data);
+        // An append after the worker finished must be sampled before the
+        // result is displayed. A replacement also invalidates old questions.
+        turns.invalidate_replacement(stamp);
+        // Re-check a partial line after the writer appends or after a short
+        // timeout (some Windows writers do not update the modification time).
+        if turns.stamp == Some(stamp)
+            && (turns.complete || turns.partial.is_some_and(|at| at.elapsed() < SEARCH))
+        {
+            self.said = turns.report.map(|report| {
+                if report.event == Event::Work {
+                    Said::Works
+                } else {
+                    Said::Rests
+                }
+            });
+            if self.said == Some(Said::Works) {
+                self.first.get_or_insert_with(SystemTime::now);
+            }
+            self.looked = Some(Instant::now());
+            return true;
+        }
+        if data.len().saturating_sub(turns.at) <= INLINE {
+            return true;
+        }
+        let mut next = turns.clone();
+        let since = self.since;
+        let (tell, read) = sync_channel(1);
+        if std::thread::Builder::new()
+            .name("codex-turns".into())
+            .spawn(move || {
+                next.look(since);
+                let _ = tell.send(next);
+            })
+            .is_err()
+        {
+            // Running out of workers must not permanently hide a question.
+            return true;
+        }
+        self.reading = Some(read);
+        false
     }
 
     pub(super) fn questions(&self) -> &[Pending] {
@@ -185,6 +289,7 @@ impl Evidence {
     /// Refresh again at the point of sending. A stale card or the first part
     /// of a reply is never enough to press a key.
     pub(super) fn still_asks(&mut self, question: &Pending) -> bool {
+        self.reading = None;
         let Some(turns) = &mut self.turns else {
             return false;
         };
@@ -286,8 +391,26 @@ impl Evidence {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    changed: Option<SystemTime>,
+    created: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn new(data: &std::fs::Metadata) -> Self {
+        Self {
+            size: data.len(),
+            changed: data.modified().ok(),
+            created: data.created().ok(),
+        }
+    }
+}
+
 /// The turns in the record that Codex keeps of a conversation. It writes a
 /// line when a turn begins and when it ends.
+#[derive(Clone)]
 pub(super) struct Turns {
     path: PathBuf,
     thread: String,
@@ -297,8 +420,12 @@ pub(super) struct Turns {
     questions: Questions,
     displayed: Vec<Displayed>,
     complete: bool,
+    partial: Option<Instant>,
+    retry_after: Option<Instant>,
+    stamp: Option<Stamp>,
 }
 
+#[derive(Clone)]
 struct Displayed {
     at: u64,
     text: String,
@@ -316,6 +443,19 @@ impl Turns {
             questions: Questions::default(),
             displayed: Vec::new(),
             complete: false,
+            partial: None,
+            retry_after: None,
+            stamp: None,
+        }
+    }
+
+    fn invalidate_replacement(&mut self, current: Stamp) {
+        if self.stamp.is_some_and(|old| {
+            old.created != current.created
+                || old.size > current.size
+                || old.size == current.size && old.changed != current.changed
+        }) {
+            *self = Self::new(self.path.clone(), &self.thread, self.after);
         }
     }
 
@@ -323,9 +463,8 @@ impl Turns {
     fn look(&mut self, since: u64) -> Option<bool> {
         if self.follow(since).is_err() {
             // Another program holds the file for a moment, or it moved.
-            self.at = self.after;
-            self.questions = Questions::default();
-            self.displayed.clear();
+            *self = Self::new(self.path.clone(), &self.thread, self.after);
+            self.retry_after = Some(Instant::now() + SEARCH);
         }
         self.report.map(|report| report.event == Event::Work)
     }
@@ -344,8 +483,13 @@ impl Turns {
 
     fn follow_bytes(&mut self, since: u64, limit: u64) -> std::io::Result<()> {
         self.complete = false;
+        self.partial = None;
         let mut file = File::open(&self.path)?;
-        let size = file.seek(SeekFrom::End(0))?;
+        let stamp = Stamp::new(&file.metadata()?);
+        self.retry_after = None;
+        self.invalidate_replacement(stamp);
+        self.stamp = Some(stamp);
+        let size = stamp.size;
         if size < self.at {
             (self.at, self.report) = (self.after, None);
             self.questions = Questions::default();
@@ -368,6 +512,7 @@ impl Turns {
             self.displayed.clear();
             position += file.skip_until(b'\n')? as u64;
             if position >= size {
+                self.partial = Some(Instant::now());
                 return Ok(());
             }
         }
@@ -394,6 +539,9 @@ impl Turns {
         }
         self.at = position;
         self.complete = position == size;
+        if !self.complete {
+            self.partial = Some(Instant::now());
+        }
         Ok(())
     }
 
@@ -489,6 +637,144 @@ mod tests {
     const CLAUDE: Option<Provider> = Some(Provider::Claude);
     const CODEX: Option<Provider> = Some(Provider::Codex);
     const HERMES: Option<Provider> = Some(Provider::Hermes);
+
+    #[test]
+    fn large_codex_updates_defer_badges_and_reuse_partial_reads() -> anyhow::Result<()> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        let mut evidence = Evidence {
+            since: 100_000,
+            turns: Some(Turns::new(file.path().to_owned(), "main", 0)),
+            ..Evidence::default()
+        };
+        let emit = |kind| {
+            json!({
+                "type":"event_msg","timestamp":"1970-01-01T00:01:40Z",
+                "payload":{"type":kind,"thread_id":"main"}
+            })
+        };
+        let wait = |evidence: &mut Evidence| {
+            let started = Instant::now();
+            while !evidence.poll_turns() {
+                assert!(started.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        writeln!(file, "{}", emit("task_started"))?;
+        let first = file.as_file().metadata()?.len();
+        write!(file, "{}", "x".repeat(INLINE as usize + 1))?;
+        assert!(!evidence.poll_turns());
+        wait(&mut evidence);
+        assert!(evidence.works());
+        let turns = evidence.turns.as_ref().unwrap();
+        assert_eq!(turns.at, first);
+        assert!(!turns.complete);
+        assert!(evidence.poll_turns());
+        assert!(evidence.reading.is_none());
+        writeln!(file, "\n{}", emit("turn_complete"))?;
+        assert!(!evidence.poll_turns());
+        wait(&mut evidence);
+        assert!(evidence.rests());
+        assert!(evidence.turns.unwrap().complete);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_codex_read_falls_back_to_the_screen_until_retry() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("locked.jsonl");
+        let mut turns = Turns::new(path.clone(), "main", 0);
+        let started = json!({
+            "type":"event_msg","timestamp":"1970-01-01T00:01:40Z",
+            "payload":{"type":"task_started","thread_id":"main"}
+        });
+        let question = json!({
+            "type":"response_item","timestamp":"1970-01-01T00:01:42Z",
+            "payload":{"type":"function_call","name":"request_user_input_async",
+            "arguments":r#"{"questions":[{"title":"Which device?","options":["Desktop","Phone"]}]}"#,
+            "call_id":"before"}
+        });
+        std::fs::write(&path, format!("{started}\n{question}\n"))?;
+        assert_eq!(turns.look(100_000), Some(true));
+        let pending = turns.questions.pending()[0].clone();
+        // File-open failure in the worker, but metadata succeeds next time.
+        // Removing and restoring works even on systems that ignore file ACLs.
+        std::fs::remove_file(&path)?;
+        assert_eq!(turns.look(100_000), None);
+        let (tx, rx) = sync_channel(1);
+        tx.send(turns)?;
+        let mut evidence = Evidence {
+            since: 100_000,
+            turns: Some(Turns::new(path.clone(), "main", 0)),
+            reading: Some(rx),
+            said: Some(Said::Works),
+            ..Evidence::default()
+        };
+        std::fs::write(
+            &path,
+            format!("{}\n{started}\n", "x".repeat(INLINE as usize)),
+        )?;
+        for _ in 0..3 {
+            assert!(evidence.poll_turns());
+            assert!(evidence.reading.is_none());
+            assert!(evidence.questions().is_empty());
+            assert!(!evidence.turns.as_ref().unwrap().complete);
+            assert_eq!(evidence.settle(CODEX, Ready, false, Instant::now()), Ready);
+        }
+        evidence.turns.as_mut().unwrap().retry_after = Some(Instant::now());
+        assert!(!evidence.poll_turns());
+        let start = Instant::now();
+        while !evidence.poll_turns() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(evidence.works());
+        assert!(!evidence.still_asks(&pending));
+        Ok(())
+    }
+
+    #[test]
+    fn a_replaced_or_appended_rollout_invalidates_the_deferred_status() -> anyhow::Result<()> {
+        use std::io::Seek;
+        let mut file = tempfile::NamedTempFile::new()?;
+        let emit = |kind| {
+            json!({
+                "type":"event_msg","timestamp":"1970-01-01T00:01:40Z",
+                "payload":{"type":kind,"thread_id":"main"}
+            })
+            .to_string()
+        };
+        let mut evidence = Evidence {
+            since: 100_000,
+            turns: Some(Turns::new(file.path().to_owned(), "main", 0)),
+            ..Default::default()
+        };
+        for replace in [true, false] {
+            file.as_file_mut().set_len(0)?;
+            file.rewind()?;
+            writeln!(file, "{:<256}", emit("turn_started"))?;
+            let mut stale = Turns::new(file.path().to_owned(), "main", 0);
+            assert_eq!(stale.look(evidence.since), Some(true));
+            let (tx, rx) = sync_channel(1);
+            tx.send(stale)?;
+            evidence.reading = Some(rx);
+            if replace {
+                file.rewind()?;
+            }
+            writeln!(file, "{:<256}", emit("turn_complete"))?;
+            if replace {
+                file.as_file()
+                    .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(120))?;
+            }
+            evidence.looked = None;
+            assert!(evidence.poll_turns());
+            assert!(evidence.looked.is_none(), "new bytes must still be read");
+            assert_eq!(
+                evidence.turns.as_mut().unwrap().look(evidence.since),
+                Some(false)
+            );
+        }
+        Ok(())
+    }
 
     /// Goes through what an agent said and showed, with the milliseconds
     /// since the start, and returns what counted each time.

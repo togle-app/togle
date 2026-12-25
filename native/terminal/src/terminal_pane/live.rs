@@ -1,6 +1,7 @@
 //! The connection of a pane to its program: the screen it reads, the keys it
 //! sends and the size it asks for.
 mod watch;
+mod writer;
 mod writes;
 
 use anyhow::{Context, Result, bail};
@@ -20,8 +21,34 @@ const REST: Duration = Duration::from_secs(15);
 /// The same while another app is in front.
 const REST_BEHIND: Duration = Duration::from_secs(2);
 
+/// A transient full queue must not permanently pin the old grid, or make
+/// an active pane issue another resize on every paint.
+#[derive(Clone, Copy)]
+struct ResizeRetry {
+    size: (u16, u16),
+    at: Instant,
+    delay: Duration,
+}
+
+impl ResizeRetry {
+    fn next(previous: Option<Self>, size: (u16, u16), now: Instant) -> Self {
+        let delay = previous
+            .filter(|retry| retry.size == size)
+            .map_or(Duration::from_millis(20), |retry| retry.delay * 2)
+            .min(Duration::from_millis(500));
+        Self {
+            size,
+            at: now + delay,
+            delay,
+        }
+    }
+}
+
 pub(crate) struct Live {
-    pub(crate) client: Client,
+    pub(crate) client: writer::Connection,
+    serial: u64,
+    read_epoch: u64,
+    fallback: Option<Box<Reply>>,
     endpoint: PathBuf,
     pub(crate) session: u64,
     pub(crate) agent_pid: Option<u32>,
@@ -32,7 +59,10 @@ pub(crate) struct Live {
     watch: Option<watch::Watch>,
     retry_after: Option<Instant>,
     pub(crate) host_screen: bool,
+    /// The user's target can advance while a slower page is being read.
     pub(super) history_rows: u32,
+    painted_history: u32,
+    resize_retry: Option<ResizeRetry>,
     /// How many rows above the live screen the host still has. An earlier
     /// host does not say it.
     kept: Option<u64>,
@@ -56,7 +86,10 @@ pub(crate) struct Live {
 impl Live {
     pub(super) fn connect(endpoint: &Path, session: &Session) -> Result<Self> {
         Ok(Self {
-            client: Client::connect(endpoint)?,
+            client: Client::connect(endpoint)?.into(),
+            serial: 0,
+            read_epoch: 0,
+            fallback: None,
             endpoint: endpoint.to_owned(),
             session: session.id,
             agent_pid: (session.agent_item() && session.cli.is_some()).then_some(session.pid),
@@ -67,6 +100,8 @@ impl Live {
             retry_after: None,
             host_screen: true,
             history_rows: 0,
+            painted_history: 0,
+            resize_retry: None,
             kept: None,
             grid: None,
             shown: None,
@@ -82,11 +117,13 @@ impl Live {
     /// Starts over with the same program after the connection ended.
     pub(super) fn reconnect(&mut self) -> Result<()> {
         self.pause_screen();
-        self.client = Client::connect(&self.endpoint)?;
+        self.client = Client::connect(&self.endpoint)?.into();
         self.output = 0;
         self.revision = None;
         self.retry_after = None;
         self.host_screen = true;
+        self.painted_history = 0;
+        self.resize_retry = None;
         self.grid = None;
         self.shown = None;
         self.kept = None;
@@ -100,6 +137,7 @@ impl Live {
     /// A hidden pane must not keep asking for frames. A different viewport
     /// must never receive the previous one's in-flight answer.
     pub(crate) fn pause_screen(&mut self) {
+        self.discard_read();
         self.watch = None;
     }
 
@@ -112,7 +150,13 @@ impl Live {
         }
     }
 
+    fn discard_read(&mut self) {
+        self.read_epoch = self.read_epoch.wrapping_add(1);
+        self.fallback = None;
+    }
+
     fn change_view(&mut self) {
+        self.discard_read();
         self.revision = None;
         if let Some(previous) = self.watch.take() {
             self.watch = previous.replace(self.session, self.viewport());
@@ -130,7 +174,7 @@ impl Live {
         }
         self.watch = watch::Watch::start(
             ctx,
-            self.client.endpoint(),
+            &self.endpoint,
             self.session,
             watch::View {
                 previous,
@@ -158,7 +202,8 @@ impl Live {
             // Once a screen is visible, fetch a changed viewport off-thread
             // even when scrolling an exited shell at an unchanged revision.
             if self.watch.is_none()
-                && self.revision.is_none()
+                && self.fallback.is_none()
+                && !self.client.reading()
                 && self.shown.is_some()
                 && self.watch_screen(ctx, true, None)
             {
@@ -173,22 +218,58 @@ impl Live {
                 Some(Ok((screen, previous))) => (Some(screen), previous),
                 None => (None, None),
             };
-            self.pause_screen();
-            // The worker already corrected its own scroll position.
-            if let Some(changed) = self.screen(ready.is_none(), ready)? {
-                if !self.ended && self.revision.is_some() {
+            let remaining = ready
+                .as_ref()
+                .and_then(|screen| self.watch.as_ref()?.remaining(self.history_rows, screen));
+            self.watch = None;
+            // A failed shared reader can mean a full client table. Until
+            // it recovers, alternate reads with any queued input batches.
+            let follow = ready.is_none();
+            let screen = if let Some(screen) = ready {
+                Some(screen)
+            } else {
+                let action = Action::Screen {
+                    session: self.session,
+                    revision: self.revision,
+                    history_rows: self.history_rows,
+                    packed: true,
+                };
+                match self.read(ctx, action)? {
+                    Some(Reply::Screen(screen)) => Some(screen),
+                    Some(Reply::ScreenUnavailable) => None,
+                    Some(Reply::Error(error)) if error == "Ghostty renderer is busy" => {
+                        return Ok(None);
+                    }
+                    Some(Reply::Error(error)) => bail!("{error}"),
+                    Some(_) => bail!("Could not read the host terminal screen"),
+                    None => return Ok(None),
+                }
+            };
+            if let Some(screen) = screen {
+                let changed = self.screen(follow, screen)?;
+                if let Some(target) = remaining {
+                    self.history_rows = target;
+                    self.revision = None;
+                    if !self.watch_screen(ctx, true, None) {
+                        ctx.request_repaint();
+                    }
+                } else if !self.ended && self.revision.is_some() {
                     self.watch_screen(ctx, changed.is_some() || self.recent_input(), previous);
                 }
                 return Ok(changed);
             }
             self.host_screen = false;
         }
-        let Reply::Output(output) = self.client.call(Action::Read {
-            session: self.session,
-            after: self.output,
-        })?
-        else {
-            bail!("Could not read terminal output")
+        let output = match self.read(
+            ctx,
+            Action::Read {
+                session: self.session,
+                after: self.output,
+            },
+        )? {
+            None => return Ok(None),
+            Some(Reply::Output(output)) => output,
+            _ => bail!("Could not read terminal output"),
         };
         if output.start != self.output {
             bail!("This session exceeded its retained output. A fresh screen is required.");
@@ -202,32 +283,29 @@ impl Live {
         terminal.frame().map(Some)
     }
 
-    /// None when the host has no screen of its own.
-    fn screen(&mut self, follow: bool, ready: Option<Screen>) -> Result<Option<Option<Frame>>> {
-        let mut screen = if let Some(screen) = ready {
-            screen
-        } else {
-            match self.client.call(Action::Screen {
-                session: self.session,
-                revision: self.revision,
-                history_rows: self.history_rows,
-                packed: true,
-            })? {
-                Reply::Screen(screen) => screen,
-                Reply::ScreenUnavailable => return Ok(None),
-                Reply::Error(error) if error == "Ghostty renderer is busy" => {
-                    return Ok(Some(None));
-                }
-                Reply::Error(error) => bail!("{error}"),
-                _ => bail!("Could not read the host terminal screen"),
-            }
-        };
+    // First frame, compatibility and fallback reads all use the original
+    // verified connection. Only one read may be in flight for this viewport.
+    fn read(&mut self, ctx: &egui::Context, action: Action) -> Result<Option<Reply>> {
+        if let Some(reply) = self.fallback.take() {
+            return Ok(Some(*reply));
+        }
+        if !self.writer_busy() {
+            let epoch = self.read_epoch;
+            self.client.start(ctx, 0, move |client| {
+                writer::Done::Read(epoch, client.call(action).map(Box::new))
+            })?;
+        }
+        Ok(None)
+    }
+
+    fn screen(&mut self, follow: bool, mut screen: Screen) -> Result<Option<Frame>> {
         self.revision = Some(screen.revision);
         self.history_rows = screen.history_rows;
         self.kept = screen.kept;
         self.end(screen.exit_code.is_some());
         let frame = screen.picture()?;
         if let Some(frame) = &frame {
+            self.painted_history = screen.history_rows;
             let columns = frame.rows.first().map_or(0, Vec::len);
             self.shown = Some((columns as u16, frame.rows.len() as u16));
         }
@@ -245,10 +323,11 @@ impl Live {
             self.view = Some(view);
             if let Some(rows) = anchored {
                 self.history(rows);
-                return self.screen(false, None);
+                // Queue the correction on the next asynchronous read.
+                return Ok(None);
             }
         }
-        Ok(Some(frame))
+        Ok(frame)
     }
 
     fn end(&mut self, ended: bool) {
@@ -282,9 +361,13 @@ impl Live {
     /// With a watcher there is no frame timer. New output, user input and
     /// the cursor blink wake the window independently.
     pub(super) fn schedule(&self, ctx: &egui::Context) {
+        if self.writer_busy() {
+            // The worker wakes us on completion.
+            return;
+        }
         if self.sending() {
             ctx.request_repaint();
-        } else if self.watch.is_none() && !self.ended {
+        } else if self.watch.is_none() && (!self.ended || self.revision.is_none()) {
             // Earlier hosts and a failed or unavailable read-only client.
             let ms = if self.recent_input() { 10 } else { 40 };
             after(ctx, Duration::from_millis(ms));
@@ -292,57 +375,79 @@ impl Live {
     }
 
     pub(crate) fn release(&mut self) -> Result<()> {
-        // An explicit release can be required even before the acquisition
-        // sequence is installed, e.g. a legacy agent identity check failed.
         self.input = None;
         self.outbox.clear();
         self.grid = None;
+        if self.writer_busy() {
+            // A failed screen invalidates the connection. Drop the returning
+            // client so the server releases its lease even on a late receipt.
+            self.client.abandon();
+            return Ok(());
+        }
         writes::released(self.client.call(Action::Release {
             session: self.session,
         })?)
     }
 
     pub(super) fn suspend(&mut self, ctx: Option<&egui::Context>) -> Result<Option<String>> {
-        let held = self.input.is_some();
-        let report = self
-            .outbox
-            .hide(&mut self.input, self.session, ctx.is_some(), |action| {
-                self.client.call(action)
-            });
-        if held && self.input.is_none() {
-            // Another viewer can give the program its own size from now on.
+        let note = if let Some(ctx) = ctx {
+            let note = self.collect()?;
+            self.dispatch(ctx)?;
+            note
+        } else {
+            None
+        };
+        if !self.sending() && self.input.is_some() {
             self.grid = None;
+            self.outbox
+                .hide(&mut self.input, self.session, false, |action| {
+                    self.client.call(action)
+                })?;
         }
-        if self.sending()
-            && let Some(ctx) = ctx
-        {
-            ctx.request_repaint();
-        }
-        report
+        Ok(note)
+    }
+
+    fn writer_busy(&self) -> bool {
+        self.client.busy()
+    }
+
+    pub(crate) fn pending_input(&self) -> bool {
+        self.client.sending > 0 || !self.outbox.is_empty()
     }
 
     pub(crate) fn sending(&self) -> bool {
-        !self.outbox.is_empty()
+        self.writer_busy() || self.pending_input()
     }
 
-    /// Someone types here now. Another window or a terminal can be first.
-    pub(super) fn take_keyboard(&mut self) -> Result<()> {
-        if self.input.is_none() {
-            self.take_input()?;
-        }
+    pub(super) fn preview_serial(&self) -> Option<u64> {
+        self.input.map(|_| self.serial)
+    }
+
+    pub(super) fn send(&mut self, ctx: &egui::Context, words: &str) -> Result<()> {
+        self.outbox.enqueue(words, self.client.sending)?;
+        self.serial = self.serial.wrapping_add(1);
         self.typed = Some(Instant::now());
-        Ok(())
+        self.dispatch(ctx)
     }
 
-    /// Adds words for the program. Returns a note of the host about them.
-    pub(super) fn send(&mut self, words: &str) -> Result<Option<String>> {
-        self.outbox.append(words)?;
-        self.flush()
+    pub(super) fn dispatch(&mut self, ctx: &egui::Context) -> Result<()> {
+        if self.writer_busy() || self.outbox.is_empty() || self.ended {
+            return Ok(());
+        }
+        let (session, pid, input) = (self.session, self.agent_pid, self.input);
+        let batch = std::mem::take(&mut self.outbox);
+        self.client.start(ctx, batch.len(), move |client| {
+            writer::write(client, session, pid, input, batch)
+        })?;
+        if let Some(watch) = &mut self.watch {
+            watch.input(Instant::now());
+        }
+        Ok(())
     }
 
     /// Release the lease even if no output or cursor blink wakes this window.
     pub(super) fn rest(&mut self, ctx: &egui::Context) {
-        if self.input.is_none() || !self.outbox.is_empty() {
+        if self.input.is_none() || self.sending() {
             return;
         }
         let front = ctx.input(|input| input.focused);
@@ -359,26 +464,46 @@ impl Live {
         self.grid = grid;
     }
 
-    /// Give a paste part of this frame, leaving time for the user to scroll,
-    /// resize a split or type in another terminal.
-    pub(super) fn flush(&mut self) -> Result<Option<String>> {
-        let before = self.input;
-        let result = self.outbox.flush(&mut self.input, |sequence, bytes| {
-            self.client.call(Action::Input {
-                session: self.session,
-                sequence,
-                bytes: bytes.to_vec(),
-            })
-        });
-        if before != self.input
-            && let Some(watch) = &mut self.watch
-        {
-            watch.input(Instant::now());
+    /// Restore the connection before dispatching anything accepted while it
+    /// was on the worker. A failed batch invalidates every dependent suffix.
+    pub(super) fn collect(&mut self) -> Result<Option<String>> {
+        let mut note = None;
+        match self.client.poll()? {
+            Some(writer::Done::Input(Ok((sequence, notice)))) if !self.ended => {
+                if self.input.is_none() {
+                    self.grid = None;
+                }
+                self.input = Some(sequence);
+                self.handed_back = false;
+                note = notice;
+                if let Some(watch) = &mut self.watch {
+                    watch.input(Instant::now());
+                }
+            }
+            Some(writer::Done::Input(Err(error))) => {
+                self.input = None;
+                self.outbox.clear();
+                self.grid = None;
+                if error.is::<std::io::Error>() {
+                    return Err(error);
+                }
+                return Ok(Some(error.to_string()));
+            }
+            Some(writer::Done::Read(epoch, result)) => {
+                let reply = result?;
+                if epoch == self.read_epoch {
+                    self.fallback = Some(reply);
+                }
+            }
+            _ => {}
         }
-        result
+        Ok(note)
     }
 
     pub(crate) fn finish_agent(&mut self, pid: u32) -> Result<()> {
+        if self.client.reading() {
+            bail!("The terminal is refreshing. Try again in a moment.");
+        }
         if self.sending() {
             bail!("Wait for the paste to finish before ending the agent.");
         }
@@ -409,21 +534,40 @@ impl Live {
 
     /// Asks once for each size. Another window can choose its own afterwards,
     /// until someone types here again.
-    pub(super) fn resize(&mut self, cols: u16, rows: u16) -> Result<bool> {
-        if self.handed_back || self.grid == Some((cols, rows)) {
+    pub(super) fn resize(&mut self, cols: u16, rows: u16, ctx: &egui::Context) -> Result<bool> {
+        if self.writer_busy() {
+            return Ok(false);
+        }
+        let size = (cols, rows);
+        if self.resize_retry.is_some_and(|retry| retry.size != size) {
+            self.resize_retry = None;
+        }
+        if self.handed_back || self.grid == Some(size) {
+            return Ok(false);
+        }
+        if let Some(wait) = self
+            .resize_retry
+            .and_then(|retry| retry.at.checked_duration_since(Instant::now()))
+        {
+            after(ctx, wait);
             return Ok(false);
         }
         let first = self.input.is_none();
-        self.grid = Some((cols, rows));
-        if self.shown == self.grid {
+        if self.shown == Some(size) {
+            self.resize_retry = None;
+            self.grid = Some(size);
             return Ok(false);
         }
         // Someone else types there now, and keeps their size.
         if first && self.take_input().is_err() {
-            self.grid = Some((cols, rows));
+            self.resize_retry = None;
+            self.grid = Some(size);
             return Ok(false);
         }
-        self.grid = Some((cols, rows));
+        // An ambiguous transport failure must not be retried. Only a full
+        // renderer queue says for certain that the size wasn't applied.
+        let previous = self.resize_retry.take();
+        self.grid = Some(size);
         match self.client.call(Action::Resize {
             session: self.session,
             cols,
@@ -432,6 +576,14 @@ impl Live {
             Reply::Ok => {
                 self.change_view();
                 Ok(true)
+            }
+            Reply::Error(error) if error == "Ghostty renderer is busy" => {
+                let now = Instant::now();
+                let retry = ResizeRetry::next(previous, size, now);
+                self.grid = None;
+                self.resize_retry = Some(retry);
+                after(ctx, retry.at - now);
+                Ok(false)
             }
             Reply::Error(error) => bail!("{error}"),
             _ => bail!("Could not resize the terminal"),
@@ -449,6 +601,14 @@ impl Live {
         let rows = rows.min(HISTORY);
         if self.history_rows != rows {
             self.history_rows = rows;
+            if self.revision.is_none()
+                && self
+                    .watch
+                    .as_ref()
+                    .is_some_and(|watch| watch.progresses(self.painted_history, rows))
+            {
+                return;
+            }
             self.change_view();
         }
     }
@@ -469,6 +629,9 @@ impl Live {
     }
 
     pub(crate) fn stop(&mut self) -> Result<()> {
+        if self.sending() {
+            bail!("The terminal is busy. Try again in a moment.")
+        }
         let temporary_input = self.input.is_none();
         if temporary_input {
             self.take_input()?;
@@ -494,4 +657,18 @@ pub(crate) fn after(ctx: &egui::Context, wait: Duration) {
     let frame =
         ctx.input(|input| Duration::try_from_secs_f32(input.predicted_dt).unwrap_or_default());
     ctx.request_repaint_after(wait.saturating_add(frame));
+}
+
+#[cfg(test)]
+#[test]
+fn transient_resize_pressure_backs_off_and_a_new_target_starts_fresh() {
+    let now = Instant::now();
+    let mut previous = None;
+    for ms in [20, 40, 80, 160, 320, 500, 500] {
+        let retry = ResizeRetry::next(previous, (91, 23), now);
+        assert_eq!(retry.at - now, Duration::from_millis(ms));
+        previous = Some(retry);
+    }
+    let changed = ResizeRetry::next(previous, (92, 23), now);
+    assert_eq!(changed.at - now, Duration::from_millis(20));
 }

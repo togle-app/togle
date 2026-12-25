@@ -125,6 +125,12 @@ struct Steps {
 }
 
 impl Ahead {
+    /// A recently echoed row can still protect against a brief redraw, even
+    /// after the program has shown all keys and no write is outstanding.
+    pub fn has_pending_input(&self) -> bool {
+        !self.open.is_empty()
+    }
+
     /// Local Codex panes only preview keys inside the CLI's ordinary editor.
     /// A shell echo, a question, a credential prompt or an incomplete box
     /// must never become eligible through the generic echo fallback.
@@ -300,6 +306,22 @@ impl Ahead {
                 ..last
             });
         }
+    }
+
+    /// Returning from history can send keys before there is a live prompt
+    /// to predict against. Count them without storing the key contents.
+    pub fn sent_without_preview(&mut self, bytes: usize, now: Instant) {
+        self.clear();
+        self.sent += bytes as u64;
+        self.open.clear();
+        self.open.push_back(Open {
+            key: Key::Other,
+            end: self.sent,
+            at: now,
+            run: self.run,
+            boxed: false,
+            wait_for_echo: false,
+        });
     }
 
     /// The local send queue was refused. The host counts bytes it accepted

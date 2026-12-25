@@ -27,10 +27,19 @@ pub(super) struct Writes {
 }
 
 impl Writes {
+    pub fn len(&self) -> usize {
+        self.text.len() - self.sent
+    }
+
+    #[cfg(test)]
     pub fn append(&mut self, words: &str) -> Result<()> {
+        self.enqueue(words, 0)
+    }
+
+    pub fn enqueue(&mut self, words: &str, in_flight: usize) -> Result<()> {
         let remaining = self.text.len() - self.sent;
         ensure!(
-            words.len() <= CAPACITY - remaining,
+            words.len() <= CAPACITY.saturating_sub(remaining + in_flight),
             "The previous paste is still sending. Wait for it to finish and try again."
         );
         if self.sent > 0 && self.text.len() + words.len() > self.text.capacity() {

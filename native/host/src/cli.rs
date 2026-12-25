@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 use togle_session::{
     AgentProfile, AgentStatus, Chat, ChatMessage, ContextUsage, DeliveredReply, Delivery, Draft,
@@ -283,11 +283,79 @@ impl Archive {
 pub(crate) struct Journal {
     pub session: Session,
     since: u64,
+    bound: Arc<BoundJournal>,
+}
+
+/// The PTY, journal, and permission listener always have the same lifetime.
+/// A local Chat send can hold them while the host serves other clients.
+pub(crate) struct BoundJournal {
     port: AgentPort,
     state: Mutex<State>,
     requests: Arc<requests::Requests>,
     /// Where Claude Code asks for permission.
     address: Option<requests::Address>,
+    sending: Mutex<Option<Sending>>,
+}
+
+impl std::ops::Deref for Journal {
+    type Target = BoundJournal;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bound
+    }
+}
+
+/// Read-only polls should not indirectly wait on an editor through the
+/// host's session table. Nothing here authorizes an action or an answer.
+struct Sending {
+    pending: PendingSend,
+    thread: Option<found::Thread>,
+    chat: Chat,
+    status: AgentStatus,
+    notice: Option<(u64, bool)>,
+}
+
+/// A waiter must neither retain an exited editor nor follow its session ID
+/// to a replacement. The receipt is signalled even if sending fails.
+#[derive(Clone)]
+pub(crate) struct PendingSend {
+    bound: Weak<BoundJournal>,
+    done: Arc<OnceLock<()>>,
+}
+
+impl PendingSend {
+    pub(crate) fn wait(&self) {
+        self.done.wait();
+    }
+
+    pub(crate) fn current(&self, journal: &Journal) -> bool {
+        self.bound.as_ptr() == Arc::as_ptr(&journal.bound)
+    }
+}
+
+pub(crate) struct Outgoing {
+    journal: Journal,
+    _write: crate::process::ChatWrite,
+}
+
+impl Outgoing {
+    pub(crate) fn send(
+        self,
+        text: String,
+        version: Option<u64>,
+        quote: Option<togle_session::Quote>,
+        interrupt: bool,
+    ) -> Result<()> {
+        self.journal.send_or_wait(text, version, quote, interrupt)
+    }
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        if let Some(send) = self.journal.sending.lock().unwrap().take() {
+            let _ = send.pending.done.set(());
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -444,6 +512,18 @@ impl State {
     /// Sampled once a second by the job monitor even when there is no local
     /// window open. A stopped turn can have a background command left over.
     fn sample(&mut self, port: &AgentPort, pid: u32) -> (AgentStatus, bool) {
+        if !self.display_ready() {
+            let status = self.reported.unwrap_or(AgentStatus::Working);
+            return (status, status == AgentStatus::Watching);
+        }
+        self.sample_now(port, pid)
+    }
+
+    fn display_ready(&mut self) -> bool {
+        self.evidence.display_ready(&self.archive)
+    }
+
+    fn sample_now(&mut self, port: &AgentPort, pid: u32) -> (AgentStatus, bool) {
         let prompt = self.status(port).1;
         let commands = self.commands_left(port, pid);
         let status = self.activity.status(prompt, commands);
@@ -566,8 +646,8 @@ impl Journal {
         };
         let path = root.join(DIRECTORY).join(format!("{id}.json"));
         ensure!(!path.try_exists()?, "The session ID already exists");
-        let (process, mut journal) = Self::attach(process, path, record, hearing)?;
-        journal.state.get_mut().unwrap().launch = launch;
+        let (process, journal) = Self::attach(process, path, record, hearing)?;
+        journal.state.lock().unwrap().launch = launch;
         Ok((process, journal))
     }
 
@@ -591,6 +671,9 @@ impl Journal {
 
     /// The conversation of its agent, once the agent has named it.
     pub(crate) fn thread(&self) -> Option<found::Thread> {
+        if let Some(sending) = self.sending.lock().unwrap().as_ref() {
+            return sending.thread.clone();
+        }
         self.state.lock().unwrap().archive.thread()
     }
 
@@ -644,19 +727,79 @@ impl Journal {
         fs::create_dir_all(path.parent().context("Invalid session path")?)?;
         let port = process.agent_port()?;
         persist(&path, &archive)?;
-        let journal = Self {
-            session: process.session.clone(),
-            since: transcript::now(),
+        let journal = Self::bound(
+            process.session.clone(),
+            transcript::now(),
             port,
-            state: Mutex::new(State::new(path, archive, hearing.requests.clone())),
-            requests: hearing.requests,
-            address: hearing.address,
-        };
+            State::new(path, archive, hearing.requests.clone()),
+            hearing.requests,
+            hearing.address,
+        );
         Ok((process, journal))
     }
 
+    fn bound(
+        session: Session,
+        since: u64,
+        port: AgentPort,
+        state: State,
+        requests: Arc<requests::Requests>,
+        address: Option<requests::Address>,
+    ) -> Self {
+        Self {
+            session,
+            since,
+            bound: Arc::new(BoundJournal {
+                port,
+                state: Mutex::new(state),
+                requests,
+                address,
+                sending: Mutex::default(),
+            }),
+        }
+    }
+
+    pub(crate) fn pending_send(&self) -> Option<PendingSend> {
+        self.sending
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.pending.clone())
+    }
+
+    /// Reserve under the session table lock. Only this conversation's state
+    /// stays locked while its editor catches up and its receipt is saved.
+    pub(crate) fn outgoing(&self) -> Result<Outgoing> {
+        let write = self.port.reserve_chat()?;
+        let state = self.state.try_lock().ok().context("The agent is busy")?;
+        let prompt = state.requests.status(state.status);
+        let (mut chat, status) = self.chat_snapshot(&state, false, prompt);
+        // A send is not yet a receipt. Keep any real permission or
+        // question on screen while the editor is processing the input.
+        chat.ready = false;
+        chat.queue.accepts = false;
+        *self.sending.lock().unwrap() = Some(Sending {
+            pending: PendingSend {
+                bound: Arc::downgrade(&self.bound),
+                done: Arc::default(),
+            },
+            thread: state.archive.thread(),
+            chat,
+            status,
+            notice: (prompt == prompt::Prompt::Waiting).then(|| state.requests.notice()),
+        });
+        Ok(Outgoing {
+            journal: Self {
+                session: self.session.clone(),
+                since: self.since,
+                bound: self.bound.clone(),
+            },
+            _write: write,
+        })
+    }
+
     pub fn rename(&mut self, profile: &AgentProfile) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.bound.state.lock().unwrap();
         let mut next = state.archive.clone();
         next.session.cli = Some(profile.clone());
         next.session.label = Some(profile.label());
@@ -667,6 +810,11 @@ impl Journal {
 
     pub fn live(&self) -> Session {
         let mut session = self.session.clone();
+        if let Some(sending) = self.sending.lock().unwrap().as_ref() {
+            session.updated_at = self.port.activity().1;
+            session.set_agent_status(sending.status);
+            return session;
+        }
         let exit = self.port.exit();
         session.ended = exit.is_some();
         session.updated_at = self.port.activity().1;
@@ -691,8 +839,13 @@ impl Journal {
     /// Review and confirmation both need a fresh, empty prompt. The process
     /// checks the observed revision again with its pending terminal input.
     pub(crate) fn check_update_idle(&self) -> Result<u64> {
+        ensure!(self.sending.lock().unwrap().is_none(), "The agent is busy");
         let mut state = self.state.try_lock().ok().context("The agent is busy")?;
-        let (status, commands) = state.sample(&self.port, self.session.pid);
+        ensure!(
+            state.display_ready(),
+            "Checking the agent's latest activity"
+        );
+        let (status, commands) = state.sample_now(&self.port, self.session.pid);
         ensure!(
             status != AgentStatus::Waiting && !state.requests.asks(),
             "The agent is waiting for an answer or approval"
@@ -741,8 +894,16 @@ impl Journal {
         if self.port.ended() {
             return None;
         }
+        if let Some(sending) = self.sending.lock().unwrap().as_ref() {
+            return sending.notice;
+        }
         let mut state = self.state.lock().unwrap();
-        (state.status(&self.port).1 == prompt::Prompt::Waiting).then(|| state.requests.notice())
+        let status = if state.display_ready() {
+            state.status(&self.port).1
+        } else {
+            state.requests.status(state.status)
+        };
+        (status == prompt::Prompt::Waiting).then(|| state.requests.notice())
     }
 
     /// Read only an original, provider-confirmed question. A queued paste, an
@@ -773,12 +934,28 @@ impl Journal {
     /// particular, a CLI gets a moment to deliver a structured question
     /// before Chat falls back to asking someone to read its terminal.
     pub(crate) fn chat_status(&self) -> (Chat, AgentStatus) {
+        if let Some(sending) = self.sending.lock().unwrap().as_ref() {
+            return (sending.chat.clone(), sending.status);
+        }
         let mut state = self.state.lock().unwrap();
         let ended = self.port.ended();
         if ended {
             state.finish(&self.port);
         }
-        let mut status = state.status(&self.port).1;
+        let status = if ended || state.display_ready() {
+            state.status(&self.port).1
+        } else {
+            state.requests.status(state.status)
+        };
+        self.chat_snapshot(&state, ended, status)
+    }
+
+    fn chat_snapshot(
+        &self,
+        state: &State,
+        ended: bool,
+        mut status: prompt::Prompt,
+    ) -> (Chat, AgentStatus) {
         let pending = state.requests.pending(&self.session.folder);
         let awaiting_card = status == prompt::Prompt::Waiting
             && pending.is_empty()
@@ -837,7 +1014,14 @@ impl Journal {
     }
 
     pub fn earlier(&self, before: &str) -> Result<togle_session::ChatPage> {
-        self.state.lock().unwrap().archive.page_before(before)
+        // A paired viewer can race another send after preparing its page.
+        // Never hold the host table while waiting for the editor in that case.
+        self.state
+            .try_lock()
+            .ok()
+            .context("The agent is busy. Try loading earlier messages again.")?
+            .archive
+            .page_before(before)
     }
 }
 
@@ -1010,7 +1194,7 @@ impl Ready {
     }
 }
 
-impl Drop for Journal {
+impl Drop for BoundJournal {
     fn drop(&mut self) {
         if self.port.ended()
             && let Ok(state) = self.state.get_mut()

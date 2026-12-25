@@ -28,6 +28,7 @@ pub(crate) struct Pane {
     terminal: Terminal,
     screen: Screen,
     preview: Preview,
+    focus_on_open: bool,
     pub(crate) live: Option<Live>,
     /// Why the program could not take a key or show its screen.
     pub(crate) message: Option<String>,
@@ -74,6 +75,7 @@ impl Pane {
             terminal,
             screen,
             preview: Preview::default(),
+            focus_on_open: false,
             live,
             message: None,
             shell_title: None,
@@ -106,12 +108,13 @@ impl Pane {
 
     /// Someone is typing here, or typed words are still on their way.
     pub(crate) fn typing(&self) -> bool {
-        self.screen.busy() || self.live.as_ref().is_some_and(Live::sending)
+        self.screen.busy() || self.live.as_ref().is_some_and(Live::pending_input)
     }
 
     /// Stop reading hidden output immediately. Let a paste already accepted
     /// by the UI finish on its own writer without waking the renderer.
     pub(crate) fn hide(&mut self, ctx: Option<&egui::Context>) {
+        self.focus_on_open = false;
         self.preview.cancel();
         let Some(live) = self.live.as_mut() else {
             return;
@@ -120,7 +123,11 @@ impl Pane {
         match live.suspend(ctx) {
             Ok(Some(note)) => self.screen.told(&note),
             Ok(None) => {}
-            Err(error) => self.message = Some(error.to_string()),
+            Err(error) => {
+                self.message = Some(error.to_string());
+                self.follow_failed = true;
+                let _ = live.release();
+            }
         }
     }
 
@@ -129,12 +136,14 @@ impl Pane {
             return;
         }
         let Some(live) = &mut self.live else { return };
-        live.rest(ctx);
         let first = live.revision.is_none() && self.screen.frame.is_none();
         if first {
             self.look_back = places(ctx, |places| places.get(&live.session).copied());
         }
-        let update = live.refresh(&mut self.terminal, ctx).and_then(|frame| {
+        let update = live.collect().and_then(|note| {
+            live.rest(ctx);
+            let frame = live.refresh(&mut self.terminal, ctx)?;
+            live.dispatch(ctx)?;
             if let Some(frame) = frame {
                 let view = live.view.clone().unwrap_or_default();
                 self.screen.pointer = live.reports_mouse();
@@ -150,14 +159,14 @@ impl Pane {
                     }
                 }
             }
-            live.flush()
+            Ok(note)
         });
         match update {
             Err(error) => {
                 self.preview.cancel();
                 live.pause_screen();
                 // Release the lease on a connection that can no longer show fresh output.
-                if live.input.is_some() {
+                if live.input.is_some() || live.sending() {
                     let _ = live.release();
                 }
                 self.follow_failed = true;
@@ -210,6 +219,11 @@ impl Pane {
         let ui = &mut child;
         let title = self.title(view.as_ref());
         let mut focus = view.as_ref().is_some_and(|view| view.focus);
+        // The first picture can arrive after the frame that selected the
+        // pane. Preserve that intent unless the user has focused elsewhere.
+        focus |= std::mem::take(&mut self.focus_on_open)
+            && view.as_ref().is_none_or(|v| v.active)
+            && ui.memory(|memory| memory.focused().is_none());
         let mut shown = Shown::default();
         let mut vacancy = None;
         if let Some(view) = view {
@@ -278,6 +292,7 @@ impl Pane {
             buttons: Vec::new(),
         };
         if self.screen.frame.is_none() {
+            self.focus_on_open = focus && running;
             let words = opens.as_deref().unwrap_or("Opening the screen…");
             opening(words).show(ui, Density::Desktop);
             return false;
@@ -316,17 +331,11 @@ impl Pane {
             }
         }
         self.send(ui.ctx(), &words, typing);
-        // Without a note while someone else types there: nobody typed here.
         if !touched.turns.is_empty()
             && let Some(live) = &mut self.live
-            && live.take_keyboard().is_ok()
+            && let Err(error) = live.send(ui.ctx(), &touched.turns)
         {
-            match live.send(&touched.turns) {
-                Ok(Some(note)) => self.screen.told(&note),
-                Ok(None) => {}
-                Err(error) => self.message = Some(error.to_string()),
-            }
-            ui.ctx().request_repaint();
+            self.message = Some(error.to_string());
         }
         response.has_focus()
     }
@@ -341,21 +350,16 @@ impl Pane {
             self.screen.note(title, "Paste a smaller amount of text.");
             return;
         }
-        if let Err(error) = live.take_keyboard() {
-            self.preview.cancel();
-            self.screen.note("Can’t type here yet.", error.to_string());
-            return;
-        }
         live.history(0);
-        let sequence = live.input.filter(|_| !live.sending());
-        let sent = live.send(words);
-        let queued = sequence.filter(|_| matches!(sent, Ok(None)));
+        let sequence = live.preview_serial();
+        let sent = live.send(ctx, words);
+        let queued = sequence.filter(|_| sent.is_ok());
         self.preview
             .sent(live, self.screen.frame.as_ref(), typing, words, queued);
         ctx.request_repaint();
         self.message = None;
         match sent {
-            Ok(note) => note.iter().for_each(|note| self.screen.told(note)),
+            Ok(()) => {}
             Err(error) => self.message = Some(error.to_string()),
         }
         self.keep_place(ctx);
@@ -365,7 +369,7 @@ impl Pane {
     fn resize(&mut self, ui: &mut Ui) {
         if let Some(live) = &mut self.live {
             let (cols, rows) = canvas::fit(ui, live.large());
-            match live.resize(cols, rows) {
+            match live.resize(cols, rows, ui.ctx()) {
                 Ok(true) => {
                     self.preview.cancel();
                     ui.ctx().request_repaint();

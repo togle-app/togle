@@ -4,7 +4,7 @@ use eframe::egui::{Context, Id};
 use std::{
     io,
     path::Path,
-    sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
@@ -44,7 +44,18 @@ fn reader(ctx: &Context, endpoint: &Path) -> Option<SyncSender<Request>> {
         .name("terminal-sidebar".into())
         .spawn(move || {
             let mut connection = None;
-            for request in requests {
+            loop {
+                // Keep one connection for a burst of queries. Give the slot
+                // back before the next periodic refresh or if the UI is idle.
+                let request = match requests.recv_timeout(Duration::from_millis(600)) {
+                    Ok(request) => request,
+                    Err(RecvTimeoutError::Timeout) => {
+                        connection = None;
+                        let Ok(request) = requests.recv() else { break };
+                        request
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
                 if connection.is_none() {
                     connection = Client::connect(&path).ok();
                 }
@@ -70,11 +81,42 @@ type Version = (u64, Instant);
 #[derive(Default)]
 pub(crate) struct Pending {
     read: Option<(Version, Receiver<Reply>)>,
+    missed: Option<(Version, Instant, Instant)>,
 }
 
 impl Pending {
     pub(crate) fn cancel(&mut self) {
         self.read = None;
+        self.missed = None;
+    }
+
+    pub(crate) fn stale(&self) -> bool {
+        self.missed
+            .is_some_and(|(_, since, _)| since.elapsed() >= Duration::from_secs(1))
+    }
+
+    fn retry_in(&mut self, version: Version, now: Instant) -> Option<Duration> {
+        if let Some((old, _, retry)) = self.missed {
+            if old == version {
+                return retry.checked_duration_since(now);
+            }
+            self.missed = None;
+        }
+        None
+    }
+
+    fn failed(&mut self, version: Version, now: Instant) -> Duration {
+        let since = self
+            .missed
+            .filter(|(old, _, _)| *old == version)
+            .map_or(now, |(_, at, _)| at);
+        let delay = if now.duration_since(since) < Duration::from_secs(1) {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(1)
+        };
+        self.missed = Some((version, since, now + delay));
+        delay
     }
 
     /// At most one outstanding read for this list. An explicit refresh or
@@ -87,7 +129,12 @@ impl Pending {
         query: Query,
     ) -> Option<io::Result<Reply>> {
         let version = (client.generation(), last);
-        self.receive(version, || {
+        let now = Instant::now();
+        if let Some(delay) = self.retry_in(version, now) {
+            ctx.request_repaint_after(delay);
+            return None;
+        }
+        let reply = self.receive(version, || {
             let (answer, replies) = sync_channel(1);
             reader(ctx, client.endpoint())?
                 .try_send(Request {
@@ -97,13 +144,16 @@ impl Pending {
                 })
                 .ok()?;
             Some(replies)
-        })
-        .map(|reply| match reply {
-            Some(reply) => Ok(reply),
-            // A busy host may decline an extra connection. Reuse the
-            // original one, which also negotiates any protocol update.
-            None => client.call(query.action()),
-        })
+        })?;
+        if let Some(reply) = reply {
+            self.missed = None;
+            Some(Ok(reply))
+        } else {
+            // Keep all three lists intact while the host cannot admit a
+            // reader. Never issue their potentially slow queries in a frame.
+            ctx.request_repaint_after(self.failed(version, now));
+            None
+        }
     }
 
     fn receive(
@@ -119,7 +169,7 @@ impl Pending {
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => None,
             };
-            self.cancel();
+            self.read = None;
             return Some(ready);
         }
         self.read = start().map(|replies| (version, replies));
@@ -164,5 +214,19 @@ mod tests {
             list.receive((3, at), || unreachable!()),
             Some(None)
         ));
+    }
+
+    #[test]
+    fn refused_reader_backs_off_without_losing_the_last_list_version() {
+        let mut list = Pending::default();
+        let now = Instant::now();
+        let state = (3, now);
+        let first = list.failed(state, now);
+        assert_eq!(list.retry_in(state, now), Some(first));
+        let later = now + Duration::from_secs(2);
+        assert!(list.retry_in(state, later).is_none());
+        assert!(list.failed(state, later) > first);
+        assert!(list.retry_in((4, now), later).is_none());
+        assert!(list.missed.is_none());
     }
 }

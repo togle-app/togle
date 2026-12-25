@@ -31,6 +31,7 @@ mod geni_work;
 mod geni_workspace;
 mod groups;
 mod inbox;
+mod interactive;
 mod jobs;
 mod panes;
 #[cfg(feature = "geni-api")]
@@ -249,16 +250,21 @@ impl Host {
         Ok(false)
     }
 
-    fn request(&mut self, client: u64, action: Action) -> Result<Reply> {
+    fn admit(&mut self, during_update: bool) -> Result<bool> {
         anyhow::ensure!(!self.shutting_down, "Host is stopping");
         let staged = gate_closed(self.update_gate.as_deref());
-        anyhow::ensure!(
-            !staged || matches!(action, Action::HostInfo | Action::List | Action::Shutdown),
-            "Native Dev is checking an update"
-        );
+        anyhow::ensure!(!staged || during_update, "Native Dev is checking an update");
         if !staged {
             self.recover_workspace()?;
         }
+        Ok(staged)
+    }
+
+    fn request(&mut self, client: u64, action: Action) -> Result<Reply> {
+        let staged = self.admit(matches!(
+            action,
+            Action::HostInfo | Action::List | Action::Shutdown
+        ))?;
         match action {
             Action::HostInfo => Ok(Reply::HostInfo {
                 revision: std::env::var("TOGLE_NATIVE_HOST_REVISION")
@@ -3419,6 +3425,24 @@ fn run_client(stream: &mut Stream, host: &Mutex<Host>, client: u64) -> bool {
         };
         let shutdown = matches!(action, Action::Shutdown);
         let reply = match action {
+            Action::Screen {
+                session,
+                revision,
+                history_rows,
+                packed,
+            } => interactive::screen(host, session, revision, history_rows, packed),
+            Action::CodexSend {
+                session,
+                text,
+                quote,
+                draft_version,
+            } => interactive::send(host, session, text, draft_version, quote, false),
+            Action::InterruptAndSend {
+                session,
+                text,
+                quote,
+                draft_version,
+            } => interactive::send(host, session, text, draft_version, quote, true),
             #[cfg(feature = "geni-api")]
             Action::PreviousGeniHistory { request } => previous_geni::read(host, request),
             Action::ResumeCodex { session } => continuation::resume(host, session),
@@ -3437,7 +3461,13 @@ fn run_client(stream: &mut Stream, host: &Mutex<Host>, client: u64) -> bool {
             } => pictures::load(host, session, &message, image, large),
             action => {
                 conversations::prepare(host, &action);
-                host.lock().unwrap().request(client, action)
+                let table = match &action {
+                    Action::EarlierChat { session, .. } | Action::CodexDraft { session, .. } => {
+                        interactive::after_send(host, *session)
+                    }
+                    _ => Ok(host.lock().unwrap()),
+                };
+                table.and_then(|mut table| table.request(client, action))
             }
         }
         .unwrap_or_else(|error| Reply::Error(error.to_string()));

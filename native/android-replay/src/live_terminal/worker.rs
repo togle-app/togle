@@ -322,6 +322,9 @@ impl Worker {
                 }
                 seen = Some(says);
             }
+            if let Some(update) = reading.stream.take_history() {
+                self.publish_lines(&reading, update.ok())?;
+            }
             let command = self.command(&mut reading);
             if self.paused() {
                 reading.stream.close();
@@ -394,6 +397,7 @@ impl Worker {
     /// Keys on their way arrive before their terminal closes. Returns whether
     /// the host has them all.
     fn settle(&self, reading: &mut Reading) -> Result<bool> {
+        reading.stream.cancel_history();
         let end = Instant::now() + ARRIVES;
         while reading.stream.typing() && Instant::now() < end {
             match reading.stream.follow(Duration::from_millis(50)) {
@@ -453,8 +457,22 @@ impl Worker {
         Ok(())
     }
 
+    fn publish_lines(&self, reading: &Reading, update: Option<TerminalUpdate>) -> Result<()> {
+        let page = match update {
+            Some(update) => drawn(&reading.renderer, update, self.agent())?,
+            None => None,
+        };
+        self.shared.mailbox().lines = Some(Lines {
+            pane: self.pane.clone(),
+            page,
+        });
+        self.shared.wake();
+        Ok(())
+    }
+
     /// Reads the selected terminal from its beginning.
     fn select(&self, reading: &mut Reading) -> Result<Vec<TerminalUpdate>> {
+        self.shared.mailbox().lines = None;
         let pane = self.pane.as_deref();
         let updates = reading.stream.select(&self.task, pane, COLUMNS, ROWS)?;
         reading.renderer = reading.renderer.engine().terminal(COLUMNS, ROWS)?;
@@ -518,7 +536,9 @@ impl Worker {
                         // the relay makes room. The page can wake this wait.
                         return reading.stream.follow_blocked(wait.min(LISTENS), held);
                     }
-                    return Ok(Vec::new());
+                    // A continuous key repeat should not starve incoming
+                    // screens, revocations or receipts.
+                    return reading.stream.follow(Duration::ZERO);
                 }
                 let updates = reading.stream.input(&bytes)?;
                 reading.keys.accepted(bytes.len(), receipt);
@@ -535,10 +555,12 @@ impl Worker {
             },
             Message::Lines { pane, rows } => {
                 if pane == self.pane && reading.history == 0 {
-                    let (update, _) = reading.stream.history(rows)?;
-                    let page = drawn(update, self.agent())?;
-                    self.shared.mailbox().lines = Some(Lines { pane, page });
-                    self.shared.wake();
+                    if reading.stream.is_live() {
+                        reading.stream.request_history(rows)?;
+                    } else {
+                        let (update, _) = reading.stream.history(rows)?;
+                        self.publish_lines(reading, Some(update))?;
+                    }
                 }
                 Ok(Vec::new())
             }
@@ -628,14 +650,19 @@ fn apply(
 
 /// Earlier lines, apart from the live screen.
 fn drawn(
+    live: &Terminal,
     update: TerminalUpdate,
     agent: Option<Provider>,
 ) -> Result<Option<(togle_native_terminal::Frame, ScreenPlace, TerminalMarks)>> {
-    let mut renderer = new_renderer(COLUMNS, ROWS)?;
-    let stands = apply(&mut renderer, &update, agent)?;
-    stands
-        .map(|at| Ok((renderer.frame()?, at, update.marks)))
-        .transpose()
+    let Some(at) = place(update.place, update.above, agent) else {
+        return Ok(None);
+    };
+    // Share the loaded engine, but never let a historical escape sequence
+    // modify the parser state of the live terminal.
+    let (cols, rows) = update.size.unwrap_or((COLUMNS, ROWS));
+    let mut renderer = live.engine().terminal(cols, rows)?;
+    renderer.write(&update.bytes);
+    Ok(Some((renderer.frame()?, at, update.marks)))
 }
 
 #[cfg(test)]

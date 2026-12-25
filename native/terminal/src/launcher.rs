@@ -1045,6 +1045,10 @@ impl eframe::App for Launcher {
             egui::TopBottomPanel::bottom("native-error").show(ctx, |ui| {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             });
+        } else if self.session_read.stale() {
+            egui::TopBottomPanel::bottom("stale-sessions").show(ctx, |ui| {
+                ui.weak("Reconnecting to the host. Showing the last session list.");
+            });
         }
         match self.paired.show(
             ctx,

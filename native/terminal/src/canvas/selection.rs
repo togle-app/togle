@@ -288,33 +288,74 @@ impl Selection {
 /// nothing of the screen is left. A program can keep its foot in place while
 /// the rest scrolls, so the marked rows themselves come first.
 fn scrolled(before: &Frame, after: &Frame, first: usize, last: usize) -> Option<isize> {
-    let read = |frame: &Frame| -> Vec<String> {
-        let rows = frame.rows.iter();
-        rows.map(|row| row_text(row, |_| true).trim_end().to_owned())
-            .collect()
-    };
-    let (before, after) = (read(before), read(after));
-    if before == after {
+    // A cursor or color change never moves a selection. Skip allocation and
+    // search in this case, while still respecting concealed characters.
+    let unchanged = before.rows.iter().zip(&after.rows).all(|(a, b)| {
+        a.len() == b.len() && (0..a.len()).all(|x| super::cell_text(a, x) == super::cell_text(b, x))
+    });
+    if unchanged {
         return Some(0);
     }
-    let count = before.len() as isize;
-    let row = |y: usize, up: isize| after.get(usize::try_from(y as isize - up).ok()?);
-    let kept = |up: isize| {
-        let rows = before.iter().enumerate();
-        rows.filter(|(y, text)| !text.is_empty() && row(*y, up) == Some(*text))
-            .count()
+    // Index each distinct line once. A matching pair votes for its offset
+    // instead of comparing every line again at every possible scroll.
+    let count = before.rows.len();
+    let mut positions = std::collections::HashMap::<String, Vec<usize>>::with_capacity(count);
+    let mut text = String::new();
+    let read = |row: &[crate::Cell], text: &mut String| {
+        text.clear();
+        for x in 0..row.len() {
+            text.push_str(super::cell_text(row, x));
+        }
+        text.truncate(text.trim_end().len());
     };
-    // The smallest step wins when several fit as well.
-    let best = |steps: &mut dyn Iterator<Item = isize>| {
-        let steps = steps.map(|up| (kept(up), up));
-        steps.max_by_key(|(rows, up)| (*rows, count - up.abs(), *up))
-    };
-    let same = |up: isize| (first..=last).all(|y| row(y, up).is_none_or(|text| before[y] == *text));
-    let near = 1 + first as isize - count..=last as isize;
-    let (rows, up) = best(&mut near.filter(|up| same(*up)))
-        .filter(|(rows, _)| *rows > 0)
-        .or_else(|| best(&mut (1 - count..count)))?;
-    (rows > 0).then_some(up)
+    for (y, row) in after.rows.iter().enumerate() {
+        read(row, &mut text);
+        if let Some(rows) = positions.get_mut(text.as_str()) {
+            rows.push(y);
+        } else {
+            positions.insert(text.clone(), vec![y]);
+        }
+    }
+    let mut offsets = vec![(0usize, 0usize); 2 * count - 1];
+    let mut blank = positions.len() == 1 && positions.contains_key("");
+    for (y, row) in before.rows.iter().enumerate() {
+        read(row, &mut text);
+        let selected = (first..=last).contains(&y);
+        let visible = !text.is_empty();
+        blank &= !visible;
+        if !visible && !selected {
+            continue;
+        }
+        if let Some(rows) = positions.get(text.as_str()) {
+            for &new in rows {
+                let (kept, marked) = &mut offsets[count - 1 + y - new];
+                *kept += usize::from(visible);
+                *marked += usize::from(selected);
+            }
+        }
+    }
+    if blank {
+        return Some(0);
+    }
+    // Prefer a perfect match of the visible portion of the selection, then
+    // the largest number of unchanged lines, then the smallest displacement.
+    let count = count as isize;
+    offsets
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (kept, _))| *kept > 0)
+        .map(|(i, (kept, marked))| {
+            let up = i as isize + 1 - count;
+            let overlap = (last as isize + 1).min(count + up) - (first as isize).max(up);
+            (
+                overlap > 0 && marked as isize == overlap,
+                kept,
+                count - up.abs(),
+                up,
+            )
+        })
+        .max()
+        .map(|(_, _, _, up)| up)
 }
 
 #[cfg(test)]
@@ -349,6 +390,52 @@ mod tests {
     }
 
     const NONE: fn(usize) -> bool = |_| false;
+
+    #[test]
+    fn indexed_scroll_matches_all_offsets_including_repeats_and_clipped_selections() {
+        let pages = (0..27)
+            .map(|mut n| {
+                let rows = [(); 3].map(|_| {
+                    let text = ["", "a", "b"][n % 3];
+                    n /= 3;
+                    text
+                });
+                (rows, screen(&rows))
+            })
+            .collect::<Vec<_>>();
+        for (old, before) in &pages {
+            for (new, after) in &pages {
+                for first in 0..3 {
+                    for last in first..3 {
+                        // Independent brute-force ranking, including a selection
+                        // that extends beyond the top or bottom of the frame.
+                        let best = (-2isize..=2)
+                            .filter_map(|up| {
+                                let visible = |y: usize| new.get(y.checked_add_signed(-up)?);
+                                let kept = (0..3)
+                                    .filter(|&y| !old[y].is_empty() && visible(y) == Some(&old[y]))
+                                    .count();
+                                let same = (first..=last)
+                                    .all(|y| visible(y).is_none_or(|row| *row == old[y]));
+                                let overlap = (first..=last).any(|y| visible(y).is_some());
+                                (kept > 0).then_some((same && overlap, kept, -up.abs(), up))
+                            })
+                            .max();
+                        let expected = if old == new {
+                            Some(0)
+                        } else {
+                            best.map(|score| score.3)
+                        };
+                        assert_eq!(
+                            scrolled(before, after, first, last),
+                            expected,
+                            "{old:?} -> {new:?} at {first}..={last}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn words_include_wide_characters_and_respect_real_line_breaks() {

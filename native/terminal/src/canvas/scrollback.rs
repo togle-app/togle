@@ -177,9 +177,10 @@ impl Scrollback {
         self.loading.answered(place.scrolled, news);
     }
 
-    /// Nobody will answer what `Viewed::load` asked for.
+    /// An unavailable page counts as an answer without new lines. Keep the
+    /// same retry delay even if a swipe schedules a repaint every frame.
     pub fn unanswered(&mut self) {
-        self.loading = Loading::default();
+        self.loading.answered(self.page.first_live(), false);
     }
 
     /// Someone typed. The words go to the end of the page, or to the cursor

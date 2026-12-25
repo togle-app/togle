@@ -211,6 +211,76 @@ impl Host {
     }
 }
 
+#[test]
+fn unanswered_history_does_not_retry_on_every_swipe_frame() {
+    let mut phone = Scrollback::default();
+    let (live, place) = Host::new(100).screen(0);
+    phone.live(live, Some(place));
+    phone.page.fit(Room {
+        columns: COLUMNS,
+        row: 16.,
+        height: 512.,
+    });
+    assert!(phone.loading.next(&phone.page, 0.).is_none());
+    phone.page.swipe(-16., false);
+    phone.page.look();
+    let requested = phone.loading.next(&phone.page, 2.).unwrap();
+    phone.unanswered();
+    for tick in 1..60 {
+        assert!(
+            phone
+                .loading
+                .next(&phone.page, 2. + f64::from(tick) * TICK)
+                .is_none()
+        );
+    }
+    assert_eq!(phone.loading.next(&phone.page, 3.1), Some(requested));
+}
+
+#[test]
+fn swiping_moves_overlapping_history_and_live_rows_but_new_output_replaces_them() {
+    let host = Host {
+        rows: 4,
+        ..Host::new(8)
+    };
+    let mut phone = Scrollback::default();
+    let (live, place) = host.screen(0);
+    phone.live(live, Some(place));
+    let (history, older) = host.screen(4);
+    phone.add(history, older);
+    phone.page.fit(Room {
+        columns: COLUMNS,
+        row: 16.,
+        height: 48.,
+    });
+    let first = phone.page.look().0.rows[0].as_ptr();
+    phone.page.swipe(-16., false);
+    let view = phone.page.look().0;
+    assert_eq!(view.rows[1].as_ptr(), first);
+    assert_eq!(view.cursor, Some((0, 3)));
+
+    phone.page.swipe(-16., false);
+    let view = phone.page.look().0;
+    assert_eq!(view.rows[2].as_ptr(), first);
+    assert_eq!(view.cursor, None);
+    let history = view.rows[0].as_ptr();
+    phone.page.swipe(-16., false);
+    let view = phone.page.look().0;
+    assert_eq!(view.rows[1].as_ptr(), history);
+    assert_eq!(view.rows[3].as_ptr(), first);
+    phone.page.swipe(32., false);
+    let view = phone.page.look().0;
+    assert_eq!(view.rows[1].as_ptr(), first);
+    assert_eq!(view.cursor, Some((0, 3)));
+
+    let (mut live, place) = host.screen(0);
+    live.rows[1] = row("changed");
+    phone.live(live, Some(place));
+    phone.page.swipe(-16., false);
+    let view = phone.page.look().0;
+    assert_eq!(view.rows[2][0].text, "c");
+}
+
 struct Phone {
     ctx: Context,
     time: f64,

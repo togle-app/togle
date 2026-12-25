@@ -1,7 +1,7 @@
 //! Some Codex redraws arrive a whole burst of keystrokes late, even on the
 //! same machine. Preview only confirmed, ordinary typing in its input box.
 use super::{Frame, Live, Look, Screen, after, screen::Touched};
-use eframe::egui::{Event, Id, Modifiers, Ui};
+use eframe::egui::{Event, Id, Key, Modifiers, Ui};
 use std::time::Instant;
 use togle_native_terminal::{ahead::Ahead, keyboard::Held};
 use togle_session::{Provider, Session};
@@ -18,6 +18,7 @@ pub(super) struct Preview {
 struct Edit {
     focus: Id,
     next: u64,
+    submitted: bool,
     ahead: Ahead,
 }
 
@@ -29,11 +30,24 @@ fn live_editor(live: &Live) -> bool {
         && live.history_rows == 0
         && !live.handed_back
         && !live.ended
-        && !live.sending()
 }
 
 fn shortcut(modifiers: Modifiers) -> bool {
     modifiers.command || modifiers.mac_cmd || modifiers.ctrl || modifiers.alt
+}
+
+/// These keys have a known meaning in a verified Codex editor. The keyboard
+/// encoder remains the only source of bytes sent to the host.
+fn edit_key(key: Key, modifiers: Modifiers) -> Option<&'static str> {
+    if modifiers != Modifiers::NONE {
+        return None;
+    }
+    match key {
+        Key::Enter => Some("\r"),
+        Key::Backspace => Some("\x7f"),
+        Key::Delete => Some("\x1b[3~"),
+        _ => None,
+    }
 }
 
 fn interrupts(event: &Event) -> bool {
@@ -43,7 +57,11 @@ fn interrupts(event: &Event) -> bool {
             key,
             modifiers,
             ..
-        } => shortcut(*modifiers) || !Held::default().press(*key, *modifiers).is_empty(),
+        } => {
+            shortcut(*modifiers)
+                || (edit_key(*key, *modifiers).is_none()
+                    && !Held::default().press(*key, *modifiers).is_empty())
+        }
         Event::Copy
         | Event::Cut
         | Event::Paste(_)
@@ -56,18 +74,34 @@ fn interrupts(event: &Event) -> bool {
 }
 
 /// A clipboard read can finish on a later frame, even with no paste event.
-/// Require the actual text events to explain every byte of the write.
+/// Require the actual text and editing events to explain every byte.
 fn typed(events: &[Event], mut words: &str) -> bool {
-    if words.is_empty() || words.len() > 256 || words.chars().any(char::is_control) {
+    if words.is_empty() || words.len() > 256 {
         return false;
     }
     for event in events {
-        if let Event::Text(text) = event {
-            let Some(rest) = words.strip_prefix(text.as_str()) else {
-                return false;
-            };
-            words = rest;
+        let text = match event {
+            Event::Text(text) if !text.chars().any(char::is_control) => text.as_str(),
+            Event::Key {
+                pressed: true,
+                key,
+                modifiers,
+                ..
+            } => {
+                let Some(text) = edit_key(*key, *modifiers) else {
+                    continue;
+                };
+                text
+            }
+            _ => continue,
+        };
+        let Some(rest) = words.strip_prefix(text) else {
+            return false;
+        };
+        if text == "\r" && !rest.is_empty() {
+            return false;
         }
+        words = rest;
     }
     words.is_empty()
 }
@@ -87,7 +121,20 @@ impl Preview {
     }
 
     pub(super) fn cancel(&mut self) {
-        self.waiting |= self.edit.take().is_some();
+        self.waiting |= self
+            .edit
+            .take()
+            .is_some_and(|edit| edit.ahead.has_pending_input());
+    }
+
+    fn expire(&mut self, now: Instant) {
+        // A static editor may not deliver another frame after a complete
+        // echo. Release its short redraw guard on a blink or the next key.
+        self.edit.take_if(|edit| {
+            !edit.ahead.has_pending_input()
+                && !edit.ahead.recent_echo(now)
+                && edit.ahead.changes_in(now).is_none()
+        });
     }
 
     pub(super) fn came(&mut self, live: &Live, frame: &Frame) {
@@ -100,7 +147,7 @@ impl Preview {
         }
         self.waiting = false;
         if let Some(edit) = &mut self.edit
-            && (live.input != Some(edit.next) || !edit.came(frame, Instant::now()))
+            && (live.preview_serial() != Some(edit.next) || !edit.came(frame, Instant::now()))
         {
             self.edit = None;
         }
@@ -120,7 +167,7 @@ impl Preview {
             self.cancel();
             return (screen.show(ui, look), None);
         };
-        self.paint(ui, look, screen, live.input)
+        self.paint(ui, look, screen, live.preview_serial())
     }
 
     fn paint(
@@ -130,6 +177,7 @@ impl Preview {
         screen: &mut Screen,
         sequence: Option<u64>,
     ) -> (Touched, Option<Id>) {
+        self.expire(Instant::now());
         if !look.writable
             || !look.fit
             || look.quiet
@@ -163,8 +211,8 @@ impl Preview {
         (touched, typing)
     }
 
-    /// Input belongs solely to Live. Its next sequence proves this write
-    /// went through once. A sequence is never a receipt for visible pixels.
+    /// Only Live owns input. A local queue serial says which edit was
+    /// accepted, never which letters the program has already drawn.
     pub(super) fn sent(
         &mut self,
         live: &Live,
@@ -176,7 +224,7 @@ impl Preview {
         if !self.enabled || self.waiting {
             return;
         }
-        let next = live.input.filter(|_| live_editor(live));
+        let next = live.preview_serial().filter(|_| live_editor(live));
         self.record(frame, focus, words, sequence, next, Instant::now());
     }
 
@@ -195,6 +243,7 @@ impl Preview {
                 || frame.cursor.is_some() && Ahead::codex_editor(frame),
                 |edit| {
                     Some(edit.next) == sequence
+                        && !edit.submitted
                         && edit.focus == focus
                         && (frame.cursor.is_some() || edit.ahead.line(frame, now).is_some())
                 },
@@ -204,12 +253,14 @@ impl Preview {
                 Box::new(Edit {
                     focus,
                     next,
+                    submitted: false,
                     ahead: Ahead::default(),
                 })
             });
             edit.next = next;
+            edit.submitted = words.ends_with('\r');
             edit.ahead.typed(frame, words, now);
-            if edit.ahead.line(frame, now).is_some() {
+            if edit.ahead.line(frame, now).is_some() || edit.submitted {
                 return;
             }
         }
@@ -224,7 +275,9 @@ impl Edit {
             return false;
         }
         self.ahead.came(frame, None, now);
-        self.ahead.line(frame, now).is_some() || self.ahead.recent_echo(now)
+        self.ahead.line(frame, now).is_some()
+            || self.ahead.recent_echo(now)
+            || (self.submitted && self.ahead.has_pending_input())
     }
 
     fn draw(&self, ui: &mut Ui, look: &Look<'_>, screen: &mut Screen) -> Touched {
@@ -400,6 +453,88 @@ mod tests {
         assert!(edit.came(&partial, at(90)));
         visible(edit, &partial, at(90));
         assert!(!edit.came(&complete, at(500)));
+    }
+
+    #[test]
+    fn settled_echo_cannot_block_new_typing_after_focus_or_lease_changes() {
+        let now = Instant::now();
+        let id = Some(Id::new("codex"));
+        for expire in [false, true] {
+            let mut preview = Preview::for_session(&codex());
+            preview.record(Some(&prompt("")), id, "a", Some(1), Some(2), now);
+            let echoed = prompt("a");
+            assert!(
+                preview
+                    .edit
+                    .as_mut()
+                    .unwrap()
+                    .came(&echoed, now + Duration::from_millis(20))
+            );
+            let later = now + Duration::from_secs(16);
+            if expire {
+                preview.expire(later);
+                assert!(preview.edit.is_none());
+            }
+            preview.cancel();
+            assert!(!preview.waiting);
+            // Reacquiring a lease can start with a different serial.
+            preview.record(Some(&echoed), id, "bc", Some(8), Some(9), later);
+            let line = preview
+                .edit
+                .as_ref()
+                .unwrap()
+                .ahead
+                .line(&echoed, later)
+                .unwrap();
+            assert_eq!(line.cursor, Some((5, 1)));
+            preview.cancel();
+            assert!(preview.waiting);
+        }
+    }
+
+    #[test]
+    fn backspace_and_enter_keep_the_verified_burst_until_the_editor_clears() {
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut preview = Preview::for_session(&codex());
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let id = Some(Id::new("editor"));
+        let frame = prompt("qu");
+        preview.record(Some(&frame), id, "ick!", Some(1), Some(2), at(0));
+        for (serial, event, text) in [(2, key(Key::Backspace), "\x7f"), (3, key(Key::Enter), "\r")]
+        {
+            assert!(!interrupts(&event));
+            assert!(typed(&[event], text));
+            let now = at(serial * 10);
+            preview.record(Some(&frame), id, text, Some(serial), Some(serial + 1), now);
+            let line = preview
+                .edit
+                .as_ref()
+                .unwrap()
+                .ahead
+                .line(&frame, now)
+                .unwrap();
+            assert_eq!(line.cursor, Some((7, 1)));
+            assert_eq!(line.cells[6].text, "k");
+        }
+        let edit = preview.edit.as_mut().unwrap();
+        assert!(edit.submitted);
+        let part = prompt("qui");
+        assert!(edit.came(&part, at(55)));
+        assert_eq!(edit.ahead.line(&part, at(55)).unwrap().cursor, Some((7, 1)));
+        let empty = prompt("");
+        edit.came(&empty, at(95));
+        assert!(edit.ahead.line(&empty, at(95)).is_none());
+        assert!(!typed(
+            &[key(Key::Enter), Event::Text("answer".into())],
+            "\ranswer"
+        ));
     }
 
     #[test]

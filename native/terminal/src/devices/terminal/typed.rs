@@ -53,6 +53,10 @@ impl Pane {
 
     /// These words are on their way.
     pub(super) fn sent(&mut self, bytes: usize) {
+        if bytes > self.told {
+            self.ahead
+                .sent_without_preview(bytes - self.told, Instant::now());
+        }
         self.told = self.told.saturating_sub(bytes);
     }
 
@@ -102,6 +106,27 @@ mod tests {
             ],
             cursor: Some((2 + words.len() as u16, 1)),
             background,
+        }
+    }
+
+    #[test]
+    fn typing_before_a_live_picture_keeps_the_next_enter_receipt_aligned() {
+        for taken in [4, 5] {
+            let mut pane = Pane {
+                handle: Some(5),
+                ..Default::default()
+            };
+            pane.sent(4);
+            pane.screen.frame = Some(prompt("test"));
+            pane.real(Some(4));
+            pane.input.push('\r');
+            pane.foresee();
+            pane.live.taken = Some(5);
+            pane.screen.frame = Some(prompt(""));
+            pane.real(Some(taken));
+            pane.input.push_str("yes");
+            pane.foresee();
+            assert_eq!(pane.ahead().0.is_some(), taken == 5);
         }
     }
 
