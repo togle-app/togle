@@ -97,10 +97,51 @@ impl Live {
         Ok(())
     }
 
-    /// A hidden pane must not keep asking for frames. On return, or after
-    /// local input, the pane reads once immediately on its own connection.
+    /// A hidden pane must not keep asking for frames. A different viewport
+    /// must never receive the previous one's in-flight answer.
     pub(crate) fn pause_screen(&mut self) {
         self.watch = None;
+    }
+
+    fn viewport(&self) -> watch::View {
+        watch::View {
+            revision: self.revision,
+            history_rows: self.history_rows,
+            scrolled: self.view.as_ref().map(|view| view.scrolled),
+            previous: None,
+        }
+    }
+
+    fn change_view(&mut self) {
+        self.revision = None;
+        if let Some(previous) = self.watch.take() {
+            self.watch = previous.replace(self.session, self.viewport());
+        }
+    }
+
+    fn watch_screen(
+        &mut self,
+        ctx: &egui::Context,
+        active: bool,
+        previous: Option<Box<watch::Picture>>,
+    ) -> bool {
+        if self.retry_after.is_some_and(|after| Instant::now() < after) {
+            return false;
+        }
+        self.watch = watch::Watch::start(
+            ctx,
+            self.client.endpoint(),
+            self.session,
+            watch::View {
+                previous,
+                ..self.viewport()
+            },
+            active,
+        );
+        if self.watch.is_none() {
+            self.retry_after = Some(Instant::now() + watch::BACKOFF);
+        }
+        self.watch.is_some()
     }
 
     /// Returns the screen when it changed.
@@ -113,33 +154,30 @@ impl Live {
             return Ok(None);
         }
         if self.host_screen {
-            let ready = match self.watch.as_ref().map(watch::Watch::update) {
+            // The first read negotiates support on the pane's own connection.
+            // Once a screen is visible, fetch a changed viewport off-thread
+            // even when scrolling an exited shell at an unchanged revision.
+            if self.watch.is_none()
+                && self.revision.is_none()
+                && self.shown.is_some()
+                && self.watch_screen(ctx, true, None)
+            {
+                return Ok(None);
+            }
+            let (ready, previous) = match self.watch.as_ref().map(watch::Watch::update) {
                 Some(Err(TryRecvError::Empty)) => return Ok(None),
                 Some(Err(TryRecvError::Disconnected)) => {
                     self.retry_after = Some(Instant::now() + watch::BACKOFF);
-                    None
+                    (None, None)
                 }
-                Some(Ok(screen)) => Some(screen),
-                None => None,
+                Some(Ok((screen, previous))) => (Some(screen), previous),
+                None => (None, None),
             };
             self.pause_screen();
-            if let Some(changed) = self.screen(true, ready)? {
-                if !self.ended
-                    && !self.sending()
-                    && let Some(revision) = self.revision
-                    && self.retry_after.is_none_or(|after| Instant::now() >= after)
-                {
-                    self.watch = watch::Watch::start(
-                        ctx,
-                        self.client.endpoint(),
-                        self.session,
-                        revision,
-                        self.history_rows,
-                        changed.is_some() || self.recent_input(),
-                    );
-                    if self.watch.is_none() {
-                        self.retry_after = Some(Instant::now() + watch::BACKOFF);
-                    }
+            // The worker already corrected its own scroll position.
+            if let Some(changed) = self.screen(ready.is_none(), ready)? {
+                if !self.ended && self.revision.is_some() {
+                    self.watch_screen(ctx, changed.is_some() || self.recent_input(), previous);
                 }
                 return Ok(changed);
             }
@@ -193,26 +231,21 @@ impl Live {
             let columns = frame.rows.first().map_or(0, Vec::len);
             self.shown = Some((columns as u16, frame.rows.len() as u16));
         }
-        let before = self.view.as_ref().map(|view| view.scrolled);
+        let anchored = if follow {
+            watch::anchored_rows(self.view.as_ref().map(|view| view.scrolled), &screen)
+        } else {
+            None
+        };
         if let Some(mut view) = screen.view {
             if let Some(agent) = self.agent {
                 // A host that counts these lines also knows the wheel.
                 let said = self.kept.map(|_| view.wheel);
                 view.wheel = Wheel::of_agent(agent, said, view.scrolled);
             }
-            // New lines push the ones a person reads further back.
-            let more = before.map_or(0, |before| view.scrolled.saturating_sub(before));
             self.view = Some(view);
-            if follow && more > 0 && self.history_rows > 0 {
-                self.history(
-                    self.history_rows
-                        .saturating_add(more.min(u64::from(HISTORY)) as u32),
-                );
-                // At the history limit this is already the right frame.
-                // Reading again at the same revision would throw it away.
-                if self.revision.is_none() {
-                    return self.screen(false, None);
-                }
+            if let Some(rows) = anchored {
+                self.history(rows);
+                return self.screen(false, None);
             }
         }
         Ok(Some(frame))
@@ -304,7 +337,6 @@ impl Live {
     /// Adds words for the program. Returns a note of the host about them.
     pub(super) fn send(&mut self, words: &str) -> Result<Option<String>> {
         self.outbox.append(words)?;
-        self.pause_screen();
         self.flush()
     }
 
@@ -330,13 +362,20 @@ impl Live {
     /// Give a paste part of this frame, leaving time for the user to scroll,
     /// resize a split or type in another terminal.
     pub(super) fn flush(&mut self) -> Result<Option<String>> {
-        self.outbox.flush(&mut self.input, |sequence, bytes| {
+        let before = self.input;
+        let result = self.outbox.flush(&mut self.input, |sequence, bytes| {
             self.client.call(Action::Input {
                 session: self.session,
                 sequence,
                 bytes: bytes.to_vec(),
             })
-        })
+        });
+        if before != self.input
+            && let Some(watch) = &mut self.watch
+        {
+            watch.input(Instant::now());
+        }
+        result
     }
 
     pub(crate) fn finish_agent(&mut self, pid: u32) -> Result<()> {
@@ -391,7 +430,7 @@ impl Live {
             rows,
         })? {
             Reply::Ok => {
-                self.pause_screen();
+                self.change_view();
                 Ok(true)
             }
             Reply::Error(error) => bail!("{error}"),
@@ -409,9 +448,8 @@ impl Live {
     pub(super) fn history(&mut self, rows: u32) {
         let rows = rows.min(HISTORY);
         if self.history_rows != rows {
-            self.pause_screen();
             self.history_rows = rows;
-            self.revision = None;
+            self.change_view();
         }
     }
 

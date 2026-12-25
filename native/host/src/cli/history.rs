@@ -1,7 +1,7 @@
 //! Saved terminal work, including pre-terminal migration archives. Opening
 //! history never launches an agent or an unrelated project shell.
 use super::{prompt::Prompt, *};
-use std::io::BufReader;
+use std::io::{BufReader, BufWriter, Write};
 
 pub(super) fn path(root: &Path, id: u64) -> PathBuf {
     let name = format!("{id}.json");
@@ -9,7 +9,9 @@ pub(super) fn path(root: &Path, id: u64) -> PathBuf {
         return root.join(import::DIRECTORY).join(name);
     }
     let current = root.join(DIRECTORY).join(&name);
-    if current.exists() || found::is(id) {
+    // Discovered conversations always use the current directory. Their
+    // caller already checks for a saved copy on each session-list refresh.
+    if found::is(id) || current.exists() {
         return current;
     }
     root.join(LEGACY_DIRECTORY).join(name)
@@ -127,9 +129,18 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
 pub(super) fn persist(path: &Path, archive: &Archive) -> Result<()> {
     let directory = path.parent().context("Missing session directory")?;
     let file = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(file.as_file(), archive)?;
+    write_archive(file.as_file(), archive)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
+    Ok(())
+}
+
+// A status refresh can save a whole conversation while the host also serves
+// terminal input. Batch JSON fragments and report flush errors before syncing.
+fn write_archive(file: impl Write, archive: &Archive) -> Result<()> {
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    serde_json::to_writer(&mut writer, archive)?;
+    writer.flush()?;
     Ok(())
 }
 
@@ -296,4 +307,65 @@ pub(crate) fn copied_codex(root: &Path, id: u64) -> Result<CopiedCodex> {
 
 pub(crate) fn copied_messages(root: &Path, id: u64) -> Result<Vec<ChatMessage>> {
     Ok(archive(root, id)?.messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    #[derive(Default)]
+    struct Output {
+        bytes: Vec<u8>,
+        writes: usize,
+        fail_flush: bool,
+    }
+
+    impl Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_flush {
+                return Err(io::Error::other("disk full"));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn saving_a_busy_terminal_batches_writes_and_checks_the_final_flush() -> Result<()> {
+        let mut archive: Archive = serde_json::from_value(serde_json::json!({
+            "session":{"id":18,"pid":21,"folder":"test","cli":{"provider":"codex","name":"Test","id":"test"}},
+            "draft":{"text":"Still typing","version":3},
+            "messages":[],"queue":[],"next":0
+        }))?;
+        for id in 0..512 {
+            archive.messages.push(ChatMessage {
+                meta: Default::default(),
+                id: id.to_string(),
+                user: id % 2 == 0,
+                text: "A line with a \"quote\".\n".repeat(12),
+                images: Vec::new(),
+            });
+        }
+        let mut direct = Output::default();
+        serde_json::to_writer(&mut direct, &archive)?;
+        let mut saved = Output::default();
+        write_archive(&mut saved, &archive)?;
+        assert_eq!(saved.bytes, direct.bytes);
+        assert!(saved.writes <= 8);
+        eprintln!(
+            "{} bytes, {} direct writes, {} buffered writes",
+            saved.bytes.len(),
+            direct.writes,
+            saved.writes
+        );
+        saved.fail_flush = true;
+        assert!(write_archive(&mut saved, &archive).is_err());
+        Ok(())
+    }
 }

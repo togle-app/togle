@@ -14,7 +14,7 @@ const GAP: char = '\u{ffff}';
 /// Above this a screen loses its colors instead of its connection.
 const MOST: usize = 3 * 1024 * 1024;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackedFrame {
     cols: u16,
     background: Rgb,
@@ -22,7 +22,7 @@ pub struct PackedFrame {
     rows: Vec<Vec<Run>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Run {
     /// One character for each cell.
     #[serde(rename = "t")]
@@ -60,7 +60,7 @@ pub struct TerminalLink {
 }
 
 /// What a window needs to know besides the picture.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenView {
     /// The program takes a paste as one piece, line breaks and all.
     #[serde(default)]

@@ -554,12 +554,19 @@ impl PairedSessions {
             self.drafts.clear();
             self.kept.clear();
         }
-        if self
-            .checked
-            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(5))
-        {
+        let setup = match self.checked {
+            None => {
+                self.device_read.cancel();
+                Some(client.call(Action::DeviceSetup))
+            }
+            Some(at) if now.saturating_duration_since(at) >= Duration::from_secs(5) => self
+                .device_read
+                .poll(ctx, client, at, crate::launcher::refresh::Query::Devices),
+            _ => None,
+        };
+        if let Some(reply) = setup {
             self.checked = Some(now);
-            let hosts = match client.call(Action::DeviceSetup) {
+            let hosts = match reply {
                 Ok(Reply::DeviceSetup(setup)) => {
                     self.computer = setup.name;
                     if setup.available && setup.paired {

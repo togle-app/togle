@@ -3,7 +3,7 @@
 use super::{AgentProfile, LegacyProfiles, Provider, Saved, accounts, earlier_dev};
 use std::{
     fs::File,
-    io::Read,
+    io::{BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -25,7 +25,8 @@ impl Labels {
         if file.metadata().ok()?.len() > limit {
             return None;
         }
-        let names: LegacyProfiles = serde_json::from_reader(file.take(limit)).ok()?;
+        let names: LegacyProfiles =
+            serde_json::from_reader(BufReader::new(file.take(limit))).ok()?;
         if names.profiles.len() > 20 || names.default_names.len() > 2 {
             return None;
         }

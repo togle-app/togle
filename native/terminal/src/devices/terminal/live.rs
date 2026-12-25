@@ -24,7 +24,6 @@ const LOST: &str = "The paired terminal disconnected.";
 #[derive(Default)]
 pub(super) struct Live {
     pub on: bool,
-    typed: Option<Instant>,
     pace: Pace,
     /// A prefix was accepted but a suffix still sits in this window.
     pub partial: bool,
@@ -43,6 +42,7 @@ pub(super) struct Live {
 
 #[derive(Default)]
 struct Pace {
+    typed: Option<Instant>,
     quiet_since: Option<Instant>,
     next: Option<Instant>,
     visible: bool,
@@ -50,6 +50,20 @@ struct Pace {
 }
 
 impl Pace {
+    fn typing(&self, now: Instant) -> bool {
+        self.typed
+            .is_some_and(|at| now.saturating_duration_since(at) < TYPES)
+    }
+
+    /// The first write cancels an idle wait. More writes in the same
+    /// burst go straight out without moving the next read deadline.
+    fn typed(&mut self, now: Instant) {
+        if !self.typing(now) {
+            self.next = None;
+        }
+        self.typed = Some(now);
+    }
+
     fn wait(&self, now: Instant, visible: bool, size: Option<(u16, u16)>) -> Option<Duration> {
         if self.visible != visible || self.size != size {
             return None;
@@ -70,7 +84,8 @@ impl Pace {
         self.visible = visible;
         self.size = size;
         self.next = None;
-        if busy || !empty {
+        let typing = self.typing(now);
+        if busy || typing || !empty {
             self.quiet_since = None;
         }
         if busy {
@@ -78,6 +93,8 @@ impl Pace {
         }
         let delay = if !visible {
             BEHIND
+        } else if typing {
+            TYPING
         } else if empty && now.duration_since(*self.quiet_since.get_or_insert(now)) >= TYPES {
             QUIET
         } else {
@@ -98,11 +115,10 @@ impl Live {
 }
 
 impl Pane {
+    // Work that needs an immediate host response. Once the host accepts
+    // the keys, repeated UI passes only need one read per typing interval.
     fn urgent(&self) -> bool {
-        self.needs_drain()
-            || self.scroll.is_some()
-            || self.seeking.is_some()
-            || self.live.typed.is_some_and(|at| at.elapsed() < TYPES)
+        self.needs_drain() || self.scroll.is_some() || self.seeking.is_some()
     }
 
     /// Hands over the keys and takes what came since the last time.
@@ -185,7 +201,7 @@ impl Pane {
                     self.input.drain(..end);
                     self.sent(end);
                     self.live.partial = !self.input.is_empty();
-                    self.live.typed = Some(Instant::now());
+                    self.live.pace.typed(Instant::now());
                 }
                 // A long paste is still on its way. The rest waits here.
                 Ok(Reply::DeviceReadPending) => return,
@@ -244,6 +260,33 @@ mod tests {
         assert_eq!(pace.checked(now, true, size, true, true), TYPING);
         assert_eq!(pace.wait(now, true, size), None);
         assert_eq!(pace.checked(now, true, size, false, false), LOOKS);
+    }
+
+    #[test]
+    fn typing_interrupts_an_idle_wait_and_caps_reads_even_during_key_repeat() {
+        let mut pace = Pace::default();
+        let start = Instant::now();
+        pace.checked(start, true, None, false, true);
+        let start = start + TYPES;
+        assert_eq!(pace.checked(start, true, None, false, true), QUIET);
+        // 250 redraws in a second, with a key every 20 ms. Neither the
+        // redraws nor the new writes should reset the 16 ms read timer.
+        let mut reads = Vec::new();
+        for ms in (0..1000).step_by(4) {
+            let now = start + Duration::from_millis(ms);
+            if ms % 20 == 0 {
+                pace.typed(now);
+            }
+            if pace.wait(now, true, None).is_none() {
+                reads.push(ms);
+                assert_eq!(pace.checked(now, true, None, false, true), TYPING);
+            }
+        }
+        assert_eq!(reads, (0..1000).step_by(16).collect::<Vec<_>>());
+        let idle = start + TYPES * 2;
+        assert_eq!(pace.checked(idle, true, None, false, true), LOOKS);
+        pace.typed(idle);
+        assert_eq!(pace.wait(idle, true, None), None);
     }
 
     /// The host of this window, with one terminal that sends its screens.
@@ -348,6 +391,48 @@ mod tests {
         pane.update(&egui::Context::default(), near, &session, None);
     }
 
+    // Deliver a scripted remote reply on the next scheduled poll.
+    fn next_poll(pane: &mut Pane, near: &mut Near) {
+        pane.live.pace.next = None;
+        update(pane, near);
+    }
+
+    #[test]
+    fn repeated_redraws_skip_reads_but_never_block_input_or_retry_before_a_refusal() {
+        let mut pane = Pane {
+            handle: Some(5),
+            ..Pane::default()
+        };
+        pane.live.on = true;
+        let ctx = egui::Context::default();
+        let mut near = Near::default();
+        pane.write(&ctx, "a");
+        pane.send_keys(&mut near);
+        // Set a deadline well beyond any scheduler jitter. Leave one
+        // report in the host mailbox to detect redundant reads.
+        pane.live.pace.visible = true;
+        pane.live.pace.next = Some(Instant::now() + AGAIN);
+        near.came.push(PairedTerminalView {
+            handle: 5,
+            ..Default::default()
+        });
+        update(&mut pane, &mut near);
+        assert_eq!(near.came.len(), 1);
+        pane.write(&ctx, "b");
+        pane.send_keys(&mut near);
+        assert_eq!(near.typed, "ab");
+        // Queued input must first check if the host has refused it,
+        // even before the read deadline.
+        near.full = true;
+        pane.write(&ctx, "discard\r");
+        pane.send_keys(&mut near);
+        near.full = false;
+        near.came[0].input_refused = true;
+        update(&mut pane, &mut near);
+        assert!(near.came.is_empty() && pane.input.is_empty());
+        assert_eq!(near.typed, "ab");
+    }
+
     /// An open terminal with its first screen.
     fn open() -> Option<(Pane, Near)> {
         let library = std::env::var_os("TOGLE_GHOSTTY_VT")?;
@@ -374,7 +459,7 @@ mod tests {
         near.came = vec![screen(0, 100, "second"), screen(0, 100, "third")];
         update(&mut pane, &mut near);
         assert_eq!(shown(&pane), "second");
-        update(&mut pane, &mut near);
+        next_poll(&mut pane, &mut near);
         assert_eq!(shown(&pane), "third");
         // A long paste is on its way. What follows waits here.
         near.full = true;
@@ -430,7 +515,7 @@ mod tests {
         // The program read them all and shows none of them, also not a
         // moment later when its screen is surely complete.
         near.came = vec![says("$ l", 4)];
-        update(&mut pane, &mut near);
+        next_poll(&mut pane, &mut near);
         let more = pane.ahead().1.expect("the guess ends by itself");
         std::thread::sleep(more);
         assert_eq!(seen(&mut pane), both("$ l", "$ l"));
@@ -454,7 +539,7 @@ mod tests {
                 view.screen = None;
             }
             near.came.push(view);
-            update(pane, near);
+            next_poll(pane, near);
         };
         send(&mut pane, &mut near, "$ ", 0);
         pane.write(&ctx, "l");
@@ -516,7 +601,7 @@ mod tests {
         assert_eq!(frame.cursor, Some((5, 1)));
         row.swap(&mut pane.screen.frame);
         near.came.push(editor(44, "› Password: "));
-        update(&mut pane, &mut near);
+        next_poll(&mut pane, &mut near);
         assert!(pane.ahead().0.is_none());
         assert_eq!(near.typed, "one");
     }
@@ -787,7 +872,7 @@ mod tests {
         assert_eq!(near.typed, "later");
         // It does not go on like this for ever.
         near.lost = true;
-        update(&mut pane, &mut near);
+        next_poll(&mut pane, &mut near);
         assert_eq!(near.opened, 2);
         assert_eq!(pane.fault.as_deref(), Some("The paired host disconnected"));
     }

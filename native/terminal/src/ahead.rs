@@ -125,6 +125,26 @@ struct Steps {
 }
 
 impl Ahead {
+    /// Local Codex panes only preview keys inside the CLI's ordinary editor.
+    /// A shell echo, a question, a credential prompt or an incomplete box
+    /// must never become eligible through the generic echo fallback.
+    pub fn codex_editor(frame: &Frame) -> bool {
+        let Some(spot) = Spot::read(frame) else {
+            return false;
+        };
+        let Some(place) = spot.place() else {
+            return false;
+        };
+        place.sure
+            && !place.cut
+            && place.inserts != Some(false)
+            && matches!(
+                frame.rows[place.top][place.left - 2].text.as_str(),
+                "›" | "»"
+            )
+            && !spot.private(&frame.rows)
+    }
+
     /// Someone typed this into the program that shows `frame`, the newest real
     /// screen. It is on its way.
     /// `keys` is exactly what goes to the program: text, "\x7f", "\r", escape

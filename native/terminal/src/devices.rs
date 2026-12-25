@@ -47,6 +47,7 @@ pub struct PairedSessions {
     resume: Option<(PairedView, Instant)>,
     listed: Option<Instant>,
     checked: Option<Instant>,
+    device_read: crate::launcher::refresh::Pending,
     device: Option<String>,
     sessions: Vec<SharedSession>,
     selected: Option<(String, String)>,

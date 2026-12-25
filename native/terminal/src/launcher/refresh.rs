@@ -1,0 +1,168 @@
+//! Slow, read-only sidebar queries share one connection. Keyboard input,
+//! device tickets and commands stay on their original connections.
+use eframe::egui::{Context, Id};
+use std::{
+    io,
+    path::Path,
+    sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    time::{Duration, Instant},
+};
+use togle_native_host::Client;
+use togle_session::{Action, Reply};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Query {
+    Sessions,
+    Devices,
+    Attention,
+}
+
+impl Query {
+    fn action(self) -> Action {
+        match self {
+            Self::Sessions => Action::List,
+            Self::Devices => Action::DeviceSetup,
+            Self::Attention => Action::Attention,
+        }
+    }
+}
+
+struct Request {
+    query: Query,
+    ctx: Context,
+    answer: SyncSender<Reply>,
+}
+
+fn reader(ctx: &Context, endpoint: &Path) -> Option<SyncSender<Request>> {
+    let id = Id::new(("terminal-sidebar", endpoint));
+    if let Some(sender) = ctx.data(|data| data.get_temp(id)) {
+        return Some(sender);
+    }
+    let (sender, requests) = sync_channel::<Request>(4);
+    let path = endpoint.to_owned();
+    std::thread::Builder::new()
+        .name("terminal-sidebar".into())
+        .spawn(move || {
+            let mut connection = None;
+            for request in requests {
+                if connection.is_none() {
+                    connection = Client::connect(&path).ok();
+                }
+                let reply = connection
+                    .as_mut()
+                    .and_then(|client| client.call(request.query.action()).ok());
+                if let Some(reply) = reply {
+                    let _ = request.answer.send(reply);
+                } else {
+                    connection = None;
+                }
+                drop(request.answer);
+                request.ctx.request_repaint_after(Duration::from_millis(1));
+            }
+        })
+        .ok()?;
+    ctx.data_mut(|data| data.insert_temp(id, sender.clone()));
+    Some(sender)
+}
+
+type Version = (u64, Instant);
+
+#[derive(Default)]
+pub(crate) struct Pending {
+    read: Option<(Version, Receiver<Reply>)>,
+}
+
+impl Pending {
+    pub(crate) fn cancel(&mut self) {
+        self.read = None;
+    }
+
+    /// At most one outstanding read for this list. An explicit refresh or
+    /// host change wins even if an old answer arrives in the same frame.
+    pub(crate) fn poll(
+        &mut self,
+        ctx: &Context,
+        client: &mut Client,
+        last: Instant,
+        query: Query,
+    ) -> Option<io::Result<Reply>> {
+        let version = (client.generation(), last);
+        self.receive(version, || {
+            let (answer, replies) = sync_channel(1);
+            reader(ctx, client.endpoint())?
+                .try_send(Request {
+                    query,
+                    ctx: ctx.clone(),
+                    answer,
+                })
+                .ok()?;
+            Some(replies)
+        })
+        .map(|reply| match reply {
+            Some(reply) => Ok(reply),
+            // A busy host may decline an extra connection. Reuse the
+            // original one, which also negotiates any protocol update.
+            None => client.call(query.action()),
+        })
+    }
+
+    fn receive(
+        &mut self,
+        version: Version,
+        start: impl FnOnce() -> Option<Receiver<Reply>>,
+    ) -> Option<Option<Reply>> {
+        if let Some((current, replies)) = &self.read
+            && *current == version
+        {
+            let ready = match replies.try_recv() {
+                Ok(reply) => Some(reply),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => None,
+            };
+            self.cancel();
+            return Some(ready);
+        }
+        self.read = start().map(|replies| (version, replies));
+        self.read.is_none().then_some(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_list_never_blocks_or_queues_another_read_per_frame() {
+        let mut list = Pending::default();
+        let state = (3, Instant::now());
+        let (tx, rx) = sync_channel(1);
+        assert!(list.receive(state, || Some(rx)).is_none());
+        for _ in 0..240 {
+            assert!(list.receive(state, || panic!("duplicate read")).is_none());
+        }
+        tx.send(Reply::Ok).unwrap();
+        assert!(matches!(
+            list.receive(state, || unreachable!()),
+            Some(Some(Reply::Ok))
+        ));
+    }
+
+    #[test]
+    fn host_changes_and_explicit_refreshes_discard_pending_answers() {
+        let mut list = Pending::default();
+        let at = Instant::now();
+        for version in [(2, at), (3, at), (3, at + Duration::from_secs(1))] {
+            let (tx, rx) = sync_channel(1);
+            tx.send(Reply::Ok).unwrap();
+            assert!(list.receive(version, || Some(rx)).is_none());
+        }
+        list.cancel();
+        assert!(matches!(list.receive((3, at), || None), Some(None)));
+        let (_, rx) = sync_channel(1);
+        assert!(list.receive((3, at), || Some(rx)).is_none());
+        assert!(matches!(
+            list.receive((3, at), || unreachable!()),
+            Some(None)
+        ));
+    }
+}

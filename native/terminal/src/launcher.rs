@@ -15,6 +15,7 @@ mod geni;
 mod install_lines;
 mod new_session;
 mod previous;
+pub(crate) mod refresh;
 mod shortcuts;
 pub(crate) mod steady;
 mod task_agent;
@@ -101,6 +102,7 @@ pub struct Launcher {
     reload_after: Option<Instant>,
     geometry: Option<dev_reload::Geometry>,
     refreshed: Option<Instant>,
+    session_read: refresh::Pending,
     /// Smooths what an older host says about its agents.
     steady: steady::Steady,
     looks: task_agent::Looks,
@@ -178,6 +180,7 @@ impl Launcher {
             reload_after: None,
             geometry: None,
             refreshed: None,
+            session_read: Default::default(),
             steady: steady::Steady::default(),
             looks: Default::default(),
             sight: unseen::Sight::default(),
@@ -203,7 +206,33 @@ impl Launcher {
     }
 
     fn refresh(&mut self) -> Result<()> {
-        let Reply::Sessions(mut sessions) = self.client.call(Action::List)? else {
+        self.session_read.cancel();
+        let reply = self.client.call(Action::List)?;
+        self.apply_sessions(reply)
+    }
+
+    /// Opening a new session needs a current list. An already visible
+    /// terminal can keep drawing while the host scans archived sessions.
+    fn poll_sessions(&mut self, ctx: &egui::Context) -> Result<()> {
+        if let Some(last) = self.refreshed {
+            let Some(result) =
+                self.session_read
+                    .poll(ctx, &mut self.client, last, refresh::Query::Sessions)
+            else {
+                return Ok(());
+            };
+            self.apply_sessions(result?)?;
+        } else {
+            self.refresh()?;
+        }
+        if self.setup.agents.iter().any(|agent| agent.installing) {
+            self.reload_setup()?;
+        }
+        Ok(())
+    }
+
+    fn apply_sessions(&mut self, reply: Reply) -> Result<()> {
+        let Reply::Sessions(mut sessions) = reply else {
             bail!("Could not read running sessions")
         };
         if !self.client.knows_agent_states() {
@@ -577,9 +606,11 @@ impl eframe::App for Launcher {
         crate::desktop_motion::refresh(ctx);
         #[cfg(windows)]
         chrome::window_resize(ctx);
-        if !self.client.update_required() {
-            self.geni.refresh(ctx, &mut self.client);
-            if self.page != Page::Agents || self.covered() {
+        let unseen = self.is_unseen(ctx, frame);
+        let terminal_page = self.page == Page::Agents && !self.covered();
+        if !self.client.update_required() && (!terminal_page || unseen) {
+            self.geni.refresh(ctx, &mut self.client, terminal_page);
+            if !terminal_page {
                 self.paired
                     .finish_pending(ctx, &mut self.client, &self.desk.ghostty);
             }
@@ -588,7 +619,6 @@ impl eframe::App for Launcher {
         self.preparation.collect(ctx, &mut self.client);
         self.meetings.settle(&self.client);
         self.inbox.settle(&self.client);
-        let unseen = self.is_unseen(ctx, frame);
         if !unseen && self.reload_when_clean(ctx) {
             return;
         }
@@ -912,14 +942,13 @@ impl eframe::App for Launcher {
             }
             return;
         }
+        // Reading agent notices can scan the same journals as the session list.
+        if !self.client.update_required() {
+            self.geni.refresh(ctx, &mut self.client, true);
+        }
         let interval = Duration::from_secs(1);
         if self.refreshed.is_none_or(|last| last.elapsed() >= interval)
-            && let Err(error) = self.refresh().and_then(|()| {
-                if self.setup.agents.iter().any(|agent| agent.installing) {
-                    self.reload_setup()?;
-                }
-                Ok(())
-            })
+            && let Err(error) = self.poll_sessions(ctx)
         {
             self.error = Some(error.to_string());
             self.refreshed = Some(Instant::now());

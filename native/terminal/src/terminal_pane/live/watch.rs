@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
-use togle_session::{Action, Reply, Screen};
+use togle_session::{Action, Reply, Screen, ScreenView};
 
 const ACTIVE: Duration = Duration::from_millis(8);
 const QUIET: Duration = Duration::from_millis(40);
@@ -21,16 +21,68 @@ pub(super) const BACKOFF: Duration = Duration::from_secs(5);
 pub(super) struct Watch {
     // Dropping the last reference cancels this exact request, including an
     // in-flight read that returns after a resize, a scroll or a reconnect.
-    _alive: Arc<Context>,
-    answer: Receiver<Option<Screen>>,
+    alive: Arc<Context>,
+    answer: Receiver<Option<Update>>,
+    sender: SyncSender<Command>,
+    active_until: Instant,
+}
+
+enum Command {
+    Watch(Request),
+    Input(Weak<Context>),
+}
+
+pub(super) struct View {
+    /// None forces a fresh frame even if only the history offset changed.
+    pub revision: Option<u64>,
+    pub history_rows: u32,
+    pub scrolled: Option<u64>,
+    pub previous: Option<Box<Picture>>,
+}
+
+// An animated CLI can write new terminal bytes without changing a single
+// cell. Compare the compact runs before allocating thousands of cells or
+// waking the window. The comparison also includes modes, links and cursor.
+pub(super) struct Picture {
+    view: ScreenView,
+    kept: Option<u64>,
+}
+
+type Update = (Screen, Option<Box<Picture>>);
+
+impl Picture {
+    fn from_screen(screen: &Screen) -> Option<Box<Self>> {
+        let view = screen.view.as_ref()?;
+        view.packed.as_ref()?;
+        Some(Box::new(Self {
+            view: view.clone(),
+            kept: screen.kept,
+        }))
+    }
+
+    fn matches(&self, screen: &Screen) -> bool {
+        self.kept == screen.kept && screen.view.as_ref() == Some(&self.view)
+    }
+}
+
+/// Lines printed while reading history push the desired row further back.
+/// Keep the same one-correction limit even for a constantly scrolling CLI.
+pub(super) fn anchored_rows(scrolled: Option<u64>, screen: &Screen) -> Option<u32> {
+    if screen.history_rows == 0 {
+        return None;
+    }
+    let more = screen.view.as_ref()?.scrolled.saturating_sub(scrolled?);
+    let rows = u64::from(screen.history_rows)
+        .saturating_add(more)
+        .min(u64::from(super::HISTORY)) as u32;
+    (rows > screen.history_rows).then_some(rows)
 }
 
 struct Request {
     alive: Weak<Context>,
-    answer: SyncSender<Option<Screen>>,
+    answer: SyncSender<Option<Update>>,
     session: u64,
-    revision: u64,
-    history_rows: u32,
+    view: View,
     next: Instant,
     active_until: Instant,
 }
@@ -40,12 +92,11 @@ impl Watch {
         ctx: &Context,
         endpoint: &Path,
         session: u64,
-        revision: u64,
-        history_rows: u32,
+        view: View,
         active: bool,
     ) -> Option<Self> {
         let id = Id::new(("terminal-screen-reader", endpoint));
-        let sender = ctx.data(|d| d.get_temp::<SyncSender<Request>>(id));
+        let sender = ctx.data(|d| d.get_temp::<SyncSender<Command>>(id));
         let sender = match sender {
             Some(sender) => sender,
             None => {
@@ -60,48 +111,80 @@ impl Watch {
                 sender
             }
         };
-        let (watch, request) = Self::new(ctx, session, revision, history_rows, active);
-        sender.try_send(request).ok()?;
+        Self::submit(ctx, session, view, active, sender)
+    }
+
+    /// Start while handling the gesture. Waiting until the next UI pass
+    /// would cancel each request in that same pass during continuous scroll.
+    pub(super) fn replace(self, session: u64, view: View) -> Option<Self> {
+        Self::submit(&self.alive, session, view, true, self.sender)
+    }
+
+    fn submit(
+        ctx: &Context,
+        session: u64,
+        view: View,
+        active: bool,
+        sender: SyncSender<Command>,
+    ) -> Option<Self> {
+        let (watch, request) = Self::new(ctx, session, view, active, sender);
+        watch.sender.try_send(Command::Watch(request)).ok()?;
         Some(watch)
     }
 
     fn new(
         ctx: &Context,
         session: u64,
-        revision: u64,
-        history_rows: u32,
+        view: View,
         active: bool,
+        sender: SyncSender<Command>,
     ) -> (Self, Request) {
         let alive = Arc::new(ctx.clone());
         let (answer, receive) = mpsc::sync_channel(1);
         let now = Instant::now();
+        let active_until = if active { now + BURST } else { now };
         let request = Request {
             alive: Arc::downgrade(&alive),
             answer,
             session,
-            revision,
-            history_rows,
+            view,
             next: if active { now } else { now + QUIET },
-            active_until: if active { now + BURST } else { now },
+            active_until,
         };
         (
             Self {
-                _alive: alive,
+                alive,
                 answer: receive,
+                sender,
+                active_until,
             },
             request,
         )
     }
 
+    /// A key can arrive during a read or after its answer was posted. Keep
+    /// that answer. Waking a quiet reader is only a latency hint, so never
+    /// wait for queue space and never replace another pane's watch.
+    pub(super) fn input(&mut self, now: Instant) {
+        if self.active_until <= now + ACTIVE
+            && self
+                .sender
+                .try_send(Command::Input(Arc::downgrade(&self.alive)))
+                .is_ok()
+        {
+            self.active_until = now + BURST;
+        }
+    }
+
     /// Empty until the revision changes or the process exits. A failed
     /// second connection falls back to the pane's original client.
-    pub(super) fn update(&self) -> Result<Screen, TryRecvError> {
+    pub(super) fn update(&self) -> Result<Update, TryRecvError> {
         self.answer.try_recv()?.ok_or(TryRecvError::Disconnected)
     }
 }
 
 impl Request {
-    fn finish(&self, screen: Option<Screen>) {
+    fn finish(&self, screen: Option<Update>) {
         if let Some(ctx) = self.alive.upgrade()
             && self.answer.try_send(screen).is_ok()
         {
@@ -121,19 +204,49 @@ impl Request {
         }
         let reply = call(Action::Screen {
             session: self.session,
-            revision: Some(self.revision),
-            history_rows: self.history_rows,
+            revision: self.view.revision,
+            history_rows: self.view.history_rows,
             packed: true,
         });
+        if self.alive.strong_count() == 0 {
+            return false;
+        }
         match reply {
             Some(Reply::Screen(mut screen))
-                if screen.revision != self.revision || screen.exit_code.is_some() =>
+                if Some(screen.revision) != self.view.revision || screen.exit_code.is_some() =>
             {
+                if let Some(rows) = anchored_rows(self.view.scrolled, &screen) {
+                    // Never unpack or show the intermediate, shifted picture.
+                    self.view = View {
+                        revision: None,
+                        history_rows: rows,
+                        scrolled: None,
+                        previous: None,
+                    };
+                    self.next = now;
+                    return true;
+                }
+                if screen.exit_code.is_none()
+                    && self.view.revision.is_some()
+                    && self.view.history_rows == screen.history_rows
+                    && self
+                        .view
+                        .previous
+                        .as_ref()
+                        .is_some_and(|old| old.matches(&screen))
+                {
+                    // Acknowledge the bytes only on this watch. A scroll,
+                    // reconnect or change of pane always fetches its own image.
+                    self.view.revision = Some(screen.revision);
+                    self.next = now + ACTIVE;
+                    return true;
+                }
                 // Unpack once, here, before waking the window.
+                let previous = Picture::from_screen(&screen);
                 let frame = screen.picture();
                 self.finish(frame.ok().map(|frame| {
                     screen.frame = frame;
-                    screen
+                    (screen, previous)
                 }));
                 return false;
             }
@@ -154,7 +267,19 @@ impl Request {
     }
 }
 
-fn read(endpoint: PathBuf, requests: Receiver<Request>) {
+fn receive(current: &mut Vec<Request>, command: Command, now: Instant) {
+    match command {
+        Command::Watch(request) => current.push(request),
+        Command::Input(alive) => {
+            if let Some(request) = current.iter_mut().find(|r| r.alive.ptr_eq(&alive)) {
+                request.next = now;
+                request.active_until = now + BURST;
+            }
+        }
+    }
+}
+
+fn read(endpoint: PathBuf, requests: Receiver<Command>) {
     let mut client = None;
     let mut current: Vec<Request> = Vec::new();
     loop {
@@ -165,7 +290,7 @@ fn read(endpoint: PathBuf, requests: Receiver<Request>) {
             None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match incoming {
-            Ok(request) => current.push(request),
+            Ok(command) => receive(&mut current, command, Instant::now()),
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) if current.is_empty() => {
                 // Give the connection back when no terminal is visible.
@@ -192,7 +317,10 @@ fn read(endpoint: PathBuf, requests: Receiver<Request>) {
             // Verify every pane on its own connection after a host restart.
             // Do not silently reuse an old session on a new connection.
             client = None;
-            for request in current.drain(..).chain(requests.try_iter()) {
+            for command in requests.try_iter() {
+                receive(&mut current, command, Instant::now());
+            }
+            for request in current.drain(..) {
                 request.finish(None);
             }
         }

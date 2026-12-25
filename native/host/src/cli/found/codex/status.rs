@@ -4,8 +4,12 @@ use super::{Record, millis, open::Open};
 use crate::cli::status::{self, Event};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+    time::Instant,
 };
 use togle_session::{
     Outside,
@@ -15,6 +19,49 @@ use togle_session::{
 /// Some older writers and platforms do not advertise a lock. A recent,
 /// explicit turn event can inhibit Continue briefly, never grant control.
 const RECENT: u64 = 60_000;
+
+// The desktop and the discovery scan can look at the same long-running
+// turn several times between appends. Retain only its display status.
+// Check both size and time because an open Windows writer may append
+// without changing the file time. Ownership is always checked separately.
+struct Seen {
+    stamp: crate::cli::found::Stamp,
+    thread: String,
+    at: Instant,
+    state: (Event, Option<u64>),
+}
+
+fn observed(record: &Record) -> Option<(Event, Option<u64>)> {
+    static TAILS: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
+    if let Ok(tails) = TAILS.lock()
+        && let Some(cached) = tails.get(&record.path)
+        && cached.stamp == record.stamp
+        && cached.thread == record.thread
+        && cached.at.elapsed().as_secs() < 10
+    {
+        return Some(cached.state);
+    }
+    // No lock during file access or JSON decoding. In particular the list
+    // must never queue behind another account's discovery scan.
+    let state = latest(record)?;
+    if let Ok(mut tails) = TAILS.lock() {
+        if tails.len() >= 128 {
+            tails.retain(|_, seen| seen.at.elapsed().as_secs() < 10);
+        }
+        if tails.len() < 128 {
+            tails.insert(
+                record.path.clone(),
+                Seen {
+                    stamp: record.stamp,
+                    thread: record.thread.clone(),
+                    at: Instant::now(),
+                    state,
+                },
+            );
+        }
+    }
+    Some(state)
+}
 
 fn latest(record: &Record) -> Option<(Event, Option<u64>)> {
     let mut file = File::open(&record.path).ok()?;
@@ -113,7 +160,7 @@ pub(super) fn read(record: &Record, window: bool, writer: bool, now: u64) -> (Op
     if !writer && !recent(changed) {
         return (None, changed);
     }
-    let (turn, at) = latest(record).unwrap_or((Event::Interrupted, None));
+    let (turn, at) = observed(record).unwrap_or((Event::Interrupted, None));
     // Windows may retain the old modified time until the writer closes.
     let updated = changed.max(at.unwrap_or_default().min(now));
     if !writer && (turn.ended() || !recent(at.unwrap_or(changed))) {
@@ -148,6 +195,34 @@ mod tests {
         time::{Duration, SystemTime},
     };
     use togle_session::AgentStatus;
+
+    #[test]
+    fn unchanged_codex_status_still_checks_ownership_and_replaced_records() -> anyhow::Result<()> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        let write = |file: &mut tempfile::NamedTempFile, event: &str| -> anyhow::Result<()> {
+            use std::io::Seek;
+            file.rewind()?;
+            let row = json!({"type":"event_msg","payload":{"type":event}}).to_string();
+            writeln!(file, "{row:<128}")?;
+            Ok(())
+        };
+        write(&mut file, "turn_started")?;
+        let mut record = Record {
+            path: file.path().to_owned(),
+            thread: "main".into(),
+            stamp: Stamp {
+                size: file.as_file().metadata()?.len(),
+                changed: SystemTime::UNIX_EPOCH,
+            },
+        };
+        assert!(read(&record, false, true, 100_000).0.unwrap().working);
+        assert!(read(&record, false, false, 100_000).0.is_none());
+        write(&mut file, "turn_complete")?;
+        assert_eq!(file.as_file().metadata()?.len(), record.stamp.size);
+        record.stamp.changed += Duration::from_secs(1);
+        assert!(!read(&record, false, true, 100_000).0.unwrap().working);
+        Ok(())
+    }
 
     #[test]
     fn a_long_running_codex_turn_tracks_approvals_and_never_takes_the_keyboard()

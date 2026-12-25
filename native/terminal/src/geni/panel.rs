@@ -287,6 +287,7 @@ impl Geni {
                 Ok(Reply::Ok)
             )
         {
+            self.attention_read.cancel();
             for alert in &mut self.attention {
                 alert.unread &= !read.contains(&alert.id);
             }

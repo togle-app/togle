@@ -81,6 +81,7 @@ pub struct Geni {
     #[cfg(windows)]
     earlier: earlier::Earlier,
     attention: Vec<Attention>,
+    attention_read: crate::launcher::refresh::Pending,
     messages: Conversation,
     work: assistant::work::Work,
     completed: Option<String>,
@@ -188,14 +189,28 @@ impl Geni {
         self.dock.load();
     }
 
-    pub fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
+    pub fn refresh(&mut self, ctx: &egui::Context, client: &mut Client, background: bool) {
         let interval = Duration::from_secs(1);
         ctx.request_repaint_after(interval);
         if self.refreshed.is_some_and(|last| last.elapsed() < interval) {
             return;
         }
+        let result = if background && let Some(last) = self.refreshed {
+            let Some(result) = self.attention_read.poll(
+                ctx,
+                client,
+                last,
+                crate::launcher::refresh::Query::Attention,
+            ) else {
+                return;
+            };
+            result
+        } else {
+            self.attention_read.cancel();
+            client.call(Action::Attention)
+        };
         self.refreshed = Some(Instant::now());
-        match client.call(Action::Attention) {
+        match result {
             Ok(Reply::Attention(attention)) => {
                 self.attention = attention;
                 self.error = None;
@@ -272,6 +287,7 @@ impl Geni {
 
     pub fn host_reconnected(&mut self) {
         self.attention.clear();
+        self.attention_read.cancel();
         self.refreshed = None;
         self.checked_connection = false;
         self.connection_error = None;

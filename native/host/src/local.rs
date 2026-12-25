@@ -254,7 +254,7 @@ fn note(notes: &Path) -> PathBuf {
 
 fn read_saved(notes: &Path, provider: Provider, id: &str) -> Result<Saved> {
     let file = File::open(note(notes)).context("Unknown Native Dev profile")?;
-    let saved: Saved = serde_json::from_reader(file)?;
+    let saved: Saved = serde_json::from_reader(io::BufReader::new(file))?;
     ensure!(
         saved.profile.provider == provider
             && saved.profile.id == id

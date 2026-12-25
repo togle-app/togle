@@ -21,10 +21,187 @@ fn screen(revision: u64, exit: Option<u32>) -> Reply {
     })
 }
 
+fn watch_for(
+    ctx: &Context,
+    session: u64,
+    revision: u64,
+    history_rows: u32,
+    active: bool,
+) -> (Watch, Request) {
+    Watch::new(
+        ctx,
+        session,
+        View {
+            revision: Some(revision),
+            history_rows,
+            scrolled: None,
+            previous: None,
+        },
+        active,
+        mpsc::sync_channel(1).0,
+    )
+}
+
+#[test]
+fn input_wakes_only_the_matching_quiet_read_and_keeps_an_already_posted_frame() {
+    let ctx = idle();
+    let (sender, messages) = mpsc::sync_channel(2);
+    let view = || View {
+        revision: Some(4),
+        history_rows: 0,
+        scrolled: Some(0),
+        previous: None,
+    };
+    let (mut watch, request) = Watch::new(&ctx, 7, view(), false, sender.clone());
+    // A canceled watch can leave an input hint for the same session behind.
+    let (mut old, _old_request) = Watch::new(&ctx, 7, view(), false, sender);
+    let mut current = vec![request];
+    let now = Instant::now();
+    let quiet = now + QUIET;
+    current[0].next = quiet;
+    old.input(now);
+    drop(old);
+    receive(&mut current, messages.try_recv().unwrap(), now);
+    assert_eq!(current[0].next, quiet);
+
+    watch.input(now);
+    receive(&mut current, messages.try_recv().unwrap(), now);
+    assert!(current[0].poll(now, |_| Some(screen(4, None))));
+    assert_eq!(current[0].next, now + ACTIVE);
+    assert!(!ctx.has_requested_repaint());
+    assert!(!current[0].poll(now + ACTIVE, |_| Some(screen(5, None))));
+    // Typing again before the UI has painted the answer must not discard it.
+    watch.input(now + ACTIVE);
+    assert!(matches!(messages.try_recv(), Err(TryRecvError::Empty)));
+    assert_eq!(watch.update().unwrap().0.revision, 5);
+}
+
+#[test]
+fn consecutive_scroll_events_start_the_latest_read_without_waiting_for_another_frame() {
+    let ctx = idle();
+    let (sender, messages) = mpsc::sync_channel(2);
+    let viewport = |history_rows| View {
+        revision: None,
+        history_rows,
+        scrolled: Some(20),
+        previous: None,
+    };
+    let (watch, mut old) = Watch::new(&ctx, 7, viewport(0), false, sender);
+    let watch = watch.replace(7, viewport(2)).unwrap();
+    let watch = watch.replace(7, viewport(4)).unwrap();
+    assert!(!old.poll(old.next, |_| panic!("resumed an old viewport")));
+    let mut current = Vec::new();
+    let now = Instant::now();
+    for command in messages.try_iter() {
+        receive(&mut current, command, now);
+    }
+    assert_eq!(current.len(), 2);
+    assert!(!current[0].poll(now, |_| panic!("fetched an obsolete history offset")));
+    assert!(!current[1].poll(now, |action| {
+        assert!(matches!(
+            action,
+            Action::Screen {
+                session: 7,
+                revision: None,
+                history_rows: 4,
+                ..
+            }
+        ));
+        Some(screen(7, None))
+    }));
+    assert_eq!(watch.update().unwrap().0.revision, 7);
+}
+
+#[test]
+fn fresh_view_at_the_same_revision_follows_history_once_without_waking_for_the_wrong_rows() {
+    let ctx = idle();
+    let (watch, mut request) = Watch::new(
+        &ctx,
+        7,
+        View {
+            revision: None,
+            history_rows: 6,
+            scrolled: Some(30),
+            previous: None,
+        },
+        true,
+        mpsc::sync_channel(1).0,
+    );
+    let history = |rows, scrolled| {
+        Some(Reply::Screen(Screen {
+            revision: 8,
+            frame: None,
+            exit_code: Some(0),
+            history_rows: rows,
+            kept: Some(scrolled),
+            view: Some(ScreenView {
+                scrolled,
+                ..Default::default()
+            }),
+        }))
+    };
+    let now = request.next;
+    assert!(request.poll(now, |action| {
+        assert!(matches!(
+            action,
+            Action::Screen {
+                revision: None,
+                history_rows: 6,
+                ..
+            }
+        ));
+        history(6, 33)
+    }));
+    assert!(!ctx.has_requested_repaint());
+    assert!(matches!(watch.update(), Err(TryRecvError::Empty)));
+    assert!(!request.poll(now, |action| {
+        assert!(matches!(
+            action,
+            Action::Screen {
+                revision: None,
+                history_rows: 9,
+                ..
+            }
+        ));
+        history(9, 34)
+    }));
+    assert_eq!(watch.update().unwrap().0.history_rows, 9);
+    assert!(ctx.has_requested_repaint());
+}
+
+#[test]
+fn resize_and_return_to_live_always_request_a_full_picture_even_without_new_output() {
+    let ctx = idle();
+    let (watch, mut request) = Watch::new(
+        &ctx,
+        7,
+        View {
+            revision: None,
+            history_rows: 0,
+            scrolled: Some(30),
+            previous: None,
+        },
+        true,
+        mpsc::sync_channel(1).0,
+    );
+    assert!(!request.poll(request.next, |action| {
+        assert!(matches!(
+            action,
+            Action::Screen {
+                revision: None,
+                history_rows: 0,
+                ..
+            }
+        ));
+        Some(screen(4, None))
+    }));
+    assert_eq!(watch.update().unwrap().0.revision, 4);
+}
+
 #[test]
 fn unchanged_and_busy_reads_never_wake_a_quiet_window() {
     let ctx = idle();
-    let (watch, mut request) = Watch::new(&ctx, 7, 4, 0, true);
+    let (watch, mut request) = watch_for(&ctx, 7, 4, 0, true);
     let now = request.next;
     assert!(request.poll(now, |action| {
         assert!(matches!(
@@ -50,14 +227,14 @@ fn unchanged_and_busy_reads_never_wake_a_quiet_window() {
     // A program may exit without writing another byte.
     assert!(!request.poll(request.next, |_| Some(screen(4, Some(0)))));
     assert!(ctx.has_requested_repaint());
-    assert_eq!(watch.update().unwrap().exit_code, Some(0));
+    assert_eq!(watch.update().unwrap().0.exit_code, Some(0));
 }
 
 #[test]
 fn one_changed_picture_is_unpacked_and_delivered_to_the_right_pane() {
     let ctx = idle();
-    let (watch, mut request) = Watch::new(&ctx, 7, 4, 3, false);
-    let (other, _pending) = Watch::new(&ctx, 8, 4, 3, false);
+    let (watch, mut request) = watch_for(&ctx, 7, 4, 3, false);
+    let (other, _pending) = watch_for(&ctx, 8, 4, 3, false);
     let frame = Frame {
         rows: vec![vec![togle_session::Cell {
             text: "A".into(),
@@ -91,7 +268,7 @@ fn one_changed_picture_is_unpacked_and_delivered_to_the_right_pane() {
     }));
     assert!(ctx.has_requested_repaint());
     assert!(matches!(other.update(), Err(TryRecvError::Empty)));
-    let changed = watch.update().unwrap();
+    let (changed, _) = watch.update().unwrap();
     assert_eq!(changed.revision, 5);
     assert_eq!(changed.frame.unwrap().rows[0][0].text, "A");
     assert!(changed.view.unwrap().packed.is_none());
@@ -101,8 +278,8 @@ fn one_changed_picture_is_unpacked_and_delivered_to_the_right_pane() {
 #[test]
 fn suspending_or_changing_the_view_discards_in_flight_reads_even_at_the_same_revision() {
     let ctx = idle();
-    let (old, mut pending) = Watch::new(&ctx, 7, 4, 3, false);
-    let (new, _next) = Watch::new(&ctx, 7, 4, 0, true);
+    let (old, mut pending) = watch_for(&ctx, 7, 4, 3, false);
+    let (new, _next) = watch_for(&ctx, 7, 4, 0, true);
     assert!(!pending.poll(pending.next, |_| {
         drop(old);
         Some(screen(5, None))
@@ -113,9 +290,64 @@ fn suspending_or_changing_the_view_discards_in_flight_reads_even_at_the_same_rev
 }
 
 #[test]
+fn repeated_codex_redraws_skip_cell_expansion_but_not_a_mode_change_or_exit() {
+    fn packed(revision: u64, pastes: bool, exit_code: Option<u32>) -> Screen {
+        Screen {
+            revision,
+            frame: Some(Frame {
+                rows: vec![vec![togle_session::Cell {
+                    text: "›".into(),
+                    style: Default::default(),
+                    foreground: Rgb(220, 220, 220),
+                    background: Rgb::default(),
+                    selected: false,
+                }]],
+                cursor: Some((0, 0)),
+                background: Rgb::default(),
+            }),
+            history_rows: 0,
+            kept: Some(0),
+            exit_code,
+            view: Some(ScreenView {
+                pastes,
+                ..Default::default()
+            }),
+        }
+        .sent(true)
+    }
+    let ctx = idle();
+    let (watch, mut request) = watch_for(&ctx, 7, 1, 0, true);
+    request.view.previous = Picture::from_screen(&packed(1, true, None));
+    for revision in 2..=81 {
+        assert!(request.poll(request.next, |action| {
+            assert!(
+                matches!(action, Action::Screen {revision: Some(last), ..} if last == revision-1)
+            );
+            Some(Reply::Screen(packed(revision, true, None)))
+        }));
+    }
+    assert!(!ctx.has_requested_repaint());
+    assert!(matches!(watch.update(), Err(TryRecvError::Empty)));
+    assert!(!request.poll(request.next, |_| Some(Reply::Screen(packed(
+        82, false, None
+    )))));
+    let (changed, previous) = watch.update().unwrap();
+    assert!(!changed.view.unwrap().pastes);
+    assert_eq!(changed.frame.unwrap().rows[0][0].text, "›");
+    let (watch, mut request) = watch_for(&ctx, 7, 82, 0, true);
+    request.view.previous = previous;
+    assert!(!request.poll(request.next, |_| Some(Reply::Screen(packed(
+        82,
+        false,
+        Some(0)
+    )))));
+    assert_eq!(watch.update().unwrap().0.exit_code, Some(0));
+}
+
+#[test]
 fn losing_the_reader_wakes_the_pane_for_a_single_fallback_read() {
     let ctx = idle();
-    let (watch, mut request) = Watch::new(&ctx, 7, 4, 0, false);
+    let (watch, mut request) = watch_for(&ctx, 7, 4, 0, false);
     assert!(!request.poll(request.next, |_| None));
     assert!(ctx.has_requested_repaint());
     assert!(matches!(watch.update(), Err(TryRecvError::Disconnected)));

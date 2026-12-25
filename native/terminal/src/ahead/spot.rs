@@ -105,7 +105,7 @@ fn line(row: &[Cell]) -> String {
 /// Credential prompts can echo the first character, or leave an agent's
 /// usual box in place. Ordinary prose about passwords is still editable.
 fn credential_prompt(text: &str) -> bool {
-    let text = text.trim_start_matches(['❯', '›', '!', '$', ' ', '>']);
+    let text = text.trim_start_matches(['❯', '›', '»', '!', '$', ' ', '>']);
     // The label comes before the colon. A shell prompt such as
     // "PS C:\work>" can have commands mentioning a password after it.
     let label = match text.split_once(':') {
@@ -210,7 +210,7 @@ impl Place {
                 .is_some_and(up);
         let (start, mark) = mark(&rows[top]).unwrap_or_default();
         let left = match mark {
-            "❯" | "›" | "!" => start + 2,
+            "❯" | "›" | "»" | "!" => start + 2,
             _ if cut => from + 2,
             _ => return None,
         };
@@ -230,7 +230,7 @@ impl Place {
         // this can be a list or a page of its own.
         let modes = ["⏵", "⏸", "? for ", "! for ", "esc to interrupt", "-- "];
         let named = |line: &String| modes.iter().any(|mode| line.starts_with(mode));
-        let named = foot.is_empty() || mark == "›" || near.clone().any(named);
+        let named = foot.is_empty() || matches!(mark, "›" | "»") || near.clone().any(named);
         let inserts = near.clone().find_map(|line| match line {
             line if line.starts_with("-- ") => Some(line.starts_with("-- insert")),
             line if mark != "❯" && line.ends_with(" normal") => Some(false),

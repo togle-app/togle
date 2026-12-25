@@ -14,6 +14,11 @@ pub(super) struct Echo {
 }
 
 impl Ahead {
+    /// Keep a confirmed edit through the brief redraw that can follow it.
+    pub fn recent_echo(&self, now: Instant) -> bool {
+        self.echo.is_some_and(|echo| now < echo.at + DRAWS)
+    }
+
     /// A new letter buys time for the rest of that burst. Identical screens,
     /// receipts and later keystrokes can't extend it.
     pub(super) fn echo_limit(&self, open: &Open, limit: Instant) -> Instant {

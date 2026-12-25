@@ -1,6 +1,7 @@
 //! One terminal pane of the window: an agent's own CLI, a project shell or a
 //! recording.
 mod live;
+mod preview;
 mod screen;
 
 use crate::{
@@ -10,6 +11,7 @@ use crate::{
 use anyhow::Result;
 use eframe::egui::{self, Rect, Ui};
 pub(crate) use live::{Live, after};
+use preview::Preview;
 pub(crate) use screen::{Files, Look, Screen, latest};
 use std::path::Path;
 use togle_native_terminal::{
@@ -25,6 +27,7 @@ const PASTE: usize = 1024 * 1024;
 pub(crate) struct Pane {
     terminal: Terminal,
     screen: Screen,
+    preview: Preview,
     pub(crate) live: Option<Live>,
     /// Why the program could not take a key or show its screen.
     pub(crate) message: Option<String>,
@@ -70,6 +73,7 @@ impl Pane {
         Ok(Self {
             terminal,
             screen,
+            preview: Preview::default(),
             live,
             message: None,
             shell_title: None,
@@ -94,6 +98,7 @@ impl Pane {
         let live = Live::connect(endpoint, session)?;
         let terminal = unsafe { Terminal::load(ghostty, 80, 24)? };
         let mut pane = Self::new(terminal, Some(live))?;
+        pane.preview = Preview::for_session(session);
         pane.opens =
             (session.has_chat() && !session.ended).then(|| chat::provider(session).label());
         Ok(pane)
@@ -107,6 +112,7 @@ impl Pane {
     /// Stop reading hidden output immediately. Let a paste already accepted
     /// by the UI finish on its own writer without waking the renderer.
     pub(crate) fn hide(&mut self, ctx: Option<&egui::Context>) {
+        self.preview.cancel();
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -135,6 +141,7 @@ impl Pane {
                 if self.opens.is_some() && !blank(&frame) {
                     self.opens = None;
                 }
+                self.preview.came(live, &frame);
                 self.screen.set(frame, view);
                 if let Some(line) = self.look_back.take() {
                     live.look_back_to(line);
@@ -147,6 +154,7 @@ impl Pane {
         });
         match update {
             Err(error) => {
+                self.preview.cancel();
                 live.pause_screen();
                 // Release the lease on a connection that can no longer show fresh output.
                 if live.input.is_some() {
@@ -157,6 +165,7 @@ impl Pane {
                 self.screen.stop_typing();
             }
             Ok(Some(note)) => {
+                self.preview.cancel();
                 self.screen.told(&note);
                 live.schedule(ctx);
             }
@@ -181,6 +190,7 @@ impl Pane {
     }
 
     pub(crate) fn reconnect(&mut self) {
+        self.preview.cancel();
         let again = self.live.as_mut().map(Live::reconnect);
         self.message = again.and_then(Result::err).map(|error| error.to_string());
         self.follow_failed = self.message.is_some();
@@ -272,7 +282,9 @@ impl Pane {
             opening(words).show(ui, Density::Desktop);
             return false;
         }
-        let touched = self.screen.show(ui, &look);
+        let (touched, typing) = self
+            .preview
+            .show(ui, &look, &mut self.screen, self.live.as_ref());
         if look.fit && running && touched.rests {
             let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(touched.room));
             self.resize(&mut grid);
@@ -303,7 +315,7 @@ impl Pane {
                     .note("Couldn’t attach the file.", error.to_string()),
             }
         }
-        self.send(ui.ctx(), &words);
+        self.send(ui.ctx(), &words, typing);
         // Without a note while someone else types there: nobody typed here.
         if !touched.turns.is_empty()
             && let Some(live) = &mut self.live
@@ -319,21 +331,27 @@ impl Pane {
         response.has_focus()
     }
 
-    fn send(&mut self, ctx: &egui::Context, words: &str) {
+    fn send(&mut self, ctx: &egui::Context, words: &str, typing: Option<egui::Id>) {
         let Some(live) = self.live.as_mut().filter(|_| !words.is_empty()) else {
             return;
         };
         if words.len() > PASTE {
+            self.preview.cancel();
             let title = "The paste is too large.";
             self.screen.note(title, "Paste a smaller amount of text.");
             return;
         }
         if let Err(error) = live.take_keyboard() {
+            self.preview.cancel();
             self.screen.note("Can’t type here yet.", error.to_string());
             return;
         }
         live.history(0);
+        let sequence = live.input.filter(|_| !live.sending());
         let sent = live.send(words);
+        let queued = sequence.filter(|_| matches!(sent, Ok(None)));
+        self.preview
+            .sent(live, self.screen.frame.as_ref(), typing, words, queued);
         ctx.request_repaint();
         self.message = None;
         match sent {
@@ -348,9 +366,13 @@ impl Pane {
         if let Some(live) = &mut self.live {
             let (cols, rows) = canvas::fit(ui, live.large());
             match live.resize(cols, rows) {
-                Ok(true) => ui.ctx().request_repaint(),
+                Ok(true) => {
+                    self.preview.cancel();
+                    ui.ctx().request_repaint();
+                }
                 Ok(false) => {}
                 Err(error) => {
+                    self.preview.cancel();
                     self.message = Some(error.to_string());
                     // A temporary resize lease still needs releasing.
                     ui.ctx().request_repaint();
