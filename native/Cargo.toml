@@ -16,6 +16,8 @@ serde_json = "1"
 [patch.crates-io]
 accesskit_android = { path = "android-replay/vendor/accesskit-android" }
 eframe = { path = "android-replay/vendor/eframe" }
+# iOS 27+ requires UIScene; winit 0.30.13 creates scene-less windows (black screen).
+winit = { git = "https://github.com/Blackfall-Labs/winit", branch = "ios-uiscene-v0.30" }
 
 # Live terminal traffic verifies device membership on every message. Keep
 # those checks fast even when debugging the rest of the app without optimizations.
