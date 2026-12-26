@@ -652,8 +652,8 @@ mod tests {
     #[cfg(feature = "terminal-accessibility")]
     #[test]
     fn a_dialog_in_a_window_that_draws_nothing_leaves_a_focus_that_is_there() {
-        let page = Some(Id::new("page"));
-        let field = Some(Id::new("one").with("field"));
+        let page = Id::new("page");
+        let field = Id::new("one").with("field");
         for comes_back in [false, true] {
             let ctx = Context::default();
             crate::theme::apply_desktop_style(&ctx);
@@ -665,9 +665,9 @@ mod tests {
                 }
             };
             settle(&[]);
-            ctx.memory_mut(|memory| memory.request_focus(Id::new("page")));
+            ctx.memory_mut(|memory| memory.request_focus(page));
             settle(&["one"]);
-            assert_eq!(focused(), field);
+            assert_eq!(focused(), Some(field));
             for _ in 0..3 {
                 let output = ctx.run(RawInput::default(), |ctx| {
                     if comes_back {
@@ -681,11 +681,11 @@ mod tests {
             if comes_back {
                 // The window puts the cursor where it was. The dialog keeps
                 // it, and the page has it again after the dialog.
-                ctx.memory_mut(|memory| memory.request_focus(field.unwrap()));
+                ctx.memory_mut(|memory| memory.request_focus(field));
                 settle(&["one"]);
-                assert_eq!(focused(), field);
+                assert_eq!(focused(), Some(field));
                 settle(&[]);
-                assert_eq!(focused(), page);
+                assert_eq!(focused(), Some(page));
             }
         }
     }
