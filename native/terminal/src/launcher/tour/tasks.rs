@@ -33,7 +33,19 @@ pub struct Changes {
     accepted: bool,
     /// What the agent of the Inbox suggests.
     letter: Letter,
+    /// The agent of the first task writes with formats, and someone sent it
+    /// two pictures.
+    formats: bool,
 }
+
+/// Replies with formats: one line, one that wraps, and a list with code.
+const FORMATS: [&str; 3] = [
+    "**Three** checks are running for the export.",
+    "The export now uses the **time zone of the report**, and `dates.rs` has a test for each city. \
+     Two of the older reports still have the wrong day in their first row, so open them again before \
+     you send the file to the customer.",
+    "Next steps:\n\n1. Open the **export** page\n2. Compare the days\n\n```rust\nlet day = report.zone.day(row.time);\n```",
+];
 
 #[derive(Default, PartialEq)]
 enum Letter {
@@ -182,6 +194,19 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
                     {"id": "2", "user": false, "text": "I found the wrong time zone in the export. Should I change old reports too?"},
                     {"id": "3", "user": true, "text": "No, only new ones."},
                     {"id": "4", "user": false, "text": "The fix is ready for review."},
+                ]);
+            }
+            if session == 11 && work.changes.formats {
+                let [one, two, three] = FORMATS;
+                chat["messages"] = json!([
+                    {"id": "1", "user": true, "text": "Start the checks."},
+                    {"id": "2", "user": false, "text": one},
+                    {"id": "3", "user": true, "text": "Use `main` **only**"},
+                    {"id": "4", "user": false, "text": two},
+                    {"id": "5", "user": true, "text": "", "images": [
+                        {"id": 1, "name": "tokyo.png"}, {"id": 2, "name": "paris.png"},
+                    ]},
+                    {"id": "6", "user": false, "text": three},
                 ]);
             }
             chat["queue"] = json!({"accepts": true});
@@ -429,6 +454,18 @@ impl Tour {
             .filter_map(|node| node.label().or_else(|| node.value()))
             .filter(|text| text.contains(words))
             .count()
+    }
+
+    /// The lines that show these words, from the first to the last one.
+    fn rows_of(&self, words: &str) -> Vec<String> {
+        let rows = self.nodes.iter().map(|(_, node)| node);
+        let mut rows: Vec<_> = rows
+            .filter(|node| node.role() == Role::TextRun)
+            .filter_map(|node| Some((node.bounds()?.y0, node.value()?.trim().to_owned())))
+            .filter(|(_, row)| row.len() > 3 && words.contains(&**row))
+            .collect();
+        rows.sort_by(|one, two| one.0.total_cmp(&two.0));
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 
     /// Whether a control with this name can be pressed.
@@ -880,6 +917,46 @@ fn tour_of_tasks_quotes_a_reply() {
     assert!(sent[0].contains(r#""quote":""#), "{sent:?}");
     assert!(sent[0].contains("Add a test for Paris"), "{sent:?}");
     assert_eq!(tour.count("Remove quote"), 0, "{:#?}", tour.texts());
+}
+
+/// Every line of a reply with formats has room for its words, beside the menu
+/// and in every width of the window.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_of_tasks_reads_a_reply_with_formats() {
+    let Some(mut tour) = Tour::tasks(1536., 1016.) else {
+        return;
+    };
+    tour.host.work.lock().unwrap().changes.formats = true;
+    tour.press("Fix dates in CSV exports");
+    tour.see("checks are running");
+    let sizes = [
+        ("wide", 1536., 1016., 60),
+        ("middle", 1180., 1000., 40),
+        ("small", 900., 1000., 36),
+        ("narrow", 700., 1000., 36),
+        ("phone", 400., 1000., 22),
+        ("again", 1536., 1016., 60),
+    ];
+    for (name, width, height, least) in sizes {
+        tour.size = vec2(width, height);
+        tour.rest(0.6);
+        tour.picture(&format!("tasks-formats-{name}"));
+        let rows = tour.rows_of(&FORMATS[1].replace("**", "").replace('`', ""));
+        let (_, full) = rows.split_last().expect("the long reply is on the page");
+        assert!(!full.is_empty(), "{name}: {rows:?}");
+        for row in full {
+            assert!(row.chars().count() >= least, "{name}: {rows:?}");
+        }
+        let rows = tour.rows_of("Three checks are running for the export.");
+        assert!((1..=2).contains(&rows.len()), "{name}: {rows:?}");
+        assert_eq!(tour.rows_of("Use main only").len(), 1, "{name}");
+    }
+    // The menu of a short reply works.
+    tour.press("Message options");
+    tour.picture("tasks-formats-menu");
+    tour.press("Quote");
+    tour.see("Remove quote");
 }
 
 /// TSK-15, on a computer that may only read. A reply can be copied, and

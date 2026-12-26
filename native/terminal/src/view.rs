@@ -80,6 +80,8 @@ struct Node<'a, A> {
     seek: bool,
     /// It is as wide as the widest of these.
     fits: Vec<String>,
+    /// How wide egui widgets are where nothing limits them.
+    wants: f32,
     /// How it looks with the focus, and whether it also gets a ring.
     focus: Option<(Change<'a>, bool)>,
     /// Scrolls just as far as it takes to show all of it.
@@ -179,6 +181,7 @@ fn boxed<'a, A>(mut css: Style, body: Body<'a, A>) -> El<'a, A> {
         reveal: None,
         seek: false,
         fits: Vec::new(),
+        wants: 0.,
         focus: None,
         near: false,
         sticky: None,
@@ -276,7 +279,8 @@ pub fn widget<'a, A>(add: impl FnOnce(&mut Ui) + 'a) -> El<'a, A> {
 }
 
 /// Egui widgets that take the width of their place and as much height as they
-/// need. The key finds that height again in the next frame.
+/// need. The key finds that height again in the next frame. A box that is as
+/// wide as its content needs to know their width: see [`El::wants`].
 pub fn flow<'a, A>(key: impl std::hash::Hash, add: impl FnOnce(&mut Ui) + 'a) -> El<'a, A> {
     let el = boxed(Style::default(), Body::Flow(Box::new(add)));
     el.id(key).min_w(0.)
@@ -886,6 +890,7 @@ impl<'a, A> El<'a, A> {
             near,
             seek,
             fits,
+            wants,
             focus,
             sticky,
             z,
@@ -929,6 +934,7 @@ impl<'a, A> El<'a, A> {
             near,
             seek,
             fits,
+            wants,
             focus,
             sticky,
             z,
@@ -946,6 +952,14 @@ impl<'a, A> El<'a, A> {
     /// unless all of it shows already.
     pub fn seek(mut self) -> Self {
         self.0.seek = true;
+        self
+    }
+
+    /// How wide the widgets of a [`flow`] are where nothing limits them, as
+    /// with a text on one line. Without it a box around them that is only as
+    /// wide as its content has no room for them.
+    pub fn wants(mut self, width: f32) -> Self {
+        self.0.wants = width;
         self
     }
 

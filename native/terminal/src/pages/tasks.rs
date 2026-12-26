@@ -98,6 +98,9 @@ pub enum TasksAction {
 pub(crate) type Part<'a> = El<'a, TasksAction>;
 /// Something that the caller draws with widgets of its own.
 pub type Slot<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+/// The same in a bubble, which is only as wide as what it says: first how wide
+/// it is where nothing limits it.
+pub type Wide<'a> = (f32, Slot<'a>);
 
 /// How much room the page has, and what is around it.
 #[derive(Clone, Copy, Debug, PartialEq)]

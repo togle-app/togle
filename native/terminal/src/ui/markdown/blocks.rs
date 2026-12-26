@@ -509,7 +509,6 @@ impl Page {
     }
 
     /// The natural width of these blocks, or nothing when one fills its row.
-    #[cfg(feature = "window")]
     pub fn width(self, ui: &Ui, blocks: &[Block]) -> Option<f32> {
         let mut widest = 0_f32;
         for block in blocks {

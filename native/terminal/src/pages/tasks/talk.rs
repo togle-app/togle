@@ -1,6 +1,6 @@
 //! A conversation as the page of a task shows it, from what the computer of
 //! its agent reports.
-use super::{Bit, Button, Foot, Quoted, Remark, Reply, Said, Slot, TasksAction, Tool, Turn};
+use super::{Bit, Button, Foot, Quoted, Remark, Reply, Said, TasksAction, Tool, Turn, Wide};
 use crate::theme::on_phone;
 use crate::ui::{
     Earlier, MessageAction, ReplyBox, Symbol, Ticks,
@@ -48,7 +48,7 @@ pub struct Spoken<'a> {
     /// How far it came.
     pub ticks: Ticks,
     /// Draws the pictures that came with it.
-    pub pictures: Option<Slot<'a>>,
+    pub pictures: Option<Wide<'a>>,
     pub remark: Option<Remark>,
 }
 
@@ -132,6 +132,8 @@ impl<'a> Thread<'a> {
         let has_words = !text.trim().is_empty();
         let mut whole = None;
         let mut bits = Vec::new();
+        // Where the width of a part is kept, by its place in the message.
+        let wide = |place: usize| Id::new(("message width", &key, place));
         if me {
             for (quote, words) in message_parts(ui, text, pictures) {
                 bits.extend(quote.map(Bit::Quote));
@@ -139,19 +141,19 @@ impl<'a> Thread<'a> {
                     continue;
                 }
                 if !is_long(&words) {
-                    bits.extend(own(ui, words, self.small));
+                    bits.extend(own(ui, wide(bits.len()), words, self.small));
                     continue;
                 }
                 let open = is_open(ui.ctx(), &format!("whole {key}"));
                 whole = Some(open);
                 if open {
-                    bits.extend(own(ui, words, self.small));
+                    bits.extend(own(ui, wide(bits.len()), words, self.small));
                 } else {
                     bits.push(Bit::Cut(first_lines(&words)));
                 }
             }
         } else if has_words {
-            bits = answer(ui, text, self.small);
+            bits = answer(ui, wide(bits.len()), text, self.small);
         }
         bits.extend(message.pictures.map(Bit::Slot));
         Said {
@@ -170,24 +172,24 @@ impl<'a> Thread<'a> {
 }
 
 /// What the agent says in one of its messages.
-fn answer<'a>(ui: &Ui, text: &'a str, small: bool) -> Vec<Bit<'a>> {
+fn answer<'a>(ui: &Ui, key: Id, text: &'a str, small: bool) -> Vec<Bit<'a>> {
     simple(ui, text).unwrap_or_else(|| {
         let prose = Prose::Bubble { small, mine: false };
-        vec![Bit::Slot(Box::new(move |ui| {
-            markdown::show(ui, prose, text)
-        }))]
+        let wide = markdown::wanted(ui, key, prose, text);
+        let draw = move |ui: &mut Ui| markdown::show(ui, prose, text);
+        vec![Bit::Slot((wide, Box::new(draw)))]
     })
 }
 
 /// What a person wrote.
-fn own<'a>(ui: &Ui, text: String, small: bool) -> Vec<Bit<'a>> {
+fn own<'a>(ui: &Ui, key: Id, text: String, small: bool) -> Vec<Bit<'a>> {
     let table = markdown::has_pasted_table(&text);
     let plain = (!table).then(|| simple(ui, &text)).flatten();
     plain.unwrap_or_else(|| {
         let prose = Prose::Bubble { small, mine: true };
-        vec![Bit::Slot(Box::new(move |ui| {
-            markdown::message(ui, prose, &text)
-        }))]
+        let wide = markdown::wanted(ui, key, prose, &text);
+        let draw = move |ui: &mut Ui| markdown::message(ui, prose, &text);
+        vec![Bit::Slot((wide, Box::new(draw)))]
     })
 }
 

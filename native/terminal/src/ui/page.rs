@@ -39,6 +39,13 @@ impl Words {
         }
     }
 
+    /// How wide these words are on one line.
+    pub(super) fn width(self, ui: &Ui, density: Density, text: &str) -> f32 {
+        let (font, color, _) = self.style(density, palette(ui.visuals()));
+        let words = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+        words.size().x
+    }
+
     pub fn show(self, ui: &mut Ui, density: Density, text: impl Into<String>) -> Response {
         let (font, color, line) = self.style(density, palette(ui.visuals()));
         paragraph(ui, text, font, color, line)

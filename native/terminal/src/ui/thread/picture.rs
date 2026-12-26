@@ -38,11 +38,14 @@ impl Loaded {
     }
 }
 
+/// The width of a small picture where nothing limits it.
+pub(super) const SMALL: f32 = 192.;
+
 /// Draws it with its message, at most `most` points wide. Returns whether
 /// someone wants to see it large.
 pub(super) fn small(ui: &mut Ui, id: Id, name: &str, picture: Loaded, most: f32) -> bool {
     let colors = palette(ui.visuals());
-    let size = vec2(most.min(192.), 112.);
+    let size = vec2(most.min(SMALL), 112.);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let line = Stroke::new(1_f32, colors.line);
     ui.painter()

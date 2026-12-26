@@ -80,6 +80,17 @@ pub fn file_tags<'a>(
     place(ui, "files", row().wrap().gap(6.).kids(files))
 }
 
+/// How wide the files of a message are side by side.
+pub fn file_tags_width<'a>(ui: &Ui, files: impl IntoIterator<Item = FileTag<'a>>) -> f32 {
+    let p = view::colors(ui);
+    let files = files.into_iter().map(|file| file.draw(p, false));
+    let wide = view::lay(ui, row().gap(6.).kids(files), None, None)
+        .size()
+        .x;
+    // A part of a point less would put the last one on a line of its own.
+    wide.ceil() + 1.
+}
+
 #[cfg(all(test, feature = "terminal-accessibility"))]
 mod tests {
     use super::*;

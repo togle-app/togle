@@ -21,6 +21,10 @@ mod tests;
 
 // Each small texture is at most 416 × 272 px. Keep just one enlarged view.
 const SMALL: usize = 24;
+/// The width of a small picture where nothing limits it, and the room between
+/// two of them.
+const WIDE: f32 = 192.;
+const GAP: f32 = 8.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Key {
@@ -107,6 +111,12 @@ impl Pictures {
         PictureView::Loading
     }
 
+    /// How wide the pictures of a message are side by side.
+    pub(in crate::chat) fn width(images: &[ImageAttachment]) -> f32 {
+        let count = images.len() as f32;
+        (count * WIDE + (count - 1.) * GAP).max(0.)
+    }
+
     pub(in crate::chat) fn show(
         &mut self,
         ui: &mut Ui,
@@ -123,9 +133,9 @@ impl Pictures {
         {
             self.found_open = true;
         }
-        let width = ui.available_width().clamp(1., 192.);
+        let width = ui.available_width().clamp(1., WIDE);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(8.);
+            ui.spacing_mut().item_spacing = Vec2::splat(GAP);
             for image in images {
                 // Reserve the same rectangle before, during and after loading.
                 let size = vec2(width, 116. + if image.copied { 32. } else { 0. });

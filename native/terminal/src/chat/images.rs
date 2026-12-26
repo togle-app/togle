@@ -4,7 +4,7 @@ mod previews;
 use super::{Pressed, Request};
 use eframe::egui::Ui;
 pub(super) use previews::Pictures;
-use togle_native_terminal::ui::{FileAction, FileTag, file_tags};
+use togle_native_terminal::ui::{FileAction, FileTag, file_tags, file_tags_width};
 use togle_session::{Action, ImageAttachment};
 
 /// Files that a dialog or the agent accepts.
@@ -13,6 +13,15 @@ const TYPES: [&str; 3] = ["png", "jpg", "jpeg"];
 /// A message still on its way has no transcript image to load yet.
 pub(super) fn said(ui: &mut Ui, images: &[ImageAttachment], session: u64, pressed: &mut Pressed) {
     row(ui, images, false, |image| image.copied, session, pressed);
+}
+
+/// How wide [`said`] is where nothing limits it.
+pub(super) fn said_width(ui: &Ui, images: &[ImageAttachment]) -> f32 {
+    let files = images.iter().map(|image| FileTag {
+        name: &image.name,
+        copy: image.copied,
+    });
+    file_tags_width(ui, files)
 }
 
 /// Over the reply that they go with.

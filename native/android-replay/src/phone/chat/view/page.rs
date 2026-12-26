@@ -8,7 +8,10 @@ use togle_native_terminal::{
         choices::{About, Choice, choose},
         tasks::{self as page, Conversation, Remark, Spoken, TasksAction},
     },
-    ui::{Earlier, Symbol, Ticks, thread::attachments},
+    ui::{
+        Earlier, Symbol, Ticks,
+        thread::{attachments, attachments_width},
+    },
     view,
 };
 use togle_session::ChatMeta;
@@ -192,30 +195,32 @@ impl<'a> ChatPane<'a> {
             let pictures = (!row.attachments.is_empty()).then(|| {
                 let event = &event;
                 let id = Id::new(("task-pictures", index));
-                Box::new(move |ui: &mut Ui| {
-                    let shown: Vec<_> = row
-                        .attachments
-                        .iter()
-                        .map(|picture| Picture {
-                            name: if picture.name.trim().is_empty() {
-                                "Image"
-                            } else {
-                                &picture.name
-                            },
-                            id: picture.picture.as_deref(),
-                            loaded: picture
-                                .picture
-                                .as_deref()
-                                .and_then(|id| self.pictures.get(id)),
-                        })
-                        .collect();
+                let shown: Vec<_> = row
+                    .attachments
+                    .iter()
+                    .map(|picture| Picture {
+                        name: if picture.name.trim().is_empty() {
+                            "Image"
+                        } else {
+                            &picture.name
+                        },
+                        id: picture.picture.as_deref(),
+                        loaded: picture
+                            .picture
+                            .as_deref()
+                            .and_then(|id| self.pictures.get(id)),
+                    })
+                    .collect();
+                let wide = attachments_width(ui, &shown);
+                let draw = move |ui: &mut Ui| {
                     if let Some(picture) = attachments(ui, id, &shown) {
                         *event.borrow_mut() = Some(Event::Picture {
                             name: picture.name.to_owned(),
                             id: picture.id.unwrap_or_default().to_owned(),
                         });
                     }
-                }) as page::Slot<'_>
+                };
+                (wide, Box::new(draw) as page::Slot<'_>)
             });
             thread.add(
                 ui,

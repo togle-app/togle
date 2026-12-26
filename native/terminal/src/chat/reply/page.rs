@@ -140,7 +140,10 @@ fn turns<'a>(
                     me: row.user,
                     sender: row.sender.as_deref(),
                     meta: row.meta,
-                    pictures: (!row.images.is_empty()).then(|| Box::new(draw) as page::Slot<'_>),
+                    pictures: (!row.images.is_empty()).then(|| {
+                        let wide = images::Pictures::width(&row.images);
+                        (wide, Box::new(draw) as page::Slot<'_>)
+                    }),
                     ..spoken(row.id.clone(), &row.text, row.meta.into())
                 },
             );
@@ -165,7 +168,10 @@ fn turns<'a>(
         talk.add(
             ui,
             Spoken {
-                pictures: (!row.images.is_empty()).then(|| Box::new(draw) as page::Slot<'_>),
+                pictures: (!row.images.is_empty()).then(|| {
+                    let wide = images::said_width(ui, &row.images);
+                    (wide, Box::new(draw) as page::Slot<'_>)
+                }),
                 remark,
                 ..spoken(outgoing(row), &row.text, ticks)
             },

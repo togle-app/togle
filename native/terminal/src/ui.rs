@@ -68,7 +68,7 @@ pub use queued::{QueuedReply, QueuedState, queued_replies};
 mod attached;
 mod file_tag;
 pub use attached::{AttachedPicture, PictureAction};
-pub use file_tag::{FileAction, FileTag, file_tags};
+pub use file_tag::{FileAction, FileTag, file_tags, file_tags_width};
 #[cfg(feature = "window")]
 mod talk;
 #[cfg(feature = "window")]

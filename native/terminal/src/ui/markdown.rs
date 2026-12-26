@@ -7,7 +7,7 @@ mod pasted;
 mod words;
 
 use egui::{
-    Ui,
+    Id, Ui,
     cache::{ComputerMut, FrameCache},
     vec2,
 };
@@ -19,8 +19,11 @@ use words::Chip;
 /// Text larger than this is shown as it is.
 const LIMIT: usize = 200_000;
 
+/// Wider than any row. A passage that fills its row wants this much.
+const FULL: f32 = 10_000.;
+
 /// Where a passage is shown. The design gives each place its own sizes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(not(feature = "window"), allow(dead_code))]
 pub(crate) enum Prose {
     /// A desktop conversation with an agent.
@@ -159,14 +162,35 @@ pub(crate) fn visible(ui: &Ui, text: &str) -> Option<Quote> {
     Quote::from_visible_text(&document(ui, text).words)
 }
 
-/// The width that a short message needs, or nothing when it fills the row.
-#[cfg(feature = "window")]
+/// The width that a message needs, or nothing when it fills the row.
 pub(super) fn width(ui: &Ui, prose: Prose, text: &str) -> Option<f32> {
     let document = document(ui, text);
     if document.words.trim().is_empty() {
         return None;
     }
     blocks::Page::new(prose).width(ui, &document.blocks)
+}
+
+/// The width that a page gives [`show`], or [`message`] for the words of a
+/// person, when nothing limits it. The key keeps it for the next frames, as a
+/// long conversation has many messages and few of them change.
+pub(crate) fn wanted(ui: &Ui, key: Id, prose: Prose, text: &str) -> f32 {
+    let scale = ui.ctx().pixels_per_point().to_bits();
+    let of = Id::new((text, prose, scale));
+    let known = ui.data(|data| data.get_temp::<(Id, f32)>(key));
+    if let Some((_, wide)) = known.filter(|(known, _)| *known == of) {
+        return wide;
+    }
+    let mine = matches!(prose, Prose::Bubble { mine: true, .. });
+    let wide = (text.len() <= LIMIT)
+        .then(|| {
+            let restored = mine.then(|| pasted::restore(text)).flatten();
+            width(ui, prose, restored.as_deref().unwrap_or(text))
+        })
+        .flatten()
+        .unwrap_or(FULL);
+    ui.data_mut(|data| data.insert_temp(key, (of, wide)));
+    wide
 }
 
 pub(crate) fn show(ui: &mut Ui, prose: Prose, text: &str) {

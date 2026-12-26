@@ -9,7 +9,7 @@ use crate::theme::palette;
 pub use cards::{ApprovalCard, QuestionCard, thread_status};
 pub use details::{AccountLimit, SessionFacts, SessionReadings};
 use egui::{Align2, Stroke, Ui, UiBuilder, vec2};
-pub use person::{Picture, Reached, attachments};
+pub use person::{Picture, Reached, attachments, attachments_width};
 pub use picture::{Loaded, PictureView, picture_page};
 pub use sign_in::{SignIn, SignInRequest};
 

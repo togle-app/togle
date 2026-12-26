@@ -1,11 +1,11 @@
 //! What the made-up computers say about tasks and schedules, and steps through it.
 use super::{
     Tour,
-    sample::{HERE, SERVER, Work, read},
+    sample::{FORMATS, HERE, SERVER, Work, read},
 };
 use crate::phone::{Operation, Update, task_feeds::Edit};
 use anyhow::Result;
-use eframe::egui::Key;
+use eframe::egui::{Key, accesskit::Role};
 use serde_json::{Value, json};
 use togle_session::{
     DeviceGeniRequest, DeviceGeniResult, DeviceGeniScope, ProjectTaskAddResult,
@@ -367,6 +367,34 @@ fn tour_of_new_tasks_for_a_computer() {
 
 /// A task of this phone goes to an agent only after someone reviews it, and
 /// the earlier app's tasks come in the same kind of dialog.
+/// A reply with bold words and code uses the width of the phone.
+#[test]
+#[ignore = "it draws pictures"]
+fn tour_of_a_task_with_formats() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.work.lock().unwrap().formats = true;
+    tour.rest(2.);
+    tour.press("Tasks");
+    tour.press("Fix dates in CSV exports");
+    tour.see("time zone of the report");
+    tour.rest(1.);
+    tour.picture("tasks-formats");
+    let whole = FORMATS.replace("**", "").replace('`', "");
+    let nodes = tour.nodes.iter().map(|(_, node)| node);
+    let rows: Vec<_> = nodes
+        .filter(|node| node.role() == Role::TextRun)
+        .filter_map(|node| node.value().map(str::trim))
+        .filter(|row| row.len() > 3 && whole.contains(row))
+        .collect();
+    let full = &rows[..rows.len() - 1];
+    assert!(
+        full.len() > 1 && full.iter().all(|row| row.chars().count() >= 20),
+        "{rows:#?}"
+    );
+}
+
 #[test]
 #[ignore = "it draws pictures"]
 fn tour_of_a_task_on_this_phone() {

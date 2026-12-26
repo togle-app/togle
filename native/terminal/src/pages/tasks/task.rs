@@ -1,5 +1,5 @@
 //! One task: the bar over it, its text, what its agent said and the reply box.
-use super::{Conversation, Names, Part, Room, Slot, TasksAction};
+use super::{Conversation, Names, Part, Room, Slot, TasksAction, Wide};
 use crate::{
     theme::Palette,
     ui::{AgentMark, Symbol},
@@ -118,7 +118,7 @@ pub enum Bit<'a> {
     /// The words that this message answers.
     Quote(String),
     /// Something that needs more than plain words.
-    Slot(Slot<'a>),
+    Slot(Wide<'a>),
 }
 
 pub struct Remark {
@@ -662,9 +662,9 @@ fn bubble<'a>(p: &'static Palette, said: Said<'a>, small: bool, narrow: bool) ->
                         text(point).selectable(),
                     ])
                 })),
-            Bit::Slot(slot) => {
-                flow((said.key.clone(), index), slot).when(index > 0, |el| el.mt(10.))
-            }
+            Bit::Slot((wide, slot)) => flow((said.key.clone(), index), slot)
+                .wants(wide)
+                .when(index > 0, |el| el.mt(10.)),
         });
     let whole = said.whole.map(|whole| {
         press(p)
@@ -966,3 +966,6 @@ fn reply<'a>(p: &'static Palette, reply: Reply<'a>, room: Room) -> Part<'a> {
         })
         .kid(big(button))
 }
+
+#[cfg(test)]
+mod tests;

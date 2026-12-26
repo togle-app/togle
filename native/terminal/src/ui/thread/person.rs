@@ -1,5 +1,5 @@
 //! The pictures of a message on a phone, and how far a message got.
-use super::picture::{Loaded, small};
+use super::picture::{Loaded, SMALL, small};
 use crate::ui::{
     Density, Ticks,
     page::{Face, Words},
@@ -36,12 +36,29 @@ pub struct Picture<'a> {
     pub loaded: Option<Loaded>,
 }
 
+/// The room between two pictures.
+const GAP: f32 = 8.;
+
+/// How wide the pictures of a message are side by side.
+pub fn attachments_width(ui: &Ui, pictures: &[Picture<'_>]) -> f32 {
+    let widths = pictures.iter().map(|picture| match picture {
+        Picture { id: None, name, .. } => Words::Note.width(ui, TOUCH, name),
+        Picture {
+            loaded: Some(_), ..
+        } => SMALL,
+        Picture { name, .. } => Face::link(ui, TOUCH, &format!("View {name}")).size.x,
+    });
+    let gaps = GAP * pictures.len().saturating_sub(1) as f32;
+    // A part of a point less would put the last one on a line of its own.
+    (widths.sum::<f32>() + gaps).ceil() + 1.
+}
+
 /// The pictures of a message, side by side. Returns the one someone pressed.
 pub fn attachments<'a>(ui: &mut Ui, id: Id, pictures: &[Picture<'a>]) -> Option<Picture<'a>> {
     let mut chosen = None;
     let most = ui.available_width();
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8., 8.);
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         for (index, picture) in pictures.iter().enumerate() {
             if picture.id.is_none() {
                 Words::Note.show(ui, TOUCH, picture.name);

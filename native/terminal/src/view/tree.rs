@@ -362,7 +362,12 @@ fn measure<A>(
         |_, _| 0.,
         |known, space| {
             let Some(words) = &slot.words else {
-                let width = known.width.unwrap_or(0.);
+                let wants = slot.node.wants;
+                let width = known.width.unwrap_or(match space.width {
+                    AvailableSpace::Definite(width) => wants.min(width.max(0.)),
+                    AvailableSpace::MinContent => 0.,
+                    AvailableSpace::MaxContent => wants,
+                });
                 let height = known.height.unwrap_or(slot.tall);
                 return Size { width, height };
             };

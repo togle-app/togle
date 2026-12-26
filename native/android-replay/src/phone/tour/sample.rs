@@ -34,6 +34,8 @@ pub struct Work {
     pub now: i64,
     /// What someone answered, so that the agent goes on.
     pub answered: bool,
+    /// Its reply has bold words and code.
+    pub formats: bool,
     /// The tasks that the phone added, with the computer of each.
     pub added: Vec<(String, Value)>,
     /// The first computer lets this phone schedule there, as the server does.
@@ -82,6 +84,7 @@ impl Work {
             pairings: 1,
             now: now.unwrap().as_secs().try_into().unwrap(),
             answered: false,
+            formats: false,
             added: Vec::new(),
             schedules: false,
             access: Default::default(),
@@ -455,6 +458,9 @@ impl Work {
                 {"kind": "agent", "text": "The fix is ready for review. I changed the export to use the report’s time zone and added a test for each city."},
             ],
         });
+        if self.formats {
+            chat["activity"][1]["text"] = json!(FORMATS);
+        }
         if self.team && host == HERE && key == super::team::LEAD.to_string() {
             chat["state"] = json!("waiting");
             chat["pending"] = json!([super::team::command()]);
@@ -476,6 +482,10 @@ impl Work {
         chat
     }
 }
+
+/// A reply that needs more than plain words.
+pub const FORMATS: &str = "The export now uses the **time zone of the report**, and `dates.rs` has a \
+    test for each city. Open the two older reports again before you send the file.";
 
 /// Says at once when a made-up report has a wrong form.
 pub fn read<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
