@@ -460,6 +460,8 @@ pub(crate) struct Pretend {
     asks: std::sync::mpsc::Receiver<service::Wake>,
     state: VoiceState,
     kept: Vec<togle_session::voice::Receipt>,
+    /// What the page did with the three keys.
+    pub changes: Vec<KeyChange>,
 }
 
 #[cfg(test)]
@@ -470,6 +472,13 @@ impl Pretend {
         kept: Vec<togle_session::voice::Receipt>,
     ) -> (Voice, Self) {
         let board = Arc::new(Board::new(ctx.clone()));
+        let rows = Hotkey::ALL.map(|what| KeyRow {
+            what,
+            keys: Some(what.default_keys(true)),
+            default: what.default_keys(true),
+            taken: false,
+        });
+        board.seen().rows = rows.into();
         let (bell, asks) = system::Bell::pretend();
         let voice = Voice::with(board.clone(), bell);
         let own = Self {
@@ -477,6 +486,7 @@ impl Pretend {
             asks,
             state,
             kept,
+            changes: Vec::new(),
         };
         (voice, own)
     }
@@ -485,8 +495,19 @@ impl Pretend {
     pub fn answer(&mut self) -> Vec<VoiceCommand> {
         let mut commands = Vec::new();
         while let Ok(wake) = self.asks.try_recv() {
-            let service::Wake::Ask(Ask::Host(command)) = wake else {
-                continue;
+            let command = match wake {
+                service::Wake::Ask(Ask::Host(command)) => command,
+                service::Wake::Ask(Ask::Keys(change)) => {
+                    if let KeyChange::Set(what, keys) = &change {
+                        let mut seen = self.board.seen();
+                        let mut rows = seen.rows.iter_mut();
+                        let row = rows.find(|row| row.what == *what);
+                        row.expect("all three have a row").keys = keys.clone();
+                    }
+                    self.changes.push(change);
+                    continue;
+                }
+                _ => continue,
             };
             let mut seen = self.board.seen();
             match &command {

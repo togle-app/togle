@@ -17,6 +17,7 @@ mod geni;
 mod goals;
 mod host;
 mod inbox;
+mod keys;
 mod looks;
 mod notices;
 mod overview;

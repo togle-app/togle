@@ -33,7 +33,7 @@ impl Tour {
         });
     }
 
-    fn named(&self, name: &str) -> bool {
+    pub(super) fn named(&self, name: &str) -> bool {
         let mut nodes = self.nodes.iter();
         nodes.any(|(_, node)| node.label() == Some(name))
     }

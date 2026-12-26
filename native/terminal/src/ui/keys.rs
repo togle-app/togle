@@ -382,16 +382,22 @@ impl KeyEditor {
                 .kid(line)
                 .maybe(reason.map(|reason| small(p, reason).ink(p.bad).mt(3.))),
         );
-        let cap = seen.answer("keys").expect("the row has its keys");
+        // Nothing answers while the row is out of sight.
+        let cap = seen.answer("keys");
         if recording {
-            keep_keys(ui, cap.id);
-            let left = cap.lost_focus() || !cap.has_focus() && !cap.gained_focus();
-            if change.is_none() && (cap.clicked() || left) {
+            // It also loses the focus there, so no key would reach it.
+            let ends = cap.is_none_or(|cap| {
+                keep_keys(ui, cap.id);
+                cap.clicked() || cap.lost_focus() || !cap.has_focus() && !cap.gained_focus()
+            });
+            if change.is_none() && ends {
                 self.recording = None;
                 change = Some(KeyChange::Stop);
             }
         } else if seen.actions.contains(&false) {
-            cap.request_focus();
+            if let Some(cap) = cap {
+                cap.request_focus();
+            }
             self.recording = Some(row.what);
             self.held.clear();
             self.problem = None;
@@ -567,6 +573,28 @@ mod tests {
         editor: KeyEditor,
         rows: Vec<KeyRow>,
         time: f64,
+        /// The place that the rows scroll in, and how far down they are.
+        view: Option<(Vec2, f32)>,
+    }
+
+    /// The page with the rows, as large as someone made the window.
+    fn page(ctx: &Context, view: Option<(Vec2, f32)>, rows: impl FnOnce(&mut Ui)) {
+        let page = egui::CentralPanel::default();
+        page.show(ctx, |ui| match view {
+            None => rows(ui),
+            Some((_, down)) => {
+                let list = egui::ScrollArea::vertical().vertical_scroll_offset(down);
+                list.show(ui, |ui| {
+                    rows(ui);
+                    // What stands below them on the page.
+                    ui.allocate_space(vec2(10., 2000.));
+                });
+            }
+        });
+    }
+
+    fn screen(view: Option<(Vec2, f32)>) -> Option<egui::Rect> {
+        view.map(|(size, _)| egui::Rect::from_min_size(egui::Pos2::ZERO, size))
     }
 
     impl Stage {
@@ -585,6 +613,7 @@ mod tests {
                 editor: KeyEditor::default(),
                 rows: rows.into(),
                 time: 0.,
+                view: None,
             }
         }
 
@@ -598,12 +627,15 @@ mod tests {
                 events,
                 modifiers,
                 time: Some(self.time),
+                screen_rect: screen(self.view),
                 ..RawInput::default()
             };
             let mut change = None;
             let output = self.ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    change = self.editor.show(ui, Density::Desktop, &self.rows);
+                page(ctx, self.view, |ui| {
+                    // A frame can be drawn twice.
+                    let next = self.editor.show(ui, Density::Desktop, &self.rows);
+                    change = next.or(change.take());
                 });
             });
             let words = output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -614,8 +646,12 @@ mod tests {
         }
 
         fn press(&mut self, label: &str) -> Option<KeyChange> {
-            let output = self.ctx.run(RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let input = RawInput {
+                screen_rect: screen(self.view),
+                ..RawInput::default()
+            };
+            let output = self.ctx.run(input, |ctx| {
+                page(ctx, self.view, |ui| {
                     self.editor.show(ui, Density::Desktop, &self.rows);
                 });
             });
@@ -733,5 +769,71 @@ mod tests {
                 .1
                 .contains("Taken.")
         );
+    }
+
+    /// The view library draws and answers only what is in sight.
+    #[test]
+    fn rows_that_are_out_of_sight_do_nothing() {
+        for size in [vec2(700., 480.), vec2(300., 480.), vec2(700., 30.)] {
+            let mut stage = Stage::new();
+            stage.rows[0].keys = Some(Keys::parse("Ctrl+Shift+F9"));
+            for down in (0..500).step_by(10) {
+                stage.view = Some((size, down as f32));
+                let (change, _) = stage.frame(Vec::new(), Modifiers::NONE);
+                assert_eq!(change, None, "{size} {down}");
+            }
+            assert!(!stage.frame(Vec::new(), Modifiers::NONE).1.contains("F9"));
+            // They work as before when they are back.
+            stage.view = Some((vec2(size.x, 480.), 0.));
+            let reset = KeyChange::Set(Hotkey::Talk, Some(Keys::parse("F9")));
+            assert_eq!(stage.press("Reset Dictate"), Some(reset));
+            assert_eq!(stage.press("Change Quick task"), Some(KeyChange::Listen));
+        }
+    }
+
+    /// The keys pressed next would go nowhere, and the global keys must work.
+    #[test]
+    fn a_row_that_leaves_the_sight_stops_waiting_for_keys() {
+        let size = vec2(700., 200.);
+        let mut stage = Stage::new();
+        stage.view = Some((size, 0.));
+        assert_eq!(stage.press("Change Dictate"), Some(KeyChange::Listen));
+        assert_eq!(stage.frame(Vec::new(), Modifiers::NONE).0, None);
+        stage.view = Some((size, 900.));
+        let (stop, _) = stage.frame(Vec::new(), Modifiers::NONE);
+        assert_eq!(stop, Some(KeyChange::Stop));
+        assert!(!stage.editor.recording());
+        assert_eq!(stage.frame(Vec::new(), Modifiers::NONE).0, None);
+        stage.view = Some((size, 0.));
+        let (none, words) = stage.frame(key(Key::F7, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!(none, None);
+        assert!(!words.contains("Press keys…"), "{words}");
+
+        // Keys that came with the last turn of the wheel still count.
+        assert_eq!(stage.press("Change Dictate"), Some(KeyChange::Listen));
+        stage.frame(Vec::new(), Modifiers::NONE);
+        stage.view = Some((size, 900.));
+        let both = Modifiers::CTRL | Modifiers::SHIFT;
+        let (set, _) = stage.frame(key(Key::F9, both), both);
+        let wanted = Keys::parse("Ctrl+Shift+F9");
+        assert_eq!(set, Some(KeyChange::Set(Hotkey::Talk, Some(wanted))));
+        assert!(!stage.editor.recording());
+        assert_eq!(stage.frame(Vec::new(), Modifiers::NONE).0, None);
+    }
+
+    #[test]
+    fn a_row_without_the_focus_stops_waiting_for_keys() {
+        let mut stage = Stage::new();
+        assert_eq!(stage.press("Change Show and talk"), Some(KeyChange::Listen));
+        assert_eq!(stage.frame(Vec::new(), Modifiers::NONE).0, None);
+        let focused = stage.ctx.memory(|memory| memory.focused());
+        let focused = focused.expect("the row waits for keys");
+        stage
+            .ctx
+            .memory_mut(|memory| memory.surrender_focus(focused));
+        let (stop, _) = stage.frame(Vec::new(), Modifiers::NONE);
+        assert_eq!(stop, Some(KeyChange::Stop));
+        assert!(!stage.editor.recording());
+        assert_eq!(stage.frame(Vec::new(), Modifiers::NONE).0, None);
     }
 }
