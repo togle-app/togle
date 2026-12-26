@@ -31,7 +31,8 @@ pub use earlier::earlier;
 pub use entry::{Entry, entry, entry_spaced};
 pub(crate) use overlay::title_bar;
 pub use overlay::{
-    Dialog, Form, Sheet, dialog, dialog_as, note_stays, passing, sheet, starts_in, toast,
+    Dialog, Form, Sheet, dialog, dialog_as, keep_dialogs, note_stays, passing, sheet, starts_in,
+    toast,
 };
 pub use page::{Lies, chosen, covered, go_back, goes_back, lies, take_chosen};
 pub use parts::*;

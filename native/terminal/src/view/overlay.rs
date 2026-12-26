@@ -110,6 +110,19 @@ fn keep_keys(ctx: &Context, layer: LayerId, start: Option<Id>) {
     }
 }
 
+/// This pass draws no page, because nobody sees the window. The dialogs on it
+/// are still open. They keep the keys, and also know what had them before,
+/// for when the window comes back.
+pub fn keep_dialogs(ctx: &Context) {
+    let list = Id::new(("dialogs-open", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        for keys in &mut data.get_temp_mut_or_default::<Open>(list).0 {
+            keys.pass = pass;
+        }
+    });
+}
+
 fn give_back_keys(ctx: &Context) {
     let list = Id::new(("dialogs-open", ctx.viewport_id()));
     let pass = ctx.cumulative_pass_nr();
@@ -633,6 +646,48 @@ mod tests {
 
         settle(&[]);
         assert_eq!(focused(), Some(Id::new("page")));
+    }
+
+    /// A window that is hidden or closes draws nothing in its last frame.
+    #[cfg(feature = "terminal-accessibility")]
+    #[test]
+    fn a_dialog_in_a_window_that_draws_nothing_leaves_a_focus_that_is_there() {
+        let page = Some(Id::new("page"));
+        let field = Some(Id::new("one").with("field"));
+        for comes_back in [false, true] {
+            let ctx = Context::default();
+            crate::theme::apply_desktop_style(&ctx);
+            ctx.enable_accesskit();
+            let focused = || ctx.memory(|memory| memory.focused());
+            let settle = |open: &[&'static str]| {
+                for _ in 0..3 {
+                    fields(&ctx, open, Vec::new());
+                }
+            };
+            settle(&[]);
+            ctx.memory_mut(|memory| memory.request_focus(Id::new("page")));
+            settle(&["one"]);
+            assert_eq!(focused(), field);
+            for _ in 0..3 {
+                let output = ctx.run(RawInput::default(), |ctx| {
+                    if comes_back {
+                        keep_dialogs(ctx);
+                    }
+                });
+                let update = output.platform_output.accesskit_update.expect("a tree");
+                let there = update.nodes.iter().any(|(id, _)| *id == update.focus);
+                assert!(there, "{:?}", update.focus);
+            }
+            if comes_back {
+                // The window puts the cursor where it was. The dialog keeps
+                // it, and the page has it again after the dialog.
+                ctx.memory_mut(|memory| memory.request_focus(field.unwrap()));
+                settle(&["one"]);
+                assert_eq!(focused(), field);
+                settle(&[]);
+                assert_eq!(focused(), page);
+            }
+        }
     }
 
     #[test]

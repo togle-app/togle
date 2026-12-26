@@ -168,6 +168,8 @@ pub fn primary(visuals: &Visuals, hovered: bool) -> (Color32, Color32) {
 }
 
 pub fn apply(ctx: &Context) {
+    #[cfg(feature = "terminal-accessibility")]
+    crate::ui::reader::prepare(ctx);
     register_fonts(ctx);
     apply_palette(ctx, false);
     ctx.data_mut(|data| data.insert_temp(Id::new("phone"), true));
@@ -307,6 +309,8 @@ mod desktop {
     }
 
     pub fn apply_desktop_style(ctx: &Context) {
+        #[cfg(feature = "terminal-accessibility")]
+        crate::ui::reader::prepare(ctx);
         register_fonts(ctx);
         apply_palette(ctx, true);
         for theme in [Theme::Light, Theme::Dark] {

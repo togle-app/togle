@@ -617,11 +617,13 @@ impl Launcher {
                         // A key held for dictation is released outside this window.
                         let _ = self.client.call(Action::ReleaseMicrophone);
                     }
+                    self.look_away(ctx, true);
                     return;
                 }
                 crate::tray::Closing::StopRecording => {
                     if self.preparation.release_microphone(&mut self.client) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        self.look_away(ctx, true);
                         return;
                     }
                 }

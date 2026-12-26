@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::{Client, togle::let_window_rise};
+use togle_native_terminal::view;
 use togle_session::{Action, Reply, WindowRequest};
 
 /// How often the window looks for requests.
@@ -40,6 +41,9 @@ pub(super) struct Sight {
     gone: bool,
     /// The field with the cursor. egui forgets it when no page is there.
     cursor: Option<Id>,
+    /// A test has no real window that it could minimize.
+    #[cfg(test)]
+    pub(super) minimized: bool,
 }
 
 impl Sight {
@@ -61,7 +65,19 @@ impl Sight {
 
 impl Launcher {
     pub(super) fn is_unseen(&mut self, ctx: &Context, frame: &eframe::Frame) -> bool {
-        self.sight.look(ctx, unseen(frame))
+        let unseen = unseen(frame);
+        #[cfg(test)]
+        let unseen = unseen || self.sight.minimized;
+        self.look_away(ctx, unseen)
+    }
+
+    /// Without a page the cursor and the dialogs wait until it is back.
+    pub(super) fn look_away(&mut self, ctx: &Context, unseen: bool) -> bool {
+        let gone = self.sight.look(ctx, unseen);
+        if gone {
+            view::keep_dialogs(ctx);
+        }
+        gone
     }
 
     /// `togle run claude` without a task, or a second start of Togle.

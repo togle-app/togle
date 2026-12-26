@@ -39,7 +39,7 @@ use eframe::{
     App,
     egui::{
         Context, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Rect, Theme,
-        Vec2,
+        Vec2, ViewportCommand, ViewportEvent, ViewportId,
         accesskit::{Action, ActionRequest, Node, NodeId},
         vec2,
     },
@@ -68,6 +68,10 @@ struct Tour {
     nodes: Vec<(NodeId, Node)>,
     /// What the window last put on the clipboard.
     copied: Option<String>,
+    /// Someone presses the cross of the window in the next frame.
+    crossed: bool,
+    /// The window asked the system to close it.
+    closed: bool,
     host: Host,
 }
 
@@ -114,6 +118,8 @@ impl Tour {
             began: Instant::now(),
             nodes: Vec::new(),
             copied: None,
+            crossed: false,
+            closed: false,
             host,
         })
     }
@@ -126,16 +132,29 @@ impl Tour {
             events,
             ..Default::default()
         };
+        if std::mem::take(&mut self.crossed) {
+            let window = input.viewports.get_mut(&ViewportId::ROOT).unwrap();
+            window.events.push(ViewportEvent::Close);
+        }
         self.window.raw_input_hook(&self.ctx, &mut input);
         let (window, frame) = (&mut self.window, &mut self.frame);
         let output = self.ctx.run(input, |ctx| window.update(ctx, frame));
         self.studio.take(&mut self.renderer, &output);
+        let window = &output.viewport_output[&ViewportId::ROOT];
+        self.closed |= window.commands.contains(&ViewportCommand::Close);
         for command in &output.platform_output.commands {
             if let OutputCommand::CopyText(text) = command {
                 self.copied = Some(text.clone());
             }
         }
         if let Some(update) = &output.platform_output.accesskit_update {
+            // The program would end here while a screen reader listens.
+            let there = update.nodes.iter().any(|(id, _)| *id == update.focus);
+            assert!(
+                there,
+                "the focus is on {:?}, which isn't there",
+                update.focus
+            );
             self.nodes.clone_from(&update.nodes);
         }
         output

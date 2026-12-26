@@ -6,6 +6,8 @@ pub(crate) mod day;
 mod dialog;
 mod menu;
 pub mod motion;
+#[cfg(feature = "terminal-accessibility")]
+pub(crate) mod reader;
 pub mod roster;
 pub mod schedule;
 mod shadow;

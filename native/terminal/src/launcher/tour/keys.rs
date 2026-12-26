@@ -7,6 +7,7 @@ use togle_native_terminal::ui::keys::{Hotkey, KeyChange, Keys};
 use togle_session::voice::{SpeechState, VoiceSettings, VoiceState};
 
 const BUTTON: &str = "Terminal shortcuts";
+const USUAL: &str = "Change Dictate: Ctrl+Shift+F9";
 
 /// What would end or disturb the session behind the page.
 const HARM: [&str; 8] = [
@@ -31,6 +32,13 @@ fn voice() -> VoiceState {
     }
 }
 
+#[track_caller]
+fn types(tour: &mut Tour) {
+    tour.until("the terminal types", |tour| {
+        crate::launcher::keys::terminal_types(&tour.ctx)
+    });
+}
+
 /// Scrolls the page from its top until this row is in sight.
 #[track_caller]
 fn find(tour: &mut Tour, row: &str) {
@@ -45,23 +53,29 @@ fn find(tour: &mut Tour, row: &str) {
     panic!("“{row}” is not there: {:#?}", tour.texts());
 }
 
-fn shortcuts(size: [f32; 2], name: &str) {
-    let Some(mut tour) = Tour::begin() else {
-        return;
-    };
+/// A session with its terminal, in a window of this size.
+fn session(size: [f32; 2]) -> Option<(Tour, Pretend)> {
+    let mut tour = Tour::begin()?;
     // The session is in sight in a high window. Then someone makes it smaller.
     tour.size = vec2(size[0], 900.);
     tour.session("Storefront, Linked task");
-    let (voice, mut host) = Pretend::start(&tour.ctx, voice(), Vec::new());
+    let (voice, host) = Pretend::start(&tour.ctx, voice(), Vec::new());
     tour.window.voice = Some(voice);
     tour.size = size.into();
     tour.rest(0.5);
+    Some((tour, host))
+}
+
+fn shortcuts(size: [f32; 2], name: &str) {
+    let Some((mut tour, mut host)) = session(size) else {
+        return;
+    };
     let typed = tour.host.asked("input").len();
 
     tour.press(BUTTON);
     tour.see("Desktop shortcuts");
     tour.picture(&format!("shortcuts-{name}"));
-    let usual = "Change Dictate: Ctrl+Shift+F9";
+    let usual = USUAL;
     find(&mut tour, usual);
 
     // Down to the end: every row leaves the sight on the way.
@@ -111,9 +125,7 @@ fn shortcuts(size: [f32; 2], name: &str) {
     tour.until("the page is closed", |tour| !tour.named(usual));
 
     // The session behind it went on, and its terminal has the keyboard.
-    tour.until("the terminal types", |tour| {
-        crate::launcher::keys::terminal_types(&tour.ctx)
-    });
+    types(&mut tour);
     assert!(tour.named(BUTTON), "{:#?}", tour.texts());
     assert_eq!(tour.host.asked("input").len(), typed);
     let names = tour.host.names();
@@ -142,4 +154,73 @@ fn tour_opens_the_shortcuts_in_the_smallest_window() {
 #[ignore = "it needs a home of its own"]
 fn tour_opens_the_shortcuts_in_a_short_window() {
     shortcuts([780., 340.], "short");
+}
+
+/// Nothing is drawn while the window is minimized. The walk itself checks in
+/// each frame that the focus is on something that a screen reader knows.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_minimizes_and_closes_the_window_over_the_shortcuts() {
+    let Some((mut tour, mut host)) = session([960., 820.]) else {
+        return;
+    };
+    types(&mut tour);
+    tour.press(BUTTON);
+    tour.see("Desktop shortcuts");
+    // A row waits for keys when the window goes away. It doesn't afterwards.
+    tour.press(USUAL);
+    tour.window.sight.minimized = true;
+    tour.rest(0.5);
+    host.answer();
+    let changes = std::mem::take(&mut host.changes);
+    assert_eq!(changes, [KeyChange::Listen, KeyChange::Stop]);
+    tour.window.sight.minimized = false;
+    tour.until("the page is back", |tour| tour.named(USUAL));
+    tour.key(Key::Escape, Modifiers::NONE);
+    tour.until("the page is closed", |tour| !tour.named(USUAL));
+    types(&mut tour);
+
+    // An agent works, so the cross asks first. No leaves everything as it was.
+    tour.host.work.lock().unwrap().answered = true;
+    tour.until("an agent works", |tour| {
+        let mut sessions = tour.window.sessions.iter();
+        sessions.any(|session| session.working && !session.ended)
+    });
+    tour.press(BUTTON);
+    tour.see("Desktop shortcuts");
+    tour.crossed = true;
+    tour.see("Quit Togle Dev?");
+    tour.press("Keep working");
+    assert!(!tour.closed && tour.named(USUAL), "{:#?}", tour.texts());
+    tour.press(USUAL);
+    tour.key(Key::Escape, Modifiers::NONE);
+    tour.key(Key::Escape, Modifiers::NONE);
+    tour.until("the page is closed", |tour| !tour.named(USUAL));
+    types(&mut tour);
+
+    tour.press(BUTTON);
+    tour.see("Desktop shortcuts");
+    tour.crossed = true;
+    tour.see("Quit Togle Dev?");
+    tour.press("Quit Togle Dev");
+    assert!(tour.closed);
+    tour.rest(0.2);
+}
+
+/// A new Dev build closes the window in a frame without a page too.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_reloads_the_window_over_the_shortcuts() {
+    let Some((mut tour, _host)) = session([960., 820.]) else {
+        return;
+    };
+    types(&mut tour);
+    tour.press(BUTTON);
+    tour.see("Desktop shortcuts");
+    let folder = tempfile::tempdir().unwrap();
+    let request = folder.path().join("reload");
+    std::fs::write(&request, "").unwrap();
+    tour.window.reload_request = Some(request.clone());
+    tour.until("the window closes", |tour| tour.closed);
+    assert!(request.with_extension("view").is_file());
 }
