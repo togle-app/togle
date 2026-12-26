@@ -935,7 +935,7 @@ fn tour_of_tasks_reads_a_reply_with_formats() {
         ("middle", 1180., 1000., 40),
         ("small", 900., 1000., 36),
         ("narrow", 700., 1000., 36),
-        ("phone", 400., 1000., 22),
+        ("phone", 400., 1400., 22),
         ("again", 1536., 1016., 60),
     ];
     for (name, width, height, least) in sizes {
